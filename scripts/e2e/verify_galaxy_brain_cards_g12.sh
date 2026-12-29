@@ -80,10 +80,10 @@ printf '%s\n' "$RUN_CARD" | grep -q '### L1 Diagnostic Attribution'
 
 VV_CARD="$(run_with_timeout 120 "$ROOT/target/debug/frankensim" --json vv-scorecard vv-scorecard.json --explain-level 3)"
 printf '%s\n' "$VV_CARD" | grep -q '"schema":"frankensim.report.decision-card.v1"'
-printf '%s\n' "$VV_CARD" | grep -q '"verdict":"SATISFIED"'
-printf '%s\n' "$VV_CARD" | grep -q '"authority":"Validated"'
+printf '%s\n' "$VV_CARD" | grep -q '"verdict":"INDETERMINATE"'
+printf '%s\n' "$VV_CARD" | grep -q '"authority":"Estimated"'
 printf '%s\n' "$VV_CARD" | grep -q '"false_acceptance_count":0'
-printf '%s\n' "$VV_CARD" | grep -q '"mondrian_coverage":"1.0000"'
+printf '%s\n' "$VV_CARD" | grep -q '"mondrian_coverage":"NO-DATA"'
 printf '%s\n' "$VV_CARD" | grep -q '"ville_e_value":"1.0000"'
 
 EMPTY_VV="$TMP_DIR/empty_vv_scorecard.json"

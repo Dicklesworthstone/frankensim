@@ -1230,7 +1230,7 @@ fn push_assessment(out: &mut String, challenge: &Challenge) {
 }
 
 /// `vv-harvest --row`: run one row again, by its name or by the run identity
-/// the scorecard shows for it.
+/// the scorecard shows for it (its first twelve digits are enough).
 fn run_one_row(
     wanted: &str,
     ledger_path: &Path,
@@ -1241,7 +1241,12 @@ fn run_one_row(
     let by_run = recorded
         .lines()
         .filter_map(|line| crate::material_state_input::JsonValue::parse(line).ok())
-        .find(|record| record.str_field("run_identity") == Some(wanted))
+        .find(|record| {
+            wanted.len() >= 12
+                && record
+                    .str_field("run_identity")
+                    .is_some_and(|run| run.starts_with(wanted))
+        })
         .and_then(|record| record.str_field("row").map(str::to_owned));
     let name = by_run.as_deref().unwrap_or(wanted);
     let row = rows.iter().find(|row| row.name == name).ok_or_else(|| {
@@ -1844,6 +1849,8 @@ mod tests {
         .expect("records");
         let again = run_one_row(&run, &path, &folder).expect("by run");
         assert_eq!(again.to_json(), first);
+        let short = run_one_row(&run[..12], &path, &folder).expect("by the start of the run");
+        assert_eq!(short.to_json(), first);
         let unknown = run_one_row("no-such-row", &path, &folder).expect_err("unknown");
         assert!(unknown.contains("slab-dd-nx4"), "{unknown}");
     }

@@ -62,6 +62,7 @@ done
 git archive "$commit" -- \
     LICENSE \
     vv-scorecard.json \
+    data/vv-corpus/ledgered-runs.jsonl \
     examples \
     data/reference-project \
     data/kitchens/appliances \

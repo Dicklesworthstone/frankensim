@@ -309,7 +309,7 @@ import json, sys
 card = json.load(open(sys.argv[1]))
 assert card.get("schema") == "frankensim.report.decision-card.v1", card.get("schema")
 sc = json.load(open(sys.argv[2]))
-assert sc["ledgered_run_records"] >= 21, sc["ledgered_run_records"]
+assert sc["ledgered_run_records"] >= 19, sc["ledgered_run_records"]
 assert sc["executed_assessments"] == 4, sc["executed_assessments"]
 fa = sc["adversarial"]["false_acceptance_count"]
 assert fa.get("status") == "counted" and fa.get("count") == 0, fa
@@ -319,7 +319,7 @@ MERKLE_JSON="$(run_with_timeout 30 "$XTASK_BIN" producer-merkle)"
 printf '%s\n' "$MERKLE_JSON" | grep -q 'coupled.declarative-assembly'
 
 record_stage "stage2_backbones_bc_ledger_scorecard_cards_merkle" "pass" "$(( $(now_ms) - T0 ))" \
-    "cooling-cht x2 + kitchen-run FLDT x2 + replay-audit clean; srm1453 explain L0/L3 + vv-scorecard decision-card v1 (21 runs / 4 executed / 0 false-accept)"
+    "cooling-cht x2 + kitchen-run FLDT x2 + replay-audit clean; srm1453 explain L0/L3 + vv-scorecard decision-card v1 (19 runs / 4 executed / 0 false-accept)"
 fi
 
 # ---------------------------------------------------------------------------

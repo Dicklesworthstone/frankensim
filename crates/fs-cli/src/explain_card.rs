@@ -3,6 +3,7 @@
 //! `apps/*/demo.yaml` manifests (beads `.28.34` and `.28.40`).
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::path::Path;
 
 use fs_blake3::{ContentHash, hash_bytes};
@@ -19,7 +20,7 @@ use crate::assembly_run::budget::EvaluatedQoiBudget;
 use crate::assembly_run::certified_enclosure::EnclosureAuthority;
 use crate::assembly_run::cli::{ExplainedRun, load_explained_run};
 use crate::assembly_run::ldfi_hdd::analyze_explained_run_ldfi_cutsets;
-use crate::cli_output::{CommandOutput, Diagnostic, OutputMode, exit, refusal};
+use crate::cli_output::{CommandOutput, Diagnostic, OutputMode, exit, figure, refusal};
 use crate::json_read::JsonValue;
 use crate::solve::SolveRunId;
 
@@ -592,9 +593,109 @@ fn recommend_voi_refinement_action(
     }
 }
 
-/// Execute `frankensim vv-scorecard [<scorecard.json>]` (either raw summary or
-/// Galaxy-Brain `--explain-level 0..3` DecisionCard) reading the retained
-/// `vv-scorecard.json` artifact honestly without faking unpopulated fields.
+/// The comparisons of a scorecard for a reader: each prediction, what it was compared with, how far off it was, and
+/// the start of its run identity, which `vv-harvest --row` takes.
+fn scorecard_page(card: &JsonValue) -> String {
+    let count = |key: &str| json_get(card, key).and_then(extract_counted_field);
+    let items = |value: &JsonValue, key: &str| match json_get(value, key) {
+        Some(JsonValue::Array(items)) => items.clone(),
+        _ => Vec::new(),
+    };
+    let mut groups = [
+        ("with measurements", Vec::new()),
+        ("with an exact formula or another code", Vec::new()),
+    ];
+    for cell in items(card, "cells") {
+        let quantity = json_get(&cell, "qoi")
+            .and_then(json_as_str)
+            .unwrap_or("?")
+            .to_owned();
+        for run in items(&cell, "runs") {
+            let measured =
+                json_get(&run, "compared_with_measurement").and_then(json_as_bool) == Some(true);
+            groups[usize::from(!measured)]
+                .1
+                .push((quantity.clone(), run));
+        }
+    }
+    let mut out = format!(
+        "Runs of the solvers compared with a known value: {}, of which {} with measurements.\n",
+        count("ledgered_run_records").unwrap_or(0),
+        groups[0].1.len(),
+    );
+    let _ = match extract_scorecard_mondrian_coverage(card) {
+        Some(held) => writeln!(
+            out,
+            "The stated error intervals held for {} % of the measurements.",
+            figure(100.0 * held)
+        ),
+        None => writeln!(
+            out,
+            "That is too few measurements to say how often a stated error interval holds."
+        ),
+    };
+    if let (Some(run), Some(wrong)) = (
+        count("executed_assessments"),
+        extract_scorecard_false_accepts(card),
+    ) {
+        let _ = writeln!(
+            out,
+            "Cases made to mislead a solver: {run} run, {wrong} answered wrongly without a warning."
+        );
+    }
+    let mut example = None;
+    for (title, runs) in &groups {
+        if runs.is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "\nCompared {title}\n  {:<30} {:>10} {:>16} {:>13}   run",
+            "quantity", "solver", "known value", "difference"
+        );
+        for (quantity, run) in runs {
+            let number = |path: &[&str]| json_path(run, path).and_then(json_as_f64);
+            let (Some(found), Some(known)) = (number(&["predicted"]), number(&["reference"]))
+            else {
+                continue;
+            };
+            let known_text = match number(&["reference_uncertainty", "half_width"]) {
+                Some(half) => format!("{} ± {}", figure(known), figure(half)),
+                None => figure(known),
+            };
+            let off = 100.0 * (found - known) / known.abs();
+            let off = if !off.is_finite() {
+                figure(found - known)
+            } else if off.abs() < 0.01 {
+                "under 0.01 %".to_owned()
+            } else {
+                format!("{off:+.2} %")
+            };
+            let id: String = json_get(run, "run_identity")
+                .and_then(json_as_str)
+                .unwrap_or("?")
+                .chars()
+                .take(12)
+                .collect();
+            let _ = writeln!(
+                out,
+                "  {quantity:<30} {:>10} {known_text:>16} {off:>13}   {id}",
+                figure(found)
+            );
+            example.get_or_insert(id);
+        }
+    }
+    if let Some(id) = example {
+        let _ = writeln!(
+            out,
+            "\nSolve one of them again:  frankensim vv-harvest --row {id}"
+        );
+    }
+    out
+}
+
+/// Execute `frankensim vv-scorecard [<scorecard.json>]`: the comparisons as a page, or with `--explain-level 0..3`
+/// (and in JSON) a DecisionCard that shows what the scorecard does not have as `NO-DATA`.
 pub(crate) fn run_vv_scorecard_command(
     args: &[String],
     explain_level: Option<ExplainLevel>,
@@ -611,7 +712,7 @@ pub(crate) fn run_vv_scorecard_command(
                 "vv-scorecard",
                 "cli-vv-scorecard-missing",
                 format!("failed to read `{scorecard_path}`: {err}"),
-                "pass a valid path to vv-scorecard.json (default: data/vv-corpus/vv-scorecard.json)",
+                "name the scorecard file; without a name it is vv-scorecard.json in this folder",
             )
             .with_subject(scorecard_path);
             return refusal(mode, exit::INPUT, &d, None);
@@ -630,6 +731,13 @@ pub(crate) fn run_vv_scorecard_command(
             return refusal(mode, exit::INPUT, &d, None);
         }
     };
+    if explain_level.is_none() && mode == OutputMode::Text {
+        return CommandOutput {
+            exit_code: exit::SUCCESS,
+            stdout: scorecard_page(&parsed),
+            stderr: String::new(),
+        };
+    }
 
     let ledgered_runs = json_path(&parsed, &["ledgered_run_records"])
         .and_then(json_as_u64)
@@ -644,12 +752,11 @@ pub(crate) fn run_vv_scorecard_command(
         json_path(&parsed, &["calibration", "conformal", "recalibrating"])
             .and_then(json_as_bool)
             .unwrap_or(false);
-    let nominal_margin = if ledgered_runs > 0 {
-        Some(ledgered_runs as f64)
-    } else {
-        None
-    };
+    let measured_runs = json_path(&parsed, &["runs_compared_with_measurements"])
+        .and_then(json_as_u64)
+        .unwrap_or(0);
     let authority_color = if ledgered_runs > 0
+        && mondrian.is_some()
         && false_accepts == Some(0)
         && !e_process_rejected
         && !conformal_recalibrating
@@ -664,6 +771,8 @@ pub(crate) fn run_vv_scorecard_command(
         Some("investigate non-zero adversarial false acceptances before claiming validation".into())
     } else if e_process_rejected || conformal_recalibrating {
         Some("recalibrate conformal / e-process strata after drift alarm via `frankensim vv-harvest`".into())
+    } else if mondrian.is_none() {
+        Some("compare more runs with measurements".into())
     } else {
         Some("re-verify scorecard integrity via `cargo run -p xtask -- check-vv-scorecard`".into())
     };
@@ -682,6 +791,13 @@ pub(crate) fn run_vv_scorecard_command(
             DecisionOutcome::Indeterminate,
             Some("e-process drift alarm or conformal recalibration active".into()),
         )
+    } else if mondrian.is_none() {
+        (
+            DecisionOutcome::Indeterminate,
+            Some(format!(
+                "{measured_runs} of {ledgered_runs} runs are compared with measurements, too few to say how often a stated error interval holds"
+            )),
+        )
     } else {
         (DecisionOutcome::Satisfied, None)
     };
@@ -694,8 +810,8 @@ pub(crate) fn run_vv_scorecard_command(
         unmeasured_terms: Vec::new(),
         outcome_detail,
         requires_certified: false,
-        nominal_margin,
-        margin_unit: "ledgered_runs".into(),
+        nominal_margin: None,
+        margin_unit: "1".into(),
         authority_color,
         claim_id: Some("claim:vv-scorecard:empirical-calibration".into()),
         evidence_id: Some(format!("blake3:{digest_hex}")),
@@ -1585,7 +1701,7 @@ mod tests {
             .join("..");
         let sc_path = root.join("vv-scorecard.json");
 
-        // 1. Live tracked vv-scorecard.json projects real Validated L2 calibration witness.
+        // 1. The tracked scorecard has too few measurements for a coverage figure, so its card claims none.
         let real_out = crate::run([
             "--json".into(),
             "vv-scorecard".into(),
@@ -1595,13 +1711,13 @@ mod tests {
         ]);
         assert_eq!(real_out.exit_code, exit::SUCCESS, "stderr={}", real_out.stderr);
         assert!(
-            real_out.stdout.contains("\"verdict\":\"SATISFIED\""),
-            "live vv-scorecard must project SATISFIED: {}",
+            real_out.stdout.contains("\"verdict\":\"INDETERMINATE\""),
+            "without a coverage figure nothing is satisfied: {}",
             real_out.stdout
         );
         assert!(
-            real_out.stdout.contains("\"authority\":\"Validated\""),
-            "live vv-scorecard with 21 runs and 0 false acceptances must project Validated: {}",
+            real_out.stdout.contains("\"authority\":\"Estimated\""),
+            "without a coverage figure nothing is validated: {}",
             real_out.stdout
         );
         assert!(
@@ -1610,8 +1726,10 @@ mod tests {
             real_out.stdout
         );
         assert!(
-            real_out.stdout.contains("\"mondrian_coverage\":\"1.0000\""),
-            "live vv-scorecard must extract calibration.conformal.empirical_coverage: {}",
+            real_out
+                .stdout
+                .contains("\"mondrian_coverage\":\"NO-DATA\""),
+            "a missing coverage figure is shown as missing: {}",
             real_out.stdout
         );
         assert!(
@@ -1657,6 +1775,30 @@ mod tests {
         );
         assert!(drift_out.stdout.contains("\"mondrian_coverage\":\"0.9200\""));
 
+        // The same scorecard without the alarm is satisfied and validated, so the alarm alone decided.
+        let calm = std::fs::read_to_string(&drift_path)
+            .expect("read drift scorecard")
+            .replace("\"any_rejected\": true", "\"any_rejected\": false");
+        let calm_path = tmp.join("calm_vv.json");
+        std::fs::write(&calm_path, calm).expect("write calm scorecard");
+        let calm_out = crate::run([
+            "--json".into(),
+            "vv-scorecard".into(),
+            calm_path.to_string_lossy().into_owned(),
+            "--explain-level".into(),
+            "2".into(),
+        ]);
+        assert!(
+            calm_out.stdout.contains("\"verdict\":\"SATISFIED\""),
+            "{}",
+            calm_out.stdout
+        );
+        assert!(
+            calm_out.stdout.contains("\"authority\":\"Validated\""),
+            "{}",
+            calm_out.stdout
+        );
+
         // 3. Unpopulated 0-run scorecard stays strictly INDETERMINATE with explicit NO-DATA slots.
         let empty_path = tmp.join("empty_vv.json");
         std::fs::write(
@@ -1677,6 +1819,52 @@ mod tests {
         assert!(empty_out.stdout.contains("\"false_acceptance_count\":\"NO-DATA\""));
         assert!(empty_out.stdout.contains("\"mondrian_coverage\":\"NO-DATA\""));
         assert!(empty_out.stdout.contains("\"ville_e_value\":\"NO-DATA\""));
+    }
+
+    /// The page names each comparison with its error and the run to solve again, measurements first.
+    #[test]
+    fn a_scorecard_reads_as_a_page_of_comparisons() {
+        let card = r#"{"ledgered_run_records": 2, "executed_assessments": 4,
+            "false_acceptance_total": {"status": "counted", "count": 1},
+            "cells": [
+              {"qoi": "flux", "runs": [{"compared_with_measurement": false, "run_identity": "aaaaaaaaaaaabbbb",
+                "predicted": {"display": "2"}, "reference": {"display": "2"}}]},
+              {"qoi": "nusselt", "runs": [{"compared_with_measurement": true, "run_identity": "ccccccccccccdddd",
+                "predicted": {"display": "4.4"}, "reference": {"display": "4"},
+                "reference_uncertainty": {"status": "bounded", "half_width": {"display": "0.15"}}}]}]}"#;
+        let page = scorecard_page(&JsonValue::parse(card).expect("card"));
+        assert_eq!(
+            page,
+            "\
+Runs of the solvers compared with a known value: 2, of which 1 with measurements.
+That is too few measurements to say how often a stated error interval holds.
+Cases made to mislead a solver: 4 run, 1 answered wrongly without a warning.
+
+Compared with measurements
+  quantity                           solver      known value    difference   run
+  nusselt                               4.4         4 ± 0.15      +10.00 %   cccccccccccc
+
+Compared with an exact formula or another code
+  quantity                           solver      known value    difference   run
+  flux                                    2                2  under 0.01 %   aaaaaaaaaaaa
+
+Solve one of them again:  frankensim vv-harvest --row cccccccccccc
+"
+        );
+        // The tracked scorecard: one line for each of its runs, and no verdict about the solvers as a whole.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vv-scorecard.json");
+        let shown = crate::run(["vv-scorecard".into(), path.to_string_lossy().into_owned()]);
+        assert_eq!(shown.exit_code, exit::SUCCESS, "{}", shown.stderr);
+        let runs = JsonValue::parse(&std::fs::read_to_string(&path).expect("scorecard"))
+            .ok()
+            .and_then(|card| json_get(&card, "ledgered_run_records").and_then(json_as_u64));
+        let lines = shown
+            .stdout
+            .lines()
+            .filter(|line| line.contains(" %   "))
+            .count();
+        assert_eq!(Some(lines as u64), runs, "{}", shown.stdout);
+        assert!(!shown.stdout.contains("SATISFIED"), "{}", shown.stdout);
     }
 
     #[test]
