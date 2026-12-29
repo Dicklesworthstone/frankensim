@@ -5,6 +5,7 @@ import { performer } from "./toscaGrip";
 import { closedCrest, indexBanks, indexRoll, primaryHoles, radii, registerTouch, ringFace,
   sideFace, wireOffset, wireRadius } from "./toscaHand";
 import { lungPose, reedBack } from "./airwayAnatomy";
+import { diaphragmEdge } from "../windAnatomy";
 import { oral as bite } from "./toscaLive.worklet.js";
 import { polish, engraving, turnedMetal } from "./toscaOptics";
 import { fields } from "./toscaFields";
@@ -568,7 +569,8 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       const {left,right,descent}=lungPose(row);
       tag(new T.Vector3(model.tip-62,-240,57),"R · "+(right/1000).toFixed(2)+" L",false,"#8ce6da");
       tag(new T.Vector3(model.tip-62,-218,-57),"L · "+(left/1000).toFixed(2)+" L",true,"#8ce6da",w>530?1:0);
-      if(w>530)tag(new T.Vector3(model.tip-92,-356-descent,-63),
+      const edge=diaphragmEdge(model.group);
+      if(w>530&&edge)tag(edge.clone().add(new T.Vector3(model.tip-69,-108,0)),
         "Diaphragm · "+descent.toFixed(1)+" mm",true,"#ffdc9e",-1);
     }else if(view==="body" && detail!=="full"){
       if(detail==="bell")tag(points[24]!,"Bell · "+Math.round(row[11]!*1e6)+" mL/s",false);

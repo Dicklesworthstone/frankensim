@@ -6,6 +6,7 @@ import adult from '../../../data/anatomy/human/airway.json' with {type:'json'};
 import { pressureRelief, platePair, magnification, plateMode, type Covers } from './fluteSection';
 import type { Radiation } from './flutePlots';
 import { recitalStage } from './luthier';
+import { diaphragmEdge } from './windAnatomy';
 import { film as resolveFilm, recitalRenderer } from './recitalRenderer';
 import type { Exposure, FluteGeometry } from './fluteTrace';
 
@@ -414,7 +415,8 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
         if(area==='lungs'){
           const descent=1000*p[59]!;
           tag(project(2,-50,0),air,false,true,colour);
-          tag(project(-23,-241-descent,63),'Diaphragm  '+descent.toFixed(1)+' mm',true,false,amber);
+          const edge=diaphragmEdge(model.body);
+          if(edge)tag(project(edge.x,edge.y,edge.z),'Diaphragm  '+descent.toFixed(1)+' mm',true,false,amber);
           if(w>=520){
             tag(project(14,-152,79),'Right  '+(1000*p[61]!).toFixed(2)+' L',false,false,mint);
             tag(project(14,-152,-79),'Left  '+(1000*p[60]!).toFixed(2)+' L',true,true,mint);

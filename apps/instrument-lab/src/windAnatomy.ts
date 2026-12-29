@@ -480,6 +480,10 @@ function diaphragmHeight(x:number,z:number,delta:number){
   return -281+45*anterior+(58+7*T.MathUtils.smoothstep(z,-32,32))*dome
     -delta*(.36+.64*Math.max(dome,tendon));
 }
+// Where a label for the diaphragm can stand: on the drawn front edge, in
+// full view below the lungs. In the frame of the chest that holds it.
+const edgeName="diaphragm edge";
+export const diaphragmEdge=(player:T.Object3D)=>player.getObjectByName(edgeName)?.position;
 // Show the bronchi in situ through the anterior pleura. Segmental
 // territories are anatomical landmarks, not separate air reservoirs.
 // One moving shell still encloses each of the two solved volumes.
@@ -809,7 +813,8 @@ function chest(showCage=false,larynx=true){
   const left=lung(hilum,-1,showCage),right=lung(hilum,1,showCage);
   const {g,xyz,rgb,finish}=grid(56,96,false);
   const diaphragm=polish(new T.Mesh(g,material));
-  root.add(diaphragm);
+  const edge=new T.Object3D();edge.name=edgeName;
+  root.add(diaphragm,edge);
   const a=new T.Color(0x75202b),b=new T.Color(0xe58b70),c=new T.Color(0xf2d4ab),d=new T.Color();
   for(let j=0;j<=56;j++)for(let k=0;k<=96;k++){
     const i=j*97+k,x=j/28-1,z=k/48-1;
@@ -844,6 +849,7 @@ function chest(showCage=false,larynx=true){
       const flare=l+(r-l)*T.MathUtils.smoothstep(z,-12,12);
       xyz.setXYZ(i,expand(x,flare),diaphragmHeight(x,z,delta),z*flare);
     }
+    edge.position.fromBufferAttribute(xyz,54*97+58);
     finish();
     return true;
   }
@@ -1054,7 +1060,8 @@ export function anatomyLabels(ink:CanvasRenderingContext2D,p:Project,w:number,h:
     mark(body(9,-121,-25),"Bronchi",.21,true);
     mark(body(8,-183,74),"Right · 3 lobes",.45,false,pink);
     mark(body(8,-197,-71),"Left · 2 lobes",.55,true,pink);
-    mark(body(45,-252-b[133]!*.87,58),"Diaphragm",.96,false,gold);
+    const edge=diaphragmEdge(display.root);
+    if(edge)mark(body(edge.x,edge.y,edge.z),"Diaphragm",.96,false,gold);
   }else if(region==="balance"){
     mark(digit(0),"Left · "+b[3]!.toFixed(2)+" N",.72,false);
     mark(digit(9),"Right · "+b[75]!.toFixed(2)+" N",.21,true,gold);

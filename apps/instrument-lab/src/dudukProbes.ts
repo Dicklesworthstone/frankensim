@@ -249,7 +249,8 @@ function anatomyLabels(c:C,w:number,h:number,top:number,p:Float32Array,scene:Non
   mark(left,'Left '+p[134]!.toFixed(2)+' L',.51,left.x>right.x)
   mark(right,'Right '+p[135]!.toFixed(2)+' L',.38,left.x<=right.x)
   const mm=p[136]!
-  mark(scene.project(38,-258-.86*mm,50),'Diaphragm '+Math.abs(mm).toFixed(1)+' mm '+(mm>=0?'below':'above')+' rest',.97,w<550,gold)
+  const edge=scene.diaphragm()
+  if(edge)mark(edge,'Diaphragm '+Math.abs(mm).toFixed(1)+' mm '+(mm>=0?'below':'above')+' rest',.97,w<550,gold)
 }
 export function breathPanel(probe:Probe,take:Take,scene:Studio,labels:boolean){
   const p=probe.player

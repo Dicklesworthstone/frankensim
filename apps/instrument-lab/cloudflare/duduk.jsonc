@@ -1,5 +1,9 @@
 // Run tools/duduk-build.mjs with dist/duduk-site/duduk as its first
 // argument. The assets root includes the /duduk/ path component.
+// The key table on main and the engine on main do not belong together
+// yet: the keys sound about 40 cents flat. Until they are set again,
+// ship the engine (wind.wasm) that is live and the playing it was set
+// with, dudukMidi.ts as of c0e6620cbd (frankensim-6tdbn).
 {
   "name": "frankensim-duduk",
   "compatibility_date": "2026-10-01",

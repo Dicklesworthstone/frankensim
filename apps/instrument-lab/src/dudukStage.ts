@@ -3,7 +3,7 @@ import {recitalRenderer} from './recitalRenderer'
 import {restingTip} from './dudukHands'
 import {ventGrip} from './anatomy/ventGrip'
 import type {lowerFace} from './anatomy/embouchure'
-import {chest,oralFrame,Part} from './windAnatomy'
+import {chest,diaphragmEdge,oralFrame,Part} from './windAnatomy'
 import adult from '../../../data/anatomy/human/airway.json' with {type:'json'}
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 
@@ -814,7 +814,11 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     const p=player?.tip(i)
     return p&&project(p.x,p.y,p.z)
   }
-  return {build,draw,project,fingertip,reset,lipSide:()=>focus==='lips'?Math.sign(Math.cos(yaw)):0,
+  function diaphragm(){
+    const p=thorax&&diaphragmEdge(thorax.root)
+    return p&&project(p.x,p.y,p.z)
+  }
+  return {build,draw,project,fingertip,diaphragm,reset,lipSide:()=>focus==='lips'?Math.sign(Math.cos(yaw)):0,
     oralTip:()=>focus==='oral'?mouth?.tip:undefined,turn(cut:boolean){
       if(cut)face=face===1?-1:1
       else if(focus==='lips'){face=face===1?-1:1;yaw=-Math.PI-yaw}
