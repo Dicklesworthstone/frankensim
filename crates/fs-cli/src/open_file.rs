@@ -38,6 +38,8 @@ enum Takes {
     Folder,
     /// `discover <file>` can search the installed cards without a ledger argument.
     Catalog,
+    /// `<verb> <file> [options]`: the command keeps nothing in a ledger.
+    Alone,
     /// More than this one file: the whole command, with `FILE` where it goes.
     More(&'static str),
     /// Data that is read or graded, and not a problem to solve: what to do with it.
@@ -541,6 +543,15 @@ fn open_file(words: &[OsString], global: Vec<OsString>) -> Result<Opened, Diagno
                 ));
             }
         }
+        Takes::Alone => {
+            if let Some(word) = named {
+                return Err(refuse(
+                    file,
+                    format!("`{}` goes with no {}", word.to_string_lossy(), kind.what),
+                    format!("run `frankensim {} --help`", kind.verb.join(" ")),
+                ));
+            }
+        }
         // With its options given, the command is complete.
         Takes::More(command) if !options.is_empty() && command.contains("FILE --") => {}
         Takes::More(command) => {
@@ -575,7 +586,10 @@ fn open_file(words: &[OsString], global: Vec<OsString>) -> Result<Opened, Diagno
             .push(format!("solved by `frankensim {command}`"));
         opened.fields.push(("solved_by", quote(&command)));
     }
-    if named.is_none() && !own_ledger && !matches!(kind.takes, Takes::More(_) | Takes::Catalog) {
+    if named.is_none()
+        && !own_ledger
+        && !matches!(kind.takes, Takes::More(_) | Takes::Catalog | Takes::Alone)
+    {
         opened.say_default_ledger();
     }
     opened.args.extend_from_slice(options);
@@ -894,6 +908,7 @@ const POINTS: Kind = kind(
     &["as-built"],
     Takes::LedgerFlag,
 );
+const PART: Kind = kind("part.stl", "a CAD part", &["part"], Takes::Alone);
 const EXPECTED_MODES: Kind = kind(
     "expected.csv",
     "a comparison table of expected modes",
@@ -904,8 +919,12 @@ const EXPECTED_MODES: Kind = kind(
 );
 
 fn is_csv(file: &Path) -> bool {
+    ends_in(file, "csv")
+}
+
+fn ends_in(file: &Path, extension: &str) -> bool {
     file.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case(OsStr::new("csv")))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(OsStr::new(extension)))
 }
 
 /// Recognise only the header. The owning command checks units, pairs and data rows.
@@ -945,6 +964,10 @@ fn measurement_table(text: &str) -> Option<&'static Kind> {
 fn recognise(file: &Path) -> Result<Option<&'static Kind>, Diagnostic> {
     if frankenscript::is_program(file) {
         return Ok(None);
+    }
+    // An STL file may hold no text at all.
+    if ends_in(file, "stl") {
+        return Ok(Some(&PART));
     }
     let Some(text) = look(file) else {
         return Ok(None);

@@ -80,6 +80,7 @@ and in ../packs. What was found is printed.
   frankensim run examples/layers/brick-wall.json
   frankensim run examples/as-built/ball-plate.csv --tolerance 1um
   frankensim run examples/modes/plate.csv examples/modes/plate-theory.csv
+  frankensim run examples/heatsink-fan/heatsink.stl --unit m --wall 4mm
 ";
 
 const KITCHEN: &str = "crates/fs-cli/tests/";
@@ -271,6 +272,11 @@ const VERBS: &[(&str, &[Verb])] = &[
                 "examples/as-built/ball-plate.csv --tolerance 1um",
             ),
             verb(
+                "part",
+                "size, weight, balance point and thinnest wall of a CAD part (STL)",
+                "examples/heatsink-fan/heatsink.stl --unit m --material \"aluminum 6061-T6\"",
+            ),
+            verb(
                 "structure-run",
                 "static and buckling analysis of a three-dimensional frame (feature `structure`)",
                 "<request.json> <out_dir>",
@@ -438,6 +444,7 @@ pub(crate) fn of(command: &str) -> Option<String> {
     let usage = match command {
         "layers" => Some(crate::layers_command::USAGE),
         "as-built" => Some(crate::as_built_command::USAGE),
+        "part" => Some(crate::part_command::USAGE),
         "modes" => Some(crate::modes_command::USAGE),
         _ => None,
     };

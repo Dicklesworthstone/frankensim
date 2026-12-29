@@ -63,14 +63,7 @@ impl Wanted {
     /// Whether a part may miss a limit that its published value keeps, by the published uncertainty or by the published
     /// spread from part to part.
     fn may_miss(&self, sample: &PropertySample) -> bool {
-        let spread = &sample.product_variation;
-        let half = sample.uncertainty.half_width_at(sample.value);
-        [half, spread.tolerance]
-            .into_iter()
-            .flatten()
-            .flat_map(|width| [sample.value - width, sample.value + width])
-            .chain([spread.minimum, spread.maximum].into_iter().flatten())
-            .any(|end| !self.keeps(end))
+        stated_range(sample).is_some_and(|(low, high)| !self.keeps(low) || !self.keeps(high))
     }
 
     /// Whether large values come first: they do unless the reader only asked for small ones.
@@ -329,6 +322,14 @@ fn measured(text: &str) -> Result<(f64, Unit), String> {
     ))
 }
 
+/// A value of this kind in SI units, such as `2700 kg/m^3`.
+pub(crate) fn si(text: &str, dims: Dims) -> Result<f64, String> {
+    match measured(text)? {
+        (value, unit) if unit.dims == dims => Ok(value),
+        _ => Err(format!("`{text}` is not in {}", dims.unit_string())),
+    }
+}
+
 /// `300K`, `27C` or `27 °C`, in kelvin.
 fn temperature(text: &str) -> Result<f64, String> {
     let plain = text.trim().replace('°', "deg");
@@ -538,6 +539,39 @@ fn value(
     };
     let answer = claims.query_pinned_typed(&claim.key, &point, id).ok()?;
     Some((answer.evidence.value, asks.covers.map(|_| at)))
+}
+
+/// What a card says about one property in a room: each value, and in words the conditions its source fixes. A value that waits
+/// for a condition is left out.
+pub(crate) fn in_a_room(
+    claims: &ClaimSet,
+    name: &str,
+    dims: Dims,
+) -> Vec<(PropertySample, String)> {
+    let asks = fs_project::claim_conditions(claims, name);
+    let claims_for = claims.claims_for(name).into_iter().zip(asks);
+    claims_for
+        .filter(|((_, claim), asks)| claim.value.dims() == dims && asks.open.is_empty())
+        .filter_map(|((id, claim), asks)| {
+            let (sample, _) = value(claims, id, claim, &asks, ROOM)?;
+            Some((sample, conditions_text(&asks.only)))
+        })
+        .collect()
+}
+
+/// The lowest and the highest value that a source allows for: by its uncertainty, and by the spread from part to part.
+pub(crate) fn stated_range(sample: &PropertySample) -> Option<(f64, f64)> {
+    let spread = &sample.product_variation;
+    let half = sample.uncertainty.half_width_at(sample.value);
+    [half, spread.tolerance]
+        .into_iter()
+        .flatten()
+        .flat_map(|width| [sample.value - width, sample.value + width])
+        .chain([spread.minimum, spread.maximum].into_iter().flatten())
+        .fold(None, |range, end| {
+            let (low, high) = range.unwrap_or((sample.value, sample.value));
+            Some((low.min(end), high.max(end)))
+        })
 }
 
 /// `a, b and 3 more`

@@ -10323,6 +10323,42 @@ limits. Time histories and UFF files are outside this reader's scope.
 (G1), comparisons with and without shapes, malformed tables and the
 measured plate against thin-plate theory (G2).
 
+## The first questions about a CAD part (`part <file.stl>`, `3gc12.29.120`)
+
+`part <file.stl> --unit <um|mm|cm|m|inch>` reports the size, the bodies and
+cavities, volume, surface, balance point and thinnest wall of a closed STL
+part. `--material <card>` or `--density <value>` adds its weight and its
+moments of inertia about the balance point, along the axes of the file.
+`frankensim run <file.stl>` is the same command. Nothing is kept in a ledger.
+
+The numbers belong to the facets as the file has them.
+`fs_query::moments::MeshMoments` integrates over them, and
+`fs_rep_mesh::Bvh` follows a ray from the middle of every facet through the
+part. The thinnest wall is the shortest of these rays; a wall may be thinner
+between them. `--wall <length>` counts the facets behind which the wall is
+thinner than that, and gives their share of the surface.
+
+- An STL file states no unit. Without `--unit` the command refuses
+  (`cli-part-unit`) and shows the span of the file's own numbers.
+- A surface is closed when every edge is used as often one way as the other.
+  Otherwise there is no volume and no weight (`cli-part-open`); the refusal
+  counts the open edges and gives the ends of the first. A body that faces
+  the other way than the rest and lies outside them, and a facet that is in
+  the file twice, are refused too: the weight would be wrong.
+- If all facets face inward they are read turned around, and the answer says
+  so. Where two bodies overlap, the volume counts twice, and the answer says
+  that too. A surface that cuts through itself is not noticed.
+- A card's density is the one published for 293.15 K, or for a temperature
+  within 10 K of it. The weight's range is
+  the range the source allows for, by its uncertainty and by the spread from
+  part to part. A name with several densities, or with none, is refused
+  (`cli-part-material`).
+
+JSON is `frankensim.part-result.v1`. Lengths are in the unit of the file;
+`volume_m3`, `surface_m2`, `mass_kg` and `inertia_kg_m2` are in SI units.
+`src/part_command.rs` tests a box against its closed forms (G1), a turned
+part, a part in two units and a hollow one (G3), and the refusals.
+
 ## Whether a finished part fits (`as-built <points.csv>`, `3gc12.29.107`)
 
 `frankensim run <points.csv>` recognizes the design and measurement header

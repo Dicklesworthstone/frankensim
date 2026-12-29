@@ -1220,6 +1220,7 @@ dependencies = [
  "fs-project",
  "fs-psycho",
  "fs-qty",
+ "fs-query",
  "fs-race",
  "fs-recompute",
  "fs-render",

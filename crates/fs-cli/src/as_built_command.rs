@@ -23,8 +23,8 @@ const LAYOUT: &str = "write one row per point under a first row like \
                       `point,x_mm,y_mm,z_mm,measured_x_mm,measured_y_mm,measured_z_mm`, as in examples/as-built/ball-plate.csv. \
                       A flat pattern may omit both z columns";
 /// `(name, metres)`.
-type Unit = (&'static str, f64);
-const LENGTHS: &[Unit] = &[
+pub(crate) type Unit = (&'static str, f64);
+pub(crate) const LENGTHS: &[Unit] = &[
     ("um", 1e-6),
     ("mm", 1e-3),
     ("cm", 1e-2),
@@ -46,7 +46,7 @@ struct Points {
 }
 
 /// `0.05mm` or `2 um` in metres.
-fn length(text: &str, declared: Option<Unit>) -> Option<f64> {
+pub(crate) fn length(text: &str, declared: Option<Unit>) -> Option<f64> {
     let end = text
         .find(|c: char| !(c.is_ascii_digit() || "+-.eE".contains(c)))
         .unwrap_or(text.len());

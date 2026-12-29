@@ -75,6 +75,7 @@ mod moist_air;
 mod network_command;
 mod open_file;
 mod package;
+mod part_command;
 pub mod partition_ledger;
 pub mod preflight_budget;
 pub mod preflight_cli;
@@ -181,6 +182,7 @@ enum Command {
     Layers(Vec<OsString>),
     Modes(Vec<OsString>),
     AsBuilt(Vec<OsString>),
+    Part(Vec<OsString>),
     FanMap(Vec<OsString>),
     MoistAir(Vec<OsString>),
     PvArray(Vec<OsString>),
@@ -403,6 +405,7 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         Command::AsBuilt(arguments) => {
             workflow_ledger::drive_measurement("as-built", &arguments, mode, as_built_command::run)
         }
+        Command::Part(arguments) => part_command::run(&arguments, mode),
         Command::FanMap(arguments) => {
             workflow_ledger::drive_physics_verb("fan-map", &arguments, mode, |fwd| {
                 fan_map::run(fwd, mode)
@@ -1204,6 +1207,13 @@ fn describe_command_for_card(cmd: &Command) -> (&'static str, String, Option<Str
                 .unwrap_or_else(|| "as-built".into()),
             extract_ledger_os(args),
         ),
+        Command::Part(args) => (
+            "part",
+            args.first()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "part".into()),
+            None,
+        ),
         Command::KitchenRun(args) => (
             "kitchen-run",
             args.first()
@@ -1315,6 +1325,7 @@ fn parse_args(
                             | "layers"
                             | "modes"
                             | "as-built"
+                            | "part"
                     )
                 ) =>
         {
@@ -1328,6 +1339,7 @@ fn parse_args(
         [verb, rest @ ..] if verb == "layers" => Some(Command::Layers(rest.to_vec())),
         [verb, rest @ ..] if verb == "modes" => Some(Command::Modes(rest.to_vec())),
         [verb, rest @ ..] if verb == "as-built" => Some(Command::AsBuilt(rest.to_vec())),
+        [verb, rest @ ..] if verb == "part" => Some(Command::Part(rest.to_vec())),
         [verb, rest @ ..] if verb == "fan-map" => Some(Command::FanMap(rest.to_vec())),
         [verb, rest @ ..] if verb == "moist-air" => Some(Command::MoistAir(rest.to_vec())),
         [verb, rest @ ..] if verb == "pv-array" => Some(Command::PvArray(rest.to_vec())),
@@ -2254,12 +2266,13 @@ fn is_operand(value: &str) -> bool {
 
 fn help(mode: OutputMode) -> CommandOutput {
     let usage = format!(
-        "{USAGE}\n\nBranching and selective recomputation:\n  {}\n  {}\n\n{PROGRAM_USAGE}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{COUPLED_USAGE}",
+        "{USAGE}\n\nBranching and selective recomputation:\n  {}\n  {}\n\n{PROGRAM_USAGE}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{COUPLED_USAGE}",
         recompute_fork::FORK_USAGE,
         recompute_fork::MERGE_OMITTED_NOTE,
         layers_command::USAGE,
         modes_command::USAGE,
         as_built_command::USAGE,
+        part_command::USAGE,
         chiller_map::USAGE,
         fan_map::USAGE,
         moist_air::USAGE,

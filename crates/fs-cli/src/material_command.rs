@@ -18,7 +18,7 @@ use crate::cli_output::{
 };
 use crate::{beside, discover, is_operand};
 
-mod find;
+pub(crate) mod find;
 
 const USAGE: &str = "frankensim material compile <folder> <new-pack>\n\
                      frankensim material check <folder|pack|name>\n\

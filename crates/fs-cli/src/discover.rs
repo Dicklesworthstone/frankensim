@@ -163,7 +163,7 @@ pub(super) fn read_pack(path: &Path) -> Result<CatalogPack, Failure> {
     decode_pack(path, &read(path, PACK_BYTES)?)
 }
 
-fn decode_pack(path: &Path, bytes: &[u8]) -> Result<CatalogPack, Failure> {
+pub(super) fn decode_pack(path: &Path, bytes: &[u8]) -> Result<CatalogPack, Failure> {
     let bad = |why: String| {
         (
             exit::REFUSED,

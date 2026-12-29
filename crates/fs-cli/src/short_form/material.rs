@@ -1398,6 +1398,24 @@ fn called(
     Ok(found)
 }
 
+/// The cards that a name on a command line fits, as a short file beside `file` would find them: file name and content. If there
+/// is none, what is wrong with the name and what to write instead.
+pub(crate) fn cards_called(
+    name: &str,
+    file: &Path,
+) -> Result<Vec<(String, Vec<u8>)>, (String, String)> {
+    let line = Line {
+        number: 1,
+        key: "material".to_owned(),
+        rest: name.to_owned(),
+    };
+    let found = called(&line, name, file, BUILT_IN).map_err(|why| (why.what, why.fix))?;
+    Ok(found
+        .into_iter()
+        .map(|(name, bytes, _)| (name, bytes))
+        .collect())
+}
+
 fn admit(file: &str, bytes: &[u8]) -> Option<CardPackSet> {
     admitted(file, bytes).ok()
 }
