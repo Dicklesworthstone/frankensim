@@ -18,8 +18,8 @@
 (assembly "fpt2013_tomato_sauce_3in_walkin_refrigerator"
   (version 1) (units "SI") (seed 0xF2013C)
   (versions (constellation "2026-07") (workspace "kitchen-v1"))
-  (budget (wall 120s) (mem 128MiB))
-  (capability :cores 1cores :mem 128MiB :wall 120s :ops (assembly.*))
+  (budget (wall 900s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 900s :ops (assembly.*))
   (reference-state assembled)
   (environment :ambient-temp 277.05K :ambient-pressure 101325Pa)
   (time-plan :horizon 3000s :dt 200s :sample-rate 0.005Hz :scheme backward-euler)
