@@ -273,8 +273,8 @@ const VERBS: &[(&str, &[Verb])] = &[
             ),
             verb(
                 "part",
-                "size, weight, balance point and thinnest wall of a CAD part (STL)",
-                "examples/heatsink-fan/heatsink.stl --unit m --material \"aluminum 6061-T6\"",
+                "size, weight, balance point and thinnest wall of a CAD part (STEP or STL)",
+                "examples/heatsink-fan/heatsink.stl --unit m --material aluminum-6061-T6",
             ),
             verb(
                 "structure-run",

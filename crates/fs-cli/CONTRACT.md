@@ -10131,6 +10131,10 @@ imported first, refusals, the examples on the help page) and
   solver works in metres, so a file in another unit is written again in metres beside the full project, with every digit
   of the original, and the boxes that pick its faces are in metres too. What the output says stays in the reader's unit.
   No claim: a file whose stated unit is wrong; the areas of its faces in the output show that.
+  `shape part.step` takes one solid from a STEP file, in the unit the file states (`3gc12.29.122`). Its round faces are
+  meshed within a thousandth of its size (`src/step_part.rs`), the study gets the facets as an STL file in metres, and
+  the distance reached is added to `surface-offset-m`. A file with several solids is refused, because it does not say
+  what lies between them.
 - **The joint between a source and the metal** is one line: `joint 75 um, 1.3 W/(m K), 30 %`, `joint 0.7 cm2K/W, 30 %`
   or, from a data sheet, `joint 0.4 K/W, 10 %`. The heat enters evenly over its face, so the source is hotter than the metal
   under it by the same step everywhere, watts times resistance over area. The limit of the `keep` line then holds for the
@@ -10323,16 +10327,27 @@ limits. Time histories and UFF files are outside this reader's scope.
 (G1), comparisons with and without shapes, malformed tables and the
 measured plate against thin-plate theory (G2).
 
-## The first questions about a CAD part (`part <file.stl>`, `3gc12.29.120`)
+## The first questions about a CAD part (`part <file>`, `3gc12.29.120`)
 
-`part <file.stl> --unit <um|mm|cm|m|inch>` reports the size, the bodies and
-cavities, volume, surface, balance point and thinnest wall of a closed STL
-part. `--material <card>` or `--density <value>` adds its weight and its
-moments of inertia about the balance point, along the axes of the file.
-`frankensim run <file.stl>` is the same command. Nothing is kept in a ledger.
+`part <file.step>` or `part <file.stl> --unit <um|mm|cm|m|inch>` reports the
+size, the bodies and cavities, volume, surface, balance point and thinnest
+wall of a closed part. `--material <card>` or `--density <value>` adds its
+weight and its moments of inertia about the balance point, along the axes of
+the file. `frankensim run <file>` is the same command. Nothing is kept in a
+ledger.
 
-The numbers belong to the facets as the file has them.
-`fs_query::moments::MeshMoments` integrates over them, and
+A file that begins with `ISO-10303-21` is read as STEP (`3gc12.29.122`).
+`src/step_part.rs` meshes every solid with `fs_io::step_brep` and refines until
+the distance bound times the area of the round facets is at most 0.1 % of the
+volume, or until a limit of the reader ends it. The answer states the distance
+and the share that were reached; the share is a first-order bound. The file
+gives the unit, and a different `--unit` is refused. Loose surfaces are left
+out. What `fs-io` refuses is refused here with the number of the face or
+entity (`cli-part-read`): rational spline faces, inner voids, other kinds of
+solids, and assemblies that move or repeat a part.
+
+The numbers belong to these facets, or to those of the STL file.
+`fs_query::MeshMoments` integrates over them, and
 `fs_rep_mesh::Bvh` follows a ray from the middle of every facet through the
 part. The thinnest wall is the shortest of these rays; a wall may be thinner
 between them. `--wall <length>` counts the facets behind which the wall is
@@ -10357,7 +10372,8 @@ thinner than that, and gives their share of the surface.
 JSON is `frankensim.part-result.v1`. Lengths are in the unit of the file;
 `volume_m3`, `surface_m2`, `mass_kg` and `inertia_kg_m2` are in SI units.
 `src/part_command.rs` tests a box against its closed forms (G1), a turned
-part, a part in two units and a hollow one (G3), and the refusals.
+part, a part in two units and a hollow one (G3), three supplier parts as STEP
+files against their makers' STL files (G2), and the refusals.
 
 ## Whether a finished part fits (`as-built <points.csv>`, `3gc12.29.107`)
 

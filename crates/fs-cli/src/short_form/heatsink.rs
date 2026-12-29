@@ -1,4 +1,4 @@
-//! A heatsink by its sizes, or any closed part by its STL file, heated in one or more places and cooled by air.
+//! A heatsink by its sizes, or any closed part by its STEP or STL file, heated in one or more places and cooled by air.
 
 use std::path::Path;
 
@@ -12,6 +12,9 @@ use super::material::{self, Choice};
 use super::measure::{Kind, Phrase, phrases};
 use super::picture::{self, Does, Triangle};
 use super::{Assumed, Beside, By, Effect, Expanded, Face, Joint, Line, Lines, Refused, celsius};
+use crate::as_built_command::Unit;
+use crate::cli_output::figure;
+use crate::step_part;
 
 const TAKES: &str = "material, with, base, fins, shape, heat, joint, air, surface, channel, insulated, room and keep";
 /// Blocked pressure of a common 40 mm fan of 7.7 cfm: 0.170 inches of water [Pa].
@@ -104,6 +107,8 @@ struct Body {
     metres: f64,
     /// How far a corner may be outside a [`Patch`], in the unit of the file.
     slack: f64,
+    /// How far the facets laid on the round faces of a STEP file may be from them [m].
+    off: f64,
     triangles: Vec<Triangle>,
     /// A point inside [m].
     inside: [f64; 3],
@@ -496,14 +501,14 @@ fn body(file: &Path, lines: &mut Lines) -> Result<Body, Refused> {
                     "`{}` and `shape` both say what the part looks like",
                     extra.key
                 ),
-                "keep the sizes or the STL file, not both",
+                "keep the sizes or the file of the shape, not both",
             ));
         }
         return Body::from_file(file, &shape);
     }
     let base = lines.need(
         "base",
-        "how large its base is (or which STL file holds its shape: `shape part.stl, mm`)",
+        "how large its base is (or which file holds its shape: `shape part.step`, or `shape part.stl, mm`)",
         "80 x 60 x 5 mm",
     )?;
     const BASE: &str = "80 x 60 x 5 mm";
@@ -1481,6 +1486,7 @@ impl Body {
             unit: "m",
             metres: 1.0,
             slack: MICRON,
+            off: 0.0,
             triangles: Vec::new(),
             inside: [fins.base[0] / 2.0, fins.base[1] / 2.0, fins.base[2] / 2.0],
             made: Some(fins),
@@ -1505,18 +1511,17 @@ impl Body {
 
     fn from_file(short: &Path, line: &Line) -> Result<Self, Refused> {
         const WRITE: &str = "`shape part.stl, mm`; the unit is mm, cm, m or in";
-        let (name, unit) = line.rest.rsplit_once(',').ok_or_else(|| {
-            line.refused(
-                "an STL file does not say its unit",
-                format!("write for example {WRITE}"),
-            )
-        })?;
-        let (unit, metres) = match unit.trim() {
-            "mm" => ("mm", 1e-3),
-            "cm" => ("cm", 1e-2),
-            "m" => ("m", 1.0),
-            "in" | "inch" | "inches" => ("in", 0.0254),
-            other => {
+        let (name, unit) = match line.rest.rsplit_once(',') {
+            Some((name, unit)) => (name, Some(unit.trim())),
+            None => (line.rest.as_str(), None),
+        };
+        let unit: Option<Unit> = match unit {
+            None => None,
+            Some("mm") => Some(("mm", 1e-3)),
+            Some("cm") => Some(("cm", 1e-2)),
+            Some("m") => Some(("m", 1.0)),
+            Some("in" | "inch" | "inches") => Some(("in", 0.0254)),
+            Some(other) => {
                 return Err(line.refused(
                     format!("`{other}` is not a unit of length"),
                     format!("write for example {WRITE}"),
@@ -1527,15 +1532,50 @@ impl Body {
         let stl = std::fs::read(&path).map_err(|error| {
             line.refused(
                 format!("cannot read `{}`: {error}", path.display()),
-                "put the STL file beside the short file",
+                "put the STEP or STL file beside the short file",
             )
         })?;
-        let soup = fs_io::stl::read_stl(&stl).map_err(|error| {
-            line.refused(
-                format!("`{}` is no STL file: {error}", path.display()),
-                "export the part again as STL",
-            )
-        })?;
+        let step = step_part::is_step(&stl);
+        let (soup, (unit, metres), off) = if step {
+            // The first mesh is within a thousandth of the size. A finer one only makes the study longer.
+            let (soup, laid) = step_part::read(&stl, f64::INFINITY).map_err(|why| {
+                line.refused(
+                    format!("cannot read `{}`: {why}", path.display()),
+                    format!("export the part as STL, and write for example {WRITE}"),
+                )
+            })?;
+            if laid.solids != 1 {
+                return Err(line.refused(
+                    format!("`{}` holds {} solids", path.display(), laid.solids),
+                    "export the part that carries the heat as one solid; what lies between two bodies is not in the file",
+                ));
+            }
+            if unit.is_some_and(|(_, metres)| metres.to_bits() != laid.unit.1.to_bits()) {
+                return Err(line.refused(
+                    format!(
+                        "`{}` says that its lengths are in {}",
+                        path.display(),
+                        laid.unit.0
+                    ),
+                    "leave the unit out; a STEP file states its own",
+                ));
+            }
+            (soup, laid.unit, laid.off * laid.unit.1)
+        } else {
+            let soup = fs_io::stl::read_stl(&stl).map_err(|error| {
+                line.refused(
+                    format!("`{}` is no STEP or STL file: {error}", path.display()),
+                    "export the part again as STEP or STL",
+                )
+            })?;
+            let unit = unit.ok_or_else(|| {
+                line.refused(
+                    "an STL file does not say its unit",
+                    format!("write for example {WRITE}"),
+                )
+            })?;
+            (soup, unit, 0.0)
+        };
         let triangles: Vec<Triangle> = (0..soup.triangles.len())
             .map(|at| soup.tri(at).map(|point| [point.x, point.y, point.z]))
             .collect();
@@ -1552,12 +1592,17 @@ impl Body {
                 )
             })?;
         Ok(Self {
-            file: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            stl: if unit == "m" {
+            // The study takes the shape as an STL file.
+            file: if step {
+                path.with_extension("stl")
+            } else {
+                path.clone()
+            }
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+            stl: if unit == "m" && !step {
                 stl
             } else {
                 scaled(&triangles, metres)
@@ -1566,6 +1611,7 @@ impl Body {
             metres,
             // Corners written in single precision are off by a ten-millionth of the size.
             slack: size * 1e-6,
+            off,
             triangles,
             inside: inside.map(|value| value * metres),
             made: None,
@@ -2380,6 +2426,12 @@ fn full_text(part: &Part, refined: bool) -> Result<String, (String, String)> {
     } else {
         ("auto", 1 << 28)
     };
+    let offset = SURFACE_OFFSET_M + part.body.off;
+    let meshed = if part.body.off > 0.0 {
+        "; the facets laid on the round faces of the STEP file add to it"
+    } else {
+        ""
+    };
     let text = format!(
         "(fsim-project :version {version} (metadata :name \"heatsink\" :created \"not stated\" :context-of-use {context} \
          :intended-decision \"does the hottest point stay below the limit\" :decision-gate \"scoping-estimate\" \
@@ -2387,8 +2439,8 @@ fn full_text(part: &Part, refined: bool) -> Result<String, (String, String)> {
          (seeds :root 0x7) (budgets :solve-time 3000.0s :memory-bytes {memory} :accuracy-rel 0.01) \
          (capabilities \"thermal.conduction-solve\") (units :storage \"si-base\" :display \"engineering\") \
          (geometry (artifact :role \"shape\" :format \"stl\" :source-hash \"{hash:016x}\" :parser \"0.0.1\" \
-         :surface-offset-m {SURFACE_OFFSET_M:?} :offset-basis \"drawing-general-tolerance\" :offset-source \
-         \"ISO 2768-m allows 0.1 mm on sizes from 0.5 to 3 mm, half of it on each surface; no drawing was read\")) \
+         :surface-offset-m {offset:?} :offset-basis \"drawing-general-tolerance\" :offset-source \
+         \"ISO 2768-m allows 0.1 mm on sizes from 0.5 to 3 mm, half of it on each surface; no drawing was read{meshed}\")) \
          (assignments {assigns}) (assembly (assembly-decl :name \"assembly\" :display \"Assembly\") \
          (part :parent \"assembly\" :name \"part\" :display \"Heatsink\") \
          (region :parent \"part\" :name \"body\" :display \"The whole part\") {faces}) \
@@ -2654,9 +2706,16 @@ fn assumptions(part: &Part, calm: Option<Calm>, assumed: &mut Vec<Assumed>) {
         what: "the size of the part",
         value: format!(
             "every surface within {} mm of where it is drawn",
-            SURFACE_OFFSET_M * 1e3
+            figure((SURFACE_OFFSET_M + part.body.off) * 1e3)
         ),
-        source: "ISO 2768-m for sizes from 0.5 to 3 mm; no drawing was read".to_owned(),
+        source: if part.body.off > 0.0 {
+            format!(
+                "ISO 2768-m for sizes from 0.5 to 3 mm, 0.05 mm, and {} mm for the facets on the round faces; no drawing was read",
+                figure(part.body.off * 1e3)
+            )
+        } else {
+            "ISO 2768-m for sizes from 0.5 to 3 mm; no drawing was read".to_owned()
+        },
         write: "`surface-offset-m` in the full file",
         effect: Effect::Budget("geometry"),
     });
@@ -3773,6 +3832,68 @@ keep hottest point below 75 C
             ),
         ] {
             let why = read(&file, &text.replace(from, to)).unwrap_err();
+            assert!(why.what.contains(what), "{to}: {why:?}");
+        }
+    }
+
+    /// The same plate from the STEP file and from the STL file that its maker publishes beside it.
+    #[test]
+    fn a_step_file_is_heated_like_the_mesh_of_its_maker() {
+        let folder =
+            std::env::temp_dir().join(format!("frankensim-short-step-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let sources =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cad-import-corpus/sources");
+        for (from, to) in [
+            ("adafruit-5128-macropad-keyplate-step.step", "plate.step"),
+            ("adafruit-5128-macropad-keyplate-stl.stl", "maker.stl"),
+            ("adafruit-3923-mini-oval-speaker-step.step", "speaker.step"),
+            ("adafruit-4056-usbc-microb-cable-step.step", "cable.step"),
+        ] {
+            std::fs::write(folder.join(to), std::fs::read(sources.join(from)).unwrap()).unwrap();
+        }
+        let file = folder.join("part.txt");
+        let text = "\
+heatsink
+material aluminum 6061-T6
+shape plate.step
+heat 3 W on the bottom
+air 20 C, 25 W/m2K
+keep hottest point below 75 C
+";
+        let step = read(&file, text).unwrap();
+        let maker = read(&file, &text.replace("plate.step", "maker.stl, mm")).unwrap();
+        for face in ["bottom", "all other faces"] {
+            let (ours, theirs) = (cm2(&step, face), cm2(&maker, face));
+            assert!(
+                (ours / theirs - 1.0).abs() < 2e-3,
+                "{face}: {ours} {theirs}"
+            );
+        }
+        // The study gets facets in metres, and the distance between them and the round faces.
+        let (low, high) = bounds(&shape(content(&step, ".stl")));
+        assert!(
+            (high[1] - low[1] - 0.07874).abs() < 1e-8,
+            "{low:?} {high:?}"
+        );
+        assert!(step.files.iter().any(|(name, _)| name == "plate.stl"));
+        let offset = |full: &Expanded| -> f64 {
+            let project = std::str::from_utf8(content(full, ".fsim")).unwrap();
+            let rest = project.split(":surface-offset-m ").nth(1).unwrap();
+            rest.split(' ').next().unwrap().parse().unwrap()
+        };
+        assert_eq!(offset(&maker).to_bits(), SURFACE_OFFSET_M.to_bits());
+        let more = offset(&step) - SURFACE_OFFSET_M;
+        assert!(more > 1e-6 && more <= 0.07874 * 1e-3, "{more}");
+
+        assert!(read(&file, &text.replace("plate.step", "plate.step, mm")).is_ok());
+        for (to, what) in [
+            ("plate.step, in", "lengths are in mm"),
+            ("speaker.step", "face #"),
+            ("cable.step", "holds 2 solids"),
+            ("maker.stl", "does not say its unit"),
+        ] {
+            let why = read(&file, &text.replace("plate.step", to)).unwrap_err();
             assert!(why.what.contains(what), "{to}: {why:?}");
         }
     }

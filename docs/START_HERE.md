@@ -99,12 +99,16 @@ frankensim material find thermal-conductivity above "100 W/m/K" density below "3
 Each answer names the temperature and the conditions its number was published for, and says when a part may still miss the
 limit.
 
-You can look at a part from a CAD program (an STL file) before anything is solved: how large it is, whether it is closed, what
-it weighs, where it balances and how thin its thinnest wall is. The file does not say its unit, so you have to:
+You can look at a part from a CAD program before anything is solved: how large it is, whether it is closed, what it weighs,
+where it balances and how thin its thinnest wall is:
 
 ```sh
-frankensim part my-part.stl --unit mm --material "aluminum 6061-T6"
+frankensim part my-part.step --material "aluminum 6061-T6"
 ```
+
+Save one part from the CAD program, not a whole assembly: parts that an assembly puts in place are not read yet, nor are
+most free-form (spline) faces. An STL file works too. It does not say its unit, so you have to: add `--unit mm`. The same
+file can take the place of the sizes in a heatsink file: write `shape my-part.step` instead of `base` and `fins`.
 
 So far the answer is the temperature of the metal. For a chip under it, say where the chip sits and what is in between, by
 thickness and conductivity or by the resistance on a data sheet (`0.4 K/W`), with how far off that may be. The limit then

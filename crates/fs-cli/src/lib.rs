@@ -87,6 +87,7 @@ mod run_answer;
 mod short_form;
 mod solve;
 mod stage_driver;
+mod step_part;
 #[cfg(feature = "structure")]
 mod structure_run;
 mod study;

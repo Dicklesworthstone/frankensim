@@ -908,7 +908,7 @@ const POINTS: Kind = kind(
     &["as-built"],
     Takes::LedgerFlag,
 );
-const PART: Kind = kind("part.stl", "a CAD part", &["part"], Takes::Alone);
+const PART: Kind = kind("part.step", "a CAD part", &["part"], Takes::Alone);
 const EXPECTED_MODES: Kind = kind(
     "expected.csv",
     "a comparison table of expected modes",
@@ -965,8 +965,11 @@ fn recognise(file: &Path) -> Result<Option<&'static Kind>, Diagnostic> {
     if frankenscript::is_program(file) {
         return Ok(None);
     }
-    // An STL file may hold no text at all.
-    if ends_in(file, "stl") {
+    // An STL file may hold no text at all, and a STEP file may be longer than the look allows.
+    if ["stl", "step", "stp"]
+        .iter()
+        .any(|kind| ends_in(file, kind))
+    {
         return Ok(Some(&PART));
     }
     let Some(text) = look(file) else {

@@ -27,5 +27,5 @@ heatsink
   # More lines you may add:
   # room        20 to 40 C
   # insulated   none                      # every face cooled alike; unsaid, only the channels and the tips of the fins
-  # shape       my-part.stl, mm           # a closed part of your own, in place of base and fins
+  # shape       my-part.step              # a closed part of your own, in place of base and fins; or: my-part.stl, mm
   # channel     15 mm across, 7.2 cm2 open, 60 mm long   # where the fan's air passes such a part

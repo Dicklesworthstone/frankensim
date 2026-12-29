@@ -1,9 +1,9 @@
-//! `frankensim part <file.stl>`: the first questions about a CAD part. How large is it, is it closed, what does it weigh in
-//! this material, where does it balance, and how thin is its thinnest wall?
+//! `frankensim part <file>`: the first questions about a CAD part. How large is it, is it closed, what does it weigh in this
+//! material, where does it balance, and how thin is its thinnest wall?
 //!
-//! The answers belong to the facets in the file. [`MeshMoments`] integrates over them, and [`Bvh`] looks for the wall behind
-//! the middle of each. An STL file carries no unit, so the reader has to name one. An open surface encloses nothing: it gets
-//! no volume and no weight.
+//! The answers belong to facets: those of an STL file, or those laid on the faces of a STEP file until the volume is right
+//! within [`WANTED`]. [`MeshMoments`] integrates over them, and [`Bvh`] looks for the wall behind the middle of each. An STL
+//! file carries no unit, so the reader has to name one. An open surface encloses nothing: it gets no volume and no weight.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -17,11 +17,18 @@ use fs_rep_mesh::{Bvh, Soup};
 use crate::as_built_command::{LENGTHS, Unit, length};
 use crate::cli_output::figure;
 use crate::material_command::find;
+use crate::step_part::{self, Laid};
 use crate::{CommandOutput, Diagnostic, OutputMode, discover, exit, push_json_string, refusal};
 
-pub(crate) const USAGE: &str = "frankensim part <file.stl> --unit <um|mm|cm|m|inch> [--material <card> | --density <value>] [--wall <length>]";
+pub(crate) const USAGE: &str = "frankensim part <file.step> [--material <card> | --density <value>] [--wall <length>], or with an \
+                                STL file and its `--unit <um|mm|cm|m|inch>`";
 const NO_CLAIM: &str = "These numbers belong to the facets in the file. A curved face is only as exact as its facets, a surface \
                         that cuts through itself is not noticed, and a wall may be thinner between the places looked at";
+const NO_CLAIM_STEP: &str = "These numbers belong to facets laid on the faces of the solids in the file. Loose surfaces are left \
+                             out, a surface that cuts through itself is not noticed, and a wall may be thinner between the places \
+                             looked at";
+/// The share of the volume of a STEP part that may lie between its round faces and their facets.
+const WANTED: f64 = 1e-3;
 /// About five million facets.
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// The last digit of a coordinate in single precision, as a share of the largest one.
@@ -95,6 +102,8 @@ struct Request<'a> {
 
 struct Answer {
     unit: Unit,
+    /// How the facets stand for the faces of a STEP file.
+    laid: Option<Laid>,
     part: Part,
     density: Option<Density>,
     /// The smallest wall asked for, in the unit of the file.
@@ -143,7 +152,7 @@ fn parse(args: &[OsString]) -> Result<Request<'_>, String> {
         })
         .transpose()?;
     Ok(Request {
-        file: file.ok_or("it needs an STL file")?,
+        file: file.ok_or("it needs a STEP or an STL file")?,
         unit,
         material,
         density,
@@ -151,28 +160,30 @@ fn parse(args: &[OsString]) -> Result<Request<'_>, String> {
     })
 }
 
-fn read(file: &Path) -> Result<Soup, Refused> {
+/// The facets, and how they were laid if the file is a STEP file.
+fn read(file: &Path) -> Result<(Soup, Option<Laid>), Refused> {
     let shown = file.display();
-    let unread = |why: String| {
-        let fix = "name an STL file; a CAD program exports one from a STEP file or a drawing";
-        Refused::new(
-            exit::INPUT,
-            "cli-part-read",
-            format!("cannot read `{shown}`: {why}"),
-            fix,
-        )
+    let refused = |why: String, fix: &str| {
+        let what = format!("cannot read `{shown}`: {why}");
+        Refused::new(exit::INPUT, "cli-part-read", what, fix)
     };
+    let unread = |why: String| refused(why, "name a STEP or an STL file from a CAD program");
     let meta = std::fs::metadata(file).map_err(|why| unread(why.to_string()))?;
     if meta.len() > MAX_FILE_BYTES {
         let most = MAX_FILE_BYTES >> 20;
         return Err(unread(format!("it is larger than {most} MiB")));
     }
     let bytes = std::fs::read(file).map_err(|why| unread(why.to_string()))?;
+    if step_part::is_step(&bytes) {
+        let fix = "export the part from the CAD program as STL, and name its unit with `--unit`";
+        let (soup, laid) = step_part::read(&bytes, WANTED).map_err(|why| refused(why, fix))?;
+        return Ok((soup, Some(laid)));
+    }
     let soup = fs_io::stl::read_stl(&bytes).map_err(|why| unread(why.to_string()))?;
     if soup.triangles.is_empty() {
         return Err(unread("it holds no facet".to_owned()));
     }
-    Ok(soup)
+    Ok((soup, None))
 }
 
 fn array(p: Point3) -> [f64; 3] {
@@ -469,18 +480,26 @@ fn density_of(name: &str, file: &Path) -> Result<Density, Refused> {
 fn answer(args: &[OsString]) -> Result<Answer, Refused> {
     let usage = |what: String| Refused::new(exit::USAGE, "cli-part-usage", what, USAGE);
     let request = parse(args).map_err(usage)?;
-    let soup = read(request.file)?;
-    let Some(unit) = request.unit else {
-        let [x, y, z] = low_and_size(&soup).1.map(figure);
-        return Err(Refused::new(
-            exit::USAGE,
-            "cli-part-unit",
-            format!(
-                "an STL file does not say its unit, and the numbers in `{}` span {x} x {y} x {z}",
-                request.file.display()
-            ),
-            format!("add `--unit mm` if the part is {x} mm long in x, or um, cm, m or inch"),
-        ));
+    let (soup, laid) = read(request.file)?;
+    let of_unit = |what, fix| Refused::new(exit::USAGE, "cli-part-unit", what, fix);
+    let shown = request.file.display();
+    let unit = match (laid.map(|laid| laid.unit), request.unit) {
+        (Some(own), Some(asked)) if own != asked => {
+            return Err(of_unit(
+                format!("`{shown}` says that its lengths are in {}", own.0),
+                "leave out `--unit`; a STEP file states its own".to_owned(),
+            ));
+        }
+        (Some(unit), _) | (None, Some(unit)) => unit,
+        (None, None) => {
+            let [x, y, z] = low_and_size(&soup).1.map(figure);
+            return Err(of_unit(
+                format!(
+                    "an STL file does not say its unit, and the numbers in `{shown}` span {x} x {y} x {z}"
+                ),
+                format!("add `--unit mm` if the part is {x} mm long in x, or um, cm, m or inch"),
+            ));
+        }
     };
     let limit = request
         .wall
@@ -502,6 +521,7 @@ fn answer(args: &[OsString]) -> Result<Answer, Refused> {
     };
     Ok(Answer {
         unit,
+        laid,
         part: look(soup, unit.0, limit)?,
         density,
         limit,
@@ -552,6 +572,10 @@ impl Answer {
         self.part.moments.surface_area * self.unit.1.powi(2)
     }
 
+    fn no_claim(&self) -> &'static str {
+        self.laid.map_or(NO_CLAIM, |_| NO_CLAIM_STEP)
+    }
+
     /// About the balance point, along the axes of the file [kg m^2].
     fn inertia(&self, density: &Density) -> [[f64; 3]; 3] {
         let mass = density.si * self.volume();
@@ -574,6 +598,14 @@ impl Answer {
             let _ = write!(out, ", and {flat} of surface without volume");
         }
         let _ = writeln!(out, ", {} facets.", part.facets);
+        if let Some(laid) = self.laid.filter(|laid| laid.volume_off > 0.0) {
+            let _ = writeln!(
+                out,
+                "Its round faces were meshed. The facets lie within {} {unit} of them, so the volume is right within about {} %.",
+                figure(laid.off),
+                figure(100.0 * laid.volume_off / part.moments.volume)
+            );
+        }
         if part.turned {
             out.push_str("The facets of the file face inward. They were read turned around.\n");
         }
@@ -597,7 +629,7 @@ impl Answer {
             Some(wall) => self.walls(&mut out, wall),
             None => out.push_str("  thinnest wall  none found behind the middle of any facet\n"),
         }
-        let _ = writeln!(out, "\n{NO_CLAIM}.");
+        let _ = writeln!(out, "\n{}.", self.no_claim());
         out
     }
 
@@ -691,6 +723,14 @@ impl Answer {
             self.area(),
             part.moments.com
         );
+        if let Some(laid) = &self.laid {
+            let volume_off = laid.volume_off * self.unit.1.powi(3);
+            let _ = write!(
+                out,
+                ",\"facets_within\":{:?},\"volume_within_m3\":{volume_off:?}",
+                laid.off
+            );
+        }
         if let Some(density) = &self.density {
             let volume = self.volume();
             let _ = write!(
@@ -723,7 +763,7 @@ impl Answer {
             }
         }
         out.push_str(",\"no_claim\":");
-        push_json_string(&mut out, NO_CLAIM);
+        push_json_string(&mut out, self.no_claim());
         out.push_str("}\n");
         out
     }
@@ -757,7 +797,13 @@ mod tests {
     }
 
     fn soup(name: &str) -> Soup {
-        read(Path::new(&example(name))).unwrap()
+        read(Path::new(&example(name))).unwrap().0
+    }
+
+    fn supplier(name: &str) -> String {
+        example(&format!(
+            "../data/cad-import-corpus/sources/adafruit-{name}"
+        ))
     }
 
     fn asked(words: &[&str]) -> Result<Answer, Refused> {
@@ -942,6 +988,61 @@ mod tests {
         let bare = ask(&["run", &file]);
         assert_eq!(bare.exit_code, exit::USAGE);
         assert!(bare.stderr.contains("span 12 x 10 x 6"), "{}", bare.stderr);
+    }
+
+    /// G2: supplier parts as STEP files, against the STL files their makers publish beside them.
+    #[test]
+    fn a_step_part_agrees_with_the_mesh_of_its_maker() {
+        for (name, bodies) in [
+            ("5128-macropad-keyplate", 1),
+            ("4056-usbc-microb-cable", 2),
+            ("413-large-solenoid", 5),
+        ] {
+            let step = asked(&[&supplier(&format!("{name}-step.step")), "--wall", "0.8"]).unwrap();
+            let stl = supplier(&format!("{name}-stl.stl"));
+            let stl = asked(&[&stl, "--unit", "mm"]).unwrap();
+            let laid = step.laid.unwrap();
+            assert_eq!((step.unit.0, step.part.bodies), ("mm", bodies), "{name}");
+            let bound = laid.volume_off * 1e-9;
+            assert!(bound <= WANTED * step.volume(), "{name}: {bound}");
+            // 0.1 % more for the maker's own mesh, whose tolerance is not published.
+            assert!(
+                (step.volume() - stl.volume()).abs() <= bound + 1e-3 * stl.volume(),
+                "{name}: {} and {}",
+                step.volume(),
+                stl.volume()
+            );
+            for axis in 0..3 {
+                let apart = (step.part.size[axis] - stl.part.size[axis]).abs();
+                assert!(apart <= 0.02, "{name}: {apart} mm along {axis}");
+            }
+            let page = step.text();
+            assert!(
+                page.contains("so the volume is right within about 0.0"),
+                "{page}"
+            );
+            let json = JsonValue::parse(&step.json()).unwrap();
+            close(json.f64_field("volume_within_m3").unwrap(), bound);
+        }
+    }
+
+    #[test]
+    fn a_step_part_states_its_own_unit_and_names_the_face_it_cannot_mesh() {
+        let plate = supplier("5128-macropad-keyplate-step.step");
+        let own = crate::run(["part", &plate].map(str::to_owned));
+        assert_eq!(own.exit_code, exit::SUCCESS, "{}", own.stderr);
+        let run = crate::run(["run", &plate].map(str::to_owned));
+        assert_eq!((run.exit_code, run.stdout), (exit::SUCCESS, own.stdout));
+        assert!(asked(&[&plate, "--unit", "mm"]).is_ok());
+        let why = asked(&[&plate, "--unit", "inch"]).err().unwrap();
+        assert_eq!(why.code, "cli-part-unit");
+        assert!(why.what.contains("in mm"), "{}", why.what);
+
+        let speaker = supplier("3923-mini-oval-speaker-step.step");
+        let why = asked(&[&speaker]).err().unwrap();
+        assert_eq!(why.code, "cli-part-read");
+        assert!(why.what.contains("face #"), "{}", why.what);
+        assert!(why.fix.contains("STL"), "{}", why.fix);
     }
 
     #[test]
