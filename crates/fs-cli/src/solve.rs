@@ -988,6 +988,10 @@ impl StageDescriptor for SolveStage {
     fn gap_dependency(self) -> Option<&'static str> {
         SolveStage::gap_dependency(self)
     }
+    fn names_ledger_operations(self) -> bool {
+        // The import receipt holds `import_op`, and the report retains that receipt's hash.
+        matches!(self, SolveStage::ImportVerify | SolveStage::Report)
+    }
 }
 
 const THERMAL_PIPELINE_SCHEMA: PipelineSchema = PipelineSchema {
@@ -2848,9 +2852,8 @@ pub(crate) fn run_solve_inner_with_recompute<'a>(
     work.checkpoint(SolveEvidencePhase::ProjectIdentityDerive, None, 1)
         .map_err(|_| cancelled_fresh_refusal(run, None))?;
     // Identical inputs name the same run. When that run already completed
-    // every stage, driving it again would retain a second complete chain
-    // (with newer op ids) and every export would then refuse on two competing
-    // checkpoints. Re-attest the sealed history instead and return it: same
+    // every stage, driving it again would compute and store the same result a
+    // second time. Re-attest the sealed history instead and return it: same
     // identity, same receipt, nothing written. Any other discovery outcome
     // (no run, a partial or refused one) drives fresh, as before.
     if let Ok(retained) = load_latest_state(ledger, run, work, ResumeProof::SealedEvidence)

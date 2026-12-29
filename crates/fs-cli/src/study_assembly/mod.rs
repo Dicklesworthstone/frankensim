@@ -1903,7 +1903,7 @@ fn commit_study_op(
         quoted(a.spec.kind.as_str())
     );
 
-    ledger.begin()?;
+    ledger.begin_write()?;
     let res = (|| -> Result<(String, Option<String>)> {
         let op = ledger.begin_op(
             Some(a.study_id.as_bytes()),

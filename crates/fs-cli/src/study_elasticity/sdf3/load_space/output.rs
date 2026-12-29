@@ -267,7 +267,7 @@ pub(super) fn persist(
         rows.as_bytes(),
     );
     let predecessor = previous.map_or_else(|| "null".into(), |p| quoted(&p.to_hex()));
-    ledger.begin()?;
+    ledger.begin_write()?;
     let result = (|| -> Result<checkpoint::Persist> {
         let op = ledger.begin_op(Some(spec.id.as_bytes()), &ir_for(LOAD_SPACE3_DRIVER, spec.id, state.optimizer.iterations),
             &FiveExplicits { seed: &spec.seed.to_le_bytes(), versions: &versions, budget: &budgets,

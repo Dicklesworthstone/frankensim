@@ -295,7 +295,7 @@ fn seal_harvest_run(
         .is_some();
     if !already_sealed {
         ledger
-            .begin()
+            .begin_write()
             .map_err(|e| format!("fs-ledger begin failed for {tag}: {e}"))?;
         let tx_res = (|| -> Result<(), String> {
             let op_id = ledger

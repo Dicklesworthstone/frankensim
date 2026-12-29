@@ -484,7 +484,7 @@ pub(crate) fn seal_run(req: SealRequest<'_>) -> Result<SealedWorkflowRun, Workfl
     }
     let ledger = Ledger::open(ledger_str)?;
 
-    if ledger.artifact_output_seal(&receipt_hash)?.is_some() {
+    if ledger.sealed_or_begin_write(&receipt_hash)? {
         // Deterministic replay into the same ledger: verify existing sealed run
         // and reuse it without minting a duplicate producer op.
         let _loaded = load_workflow_run(&ledger, kind, receipt_hash)?;
@@ -498,7 +498,6 @@ pub(crate) fn seal_run(req: SealRequest<'_>) -> Result<SealedWorkflowRun, Workfl
         );
         let ir = op_ir(kind, closure_hash);
         let capability = kind.capability_json();
-        ledger.begin()?;
         let committed = (|| -> Result<(), WorkflowLedgerError> {
             let op = ledger.begin_op(
                 Some(closure_hash.as_bytes()),

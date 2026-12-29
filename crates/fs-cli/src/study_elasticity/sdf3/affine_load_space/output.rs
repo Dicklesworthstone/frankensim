@@ -637,7 +637,7 @@ pub(super) fn persist(
         .map_or_else(String::new, |context| {
             format!(",\"grid_refinement\":{}", context.json())
         });
-    ledger.begin()?;
+    ledger.begin_write()?;
     let result = (|| -> Result<checkpoint::Persist> {
         let op = ledger.begin_op(Some(spec.id.as_bytes()),
             &ir_for(AFFINE_LOAD_SPACE3_DRIVER, spec.id, state.optimizer.iterations),

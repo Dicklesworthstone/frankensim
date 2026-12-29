@@ -328,7 +328,7 @@ impl<'a> DurablePartitionStore<'a> {
             quote(&state.history_identity().to_hex())
         );
         ledger
-            .begin()
+            .begin_write()
             .map_err(|e| DurablePartitionError::Ledger(format!("init begin failed: {e}")))?;
         let tx = (|| -> Result<(), DurablePartitionError> {
             ledger
@@ -483,7 +483,7 @@ impl<'a> DurablePartitionStore<'a> {
         );
 
         self.ledger
-            .begin()
+            .begin_write()
             .map_err(|e| DurablePartitionError::Ledger(format!("begin failed: {e}")))?;
         let tx = (|| -> Result<(), DurablePartitionError> {
             let op_id = self
@@ -595,7 +595,7 @@ impl<'a> DurablePartitionStore<'a> {
         );
 
         self.ledger
-            .begin()
+            .begin_write()
             .map_err(|e| DurablePartitionError::Ledger(format!("audit begin failed: {e}")))?;
         let tx = (|| -> Result<(), DurablePartitionError> {
             let op_id = self

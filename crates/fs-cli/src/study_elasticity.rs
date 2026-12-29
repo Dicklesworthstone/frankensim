@@ -968,8 +968,8 @@ fn persist(
         trace.to_hex()
     );
     let receipt_hash = hash_bytes(receipt.as_bytes());
-    if wall_s.is_finite() && wall_s >= 0.0 && ledger.artifact_output_seal(&receipt_hash)?.is_some()
-    {
+    let timed = wall_s.is_finite() && wall_s >= 0.0;
+    if timed && ledger.sealed_or_begin_write(&receipt_hash)? {
         let pointer = format!("study-{}", receipt_hash.to_hex());
         let loaded = load(ledger, &pointer)?;
         resolve_study_wall_s(ledger, &loaded.hash, &loaded.value)
@@ -981,7 +981,10 @@ fn persist(
         });
     }
     let seed = spec.base.seeds.as_ref().expect("seed").root.to_le_bytes();
-    ledger.begin()?;
+    if !timed {
+        // `record_study_wall_s` refuses this time below and names it.
+        ledger.begin_write()?;
+    }
     let result = (|| -> Result<Outcome> {
         let op = ledger.begin_op(
             Some(spec.id.as_bytes()),

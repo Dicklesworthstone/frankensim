@@ -1058,7 +1058,7 @@ fn persist(
     );
     let receipt_hash = hash_bytes(receipt.as_bytes());
     let pointer = format!("study-{}", receipt_hash.to_hex());
-    if ledger.artifact_output_seal(&receipt_hash)?.is_some() {
+    if ledger.sealed_or_begin_write(&receipt_hash)? {
         return Ok(Outcome { pointer, receipt });
     }
 
@@ -1082,7 +1082,6 @@ fn persist(
     let capability = format!("{{\"ops\":[{CAPABILITY:?}]}}");
     let seed = file.seed.to_le_bytes();
 
-    ledger.begin()?;
     let written = (|| -> Result<()> {
         let op = ledger.begin_op(
             Some(file.id.as_bytes()),

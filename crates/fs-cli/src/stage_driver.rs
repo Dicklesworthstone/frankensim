@@ -82,6 +82,11 @@ pub(crate) trait StageDescriptor: Copy + Eq + 'static {
     fn verb(self) -> &'static str;
     /// Owning bead id when a stage is reserved without an authoritative producer.
     fn gap_dependency(self) -> Option<&'static str>;
+    /// True when the stage's receipt names operations of the ledger it was
+    /// recorded in. The same run recorded twice then has two receipts for it.
+    fn names_ledger_operations(self) -> bool {
+        false
+    }
     /// Lookup by zero-based ordinal.
     fn from_ordinal(ordinal: u32) -> Option<Self> {
         Self::all().get(ordinal as usize).copied()
@@ -625,7 +630,7 @@ impl<'a> DurableStageSession<'a> {
             });
         }
         let ir = format_stage_ir(self.schema, stage, self.run, self.project_hash);
-        self.ledger.begin()?;
+        self.ledger.begin_write()?;
         let result = (|| -> Result<(i64, ContentHash, ContentHash), LedgerError> {
             let op = self.ledger.begin_op(
                 Some(self.run.as_bytes()),
@@ -734,7 +739,7 @@ impl<'a> DurableStageSession<'a> {
             state,
         );
         let ir = format_terminal_ir::<S>(self.schema, self.run, self.project_hash);
-        self.ledger.begin()?;
+        self.ledger.begin_write()?;
         let result = (|| -> Result<ContentHash, LedgerError> {
             let op = self.ledger.begin_op(
                 Some(self.run.as_bytes()),
@@ -782,8 +787,7 @@ impl<'a> DurableStageSession<'a> {
             }),
         );
         let ir = format_stage_ir(self.schema, stage, self.run, self.project_hash);
-        self.ledger.begin().ok();
-        let recorded = (|| -> Result<i64, LedgerError> {
+        let recorded = self.ledger.begin_write().and_then(|()| {
             let op = self.ledger.begin_op(
                 Some(self.run.as_bytes()),
                 &ir,
@@ -816,7 +820,7 @@ impl<'a> DurableStageSession<'a> {
                 i64::from(stage.ordinal()) * 2 + 1,
             )?;
             Ok(op)
-        })();
+        });
         match finish_ledger_transaction(self.ledger, recorded) {
             Ok(op) => refusal.recorded_op = Some(op),
             Err(ledger_error) => {
@@ -834,7 +838,9 @@ impl<'a> DurableStageSession<'a> {
 /// `run`, refusing competing checkpoints of equal prefix length or runs
 /// retained under an incompatible driver version. Finished histories with the
 /// same stage receipts are one result, stored as often as the run was made;
-/// the first of them stands for all.
+/// the first of them stands for all. Receipts that name the ledger's own
+/// operations ([`StageDescriptor::names_ledger_operations`]) may differ: two
+/// equal commands started together each record their import.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn discover_and_attest_resume<A: ResumeAttestor>(
     ledger: &Ledger,
@@ -1004,7 +1010,13 @@ pub(crate) fn discover_and_attest_resume<A: ResumeAttestor>(
             break;
         }
         let receipts: Option<Vec<ContentHash>> = (state.completed.len() == A::Stage::all().len())
-            .then(|| state.completed.iter().map(|done| done.receipt).collect());
+            .then(|| {
+                let stages = state.completed.iter().zip(A::Stage::all());
+                stages
+                    .filter(|(_, stage)| !stage.names_ledger_operations())
+                    .map(|(done, _)| done.receipt)
+                    .collect()
+            });
         if receipts.is_some() && receipts == finished {
             continue;
         }

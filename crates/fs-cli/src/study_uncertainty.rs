@@ -591,7 +591,7 @@ fn persist(
         model.bound.study().samples(),
         model.bound.study().wall_seconds()
     );
-    ledger.begin()?;
+    ledger.begin_write()?;
     let result = (|| {
         let op = ledger.begin_op(Some(id.as_bytes()), &op_ir(DRIVER, id, n), &FiveExplicits {
             seed: &seed, versions: &versions, budget: &budgets,

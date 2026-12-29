@@ -487,7 +487,7 @@ pub(super) fn persist(
     let predecessor = retained
         .predecessor
         .map_or_else(|| "null".to_string(), |hash| quoted(&hash.to_hex()));
-    ledger.begin()?;
+    ledger.begin_write()?;
     let result = (|| -> Result<checkpoint::Persist> {
         let op = ledger.begin_op(Some(spec.id.as_bytes()), &ir_for(SDF3_DRIVER, spec.id, updates), &FiveExplicits {
             seed: &spec.seed.to_le_bytes(), versions: &versions, budget: &budgets,

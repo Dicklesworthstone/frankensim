@@ -187,6 +187,48 @@ fn run_report_package_and_compare_work_end_to_end_on_coupled_scenes() {
     assert_eq!(std::fs::read(&pkg_path).unwrap(), b"corrupted-by-user");
 }
 
+/// Several programs started together with one new ledger take turns, two of
+/// them with the same command: each answers, and each run is recorded once.
+#[test]
+fn scenes_started_together_in_one_new_ledger_all_answer() {
+    let dir = scratch("together");
+    let ledger_path = dir.join("shared.db");
+    let started: Vec<_> = ["quarter_car.json", "dc_motor.json"]
+        .repeat(2)
+        .into_iter()
+        .map(|scene| {
+            let program = std::process::Command::new(env!("CARGO_BIN_EXE_frankensim"))
+                .args(["--json", "run"])
+                .arg(example_scene(scene))
+                .arg(&ledger_path)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("start frankensim");
+            (scene, program)
+        })
+        .collect();
+    let mut ids = std::collections::BTreeMap::new();
+    for (scene, program) in started {
+        let out = program.wait_with_output().expect("frankensim ends");
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        );
+        assert!(out.status.success(), "{scene}: {stdout}{stderr}");
+        let id = json_str_field(&stdout, "run").to_owned();
+        let first = ids.entry(scene).or_insert_with(|| id.clone());
+        assert_eq!(*first, id, "{scene}: equal commands name one run");
+    }
+    let ledger = Ledger::open(ledger_path.to_str().unwrap()).unwrap();
+    assert!(ledger.lint().unwrap().is_clean());
+    assert_eq!(
+        ledger.table_count("ops").unwrap(),
+        2,
+        "one operation per scene"
+    );
+}
+
 #[test]
 fn invalid_system_scene_refuses_before_creating_ledger_and_cards_flag_refuses() {
     let dir = scratch("refuse");

@@ -1098,7 +1098,7 @@ fn persist_success(
     resolution: &GeometryResolution,
 ) -> Result<GeometryImportRun, GeometryImportRefusal> {
     let (versions, budget, capability, seed) = explicits(project)?;
-    ledger.begin().map_err(ledger_refusal)?;
+    ledger.begin_write().map_err(ledger_refusal)?;
     let result = (|| -> Result<GeometryImportRun, LedgerError> {
         let op = ledger.begin_op(
             None,
@@ -1299,7 +1299,7 @@ pub(crate) fn link_reused_import_for_project(
         }
     }
 
-    ledger.begin().map_err(ledger_refusal)?;
+    ledger.begin_write().map_err(ledger_refusal)?;
     let result = (|| -> Result<(i64, ContentHash), LedgerError> {
         let op = ledger.begin_op(
             None,
@@ -1446,7 +1446,7 @@ fn persist_refusal(
 ) -> Result<RecordedImportRefusal, GeometryImportRefusal> {
     let (versions, budget, capability, seed) = explicits(project)?;
     let diagnostic = refusal_json(error);
-    ledger.begin().map_err(ledger_refusal)?;
+    ledger.begin_write().map_err(ledger_refusal)?;
     let result = (|| -> Result<RecordedImportRefusal, LedgerError> {
         let op = ledger.begin_op(
             None,

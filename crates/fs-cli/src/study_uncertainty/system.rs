@@ -577,7 +577,7 @@ fn persist(
         design.wall_s,
         design.total()
     );
-    ledger.begin()?;
+    ledger.begin_write()?;
     let stored = (|| -> Result<()> {
         if ledger.artifact_output_seal(&hash)?.is_some() {
             load(ledger, &pointer)?;

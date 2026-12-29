@@ -928,7 +928,7 @@ fn persist(
             .expect("budget")
     );
     let seed = a.spec.seeds.as_ref().expect("seed").root.to_le_bytes();
-    ledger.begin()?;
+    ledger.begin_write()?;
     let result = (|| -> Result<(Outcome, bool)> {
         let op = ledger.begin_op(Some(a.id.as_bytes()), &ir(a.id, n), &FiveExplicits { seed: &seed, versions: &versions, budget: &budget_json, capability: "{\"ops\":[\"optimization.thermal-radii\",\"geometry.sdf\",\"physics.cutfem\"]}" }, STUDY_OP_START_T)?;
         if let Some(previous) = predecessor {

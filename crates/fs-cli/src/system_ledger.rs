@@ -767,7 +767,7 @@ fn execute_and_seal(scene_path: &Path, ledger_path: &Path) -> Result<SealedRun, 
     let receipt_hash = hash_bytes(receipt.as_bytes());
     let existing_run_id = format!("system-{}", receipt_hash.to_hex());
 
-    let run_id = if ledger.artifact_output_seal(&receipt_hash)?.is_some() {
+    let run_id = if ledger.sealed_or_begin_write(&receipt_hash)? {
         // Deterministic replay into the same ledger: verify the sealed receipt
         // and all linked artifacts/edges are intact, and reuse the existing
         // sealed run without minting a duplicate producer op.
@@ -776,7 +776,6 @@ fn execute_and_seal(scene_path: &Path, ledger_path: &Path) -> Result<SealedRun, 
     } else {
         let seed = 0u64.to_le_bytes();
         let op_hash = op_ir(scene_hash);
-        ledger.begin()?;
         let sealed = (|| -> Result<String, Failure> {
             let op = ledger.begin_op(
                 Some(scene_hash.as_bytes()),

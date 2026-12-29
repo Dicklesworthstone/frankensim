@@ -1547,7 +1547,7 @@ fn persist_state(
     );
     let seed = file.study.seed.to_le_bytes();
 
-    ledger.begin()?;
+    ledger.begin_write()?;
     let res = (|| -> Result<Outcome> {
         let op = ledger.begin_op(
             Some(file.id.as_bytes()),

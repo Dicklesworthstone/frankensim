@@ -2321,6 +2321,10 @@ impl std::fmt::Display for LedgerError {
 
 impl std::error::Error for LedgerError {}
 
+/// How often a writer asks for its turn before it reports
+/// [`LedgerError::Busy`]. Each time it waits for the `busy_timeout`.
+const WRITER_ATTEMPTS: u32 = 8;
+
 fn is_retryable(e: &FrankenError) -> bool {
     matches!(
         e,
@@ -3862,9 +3866,7 @@ impl Ledger {
     /// Reserve the writer before checking the source version. Only a matching
     /// marker leaves the transaction open for this step.
     fn begin_migration_step(&self, expected: usize) -> Result<Option<i64>, LedgerError> {
-        self.conn
-            .begin_immediate_transaction()
-            .map_err(|error| sql_err("migrate: begin immediate", &error))?;
+        self.begin_write()?;
         let advance = self.migration_advance(expected);
         if !matches!(advance, Ok(None)) {
             self.rollback()?;
@@ -4397,6 +4399,53 @@ impl Ledger {
         self.conn
             .begin_transaction()
             .map_err(|e| sql_err("begin", &e))
+    }
+
+    /// Begin an explicit transaction that is going to write.
+    ///
+    /// [`Ledger::begin`] reserves nothing, so when two programs record in one
+    /// file at the same moment, the slower one learns of the conflict from
+    /// [`Ledger::commit`], after its work is done. This reserves the writer
+    /// now: the programs take turns. Keep the group short, because the others
+    /// wait for it.
+    ///
+    /// # Errors
+    /// [`LedgerError::Busy`] when the writer stays taken through
+    /// `WRITER_ATTEMPTS` waits of the connection's `busy_timeout`;
+    /// [`LedgerError::Sql`] otherwise.
+    pub fn begin_write(&self) -> Result<(), LedgerError> {
+        let mut attempt = 1;
+        loop {
+            let Err(error) = self.conn.begin_immediate_transaction() else {
+                return Ok(());
+            };
+            let mapped = sql_err("begin write", &error);
+            if attempt == WRITER_ATTEMPTS || !Self::is_busy_classified(&mapped) {
+                return Err(mapped);
+            }
+            attempt += 1;
+        }
+    }
+
+    /// True when `artifact` already has its output producer. Otherwise begins a
+    /// transaction to write it, as [`Ledger::begin_write`] does.
+    ///
+    /// Two equal commands started together both compute the artifact. If they
+    /// ask before the writer is reserved, both find nothing; this asks after.
+    ///
+    /// # Errors
+    /// As [`Ledger::begin_write`] and [`Ledger::artifact_output_seal`]; the
+    /// transaction is then rolled back.
+    pub fn sealed_or_begin_write(&self, artifact: &ContentHash) -> Result<bool, LedgerError> {
+        self.begin_write()?;
+        let sealed = self
+            .artifact_output_seal(artifact)
+            .map(|producer| producer.is_some());
+        if matches!(sealed, Ok(false)) {
+            return sealed;
+        }
+        let rolled_back = self.rollback();
+        sealed.and_then(|found| rolled_back.map(|()| found))
     }
 
     /// Commit the explicit transaction.
@@ -6302,7 +6351,7 @@ impl Ledger {
             attempt += 1;
             if let Err(error) = self.conn.begin_immediate_transaction() {
                 let mapped = sql_err("begin immediate transaction", &error);
-                if attempt < 8 && Self::is_busy_classified(&mapped) {
+                if attempt < WRITER_ATTEMPTS && Self::is_busy_classified(&mapped) {
                     continue;
                 }
                 return Err(mapped);
@@ -6313,7 +6362,7 @@ impl Ledger {
                     Err(error) => {
                         let _ = self.conn.rollback_transaction();
                         let mapped = sql_err("immediate transaction commit", &error);
-                        if attempt < 8 && Self::is_busy_classified(&mapped) {
+                        if attempt < WRITER_ATTEMPTS && Self::is_busy_classified(&mapped) {
                             continue;
                         }
                         return Err(mapped);
@@ -6321,7 +6370,7 @@ impl Ledger {
                 },
                 Err(error) => {
                     let _ = self.conn.rollback_transaction();
-                    if attempt < 8 && Self::is_busy_classified(&error) {
+                    if attempt < WRITER_ATTEMPTS && Self::is_busy_classified(&error) {
                         continue;
                     }
                     return Err(error);
@@ -11178,6 +11227,75 @@ mod tests {
                 .unwrap()
         );
         assert!(!ledger.edge_exists(op, &late.hash, EdgeRole::Out).unwrap());
+    }
+
+    #[test]
+    fn a_second_writer_waits_for_its_turn_and_both_groups_are_kept() {
+        let path = std::env::temp_dir()
+            .join(format!(
+                "fs-ledger-take-turns-{}-{}.ledger",
+                std::process::id(),
+                now_wall_ns()
+            ))
+            .to_string_lossy()
+            .into_owned();
+        let first = Ledger::open(&path).unwrap();
+        let second = Ledger::open(&path).unwrap();
+        let (opened, is_open) = std::sync::mpsc::channel();
+        let (go, may_go) = std::sync::mpsc::channel();
+        let waiting_path = path.clone();
+        let waiting = std::thread::spawn(move || {
+            let ledger = Ledger::open(&waiting_path).unwrap();
+            opened.send(()).unwrap();
+            may_go.recv().unwrap();
+            ledger.begin_write().unwrap();
+            // The group before this one is complete and visible.
+            assert_eq!(ledger.table_count("ops").unwrap(), 1);
+            ledger.begin_op(None, "{}", &FX, 2).unwrap();
+            ledger.commit().unwrap();
+        });
+        is_open.recv().unwrap();
+
+        // The first program is in the middle of its group.
+        first.begin_write().unwrap();
+        first.begin_op(None, "{}", &FX, 1).unwrap();
+
+        // Who does not wait is told so at once, before doing any work.
+        second.conn.query("PRAGMA busy_timeout=1").unwrap();
+        let refused = second.begin_write().unwrap_err();
+        assert!(matches!(refused, LedgerError::Busy { .. }), "{refused}");
+        assert!(!second.in_transaction());
+
+        // Who waits gets the next turn, and not before.
+        go.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!waiting.is_finished(), "the writer is still reserved");
+        first.commit().unwrap();
+        waiting.join().unwrap();
+        assert_eq!(first.table_count("ops").unwrap(), 2);
+
+        drop((first, second));
+        for suffix in ["", "-wal", "-shm", ".fsqlite-wal", ".fsqlite-shm"] {
+            let _ = std::fs::remove_file(format!("{path}{suffix}"));
+        }
+    }
+
+    #[test]
+    fn a_result_recorded_by_someone_else_is_found_and_not_written_again() {
+        let l = mem();
+        let hash = hash_bytes(b"result");
+        assert!(!l.sealed_or_begin_write(&hash).unwrap());
+        assert!(l.in_transaction(), "nobody has it yet: write it now");
+        let op = l.begin_op(None, "{}", &FX, 1).unwrap();
+        let put = l.put_artifact("result", b"result", None).unwrap();
+        assert_eq!(put.hash, hash);
+        l.link(op, &hash, EdgeRole::Out).unwrap();
+        l.seal_artifact_output(&hash, op).unwrap();
+        l.finish_op(op, OpOutcome::Ok, None, 2).unwrap();
+        l.commit().unwrap();
+
+        assert!(l.sealed_or_begin_write(&hash).unwrap());
+        assert!(!l.in_transaction(), "nothing to write, nothing left open");
     }
 
     #[test]

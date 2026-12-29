@@ -188,6 +188,8 @@ fn validate_export_receipt(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+
     use super::{
         CompletedRunExport, EvidencePackage, JsonValue, REPORT_CONTENT_HASH_DOMAIN,
         REPORT_RECEIPT_SCHEMA, hash_bytes, hash_domain, validate_export_receipt,
@@ -236,6 +238,32 @@ mod tests {
             export.stages[2].2,
         );
         (export, receipt)
+    }
+
+    #[test]
+    fn an_equal_export_that_is_still_being_written_is_waited_for() {
+        let dir = std::env::temp_dir().join(format!("fs-cli-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("page.html");
+
+        std::fs::write(&path, "<h1>Ans").unwrap();
+        let slow = path.clone();
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let mut file = std::fs::OpenOptions::new().append(true).open(slow).unwrap();
+            file.write_all(b"wer</h1>").unwrap();
+        });
+        super::write_retained(&path, b"<h1>Answer</h1>").unwrap();
+        other.join().unwrap();
+
+        // Another text is a conflict and stays as it is, also when nobody finishes it.
+        for kept in ["<h1>Notes</h1>", "<h1>Ans"] {
+            std::fs::write(&path, kept).unwrap();
+            let refused = super::write_retained(&path, b"<h1>Answer</h1>").unwrap_err();
+            assert!(refused.contains("differs from the retained"), "{refused}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), kept);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -545,19 +573,32 @@ pub(crate) fn load_export_from(
 /// Check whether `path` is absent or already contains the retained bytes.
 ///
 /// The boolean is true only for an existing identical file. A differing file
-/// is always a conflict; read failures are not treated as absence.
+/// is always a conflict; read failures are not treated as absence. A file that
+/// holds only the beginning of the bytes may be one that an equal command is
+/// writing at this moment: it gets two seconds to become complete.
 fn retained_compatible(path: &Path, bytes: &[u8]) -> Result<bool, String> {
-    match std::fs::read(path) {
-        Ok(existing) if existing == bytes => Ok(true),
-        Ok(_) => Err(format!(
-            "`{}` exists and differs from the retained artifact",
-            path.display()
-        )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!(
-            "cannot read existing `{}`: {error}",
-            path.display()
-        )),
+    let mut looks = 0;
+    loop {
+        looks += 1;
+        match std::fs::read(path) {
+            Ok(existing) if existing == bytes => return Ok(true),
+            Ok(existing) if looks <= 40 && bytes.starts_with(&existing) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "`{}` exists and differs from the retained artifact",
+                    path.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => {
+                return Err(format!(
+                    "cannot read existing `{}`: {error}",
+                    path.display()
+                ));
+            }
+        }
     }
 }
 

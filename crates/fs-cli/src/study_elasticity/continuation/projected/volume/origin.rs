@@ -367,7 +367,7 @@ pub(super) fn read(value: &JsonValue, policy: &Controls) -> Result<Option<Origin
 /// coarse receipt. Ordinary study operations consume these same source bytes,
 /// so lineage/GC follows real edges without modifying any sealed study operation.
 pub(super) fn retain_source(spec: &ElasticitySpec, ledger: &Ledger, origin: &Origin) -> Result<()> {
-    ledger.begin()?;
+    ledger.begin_write()?;
     let result = (|| -> Result<()> {
         // Identical source bytes already sealed by an op that consumed this
         // coarse receipt: the lineage exists, and a second producer would

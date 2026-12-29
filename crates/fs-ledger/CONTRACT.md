@@ -684,6 +684,13 @@ refusal, or verifier panic).
    `Busy`, which is safe to retry at the call site. WAL behavior: writers
    serialize on the writer token, and this lane never relies on a cached
    cross-statement read snapshot for a guard decision.
+   A caller that groups several writes chooses how it meets another writer.
+   `begin` reserves nothing: a conflict appears at `commit`, after the work,
+   and the whole group has to be repeated. `begin_write` reserves the writer
+   first, with the same 8 attempts, so callers take turns; schema setup uses
+   it too. `sealed_or_begin_write` also asks, under that reservation, whether
+   an artifact already has its producer, so that two equal commands record
+   one result.
 
 1. Artifact identity = BLAKE3 of content; identical bytes dedupe to one row.
    ENVELOPE AGREEMENT (bead gp3.19): the dedupe applies only under an
@@ -1303,7 +1310,9 @@ The graph is the minting authority for `fs_evidence::AdmittedColor`:
   variable was absent from this process environment; it does not prove that no
   commit or runner identity exists elsewhere.
 - Multi-process multi-writer access: unclaimed (FrankenSQLite documents this
-  as partial; use one process, one connection per thread).
+  as partial; use one process, one connection per thread). Processes that
+  reserve the writer with `begin_write` write one after the other; that they
+  may do so on one file rests on the engine, which does not certify it.
 - Unbounded restart snapshots are not claimed: a physical ledger with more
   than 8,192 rows in either session-claim mirror, or more than 8,192 distinct
   authorities across their union, is refused before governor construction

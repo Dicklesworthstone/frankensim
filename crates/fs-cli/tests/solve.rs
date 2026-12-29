@@ -2571,6 +2571,66 @@ fn g3_forged_higher_checkpoint_with_substituted_predecessor_refuses_before_publi
     );
 }
 
+/// Two equal commands started together: the second imports and solves while the
+/// first is still in its first stage, and then the first finishes too.
+#[test]
+fn g3_equal_runs_that_overlap_leave_one_result() {
+    fn solve(
+        ledger: &Ledger,
+        decoded: &DecodedProject,
+        clock: &mut dyn FnMut() -> f64,
+    ) -> fs_cli::SolveOutcome {
+        run_solve(
+            ledger,
+            &CancelGate::new_clock_free(),
+            clock,
+            decoded,
+            &fixture_cards(),
+            &mut Vec::new(),
+        )
+        .expect("the run completes")
+    }
+
+    let bytes = tetra_stl();
+    let mut spec = conduction_fixture_project(7, &bytes);
+    let cooling = spec.cooling.as_mut().expect("cooling");
+    cooling.fan_system = None;
+    cooling.airflow_leakage = None;
+    cooling.vents = Vec::new();
+    cooling.fans = Vec::new();
+    let decoded = decode(&spec);
+    let ledger = Ledger::open(":memory:").expect("ledger");
+    let import = import_fixture(&ledger, &spec, bytes.clone());
+
+    let mut second = None;
+    let mut calls = 0u32;
+    let first = solve(&ledger, &decoded, &mut || {
+        calls += 1;
+        // The reading after the import stage: the first run has chosen its import and not recorded the stage yet.
+        // A run that starts later takes the recorded stage over, and nothing differs.
+        if calls == 2 {
+            let again = import_fixture(&ledger, &spec, bytes.clone());
+            assert_ne!(again.op_id, import.op_id);
+            second = Some(solve(&ledger, &decoded, &mut benign_clock()));
+        }
+        f64::from(calls) * 0.001
+    });
+    let second = second.expect("the second run took place");
+    assert_eq!(first.run, second.run);
+    assert_eq!((first.stages.len(), second.stages.len()), (7, 7));
+    for (ordinal, (a, b)) in first.stages.iter().zip(&second.stages).enumerate() {
+        // Only the import and the report name operations of the ledger.
+        let same = !matches!(ordinal, 0 | 6);
+        assert_eq!(a.receipt == b.receipt, same, "{}", a.stage);
+    }
+
+    // The run can still be read, and the one that finished first stands for both.
+    let read = solve(&ledger, &decoded, &mut benign_clock());
+    assert!(read.stages.is_empty(), "nothing is solved again");
+    assert_eq!(read.prior_stages, 7);
+    assert_eq!(read.run_receipt, second.run_receipt);
+}
+
 #[test]
 fn g3_competing_valid_longest_checkpoints_refuse_as_ambiguous() {
     let bytes = tetra_stl();

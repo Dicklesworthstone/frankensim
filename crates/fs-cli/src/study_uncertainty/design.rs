@@ -402,7 +402,7 @@ fn persist(
         study.samples(),
         study.wall_seconds()
     );
-    ledger.begin()?;
+    ledger.begin_write()?;
     let result = (|| {
         let op = ledger.begin_op(
             Some(id.as_bytes()),

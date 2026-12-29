@@ -348,7 +348,7 @@ fn seal_ledger_json_artifact(
     );
 
     ledger
-        .begin()
+        .begin_write()
         .map_err(|e| BlindCeremonyError::Ledger(format!("begin failed: {e}")))?;
     let tx_res = (|| -> Result<(), BlindCeremonyError> {
         let op_id = ledger

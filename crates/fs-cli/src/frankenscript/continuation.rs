@@ -24,7 +24,7 @@ fn quoted(value: &str) -> String {
 }
 
 fn transaction<T>(ledger: &Ledger, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    ledger.begin().map_err(|e| e.to_string())?;
+    ledger.begin_write().map_err(|e| e.to_string())?;
     let result =
         work().and_then(|value| ledger.commit().map(|()| value).map_err(|e| e.to_string()));
     match result {
