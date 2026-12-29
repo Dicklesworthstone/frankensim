@@ -23,6 +23,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
@@ -34,6 +35,8 @@ use fs_scenario::kitchen::{
     parse_canonical_json, write_canonical_json,
 };
 
+use crate::cli_output::figure;
+use crate::json_read::JsonValue as Written;
 use crate::kitchen_appliance::with_cx;
 
 use crate::kitchen_electrical::{
@@ -65,6 +68,9 @@ const KITCHEN_SERVICE_NO_CLAIM: &str = "Steady 60 or 50 Hz phasors only; everyth
     power is the worst case, not a load schedule; compressors and induction coils are constant \
     power with no starting current; does not model harmonics, waveform distortion, flicker, power \
     quality, or protective-device time-current coordination";
+
+/// The most circuits that the text output lists; the report file has all of them.
+const MOST_CIRCUITS: usize = 8;
 
 /// `sqrt(3)` in IEEE-754 binary64.
 const SQRT_3: f64 = 1.732_050_807_568_877_2;
@@ -938,6 +944,94 @@ pub fn solve_kitchen_service_request(
     })
 }
 
+/// What the written report says to the person who started the command: the voltage that arrives
+/// at each circuit, the largest loss first, what a short circuit carries, and which appliance
+/// supplies the written request changes.
+fn said(report: &str) -> Option<String> {
+    let report = Written::parse(report).ok()?;
+    let rows = |key: &str| {
+        report
+            .get(key)
+            .and_then(Written::as_array)
+            .unwrap_or_default()
+    };
+    let lost = |percent: f64| {
+        let way = if percent <= -0.05 { "more" } else { "less" };
+        format!("{:.1} % {way}", percent.abs())
+    };
+    let mut circuits = Vec::new();
+    for row in rows("circuits") {
+        let percent = row.f64_field("voltage_drop_all_on_pct")?;
+        let on_it = row
+            .get("fixtures")
+            .and_then(Written::as_array)
+            .unwrap_or_default();
+        let on_it = match (on_it.first().and_then(Written::as_str), on_it.len()) {
+            (None, _) => String::new(),
+            (Some(one), 1) => format!(" ({})", escape_text(one)),
+            (Some(one), all) => format!(" ({} and {} more)", escape_text(one), all - 1),
+        };
+        circuits.push((
+            percent,
+            format!(
+                "`{}`{on_it}: {} V of {} V, {}; {} W of {} W; alone {}",
+                escape_text(row.str_field("circuit_id")?),
+                figure(row.f64_field("voltage_all_on_v")?),
+                figure(row.f64_field("source_v")?),
+                lost(percent),
+                figure(row.f64_field("real_power_all_on_w")?),
+                figure(row.f64_field("rated_w")?),
+                lost(row.f64_field("voltage_drop_alone_pct")?)
+            ),
+        ));
+    }
+    circuits.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out = String::from(
+        "result\n  everything on at its rated power, the circuit with the largest loss first:\n",
+    );
+    for (_, line) in circuits.iter().take(MOST_CIRCUITS) {
+        let _ = writeln!(out, "    {line}");
+    }
+    if let Some(rest @ 1..) = circuits.len().checked_sub(MOST_CIRCUITS) {
+        let _ = writeln!(out, "    and {rest} more, none of them with a larger loss");
+    }
+    for panel in rows("panels") {
+        let short = |key: &str| {
+            let amperes = panel.path(&["fault_currents_a", key])?.as_f64()?;
+            Some(figure(amperes))
+        };
+        let apart = panel
+            .path(&["unbalance", "max_deviation_ratio"])?
+            .as_f64()?;
+        let _ = writeln!(
+            out,
+            "  panel `{}`: a bolted short circuit carries {} A between three phases, {} A between two, {} A from phase to neutral; the phase-to-phase voltage farthest from the mean of the three is {:.1} % away",
+            escape_text(panel.str_field("panel_id")?),
+            short("bolted_three_phase_a")?,
+            short("bolted_line_to_line_ab_a")?,
+            short("bolted_line_to_neutral_an_a")?,
+            100.0 * apart
+        );
+    }
+    let changed = rows("updated_models");
+    for row in changed {
+        let _ = writeln!(
+            out,
+            "  `{}` gets {} V instead of {} V in {KITCHEN_SERVICE_REQUEST_FILE}",
+            escape_text(row.str_field("fixture_id")?),
+            figure(row.f64_field("terminal_supply_v")?),
+            figure(row.f64_field("previous_supply_v")?)
+        );
+    }
+    out.push_str(if changed.is_empty() {
+        "  no appliance model on these circuits states its supply voltage, so the written request changes none\n"
+    } else {
+        "  what that does to the food and the bill: kitchen-run on that file\n"
+    });
+    out.push_str("  everything on at once is the worst case, not a day; starting motors and harmonics are not in it\n");
+    Some(out)
+}
+
 /// Run the CLI `frankensim [--json] kitchen-service <request.json> <wiring.json> <out_dir>`
 /// subcommand.
 #[must_use]
@@ -1057,12 +1151,13 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             s
         }
         OutputMode::Text => format!(
-            "status=ok\ncommand=kitchen-service\nauthority={KITCHEN_RUN_AUTHORITY}\nartifact={}\nupdated_request={}\nservice_blake3={service_digest}\nupdated_request_blake3={updated_request_digest}\npanels={}\ncircuits={}\nupdated_models={}\n",
+            "status=ok\ncommand=kitchen-service\nauthority={KITCHEN_RUN_AUTHORITY}\nartifact={}\nupdated_request={}\nservice_blake3={service_digest}\nupdated_request_blake3={updated_request_digest}\npanels={}\ncircuits={}\nupdated_models={}\n{}",
             escape_text(&service_file.to_string_lossy()),
             escape_text(&updated_request_file.to_string_lossy()),
             outcome.panel_count,
             outcome.circuit_count,
             outcome.updated_count,
+            said(&service_payload).unwrap_or_default(),
         ),
     };
     CommandOutput {

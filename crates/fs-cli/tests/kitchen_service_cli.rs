@@ -438,6 +438,80 @@ fn commissary_kitchen_service_voltage_divider_sag_diff_and_kitchen_run_e2e() {
     );
 }
 
+/// Without `--json` the command says what it wrote: the circuit that loses most comes first, and
+/// the fryer's voltage and the short-circuit current are those of the report.
+#[test]
+fn text_mode_says_the_voltages_that_the_report_holds() {
+    let dir = temp_dir("words");
+    let wiring_path = dir.join("wiring.json");
+    fs::write(
+        &wiring_path,
+        write_canonical_json(&default_commissary_wiring().0).expect("encode wiring"),
+    )
+    .expect("write wiring");
+    let out_dir = dir.join("out");
+    let output = Command::new(env!("CARGO_BIN_EXE_frankensim"))
+        .arg("kitchen-service")
+        .args([&commissary_request_path(), &wiring_path, &out_dir])
+        .output()
+        .expect("run frankensim kitchen-service");
+    let said = String::from_utf8(output.stdout).expect("utf8");
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    let written = fs::read(out_dir.join(KITCHEN_SERVICE_FILE)).expect("read service report");
+    let report = parse_canonical_json(std::str::from_utf8(&written).expect("utf8"))
+        .expect("parse service report");
+
+    let circuits = arr(at(&report, &["circuits"]));
+    let loss = |row: &JsonValue| num(at(row, &["voltage_drop_all_on_pct"]));
+    let worst = circuits
+        .iter()
+        .max_by(|a, b| loss(a).total_cmp(&loss(b)))
+        .expect("a circuit");
+    let listed: Vec<&str> = said
+        .lines()
+        .filter(|line| line.starts_with("    `"))
+        .collect();
+    assert_eq!(listed.len(), 8, "{said}");
+    assert!(
+        listed[0].contains(&format!("`{}`", st(at(worst, &["circuit_id"])))),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("    and {} more, none", circuits.len() - 8)),
+        "{said}"
+    );
+    let fryer = circuit_row(&report, "ckt-fryer-3ph-125a");
+    let volts = format!("{:.1}", num(at(fryer, &["voltage_all_on_v"])));
+    let volts = volts.trim_end_matches(".0");
+    for line in [
+        format!(
+            "    `ckt-fryer-3ph-125a` (fryer-twin-1): {volts} V of 208 V, {:.1} % less; ",
+            loss(fryer)
+        ),
+        format!(
+            "  `fryer-twin-1` gets {volts} V instead of 208 V in {KITCHEN_SERVICE_REQUEST_FILE}\n"
+        ),
+        format!(
+            "  panel `panel-208v`: a bolted short circuit carries {:.0} A between three phases, ",
+            num(at(
+                panel_row(&report, "panel-208v"),
+                &["fault_currents_a", "bolted_three_phase_a"]
+            ))
+        ),
+    ] {
+        assert!(said.contains(&line), "missing {line:?} in\n{said}");
+    }
+
+    // The files are those of the JSON form of the command.
+    let json_dir = dir.join("json");
+    let json = run_kitchen_service(&commissary_request_path(), &wiring_path, &json_dir);
+    assert_eq!(json.status.code(), Some(0));
+    assert_eq!(
+        written,
+        fs::read(json_dir.join(KITCHEN_SERVICE_FILE)).expect("read service report")
+    );
+}
+
 #[test]
 fn wires_without_impedance_leave_every_circuit_at_source_voltage_within_2_mv() {
     let dir = temp_dir("zero-wire-z");

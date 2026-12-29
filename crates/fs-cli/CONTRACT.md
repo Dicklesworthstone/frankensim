@@ -5416,6 +5416,28 @@ answer. A document of another kind is printed as it is.
 No claim: the words add no error estimate and no verdict that the result does
 not hold, and each answer says that the model's own error is not estimated.
 
+### A kitchen's electrical service in words
+
+Without `--json`, `kitchen-service` prints what it writes into
+`kitchen_service.json`: the voltage and the power that arrive at each circuit
+with everything on, the largest loss first (at most eight circuits), the loss
+of each circuit alone, the bolted short-circuit currents and the voltage
+unbalance of each panel, and the appliance supplies that differ in the written
+request. The words are made from the report alone; the files and the `--json`
+output do not depend on them.
+
+No claim: the text compares no voltage with a code, an appliance rating or a
+breaker, and says that everything on at once is the worst case, not a day.
+
+### What a change to a kitchen is worth, in words
+
+Without `--json`, `kitchen-whatif` prints after the order of the changes what
+the order is based on, its value for the kitchen as it is, and for each change
+its value, the difference with better or worse, and the flags it adds or
+clears (at most four of each). Without an objective it prints the three numbers
+that change most for their size. `kitchen_whatif.json`, `report.html` and the
+`--json` output do not depend on the words, and no change is recommended.
+
 ### Cooling-network total-enthalpy transient
 
 The experimental `cooling-network <request.json>` binary command admits an
@@ -9768,7 +9790,8 @@ them through `system_ledger`:
   their first and last sample by more than a hundredth of their range, each with its
   lowest and highest sample and their times (at most 16 in text). JSON has the number of
   samples as `samples` and all rows as `between`. A peak between two samples is not seen; without
-  `sample_every` (`sample_every_s` in v0) only the end is known, and the text says so.
+  `sample_every` (`sample_every_s` in v0) only the end is known, and the text says so. The text of
+  `system` has the same rows.
 - No claim: every claim in `system-package` retains `Estimated` authority and
   carries the scene's own `no_claim` scope; structural checker verification
   confirms package integrity only, not physical validation. End-to-end tests

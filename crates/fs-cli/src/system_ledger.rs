@@ -590,6 +590,11 @@ fn between_text(samples: usize, between: &[Between]) -> String {
     out
 }
 
+/// The same for the `system` command, which keeps no record.
+pub(crate) fn before_the_end(samples: &[(f64, Vec<(String, f64)>)]) -> String {
+    between_text(samples.len(), &between(samples))
+}
+
 /// The same for a program that reads the record.
 fn between_json(between: &[Between]) -> String {
     let rows = between.iter().map(|value| {

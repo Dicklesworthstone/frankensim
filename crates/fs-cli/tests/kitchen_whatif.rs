@@ -535,6 +535,45 @@ fn cli_writes_every_file_for_three_options_on_the_mall() {
             "Move the fryer out from under the hood"
         ]
     );
+
+    // Without `--json` the command says what each change is worth and which problem it brings.
+    let words_dir = dir.join("words");
+    let run = frankensim(&[
+        OsStr::new("kitchen-whatif"),
+        req.as_os_str(),
+        changes.as_os_str(),
+        words_dir.as_os_str(),
+    ]);
+    let said = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "{said}");
+    for option in arr(at(&json, &["options"])) {
+        let starts = format!(
+            "  {}. {}: {:.3}, ",
+            num(at(option, &["rank"])),
+            st(at(option, &["name"])),
+            num(at(option, &["objective", "after"]))
+        );
+        assert!(
+            said.lines().any(|line| line.starts_with(&starts)),
+            "no line {starts:?} in\n{said}"
+        );
+        for flag in arr(at(option, &["flags_gained"])) {
+            let told = format!("{} {}", st(at(flag, &["code"])), st(at(flag, &["subject"])));
+            assert!(
+                said.lines()
+                    .any(|line| line.starts_with("     adds ") && line.contains(&told)),
+                "no word of {told:?} in\n{said}"
+            );
+        }
+    }
+    assert!(
+        said.contains("Toaster on its own circuit: 0.385, ") && said.contains(" less, better\n"),
+        "{said}"
+    );
+    assert_eq!(
+        fs::read(words_dir.join("kitchen_whatif.json")).expect("json"),
+        fs::read(out.join("kitchen_whatif.json")).expect("json")
+    );
     println!(
         "case=cli-mall-three-options files=ok json_bytes={} html_bytes={} ranking={ranked:?} wall_ms={}",
         encode(&json).len(),

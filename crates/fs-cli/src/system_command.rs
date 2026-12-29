@@ -7275,6 +7275,7 @@ impl Device {
                 element.kind.name()
             );
         }
+        out.push_str(&crate::system_ledger::before_the_end(&self.samples));
         let _ = writeln!(
             out,
             "\n{:<16} {:>16} {:>16} {:>16} {:>16}",

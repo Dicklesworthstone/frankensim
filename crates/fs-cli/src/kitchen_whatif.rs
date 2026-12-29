@@ -2367,7 +2367,9 @@ fn push_electrified(h: &mut String, rows: &[JsonValue]) {
     h.push_str("</tbody>\n</table></div>\n");
 }
 
-fn headline(o: &OptionRun) -> String {
+/// The three numbers with a better direction that changed most for their size, each with its
+/// relative change.
+fn strongest(o: &OptionRun) -> Vec<(&MetricChange, f64)> {
     let mut scored: Vec<(&MetricChange, f64)> = o
         .diff
         .metrics
@@ -2380,12 +2382,17 @@ fn headline(o: &OptionRun) -> String {
             .total_cmp(&a.1.abs())
             .then_with(|| a.0.path.cmp(&b.0.path))
     });
+    scored.truncate(3);
+    scored
+}
+
+fn headline(o: &OptionRun) -> String {
+    let scored = strongest(o);
     if scored.is_empty() {
         return "none".to_owned();
     }
     scored
         .iter()
-        .take(3)
         .map(|(c, r)| {
             format!(
                 "<span class=\"{}\">{} {:+.1}%</span>",
@@ -2650,6 +2657,124 @@ fn render_html(p: &Page<'_>) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// The text output
+// ---------------------------------------------------------------------------
+
+/// What a change does to the objective.
+fn worth(better: Better, before: Option<f64>, after: Option<f64>) -> String {
+    let Some(after) = after else {
+        return "not computed with this change".to_owned();
+    };
+    let Some(before) = before else {
+        return format!("{}; not computed for the kitchen as it is", fmt_num(after));
+    };
+    let more = after - before;
+    if more.abs() <= 1.0e-9 * before.abs() {
+        return format!("{}, no difference", fmt_num(after));
+    }
+    let improves = (more > 0.0) == (better == Better::Higher);
+    format!(
+        "{}, {} {}, {}",
+        fmt_num(after),
+        fmt_num(more.abs()),
+        if more > 0.0 { "more" } else { "less" },
+        if improves { "better" } else { "worse" }
+    )
+}
+
+/// A few flags in one line; the files have all of them.
+fn some_flags(flags: &[Flag]) -> String {
+    const MOST: usize = 4;
+    let mut said: Vec<String> = flags
+        .iter()
+        .take(MOST)
+        .map(|flag| escape_text(&flag_text(flag)))
+        .collect();
+    if flags.len() > MOST {
+        said.push(format!("{} more", flags.len() - MOST));
+    }
+    said.join(", ")
+}
+
+/// What the comparison says to the person who started it: each change in its order, what it is
+/// worth, and the problems it brings or ends.
+fn words(result: &WhatIf) -> String {
+    let mut out = String::from("result\n");
+    if let Some(objective) = &result.objective {
+        let now = result
+            .options
+            .iter()
+            .find_map(|option| option.objective.and_then(|(before, _)| before));
+        let sum = objective
+            .terms
+            .iter()
+            .map(|(path, weight)| format!("{} x {path}", fmt_num(*weight)))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let _ = writeln!(
+            out,
+            "  ordered by {}{} ({}), {} is better; the kitchen as it is: {}",
+            escape_text(&objective.metric),
+            if sum.is_empty() {
+                sum
+            } else {
+                format!(" = {}", escape_text(&sum))
+            },
+            objective.unit,
+            objective.better.as_str(),
+            fmt_opt(now)
+        );
+    } else {
+        out.push_str("  in order of name, because the changes file names no objective\n");
+    }
+    for index in result.ranking() {
+        let option = &result.options[index];
+        let value = match (&result.objective, option.objective) {
+            (Some(objective), Some((before, after))) => worth(objective.better, before, after),
+            _ => {
+                let changed = strongest(option)
+                    .iter()
+                    .map(|(change, part)| {
+                        format!(
+                            "{} {:+.1} % ({})",
+                            escape_text(&change.path),
+                            part * 100.0,
+                            change.direction()
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if changed.is_empty() {
+                    "no number that could be better or worse changes".to_owned()
+                } else {
+                    changed.join(", ")
+                }
+            }
+        };
+        let _ = writeln!(
+            out,
+            "  {}. {}: {value}",
+            option.rank,
+            escape_text(&option.name)
+        );
+        if !option.diff.flags_gained.is_empty() {
+            let _ = writeln!(out, "     adds {}", some_flags(&option.diff.flags_gained));
+        }
+        if !option.diff.flags_cleared.is_empty() {
+            let _ = writeln!(
+                out,
+                "     clears {}",
+                some_flags(&option.diff.flags_cleared)
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "  estimates, not a recommendation; {KITCHEN_WHATIF_HTML} has every difference"
+    );
+    out
+}
+
+// ---------------------------------------------------------------------------
 // The verb
 // ---------------------------------------------------------------------------
 
@@ -2878,6 +3003,7 @@ pub(crate) fn run_beside(
             for name in &result.not_run {
                 let _ = writeln!(s, "not_run={}", escape_text(name));
             }
+            s.push_str(&words(&result));
             s
         }
     };
@@ -2967,6 +3093,59 @@ mod tests {
             .join("tests/kitchen_wasm_parity/commissary_induction_3200.request.json")
     }
 
+    /// Fewer kilowatts are better and a wider overhang is better; a value that is missing on
+    /// either side is not turned into a difference.
+    #[test]
+    fn what_a_change_is_worth_follows_the_better_direction() {
+        for (better, before, after, says) in [
+            (
+                Better::Lower,
+                Some(1009.6),
+                Some(960.9),
+                "960.9, 48.70 less, better",
+            ),
+            (
+                Better::Lower,
+                Some(1009.6),
+                Some(1091.851),
+                "1092, 82.25 more, worse",
+            ),
+            (
+                Better::Higher,
+                Some(2.0),
+                Some(3.5),
+                "3.50, 1.50 more, better",
+            ),
+            (
+                Better::Higher,
+                Some(2.0),
+                Some(1.5),
+                "1.50, 0.500 less, worse",
+            ),
+            (
+                Better::Lower,
+                Some(0.709),
+                Some(0.709),
+                "0.709, no difference",
+            ),
+            (Better::Lower, Some(0.0), Some(0.0), "0, no difference"),
+            (
+                Better::Lower,
+                Some(1.0),
+                None,
+                "not computed with this change",
+            ),
+            (
+                Better::Lower,
+                None,
+                Some(2.0),
+                "2.00; not computed for the kitchen as it is",
+            ),
+        ] {
+            assert_eq!(worth(better, before, after), says);
+        }
+    }
+
     /// A what-if runs the kitchen's two appliances on its two day types, and then only the
     /// appliance an option changes: 4 + 0 + 2 + 2 days, foreseen exactly, with every number the
     /// one a kitchen-run of that option alone gives.
@@ -3040,8 +3219,17 @@ mod tests {
         );
         assert!(run.stdout.starts_with("status=partial\n"), "{}", run.stdout);
         assert!(
+            run.stdout.contains(
+                "\nrank_1=Dearer power\nnot_run=Cooler fryer\nnot_run=Smaller range\nresult\n"
+            ),
+            "{}",
             run.stdout
-                .ends_with("rank_1=Dearer power\nnot_run=Cooler fryer\nnot_run=Smaller range\n"),
+        );
+        // The file names no objective, so the text gives the numbers that change most.
+        assert!(
+            run.stdout.contains(
+                "\n  in order of name, because the changes file names no objective\n  1. Dearer power: bill."
+            ) && run.stdout.contains(" % (worse)"),
             "{}",
             run.stdout
         );

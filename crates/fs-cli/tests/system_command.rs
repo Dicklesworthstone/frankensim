@@ -1155,6 +1155,27 @@ fn adaptive_phase_change_networks_do_not_require_an_account_for_stateless_layers
     assert!(value(&json, "\"totals\"", "energy_residual_j").abs() < 1e-5);
 }
 
+/// At the last instant the car is at rest again; the text also says how high its body went.
+#[test]
+fn the_text_of_a_scene_says_what_happened_before_its_last_instant() {
+    let path = example("quarter_car.json");
+    let (code, text, stderr) = run_binary(&["system", &path]);
+    assert_eq!(code, 0, "{stderr}");
+    let (_, json, _) = run_binary(&["--json", "system", &path]);
+    let peak = json
+        .split("\"body.position_m\":")
+        .skip(1)
+        .filter_map(|rest| rest.split([',', '}']).next()?.parse::<f64>().ok())
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(peak > 0.01, "{peak}");
+    let told = text
+        .lines()
+        .find(|line| line.starts_with("  body.position_m from "))
+        .and_then(|line| line.split(" to ").nth(1)?.split(' ').next()?.parse::<f64>().ok())
+        .unwrap_or_else(|| panic!("no line about the body in\n{text}"));
+    assert!((told - peak).abs() <= 1.0e-3 * peak, "{told} vs {peak}");
+}
+
 #[test]
 fn the_quarter_car_returns_the_road_work_as_motion_and_heat_split_seventy_thirty() {
     let (code, json, stderr) = run_binary(&["--json", "system", &example("quarter_car.json")]);
