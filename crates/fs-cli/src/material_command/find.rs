@@ -972,6 +972,11 @@ mod tests {
             "{}",
             unknown.stderr
         );
+        for words in [&["material", "find", "--help"][..], &["material", "--help"]] {
+            let page = crate::run(words.iter().map(|&word| word.to_owned()));
+            assert_eq!(page.exit_code, exit::SUCCESS, "{words:?}: {}", page.stderr);
+            assert!(page.stdout.contains("material find <property>"));
+        }
         let unit = answer(&["density", "above", "3 W/m/K"]);
         assert_eq!(unit.exit_code, exit::INPUT);
         assert!(unit.stderr.contains("kg·m^-3"), "{}", unit.stderr);

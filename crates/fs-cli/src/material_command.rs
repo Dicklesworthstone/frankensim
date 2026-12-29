@@ -37,7 +37,9 @@ const USAGE: &str = "frankensim material compile <folder> <new-pack>\n\
 
 pub(super) fn run(arguments: &[String], mode: OutputMode) -> CommandOutput {
     match arguments {
-        [flag] if flag == "--help" => crate::help_page("material", USAGE.to_owned(), mode),
+        [flag] | [_, flag] if flag == "--help" => {
+            crate::help_page("material", USAGE.to_owned(), mode)
+        }
         [verb, folder, output] if verb == "compile" && is_operand(folder) && is_operand(output) => {
             compile(Path::new(folder), Some(Path::new(output)), mode)
         }
