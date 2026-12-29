@@ -599,12 +599,14 @@ half-edge round-trips, closed-manifold audits).
     bodies then have the common part as the same facets, and the rest of each
     face stays outside it. A corner on another body's edge and a crossing of
     two outlines become vertices of every facet with that edge, so each body
-    stays closed, with its volume and its area. The common plane is tested
-    exactly on the given coordinates, no cut joins two patches the caller
-    named, and faces whose common part already matches come back bit for bit.
-    A contact is left uncut when two outlines miss each other by less than
-    four times the rounding of f32 coordinates, touch in a single point, or
-    would leave a triangle no higher than that. No claim is made for curved
+    stays closed, with its volume and its area. A corner off that edge by less
+    than four times the rounding of f32 coordinates counts as on it; the edge
+    then goes through the corner, and volume and area change by as little. The
+    common plane is tested exactly on the given coordinates, no cut joins two
+    patches the caller named, and faces whose common part already matches come
+    back bit for bit. A contact is left uncut when two corners miss each other
+    by less than that, when the outlines touch in a single point, or when a
+    triangle no higher than that would be left. No claim is made for curved
     contacts, for faces with a gap between them, or for bodies that overlap.
 
 ## Error model

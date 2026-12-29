@@ -92,9 +92,12 @@ fn carried<'a>(rows: impl Iterator<Item = &'a Changed>, triangles: &[[u32; 3]]) 
 /// Each of `patches` holds the facets the caller addresses as one surface;
 /// no cut face reaches over the edge of one. Bodies whose touching faces
 /// already have their common part as the same triangles stay bit for bit as
-/// they are. So does a contact whose outlines come closer to each other than
-/// the rounding of single-precision coordinates without meeting, or touch in
-/// a single point.
+/// they are.
+///
+/// A corner closer to a neighbour's edge than four times the rounding of
+/// single-precision coordinates is on it: the edge then goes through the
+/// corner. Two corners that close to each other without being one vertex leave
+/// the contact as it is. So do outlines that touch in a single point.
 ///
 /// # Errors
 /// [`MeshError::Cancelled`].

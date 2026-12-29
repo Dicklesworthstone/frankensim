@@ -1201,6 +1201,17 @@ fn matched(
     joined: &[(u32, u32)],
     name: &str,
 ) -> (Vec<[f64; 3]>, Vec<RegionSpec>) {
+    matched_to(1e-12, verts, regions, joined, name)
+}
+
+/// `matched`, with volume and area kept to a part in `1 / within`.
+fn matched_to(
+    within: f64,
+    verts: &[[f64; 3]],
+    regions: &[RegionSpec],
+    joined: &[(u32, u32)],
+    name: &str,
+) -> (Vec<[f64; 3]>, Vec<RegionSpec>) {
     let joined: Vec<_> = joined
         .iter()
         .map(|&(a, b)| (RegionId(a), RegionId(b)))
@@ -1227,7 +1238,7 @@ fn matched(
             let before = measure(verts, &old.triangles);
             let now = measure(&all, &region.triangles);
             assert!(
-                (now / before - 1.0).abs() < 1e-12,
+                (now / before - 1.0).abs() < within,
                 "{name}: {what} of {:?} was {before}, is {now}",
                 region.id
             );
@@ -1242,6 +1253,9 @@ fn matched(
 fn bodies_that_touch_share_exactly_the_covered_area() {
     let (x, y) = ([0.0, 0.06], [0.0, 0.04]);
     let board = rectangle(x, y);
+    // Starting at another corner turns the diagonals of its two faces.
+    let mut turned = board.clone();
+    turned.rotate_left(1);
     let round = |at: [f64; 2]| -> Vec<[f64; 2]> {
         let there = |p: [f64; 2]| [p[0] + at[0], p[1] + at[1]];
         circle(0.008, 24).into_iter().map(there).collect()
@@ -1251,7 +1265,7 @@ fn bodies_that_touch_share_exactly_the_covered_area() {
         ("along an edge", rectangle([0.0, 0.02], [0.0125, 0.0275])),
         ("in a corner", rectangle([0.0, 0.02], [0.0, 0.015])),
         ("from edge to edge", rectangle([0.02, 0.04], [0.0, 0.04])),
-        ("the same outline", board.clone()),
+        ("the same outline", turned),
         ("over an edge", rectangle([-0.01, 0.02], [0.0125, 0.0275])),
         ("over a corner", rectangle([0.045, 0.07], [0.025, 0.05])),
         ("over all edges", rectangle([-0.01, 0.07], [-0.01, 0.05])),
@@ -1275,6 +1289,34 @@ fn bodies_that_touch_share_exactly_the_covered_area() {
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         let volume = region_volume(&audited);
         assert!((volume / volumes - 1.0).abs() < 1e-9, "{name}: {volume}");
+    }
+}
+
+/// G0. Files hold coordinates in single precision, so the corner of a part that
+/// ends flush with a board is hardly ever on the board's edge. Less than that
+/// rounding off, it counts as on it: the edge goes through the corner, and the
+/// pair can be meshed.
+#[test]
+fn a_corner_just_off_an_edge_is_on_it() {
+    let board = rectangle([0.0, 0.06], [0.0, 0.04]);
+    for off in [1e-10, -1e-10, 2e-9] {
+        let part = rectangle([off, 0.02], [0.0125, 0.0275]);
+        let (verts, regions) = standing(&[(&board, 0.0, 0.002), (&part, 0.002, 0.003)]);
+        let (verts, regions) = matched_to(5e-8, &verts, &regions, &[(1, 2)], "nearly flush");
+        let area = shared(&verts, &regions[0], &regions[1]);
+        let expected = (0.02 - off) * 0.015;
+        assert!(
+            (area / expected - 1.0).abs() < 1e-12,
+            "{off}: {area} m2 in common, the part has {expected}"
+        );
+        let volumes: f64 = regions
+            .iter()
+            .map(|region| enclosed(&verts, &region.triangles))
+            .sum();
+        let audited = allowing_whole_walls(verts, regions, Vec::new())
+            .unwrap_or_else(|error| panic!("{off}: {error}"));
+        let volume = region_volume(&audited);
+        assert!((volume / volumes - 1.0).abs() < 5e-8, "{off}: {volume}");
     }
 }
 
@@ -1359,20 +1401,21 @@ fn a_patch_keeps_its_area_when_its_face_is_cut() {
 }
 
 /// G0. Nothing is cut without a joint, across a gap, along a mere edge, where
-/// the facets already match, or where two outlines miss each other by less
-/// than the coordinates of a file can tell.
+/// the facets already match, or where two corners miss each other by less than
+/// the coordinates of a file can tell.
 #[test]
 fn faces_that_do_not_touch_or_already_match_stay_as_they_are() {
     let board = rectangle([0.0, 0.06], [0.0, 0.04]);
     let inside = rectangle([0.02, 0.04], [0.0125, 0.0275]);
     let beside = rectangle([0.06, 0.08], [0.0, 0.04]);
-    let nearly = rectangle([1e-10, 0.02], [0.0125, 0.0275]);
+    let nearly = rectangle([1e-10, 0.02], [1e-10, 0.015]);
     let joint = [(RegionId(1), RegionId(2))];
     for (name, part, bottom, joined) in [
         ("no joint", &inside, 0.002, &joint[..0]),
         ("a gap", &inside, 0.002 + 1e-9, &joint[..]),
         ("one edge", &beside, 0.002, &joint[..]),
-        ("nearly on the edge", &nearly, 0.002, &joint[..]),
+        ("the same facets", &board, 0.002, &joint[..]),
+        ("nearly in the corner", &nearly, 0.002, &joint[..]),
     ] {
         let (verts, regions) = standing(&[(&board, 0.0, 0.002), (part, bottom, 0.003)]);
         let cut = with_cx(|cx| match_joined_faces(&verts, &regions, &[], joined, cx));
