@@ -3629,6 +3629,18 @@ fn bill_flags(r: &JsonValue, out: &mut Vec<Flag>) {
             });
         }
     }
+    for day in items(dotted(r, "bill.day_types")) {
+        for row in items(key(day, "appliances")) {
+            if number_of(dotted(row, "draws.below_180f")).is_some_and(|n| n > 0.0)
+                && let Some(id) = string_of(key(row, "fixture_id"))
+            {
+                out.push(Flag {
+                    code: "HOT_RINSE_BELOW_180F",
+                    subject: id.to_owned(),
+                });
+            }
+        }
+    }
 }
 
 fn with_cx<R>(seed: u64, f: impl FnOnce(&Cx<'_>) -> R) -> R {

@@ -119,7 +119,8 @@ pub(crate) fn cooling_verdicts(report: &str) -> Option<Vec<String>> {
     Some(Answer::of_cooling(report)?.verdicts())
 }
 
-/// The end of a `kitchen-run` in text: the month's bill, what is connected, every finding, and what was not computed.
+/// The end of a `kitchen-run` in text: what became of the food and the water, the month's bill, what is connected,
+/// every finding, and what was not computed.
 /// `file` is the report, which has all of it.
 pub(crate) fn kitchen_result(report: &JsonValue, file: &str) -> String {
     let rows = |key: &str| {
@@ -128,7 +129,14 @@ pub(crate) fn kitchen_result(report: &JsonValue, file: &str) -> String {
             .and_then(JsonValue::as_array)
             .unwrap_or_default()
     };
-    let mut lines = Vec::new();
+    let mut lines = food_lines(report);
+    if lines.len() > MOST {
+        let more = lines.len() - MOST;
+        lines.truncate(MOST);
+        lines.push(format!(
+            "and {more} more: `bill` and `recipe` in the report"
+        ));
+    }
     let total = report
         .path(&["bill", "month", "total_cost"])
         .and_then(JsonValue::as_f64);
@@ -176,6 +184,9 @@ pub(crate) fn kitchen_result(report: &JsonValue, file: &str) -> String {
             if !rows(key).is_empty() {
                 checked.push_str(name);
             }
+        }
+        if appliances(report).any(|(_, row)| row.get("draws").is_some()) {
+            checked.push_str(", the rinse water");
         }
         found.push(format!(
             "the checks that ran found nothing wrong: {checked}"
@@ -326,6 +337,211 @@ pub(crate) fn bills(left: &str, right: &str) -> Option<String> {
     })
 }
 
+fn list<'a>(value: &'a JsonValue, path: &[&str]) -> &'a [JsonValue] {
+    value
+        .path(path)
+        .and_then(JsonValue::as_array)
+        .unwrap_or_default()
+}
+
+/// The appliances of each kind of day in a kitchen's bill, with the name of the day.
+fn appliances(report: &JsonValue) -> impl Iterator<Item = (Option<&str>, &JsonValue)> {
+    list(report, &["bill", "day_types"]).iter().flat_map(|day| {
+        list(day, &["appliances"])
+            .iter()
+            .map(move |row| (day.str_field("day_type"), row))
+    })
+}
+
+/// What became of the food and the water: a line for each batch of a recipe as it is served, and one for each
+/// appliance and food of a day.
+fn food_lines(report: &JsonValue) -> Vec<String> {
+    let mut lines: Vec<String> = list(report, &["recipe", "batches"])
+        .iter()
+        .filter_map(served)
+        .collect();
+    let several = list(report, &["bill", "day_types"]).len() > 1;
+    for (day, row) in appliances(report) {
+        let day = day
+            .filter(|_| several)
+            .map(|day| format!("on `{}` days ", escape_text(day)))
+            .unwrap_or_default();
+        lines.extend(handled(row).iter().map(|line| format!("{day}{line}")));
+    }
+    lines
+}
+
+/// A temperature in both scales that kitchens use.
+fn warmth(kelvin: f64) -> String {
+    let celsius = kelvin - 273.15;
+    format!("{celsius:.1} °C ({:.1} °F)", celsius * 1.8 + 32.0)
+}
+
+/// `4 plates`, `1 plate`, and `3 of 4 plates` when the day ended before the others were done.
+fn many(done: usize, all: usize, one: &str, more: &str) -> String {
+    let name = if all == 1 { one } else { more };
+    if done == all {
+        format!("{all} {name}")
+    } else {
+        format!("{done} of {all} {name}")
+    }
+}
+
+/// How a batch of a recipe reaches the plate.
+fn served(batch: &JsonValue) -> Option<String> {
+    let dish = batch.get("served")?;
+    let share = dish
+        .f64_field("yield_fraction")
+        .map(|share| format!(", {:.0} % of what went in", share * 100.0))
+        .unwrap_or_default();
+    Some(format!(
+        "batch `{}` is served after {}: {} on average, {} in the middle, {}{share}; no measured recipe to compare with",
+        escape_text(batch.str_field("batch_id")?),
+        lasting(dish.f64_field("took_s")?),
+        warmth(dish.f64_field("mean_k")?),
+        warmth(dish.f64_field("core_k")?),
+        amount(dish.f64_field("weight_kg")?, "kg"),
+    ))
+}
+
+/// A length of time to the minute.
+fn lasting(seconds: f64) -> String {
+    let minutes = (seconds / 60.0).round();
+    if seconds < 90.0 {
+        format!("{seconds:.0} s")
+    } else if minutes < 120.0 {
+        format!("{minutes:.0} min")
+    } else {
+        format!(
+            "{:.0} h {:.0} min",
+            (minutes / 60.0).floor(),
+            minutes % 60.0
+        )
+    }
+}
+
+/// The readings `key` that the rows have.
+fn readings<'a>(rows: &'a [&JsonValue], key: &'a str) -> impl Iterator<Item = f64> + 'a {
+    rows.iter().filter_map(move |row| row.f64_field(key))
+}
+
+/// What an appliance's day did to its water or food, each number for one unit of the appliance.
+fn handled(row: &JsonValue) -> Vec<String> {
+    let Some(id) = row.str_field("fixture_id") else {
+        return Vec::new();
+    };
+    let units = row.f64_field("units").unwrap_or(1.0);
+    let each = if units > 1.0 {
+        format!(", each of {units:.0}")
+    } else {
+        String::new()
+    };
+    let mut said = Vec::new();
+    said.extend(row.get("draws").and_then(rinses));
+    said.extend(kettle(list(row, &["batches"])));
+    for (key, one, more) in [
+        ("held", "plate", "plates"),
+        ("cooked", "load", "loads"),
+        ("reheated", "load", "loads"),
+    ] {
+        let loads = list(row, &[key]);
+        let mut foods = Vec::new();
+        for food in loads.iter().filter_map(|load| load.str_field("food")) {
+            if !foods.contains(&food) {
+                foods.push(food);
+            }
+        }
+        for food in foods {
+            let same: Vec<&JsonValue> = loads
+                .iter()
+                .filter(|load| load.str_field("food") == Some(food))
+                .collect();
+            said.extend(plates(food, &same, (one, more)));
+        }
+    }
+    let id = escape_text(id);
+    said.iter()
+        .map(|line| format!("`{id}`{each}: {line}"))
+        .collect()
+}
+
+fn rinses(draws: &JsonValue) -> Option<String> {
+    let coldest = warmth(draws.f64_field("coldest_out_k")?);
+    let count = draws.f64_field("count")?;
+    let below = draws.f64_field("below_180f")?;
+    let below = if below > 0.0 {
+        format!("{below:.0}")
+    } else {
+        "none".to_owned()
+    };
+    Some(format!(
+        "{count:.0} rinses, {below} below 180 °F, the coldest {coldest}"
+    ))
+}
+
+fn kettle(batches: &[JsonValue]) -> Option<String> {
+    let out: Vec<&JsonValue> = batches
+        .iter()
+        .filter(|batch| batch.f64_field("out_k").is_some())
+        .collect();
+    let coldest = readings(&out, "out_k").reduce(f64::min)?;
+    let mut line = format!(
+        "{}, taken out at {} or more",
+        many(out.len(), batches.len(), "batch", "batches"),
+        warmth(coldest)
+    );
+    if let Some(slowest) = readings(&out, "heat_up_s").reduce(f64::max) {
+        let _ = write!(line, ", hot after {} at the latest", lasting(slowest));
+    }
+    let cold = out.len() - readings(&out, "heat_up_s").count();
+    if cold > 0 {
+        let _ = write!(line, "; {cold} taken out before it was hot");
+    }
+    Some(line)
+}
+
+/// The loads of one food. A plate and a cooked load are read in their middle; what a microwave oven heated, on
+/// average and at its coldest spot.
+fn plates(food: &str, loads: &[&JsonValue], (one, more): (&str, &str)) -> Option<String> {
+    let (key, place) = if loads[0].get("mean_k").is_some() {
+        ("mean_k", "on average")
+    } else {
+        ("centre_k", "in the middle")
+    };
+    let coldest = readings(loads, key).reduce(f64::min)?;
+    let mut line = format!(
+        "{} of {}, {} or more {place}",
+        many(readings(loads, key).count(), loads.len(), one, more),
+        escape_text(food),
+        warmth(coldest)
+    );
+    if let Some(spot) = readings(loads, "coldest_k").reduce(f64::min) {
+        let _ = write!(line, ", the coldest spot {}", warmth(spot));
+        let short = loads
+            .iter()
+            .filter(|load| {
+                load.f64_field("coldest_k").is_some()
+                    && load.f64_field("coldest_at_165f_after_s").is_none()
+            })
+            .count();
+        if short > 0 {
+            let _ = write!(line, "; in {short} a spot never reached 165 °F");
+        }
+    }
+    // Less than half a percent would read as none at all.
+    if let Some(lost) = readings(loads, "water_lost")
+        .reduce(f64::max)
+        .filter(|lost| *lost >= 0.005)
+    {
+        let _ = write!(line, "; up to {:.0} % of its water lost", lost * 100.0);
+    }
+    if let Some(gap) = loads.iter().find_map(|load| load.str_field("known_gap")) {
+        let gap = gap.split(" here: ").next().unwrap_or(gap);
+        let _ = write!(line, "; in this model: {}", escape_text(gap));
+    }
+    Some(line)
+}
+
 /// The lines of a kitchen's bill, and what `kitchen-run` found wrong.
 pub(crate) fn kitchen_lines(report: &JsonValue) -> Vec<String> {
     let rows = |path: &[&str]| {
@@ -415,6 +631,9 @@ fn finding(code: &str, subject: &str) -> String {
         "HOT_HOLD_FALLS_BELOW_LIMIT" => {
             format!("`{one}` falls below the lowest holding temperature")
         }
+        "HOT_RINSE_BELOW_180F" => format!(
+            "rinse water leaves `{one}` below 180 °F, too cold for most hot-water dishwashers (FDA Food Code 4-501.112)"
+        ),
         "FRYER_OIL_PASSES_DISCARD_LIMIT_IN_ONE_DAY" => {
             format!("the oil of `{one}` is past its discard limit within one day")
         }
@@ -1161,6 +1380,56 @@ mod tests {
         }
         assert!(!words.contains("nothing wrong"), "{words}");
         assert!(!words.contains("Fixed"), "{words}");
+    }
+
+    /// The numbers are those of the shipped warm side with its booster at 6 kW, of its lamp, and of the fries.
+    #[test]
+    fn a_kitchen_says_how_the_food_and_the_water_come_out() {
+        let kitchen = |days: &str, flags: &str| {
+            JsonValue::parse(&format!(
+                r#"{{"bill":{{"day_types":[{days}]}},"flags":[{flags}],"recipe":{{"batches":[
+                {{"batch_id":"potatoes","served":{{"took_s":720,"mean_k":315.657,"core_k":319.682,"weight_kg":0.435032,"yield_fraction":0.639754}}}}]}}}}"#
+            ))
+            .unwrap()
+        };
+        let day = |name: &str, below: u32, coldest: f64| {
+            format!(
+                r#"{{"day_type":"{name}","appliances":[
+                {{"fixture_id":"griddle"}},
+                {{"fixture_id":"booster","draws":{{"count":160,"below_180f":{below},"coldest_out_k":{coldest}}}}},
+                {{"fixture_id":"kettle","batches":[{{"heat_up_s":2685,"out_k":363.055}},{{"heat_up_s":null,"out_k":340.15}},{{"heat_up_s":null,"out_k":null}}]}},
+                {{"fixture_id":"lamp","held":[{{"food":"chicken","centre_k":337.934,"water_lost":0.023}}]}},
+                {{"fixture_id":"oven","reheated":[
+                  {{"food":"rice","mean_k":337.251,"coldest_k":305.626,"coldest_at_165f_after_s":null,"water_lost":0.026,"known_gap":"the food dries too far here: 46 g and 58"}},
+                  {{"food":"rice","mean_k":359.723,"coldest_k":350.0,"coldest_at_165f_after_s":200,"water_lost":0.132}},
+                  {{"food":"sauce","mean_k":357.17,"coldest_k":null,"coldest_at_165f_after_s":null}}]}}]}}"#
+            )
+        };
+        let found = r#"{"code":"HOT_RINSE_BELOW_180F","subject":"booster"}"#;
+        let words = kitchen_result(&kitchen(&day("open", 159, 341.768), found), "k.json");
+        assert_eq!(
+            words,
+            "result
+  batch `potatoes` is served after 12 min: 42.5 °C (108.5 °F) on average, 46.5 °C (115.8 °F) in the middle, 0.435 kg, 64 % of what went in; no measured recipe to compare with
+  `booster`: 160 rinses, 159 below 180 °F, the coldest 68.6 °C (155.5 °F)
+  `kettle`: 2 of 3 batches, taken out at 67.0 °C (152.6 °F) or more, hot after 45 min at the latest; 1 taken out before it was hot
+  `lamp`: 1 plate of chicken, 64.8 °C (148.6 °F) or more in the middle; up to 2 % of its water lost
+  `oven`: 2 loads of rice, 64.1 °C (147.4 °F) or more on average, the coldest spot 32.5 °C (90.5 °F); in 1 a spot never reached 165 °F; up to 13 % of its water lost; in this model: the food dries too far
+  `oven`: 1 load of sauce, 84.0 °C (183.2 °F) or more on average
+  found: rinse water leaves `booster` below 180 °F, too cold for most hot-water dishwashers (FDA Food Code 4-501.112)
+  every value: k.json
+"
+        );
+        // Hot enough on every day: said for each kind of day, and named among the checks.
+        let days = [day("open", 0, 356.241), day("sunday", 0, 356.35)].join(",");
+        let words = kitchen_result(&kitchen(&days, ""), "k.json");
+        for line in [
+            "  on `open` days `booster`: 160 rinses, none below 180 °F, the coldest 83.1 °C (181.6 °F)\n",
+            "  on `sunday` days `booster`: 160 rinses, none below 180 °F, the coldest 83.2 °C (181.8 °F)\n",
+            "  the checks that ran found nothing wrong: the plan, the rinse water\n",
+        ] {
+            assert!(words.contains(line), "no {line:?} in {words}");
+        }
     }
 
     /// A search that ran out of time cannot be resumed, one that was told to pause can.

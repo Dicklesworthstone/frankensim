@@ -127,6 +127,9 @@ fn both_recipes_go_from_prep_to_plate_through_the_program() {
             string(&steps[steps.len() - 1], "step").contains(last),
             "{name}"
         );
+        let said = String::from_utf8(out.stdout).expect("UTF-8");
+        let line = format!("\n  batch `{}` is served after ", string(b, "batch_id"));
+        assert!(said.contains(&line), "{name}: {said}");
         // What the operator asked for: when, how warm and how much.
         for key in ["took_s", "core_k", "mean_k", "weight_kg", "yield_fraction"] {
             assert!(num(b, &format!("served/{key}")) > 0.0, "{name}: {key}");

@@ -9,7 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use fs_cli::kitchen_run::{report_metrics, screen_request};
+use fs_cli::kitchen_run::{report_flags, report_metrics, screen_request};
 use fs_scenario::kitchen::{JsonValue, parse_canonical_json, write_canonical_json};
 
 /// Heat to warm a kilogram of water by a kelvin between 15 C and 90 C, to half a percent.
@@ -99,7 +99,8 @@ fn water_kwh(kg: f64, rise_k: f64) -> f64 {
     kg * WATER_J_KG_K * rise_k / 3.6e6
 }
 
-/// Run `frankensim kitchen-run` on the example `name`: each of `ids` is on its bill.
+/// Run `frankensim kitchen-run` on the example `name`: each of `ids` is on its bill and has a line in the printed
+/// result.
 fn through_the_program(name: &str, ids: &[&str]) {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "kitchen-warm-{}-{}",
@@ -119,7 +120,9 @@ fn through_the_program(name: &str, ids: &[&str]) {
     );
     let text = fs::read_to_string(dir.join("kitchen_run.json")).expect("the report");
     let report = parse_canonical_json(&text).expect("the report is JSON");
+    let said = String::from_utf8(out.stdout).expect("UTF-8");
     for &id in ids {
+        assert!(said.contains(&format!("\n  `{id}`: ")), "{id} in {said}");
         let r = row(&report, id);
         assert_eq!(get(r, "basis"), &JsonValue::String("ungraded".to_owned()));
         assert!(num(r, "energy_cost") > 0.0, "{id} is on the bill");
@@ -441,13 +444,18 @@ fn rank_the_heater_limits_by_rinses_below_180f() {
 fn a_booster_too_small_for_its_racks_rinses_too_cold() {
     let rinse = |element_w: f64| {
         let r = kitchen(&[(&["models", BOOSTER, "element_w"], &element_w.to_string())]);
-        let draws = get(row(&r.expect("runs"), BOOSTER), "draws").clone();
+        let r = r.expect("runs");
+        let draws = get(row(&r, BOOSTER), "draws");
         println!("case=warm-booster element_w={element_w} {draws:?}");
-        (num(&draws, "below_180f"), num(&draws, "coldest_out_k"))
+        let found = report_flags(&r)
+            .iter()
+            .any(|f| f.code == "HOT_RINSE_BELOW_180F" && f.subject == BOOSTER);
+        (num(draws, "below_180f"), num(draws, "coldest_out_k"), found)
     };
-    assert!(rinse(12_000.0).0 < 0.5);
-    let (cold, coldest_k) = rinse(6_000.0);
-    assert!(cold > 100.0, "{cold} of 160 racks");
+    let (cold, _, found) = rinse(12_000.0);
+    assert!(cold < 0.5 && !found, "{cold} of 160 racks");
+    let (cold, coldest_k, found) = rinse(6_000.0);
+    assert!(cold > 100.0 && found, "{cold} of 160 racks");
     let steady_k = 316.483 + 6_000.0 / (4.96 / 90.0 * WATER_J_KG_K);
     assert!(
         (coldest_k - steady_k).abs() < 2.0,

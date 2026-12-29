@@ -10455,10 +10455,13 @@ the same, and no verdict is made up while printing.
   When the boundary term leads the known errors, the answer uses the ambient range and fan
   pressure tolerance recorded in the report. Their contribution is joint. A report without
   that detail keeps the general label for boundary conditions.
-- Kitchens (`kitchen-run`, text; the JSON record holds the whole report): the month's bill and its lines when the
+- Kitchens (`kitchen-run`, text; the JSON record holds the whole report): how each batch of a recipe is served and how
+  the water or food of each appliance came out (at most 12 lines), the month's bill and its lines when the
   file has an operating month, the rated electricity, the fullest circuit, each gas line, every finding as a sentence,
-  and the names of what was not computed. "The checks that ran found nothing wrong" lists those checks and is said
-  only of a report without findings. Test: `run_answer::tests::a_kitchen_says_what_it_found_and_what_it_left_out`.
+  and the names of what was not computed. The food lines give the coldest load, the worst water loss and the first
+  half of the row's `known_gap`. "The checks that ran found nothing wrong" lists those checks and is said
+  only of a report without findings. Tests: `run_answer::tests::a_kitchen_says_what_it_found_and_what_it_left_out`,
+  `run_answer::tests::a_kitchen_says_how_the_food_and_the_water_come_out`.
 - An undecided requirement names the errors that nobody measured and how large they may be before the
   answer changes. It is never printed as a yes.
 - `explain` on an assembly or a cooling project ends with this block, with all values. Under the first
@@ -10537,7 +10540,8 @@ frankensim kitchen-run crates/fs-cli/tests/kitchen_warm/fast_casual_warm_side.js
 - `dish_booster`: a rinse-water heater. `element_w`, `tank_kg`, `standing_loss_w_k`,
   `thermostat_differential_k`, `setpoint_k`. Its day lists draws of `water`. The row's `draws` give the
   coldest rinse and how many came out below 180 F, the least a hot-water machine may rinse at (FDA Food
-  Code 4-501.112; 165 F for a stationary-rack single-temperature machine).
+  Code 4-501.112; 165 F for a stationary-rack single-temperature machine). One such draw raises the finding
+  `HOT_RINSE_BELOW_180F`; whoever has the 165 F machine reads `coldest_out_k` instead.
 - `heat_lamp`: a strip lamp over a pass shelf. `element_w`, `element_diameter_m`, `element_length_m`,
   `element_emissivity`, `reflector_absorptivity`, `width_m`, `length_m`, `height_m`, `shelf_sheet_m`,
   `room_rh`. Its day lists food `loads` (one-sided slabs on plates). The row's `held` give each plate's
