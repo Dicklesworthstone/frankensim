@@ -155,6 +155,42 @@ fn io_001_round_trips_within_format_precision() {
     );
 }
 
+/// `-0` is the number `0`. A closed part stays closed whichever of the two its file writes at a corner.
+#[test]
+fn io_001b_a_negative_zero_does_not_open_a_closed_part() {
+    let mesh = octa();
+    let mut binary = fs_io::stl::write_stl(&mesh);
+    let mut text = String::from("solid part\n");
+    let mut zeros = 0;
+    for facet in 0..mesh.triangles.len() {
+        text.push_str(" facet normal 0 0 0\n  outer loop\n");
+        for (corner, p) in mesh.tri(facet).into_iter().enumerate() {
+            text.push_str("   vertex");
+            for (axis, x) in [p.x, p.y, p.z].into_iter().enumerate() {
+                zeros += usize::from(x == 0.0);
+                if x == 0.0 && zeros % 2 == 1 {
+                    text.push_str(" -0.0");
+                    // The sign bit of a coordinate behind the header, the facet's normal and the corners before.
+                    binary[84 + 50 * facet + 12 * (corner + 1) + 4 * axis + 3] = 0x80;
+                } else {
+                    text.push_str(&format!(" {x}"));
+                }
+            }
+            text.push('\n');
+        }
+        text.push_str("  endloop\n endfacet\n");
+    }
+    text.push_str("endsolid part\n");
+    assert_eq!(zeros, 48);
+    for bytes in [text.as_bytes(), &binary[..]] {
+        let part = fs_io::stl::read_stl(bytes).expect("stl parses");
+        assert_eq!(part.positions.len(), 6);
+        assert_same_geometry(&mesh, &part, 1e-6, "negative zeros");
+        let defects = import_mesh(bytes, "stl").expect("import").defects;
+        assert!(defects.is_empty(), "{defects:?}");
+    }
+}
+
 #[test]
 fn io_002_quarantine_repair_promote_on_the_defect_zoo() {
     // Dirty mesh: tetra + duplicate face + degenerate face + a hole

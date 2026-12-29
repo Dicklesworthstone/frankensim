@@ -20,7 +20,9 @@ fn f32_le(bytes: &[u8], at: usize) -> Result<f32, IoError> {
 }
 
 /// Weld exactly-equal vertex positions into an indexed soup (STL stores
-/// per-facet corners; bitwise-equal coordinates weld — no tolerance).
+/// per-facet corners; equal coordinates weld — no tolerance). `-0.0` and
+/// `0.0` are one number with two bit patterns, and programs that mirror or
+/// turn a part write both, so every zero is kept as `0.0`.
 fn weld(corners: &[[f64; 3]]) -> Soup {
     let mut index: BTreeMap<[u64; 3], u32> = BTreeMap::new();
     let mut positions = Vec::new();
@@ -29,6 +31,7 @@ fn weld(corners: &[[f64; 3]]) -> Soup {
     for tri in tris {
         let mut ids = [0u32; 3];
         for (slot, c) in ids.iter_mut().zip(tri) {
+            let c = c.map(|x| if x == 0.0 { 0.0 } else { x });
             let key = [c[0].to_bits(), c[1].to_bits(), c[2].to_bits()];
             *slot = *index.entry(key).or_insert_with(|| {
                 positions.push(Point3::new(c[0], c[1], c[2]));
