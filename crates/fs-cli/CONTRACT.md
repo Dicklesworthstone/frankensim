@@ -1929,11 +1929,15 @@ competing-checkpoint refusal independently of cooling physics.
 
 Two histories of one run compete when a resumed run could go on from either. Finished histories with the
 same stage receipts do not: a command given twice stores its run twice, and `explain` and `export` read
-the first. Finished histories whose receipts differ are still refused.
+the first. The receipts of the import and of the report may differ, because they name operations of the
+ledger. Finished histories whose other receipts differ are still refused.
 
-Several processes that write one ledger remain outside the ledger's claims (`fs-ledger/CONTRACT.md`). When two
-runs record at the same moment, the later one ends with `cli-solve-ledger` and the advice to give the same
-command again or to name a ledger file for each.
+Commands that record in one ledger at the same moment take turns. Each reserves the writer for its short group
+of writes and waits up to 40 seconds for it; no command holds it while it computes. Two equal commands give
+one result: most find the record of the one that was first, a cooling run may be stored twice and is read once.
+A command whose wait runs out ends with `LedgerBusy` and the advice to give it again or to name a
+ledger file for each. That several processes may write one file rests on the database engine, which does not
+certify it (`fs-ledger/CONTRACT.md`).
 
 No-claim boundary: Stage 1 factors the durable stage driver only; assembly
 lowering/execution stages (`admit -> lower -> plan -> run -> probe -> report`)
@@ -2832,7 +2836,13 @@ file in the system's temporary folder unless `--ledger` names one.
 - A row's identity covers the solver's input and output, the comparison and the
   constellation lock. `--row <name or run identity>` solves one row again and
   prints it: exit 0 if it is inside its allowed error, 4 if not, 3 if the row
-  cannot be run.
+  cannot be run. The first twelve digits of the identity are enough; the
+  identities are looked up in the `ledgered-runs.jsonl` of `--out-dir`.
+- `vv-scorecard [<file>]` prints every comparison of a scorecard with its error
+  and the start of its run identity, the measured ones first. With
+  `--explain-level 0..3`, and in JSON, it prints a decision card instead. That
+  card is `INDETERMINATE` and `Estimated` as long as the scorecard has no
+  coverage figure, however many runs it counts.
 - `--closed-form-check [--out <path>]` compares the cooling solvers with exact
   formulas. It is verification only: the result reads `not-assessed` for
   validation. `--blind-exam`, an earlier name that promised more than this, is
@@ -5331,8 +5341,11 @@ one root entity and takes exactly one source.
 operands, mixed mesh/STEP policies, non-integer repair/root values, and
 non-finite or non-positive STEP spacing are refused. Project inputs are capped
 at 16 MiB before parsing.
-`.fsim` selects the canonical s-expression spelling and `.json` the canonical
-JSON spelling; unknown extensions are refused rather than guessed.
+`.fsim` selects the s-expression spelling and `.json` the JSON spelling;
+unknown extensions are refused rather than guessed. A project file may be laid
+out by hand: line breaks, spaces, comments and units are free
+(`fs_project::parse_file`), and its project hash is that of the canonical
+text, which is what a ledger keeps.
 
 `validate` invokes the strict `fs-project` reader and all of its recognition
 and semantic checks. A successful result reports the canonical project hash,
@@ -6242,7 +6255,11 @@ project declares `solver.fidelity = "ladder"`, the stage solves the audited base
 and then up to two further rungs, each one uniform 1→8 refinement of the
 labeled complex (fs-mesh CONTRACT item 16: walls split in place with their
 parent facet, labels replicated, volume preserved), taken while the next rung
-still fits the declared memory budget (`memory_bytes / 256` tets). Declared
+still fits the declared memory budget (`memory_bytes / 256` tets). When the base
+or its first subdivision falls below the dihedral floor, the mesh without the
+points added for shape is the base instead, if it passes both; the `richardson`
+detail says so. A later rung below the floor ends the ladder with
+`"stop":"mesh-quality"`, and the rungs already solved give the answer. Declared
 matching-P1 finite contacts are resolved again on every rung: the two
 region-owned traces must have exact matching subtriangles, each contained in
 its retained source face and covered by the same declared interface/card.
@@ -6465,11 +6482,16 @@ stops at half of it instead of at the looser declared nonlinear tolerance;
 beside a coupled air stream the term stays NO-DATA with the reason. The bound
 excludes air-network arithmetic and tracks only assembled magnitudes, not
 element-level cancellation, so it is Estimated. Propagation re-solves skip it.
-The Parameters term moves every material binding's declared relative
-conductivity tolerance (fsim v6) to its lower and then its upper bound
-together, re-solving at base fidelity with the card's sampled knots scaled
-over the same temperature span. Its half-width is the larger deviation. With
-no declared tolerance it stays NO-DATA, because the bound cards state no
+The Parameters term moves each material binding's declared relative
+conductivity tolerance (fsim v6) to its bounds as an input of its own,
+re-solving at base fidelity with the card's sampled knots scaled over the same
+temperature span. Up to three tolerances are solved in every combination of
+their bounds (2, 4 or 8 solves) and the half-width is the largest deviation.
+More than three are moved one at a time (two solves each) and their largest
+deviations are added, which covers the combinations to first order. Declared
+joint bands are crossed with those combinations, up to 64 solves; beside more
+than three tolerances their largest deviation is added instead. With no
+declared tolerance it stays NO-DATA, because the bound cards state no
 conductivity uncertainty. The Geometry term moves every exterior boundary
 vertex of regions assigned from an artifact that declares a surface offset
 (fsim v7) by +/- the offset along its area-weighted outward normal, keeping
@@ -7597,8 +7619,8 @@ the diagnostic identity the binding layer already defines.
 - Argument order never changes semantic output except for the documented
   position-independent `--json` flag.
 - A successful validation has exactly zero `DecodedProject::findings()` and
-  no lenient default or canonicalization receipt, because the CLI uses strict
-  readers.
+  no filled-in default. It has a canonicalization receipt exactly when the file
+  is laid out differently from its canonical text.
 - Every refusal has a non-empty code, message, and suggested fix.
 - User-controlled strings are escaped before JSON emission; every JSON record
   is one line.
@@ -7801,16 +7823,28 @@ no intra-kernel wall-time guarantee is claimed.
 A steady solve with a `temperature-max` requirement and at least one powered
 surface also computes `hottest_point` in the conduction receipt
 (`frankensim.cli.hottest-point-range.v1`): `lower` and `upper` enclose the
-hottest temperature of the conduction problem as posed, on the published mesh,
-from four averaging points and at most 60 surface patches, so a rerun gives the
-same range. When no ladder or adaptive estimate exists it fills the
-discretization term (`equilibrated-flux-point-bound`) with the half-width that
-covers the range around the reported maximum. One air path cooling one surface
+hottest temperature of the conduction problem as posed, from four averaging
+points and at most 60 surface patches, so a rerun gives the same range. It is
+proven on one solved mesh of `cells` cells: the published one or, where that is
+too large, the finest smaller one of its ladder, whose shape, heat and film are
+the same. Where the part's one material conducts differently at different
+temperatures, `varying_conductivity` names the temperature and the conductivity
+of the linear problem the proof was made on. The range fills the discretization term (`equilibrated-flux-point-bound`)
+with the half-width that covers the range around the reported maximum, unless
+the ladder or the adaptive study gives a narrower estimate. The receipt holds
+the numbers of the range, not the dual fields behind them, so the range can be
+recomputed by a rerun but not checked from the receipt. One air path cooling one surface
 is admitted: the heat balance fixes the air's reference temperature whatever the
-wall field is, and the shift from the solve's value is added. Natural
-convection, radiation, joints, several cooled surfaces, volume heat, meshes over
-16,384 cells or half the declared memory give `status: "no-data"` with the
-reason; the solve itself is unaffected. The range excludes input tolerances,
+wall field is, and the shift from the solve's value is added (`air_shift`). So is
+still air along one surface under the law of an upright plate: there the heat
+balance fixes the surface's mean temperature and with it the film, and the
+film's remaining error is added as a shift of the air. Still air along several
+surfaces or under another law, radiation, joints, several surfaces cooled by one
+air path, volume heat, a varying conductivity beside another material, a range
+that ends more than five times as far above the air as the computed hottest
+point, and studies whose first mesh already has over 16,384 cells or needs over
+half the declared memory give
+`status: "no-data"` with the reason; the solve itself is unaffected. The range excludes input tolerances,
 the shape's distance from the drawing and the film model, and the verdict stays
 Estimated.
 
@@ -10017,8 +10051,13 @@ imported first, refusals, the examples on the help page) and
   larger than assumed, or that the limit would still be in doubt.
 - **The shape** comes from sizes (base and straight fins, one closed shell cut along the same
   lines on every face) or from the reader's own closed STL file. Faces are named by side; a
-  source of a stated size sits in the middle of the bottom. The output gives the area of every
+  source of a stated size sits in the middle of the bottom unless its line gives a place. The output gives the area of every
   named face, and `faces.svg` shows them from above and from below.
+- **Several sources** (`3gc12.29.93`) are several `heat` lines. `heat 10 W on 12 x 12 mm at 20 x 30 mm` says where the
+  middle of a source is, counted from the left front corner of the base, and the output repeats it. Each becomes a heated
+  face with its own watts; `insulated bottom` is what is left around them. Two that share a face, one that reaches over the
+  edge, and a size beside another side than the bottom are refused with the line. With several sources the answer is for
+  the metal: `joint` takes one source and is refused, because each would have a step of its own.
 - **Which faces cool.** The air of a fan passes the channels and the tips of the fins; its heat
   transfer coefficient is not put on the bottom, the sides and the ends, which count as insulated.
   That is the safe side. `insulated` with some of `bottom, sides, ends` names the insulated faces,
@@ -10034,7 +10073,12 @@ imported first, refusals, the examples on the help page) and
   the change in the answer when the project is solved again with half and twice the value. Those
   solves use one mesh throughout. A Reynolds number from 2300 to 3000, a name that fits several
   cards and a card that does not cover the run's temperatures are refused with the choices.
-- **Materials.** Fifty cards come with the program: aluminium 6061-T6, 2024-T3 and 7075-T6, pure
+  Each line has the words it understands: any other word, and a second value for the same thing, is refused with the
+  line's number instead of being passed over. Only names are free: a material, a surface, an appliance, a file.
+  Where a card ends inside the run's temperatures, its value at that end is offered as a line with a
+  number of the reader's own; how far off that may be is for the reader to say, and nothing is extrapolated without it.
+- **Materials.** Fifty-four cards come with the program: aluminium 6061-T6, 2024-T3 and 7075-T6, cast aluminium
+  A356-T6, 356-T6, 319-T7 and 206-T6 (one composition and heat treatment each, from 25 C up), pure
   aluminium, pure copper, brass 70/30 and 85/15, magnesium AZ31B, titanium Ti-6Al-4V, mild steel, stainless 303, 304, 316,
   321, 347, 410 and 430 and
   the expanded polystyrene of NIST SRM 1453, the light glass wool of NBS SRM 1451, and dry and damp plywood, corkboard, mineral wool, wood fiberboard and natural
@@ -10048,12 +10092,24 @@ imported first, refusals, the examples on the help page) and
   written into the full file as `:query-at` and listed with the assumptions. A condition with a
   range is the reader's: `with bulk-density 41 kg/m3`. Without that line the file is refused with
   the condition's name and range.
+- **How far off a card's conductivity may be.** The built-in cards have a share of their own, with its source. For any
+  other card it is what the card states: a half-width, taken twice where the card gives it with less than 90 percent
+  confidence. Only a card that states nothing gets the 10 percent the short form assumes, and the answer says which of
+  these it was. A percentage on the `material` line comes before all of them.
+- **The temperatures a heatsink's card is asked for** go beyond the run's own, as far as one claim of the card holds: up,
+  so that a part far over its limit is told by how much, and down, at most as far below the coldest air as the limit is
+  above it, because a coarse mesh can put a strongly cooled corner a little below the air. No claim: a card that starts
+  just at the air's temperature; there such a corner still ends the run.
 - **A material without a card** is given by its conductivity: `material brick, 0.72 W/(m K), 10 %`, of which
   only the number is needed. It becomes a card in the `<name>-full` folder that holds the number at every
   temperature of the run. The card names the line as its source, its claim points at no observation, and it
   states no uncertainty. The share is the reader's, or 10 % by assumption; as with a built-in card it is an input
   of a heatsink's project and leaves a slab `not decided`, with what would follow if it holds. No claim: how the
   conductivity changes with temperature, which the share has to cover.
+- **A part of one's own** (`shape part.stl, mm`; the units are mm, cm, m and in) takes the place of base and fins. The
+  solver works in metres, so a file in another unit is written again in metres beside the full project, with every digit
+  of the original, and the boxes that pick its faces are in metres too. What the output says stays in the reader's unit.
+  No claim: a file whose stated unit is wrong; the areas of its faces in the output show that.
 - **The joint between a source and the metal** is one line: `joint 75 um, 1.3 W/(m K), 30 %`, `joint 0.7 cm2K/W, 30 %`
   or, from a data sheet, `joint 0.4 K/W, 10 %`. The heat enters evenly over its face, so the source is hotter than the metal
   under it by the same step everywhere, watts times resistance over area. The limit of the `keep` line then holds for the
@@ -10868,6 +10924,7 @@ decrement, current limit, arc, equipment duty or rating.
   library function with tests; no command calls it since the live race above replaced it, and
   there is no `--coarse-study` option.
 - `frankensim [--json] study <study.fsim> <ledger.db> --symmetry-quotient <k-fold>`
-  (`k >= 2`) runs `solve_symmetric_array_quotient` over the retained iterate response
-  vector and emits structured `"symmetry_quotient"` telemetry (`admitted`,
-  `refused_asymmetric`, or `refused_dimension`).
+  (`k >= 2`) always refuses and says why in `"symmetry_quotient"`: `refused_undeclared_cyclic_operator`,
+  because no study file can declare that its parts repeat, or `refused_dimension` where the number of
+  retained iterates is no multiple of `k`. `solve_symmetric_array_quotient` is a library function with
+  tests; no command calls it.
