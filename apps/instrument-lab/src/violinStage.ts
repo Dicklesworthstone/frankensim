@@ -1008,6 +1008,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
         size=Math.max(.961,1.39/camera.aspect);
       }
       controls.target.applyEuler(group.rotation);
+      // Let the frame of a tall stage cut the coat, not its own lower edge.
+      if(interactive&&!dissection&&narrow)controls.target.y+=.09;
       if(dissection){
         const side=camera.aspect>1.35;
         insets.layout(side);
