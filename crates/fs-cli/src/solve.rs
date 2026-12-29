@@ -1017,9 +1017,9 @@ const THERMAL_PIPELINE_SCHEMA: PipelineSchema = PipelineSchema {
     session_open_prefix: "solve-open",
     meter_prefix: "solve-meter",
     resume_command_prefix: "frankensim solve --resume",
-    budget_resume_hint: "raising budgets changes the project identity and starts a fresh                          run `frankensim solve <project> <ledger>`; completed artifacts                          deduplicate by content",
-    incompatible_run_hint: "the run was retained by a different driver or stage-receipt schema; re-run the                             solve with this binary (the retained run stays in the ledger) or export it with                             the binary that produced it",
-    unknown_run_hint: "pass the run id printed by `frankensim solve` and the same ledger path",
+    budget_resume_hint: "raising budgets changes the project identity and starts a fresh run: `frankensim solve <project> <ledger>`; completed artifacts deduplicate by content",
+    incompatible_run_hint: "the run was retained by a different driver or stage-receipt schema; re-run the solve with this binary (the retained run stays in the ledger) or export it with the binary that produced it",
+    unknown_run_hint: "pass the run id as the run printed it, and the ledger file it was made in",
     run_noun: "solve run",
     terminal_fallback_stage: "qoi",
 };
@@ -2960,8 +2960,8 @@ fn resume_solve_inner<'a>(
     let run = SolveRunId::parse_hex(run_id_hex).ok_or_else(|| {
         SolveRefusal::plain(
             "cli-solve-run-id",
-            format!("`{run_id_hex}` is not a 64-hex run id"),
-            "pass the run id printed by `frankensim solve`",
+            format!("`{run_id_hex}` is not a whole run id"),
+            "a run id has 64 characters; copy the whole one from the output of the run",
         )
     })?;
     let invocation = InvocationWorkLedger::default();

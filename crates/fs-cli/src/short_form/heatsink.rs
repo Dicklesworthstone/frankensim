@@ -4,7 +4,9 @@ use std::path::Path;
 
 use fs_conduction::component::radiosity::parallel_rectangles_view_factor;
 use fs_conduction::radiation::{EMISSIVITY_DIMS, SURFACE_EMISSIVITY_PROPERTY};
-use fs_convection::{CorrelationId, CorrelationInputs, evaluate};
+use fs_convection::{
+    CorrelationId, CorrelationInputs, DiscrepancyBasis, correlation_catalog, evaluate,
+};
 
 use super::material::{self, Choice};
 use super::measure::{Kind, Phrase, phrases};
@@ -2183,6 +2185,27 @@ fn calm(part: &Part, line: &Line) -> Result<Calm, Refused> {
     })
 }
 
+/// What the card of a law allows for the error of the law, and whether anybody measured that.
+fn allows(law: CorrelationId) -> String {
+    let card = correlation_catalog()
+        .into_iter()
+        .find(|card| card.id == law);
+    card.map_or_else(String::new, |card| {
+        let percent = card.model.discrepancy_rel * 100.0;
+        match card.discrepancy_basis {
+            DiscrepancyBasis::AnalyticIdealLimit => String::new(),
+            DiscrepancyBasis::EngineeringAllowance => {
+                format!(" ({percent:.0} percent for its error is an allowance, not a measurement)")
+            }
+            DiscrepancyBasis::MeasuredLevelBCrossCode => {
+                format!(
+                    " ({percent:.0} percent for its error is its distance from other calculations)"
+                )
+            }
+        }
+    })
+}
+
 /// The law for the heat that air takes from a channel at this Reynolds number.
 fn law(reynolds: f64) -> Result<CorrelationId, (String, String)> {
     if reynolds <= 2_300.0 {
@@ -2491,7 +2514,10 @@ fn assumptions(part: &Part, calm: Option<Calm>, assumed: &mut Vec<Assumed>) {
                 |why| why.0,
                 |law| format!("{} at a Reynolds number of {reynolds:.0}", law.name()),
             ),
-            source: "the published law that covers this flow".to_owned(),
+            source: format!(
+                "the published law that covers this flow{}",
+                law(reynolds).map_or_else(|_| String::new(), allows)
+            ),
             write: "`air 20 C, 25 W/m2K` when the heat transfer coefficient is known",
             effect: Effect::Budget("model-form"),
         });
@@ -2538,11 +2564,15 @@ fn assumptions(part: &Part, calm: Option<Calm>, assumed: &mut Vec<Assumed>) {
                 ),
                 source: match calm.share {
                     Some(share) => format!(
-                        "the published law for still air; {FINNED_SOURCE} gives {:.0} % of it for fins {:.1} mm apart",
+                        "the published law for still air{}; {FINNED_SOURCE} gives {:.0} % of it for fins {:.1} mm apart",
+                        allows(PLATE),
                         share * 100.0,
                         fins.gap * 1e3
                     ),
-                    None => "the published law for still air; no fin stands close to another".to_owned(),
+                    None => format!(
+                        "the published law for still air{}; no fin stands close to another",
+                        allows(PLATE)
+                    ),
                 },
                 write: "`air 20 C, 5 W/m2K` when the heat transfer coefficient is known",
                 effect: Effect::Budget("model-form"),
@@ -3282,6 +3312,11 @@ keep hottest point below 80 C, 5 C to spare
             law.source.contains("97 % of it for fins 12.0 mm apart"),
             "{law:?}"
         );
+        assert!(
+            law.source
+                .contains("(20 percent for its error is an allowance, not a measurement)"),
+            "{law:?}"
+        );
         assert!(row(&full, "how it stands").value.contains("60 mm high"));
         let Effect::Cooler(most) = row(&full, "radiation").effect else {
             panic!("{:?}", full.assumed);
@@ -3664,6 +3699,12 @@ keep hottest point below 80 C, 5 C to spare
             );
             let law = says("heat transfer law");
             assert!(law.ends_with(&format!(" {reynolds:.0}")), "{law}");
+            let source = |row: &&Assumed| row.what == "heat transfer law";
+            let source = &full.assumed.iter().find(source).unwrap().source;
+            assert!(
+                source.ends_with("(15 percent for its error is an allowance, not a measurement)"),
+                "{source}"
+            );
         }
     }
 

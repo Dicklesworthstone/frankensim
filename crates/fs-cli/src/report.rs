@@ -492,7 +492,7 @@ pub(crate) fn open_export_ledger(
             "cli-export-ledger-open",
             run_id,
             format!("cannot open ledger `{path_str}`: {error}"),
-            "pass the ledger the solve wrote into",
+            crate::ledger_open_fix(&error, "pass the ledger the solve wrote into"),
         )
     })?;
     if trace {

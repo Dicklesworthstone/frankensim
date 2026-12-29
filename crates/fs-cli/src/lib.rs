@@ -2451,7 +2451,10 @@ fn import_prepared(
                 &project_label,
                 "cli-import-ledger-open",
                 format!("cannot open import ledger `{ledger_path}`: {error}"),
-                "provide a writable ledger path whose parent directory exists, then retry",
+                ledger_open_fix(
+                    &error,
+                    "provide a writable ledger path whose parent directory exists, then retry",
+                ),
             );
         }
     };
@@ -3373,6 +3376,18 @@ fn read_project_for_solve(
     Ok(decoded)
 }
 
+/// What to do when a ledger file does not open. One that another run is using is sound and opens later.
+pub(crate) fn ledger_open_fix(
+    error: &fs_ledger::LedgerError,
+    otherwise: &'static str,
+) -> &'static str {
+    if matches!(error, fs_ledger::LedgerError::Busy { .. }) {
+        "another run is using this file; run this again when that one has finished, or give this run a ledger file of its own"
+    } else {
+        otherwise
+    }
+}
+
 fn open_solve_ledger(
     path: &Path,
     subject: &str,
@@ -3398,7 +3413,10 @@ fn open_solve_ledger(
             "solve",
             "cli-solve-ledger-open",
             format!("cannot open ledger `{ledger_path}`: {error}"),
-            "pass a writable ledger path; the same ledger the import wrote into",
+            ledger_open_fix(
+                &error,
+                "pass a writable ledger path; the same ledger the import wrote into",
+            ),
         )
         .with_subject(subject.to_string());
         refusal(

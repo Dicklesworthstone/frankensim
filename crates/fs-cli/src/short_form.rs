@@ -291,6 +291,10 @@ fn kind_of(text: &str) -> Option<&'static str> {
         .lines()
         .map(|line| line.split('#').next().unwrap_or("").trim())
         .find(|line| !line.is_empty())?;
+    // Words after the kind are for [`read`] to refuse.
+    let first = first
+        .split(|c: char| c.is_whitespace() || c == ':')
+        .next()?;
     KINDS
         .iter()
         .map(|(kind, _)| *kind)
@@ -509,6 +513,13 @@ fn read(file: &Path, text: &str) -> Result<Expanded, Refused> {
         let (key, rest) = line
             .split_once(|c: char| c.is_whitespace() || c == ':')
             .unwrap_or((line, ""));
+        if left.is_empty() && key.eq_ignore_ascii_case(kind) {
+            return Err(Refused::new(
+                Some(at + 1),
+                format!("the first line says more than what it is: `{line}`"),
+                format!("write `{kind}` alone; a name for it goes behind a `#`"),
+            ));
+        }
         left.push(Line {
             number: at + 1,
             key: key.to_lowercase(),
@@ -1525,6 +1536,11 @@ mod tests {
             "heatsinks",
         ] {
             assert_eq!(kind_of(other), None, "{other}");
+        }
+        for named in ["heatsink dense", "# mine\nHeatsink: dense\n base"] {
+            let why = read(Path::new("/nowhere/part.txt"), named).unwrap_err();
+            assert!(why.what.contains("dense"), "{why:?}");
+            assert!(why.fix.contains("`heatsink` alone"), "{why:?}");
         }
     }
 
