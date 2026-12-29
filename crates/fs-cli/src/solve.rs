@@ -1101,6 +1101,14 @@ const CONDUCTION_REFINED_MIN_DIHEDRAL_DEG: f64 = 5.0;
 /// loop's no-degradation rule); it never refuses a solve by itself.
 const ADAPTIVE_MAX_RADIUS_EDGE: f64 = 2.0;
 
+/// Whether a ladder can start from this mesh: it passes the floor of a single solve, and so does its first subdivision, unless
+/// that one is over the memory budget and never made. Later ones repeat the angles of the first (fs-mesh CONTRACT item 16).
+fn ladder_can_start(base: &fs_mesh::LabeledTetComplex, max_tets: usize) -> bool {
+    mesh_quality_refusal(&base.quality(), false).is_none()
+        && (base.tets().len().saturating_mul(8) > max_tets
+            || mesh_quality_refusal(&base.refine_uniform().quality(), false).is_none())
+}
+
 /// The quality-floor refusal for a retained complex: `(what, fix)` when the
 /// mesh must not be solved on, `None` when it may (bridge plan B2b).
 fn mesh_quality_refusal(
@@ -7182,24 +7190,50 @@ fn conduction_solve_receipt(
             max_tets,
             refinement,
         };
-        let audited = volumetricize_regions_memo(
-            ledger,
-            run,
-            positions,
-            &regions,
-            &surfaces,
-            policy,
-            adaptive_requested,
-            &cx,
-        )
-        .map_err(|error| match error {
-            fs_mesh::VolumetricError::Mesh(fs_mesh::MeshError::Cancelled) => cancelled(),
-            other => conduction_error(
-                "cli-solve-conduction-volumetricize",
-                format!("constrained volumetricization refused: {other}"),
-                "repair region surfaces/seeds or increase the declared memory budget",
-            ),
-        })?;
+        let ladder_requested = spec
+            .solver
+            .as_ref()
+            .is_some_and(|solver| solver.fidelity == SOLVER_FIDELITY_LADDER);
+        let unrefined = ladder_requested.then(|| fs_mesh::VolumetricPolicy {
+            refinement: None,
+            ..policy.clone()
+        });
+        let volumetricized = |policy| {
+            volumetricize_regions_memo(
+                ledger,
+                run,
+                positions.clone(),
+                &regions,
+                &surfaces,
+                policy,
+                adaptive_requested,
+                &cx,
+            )
+            .map_err(|error| match error {
+                fs_mesh::VolumetricError::Mesh(fs_mesh::MeshError::Cancelled) => cancelled(),
+                other => conduction_error(
+                    "cli-solve-conduction-volumetricize",
+                    format!("constrained volumetricization refused: {other}"),
+                    "repair region surfaces/seeds or increase the declared memory budget",
+                ),
+            })
+        };
+        let mut audited = volumetricized(policy)?;
+        // The points a ladder's base gets for better shapes can leave one element so thin that the first subdivision
+        // falls below the angle floor. The mesh without them then takes its place, when it passes that step itself.
+        let mut plain_base = false;
+        if let Some(policy) = unrefined
+            && !ladder_can_start(audited.labeled(), max_tets)
+        {
+            match volumetricized(policy) {
+                Ok(other) if ladder_can_start(other.labeled(), max_tets) => {
+                    audited = other;
+                    plain_base = true;
+                }
+                Err(error) if error.code == "cli-solve-cancelled" => return Err(error),
+                _ => {}
+            }
+        }
         let ladder_region = ladder_target_region(spec, &region_ids);
         // The published solve bounds its maximum's roundoff; the propagation's
         // perturbed re-solves (which arrive with a flow override) do not.
@@ -7831,10 +7865,6 @@ fn conduction_solve_receipt(
         } else { None };
         let mut rungs = vec![ladder_row(0, &complex, &solved, ladder_region)];
         let mut ladder_stop: &'static str = "complete";
-        let ladder_requested = spec
-            .solver
-            .as_ref()
-            .is_some_and(|solver| solver.fidelity == SOLVER_FIDELITY_LADDER);
         let trace_ladder = std::env::var_os("FS_CLI_TRACE_LADDER").is_some();
         loop {
             if !ladder_requested {
@@ -7861,7 +7891,14 @@ fn conduction_solve_receipt(
             if work.is_requested() {
                 return Err(cancelled());
             }
-            complex = complex.refine_uniform();
+            let finer = complex.refine_uniform();
+            // One subdivision can split a thin element of an accepted mesh into thinner ones. The meshes solved
+            // so far keep their answer then, as they do when the next one does not fit the memory budget.
+            if mesh_quality_refusal(&finer.quality(), adaptive_requested).is_some() {
+                ladder_stop = "mesh-quality";
+                break;
+            }
+            complex = finer;
             let rung_started = std::time::Instant::now();
             solved = solve_rung(&complex).map_err(|error| {
                 if matches!(error.code, "cli-solve-cancelled" | "cli-solve-work-envelope") {
@@ -7895,7 +7932,12 @@ fn conduction_solve_receipt(
                 );
             }
         }
-        let estimate = richardson(&rungs, ladder_stop);
+        let mut estimate = richardson(&rungs, ladder_stop);
+        if plain_base {
+            estimate.detail.push_str(
+                "; the base mesh has no points added for shape, because the first subdivision of the one with them fell below the angle floor",
+            );
+        }
         let space_time = spatial_time_work.as_ref()
             .map(|study| study.report(&estimate)).transpose()?;
         let roundoff = match temperature_maximum_region(spec) {

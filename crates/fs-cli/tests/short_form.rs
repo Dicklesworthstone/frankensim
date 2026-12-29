@@ -344,6 +344,64 @@ fn two_sources_heat_a_part_together() {
     );
 }
 
+/// The first subdivision of this part's mesh cuts an element to 0.9 degrees, and the run was refused although its first mesh had an
+/// answer. The mesh without the points added for shape is no better here (0.6 degrees), so the first mesh gives the answer alone.
+#[test]
+fn a_thin_element_in_the_second_mesh_does_not_take_the_answer_away() {
+    let folder = folder("thin");
+    let part = "heatsink\n material test metal, 20 W/(m K), 1 %\n base 20 x 12 x 3 mm\n fins 3, 2 mm thick, 4 mm high\n \
+                heat 1 W on 3 x 3 mm at 3 x 5 mm\n heat 1 W on 2 x 2 mm at 9 x 5 mm\n air 20 C, 500 W/m2K\n \
+                insulated none\n keep hottest point below 200 C\n";
+    std::fs::write(folder.join("part.txt"), part).unwrap();
+    let solved = frankensim(&folder, "run part.txt");
+    assert_eq!(solved.code, 0, "{}", solved.err);
+    // Finite volumes on an aligned grid put the hottest point 17.7 K above the air (18.10 K with cells of 0.5 mm, 17.81 K with
+    // 0.25 mm). One coarse mesh falls short of that, so the range that is proven for the answer has to hold it.
+    let run = run_id(&solved);
+    let rise = hottest(&folder, &run) - 293.15;
+    assert!(rise > 12.0 && rise < 17.7, "{rise} K");
+    let explained = frankensim(&folder, &format!("explain {run}"));
+    let range = explained.out.split("guaranteed between ").nth(1).unwrap();
+    let ends: Vec<f64> = range
+        .split_whitespace()
+        .filter_map(|word| word.parse().ok())
+        .take(2)
+        .collect();
+    assert!(
+        ends[0] - 293.15 < 17.7 && 17.7 < ends[1] - 293.15,
+        "{ends:?}"
+    );
+}
+
+/// The guide's part with two chips. The points added to its first mesh for better shapes leave an element that the first subdivision
+/// cuts to 0.3 degrees, and the run was refused. The mesh without them starts the ladder, and its subdivision is solved as well.
+#[test]
+fn a_ladder_starts_from_a_mesh_that_can_be_subdivided() {
+    let folder = folder("two-chips");
+    let part = "heatsink\n material aluminum 6061-T6\n base 80 x 60 x 5 mm\n fins 4, 6 mm thick, 20 mm high\n \
+                heat 10 W on 12 x 12 mm at 20 x 30 mm\n heat 5 W on 8 x 8 mm at 60 x 30 mm\n \
+                air 20 C, fan 2 L/s\n keep hottest point below 75 C\n";
+    std::fs::write(folder.join("two.txt"), part).unwrap();
+    // A folder is no ledger: the full files are written and nothing is solved.
+    assert_eq!(frankensim(&folder, "run two.txt .").code, 3);
+    let file = folder.join("two-full/two.fsim");
+    let full = std::fs::read_to_string(&file).unwrap();
+    // Too little memory for a third mesh, which takes minutes.
+    let small = full.replace(":memory-bytes 2147483648", ":memory-bytes 33554432");
+    assert_ne!(small, full);
+    std::fs::write(&file, small).unwrap();
+    let solved = frankensim(&folder.join("two-full"), "run two.fsim");
+    assert_eq!(solved.code, 0, "{}", solved.err);
+    let field = folder.join(format!("two-full/{}.field.vtu", run_id(&solved)));
+    let field = std::fs::read_to_string(field).unwrap();
+    let cells = field.split("NumberOfCells=\"").nth(1).unwrap();
+    let cells: usize = cells[..cells.find('"').unwrap()].parse().unwrap();
+    assert!(
+        cells > 20_000,
+        "one mesh alone was solved, of {cells} elements"
+    );
+}
+
 /// Some 11 C over its limit, this part was refused, because the card of its surface ended at that limit.
 #[test]
 fn a_part_far_over_its_limit_is_told_so() {
