@@ -1753,7 +1753,9 @@ mod tests {
             0,
             "nominal running raises no alarm: {seen:#b}"
         );
-        sim.set_rotor_unbalance_g_mm(280_000.0);
+        // 600,000 g mm holds the elastic rotor between the alarm and the trip line; 280,000 g mm
+        // did so only while the shaft was a rigid body on one chosen stiffness.
+        sim.set_rotor_unbalance_g_mm(600_000.0);
         for _ in 0..60 {
             assert!(sim.step(0.05), "{}", sim.last_error());
             check(&sim, &mut seen);

@@ -1937,6 +1937,76 @@ mod tests {
     /// exact Green's-theorem `AxisymmetricChart` mass / COM / `J_p`, and that the 8-DOF
     /// Craig-Bampton reduction matches the full unreduced 52-DOF Timoshenko beam's lowest
     /// damped natural frequencies & stability pole at 3,000 rpm.
+    /// G1: below the bearings' hardening radius the rotor is linear, and its answer to a steady
+    /// unbalance `m e` is exactly `q = (K - w^2 M + i w (C + w G))^-1 m e w^2 (phi, -i phi)`.
+    /// The stepped rotor has to settle on that orbit at both journals.
+    #[test]
+    fn a_steady_unbalance_settles_on_the_exact_frequency_response() {
+        const N2: usize = 2 * ROTOR_DOFS;
+        let geom = crate::with_clock_free_cx(|cx| crate::geometry::build_turbine_geometry(cx));
+        let mut lat = LateralRotorDynamics::new(geom.rotor_props);
+        let omega = 100.0 * PI; // 3,000 rpm
+        let (f_load, r_load) = lat.static_bearing_loads_n();
+        let c = BEARING_CLEARANCE_M;
+        let front = evaluate_journal_bearing(0.128, 0.24, c, f_load, omega, 333.15, 1.0, 0.0);
+        let rear = evaluate_journal_bearing(0.132, 0.26, c, r_load, omega, 335.15, 1.0, 0.0);
+        let unbalance_g_mm = 100_000.0;
+
+        let beam = turbine_rotor_beam();
+        let model = assemble_flexible_rotor_model(&front, &rear, 0.0);
+        let force = unbalance_g_mm * 1.0e-6 * omega * omega;
+        let mut a = [[0.0_f64; N2]; N2];
+        let mut b = [0.0_f64; N2];
+        for i in 0..ROTOR_DOFS {
+            for j in 0..ROTOR_DOFS {
+                let k = i * ROTOR_DOFS + j;
+                let re = model.stiffness()[k] - omega * omega * model.mass()[k];
+                let im = omega * (model.damping()[k] + omega * model.gyro_per_rad_s()[k]);
+                a[i][j] = re;
+                a[i + ROTOR_DOFS][j + ROTOR_DOFS] = re;
+                a[i][j + ROTOR_DOFS] = -im;
+                a[i + ROTOR_DOFS][j] = im;
+            }
+        }
+        for p in 0..CB_PLANAR {
+            b[2 * p] = beam.phi_unbal[p] * force; // x: cos(w t)
+            b[2 * p + 1 + ROTOR_DOFS] = -beam.phi_unbal[p] * force; // y: sin(w t)
+        }
+        let z = solve_dense_n::<N2>(a, b);
+        let exact_pp_um = |journal: usize| {
+            let axis = |d: usize| 2.0e6 * z[d].hypot(z[d + ROTOR_DOFS]);
+            axis(2 * journal).max(axis(2 * journal + 1))
+        };
+
+        let dt = 0.02; // one revolution
+        for k in 0..150 {
+            lat.step(
+                dt,
+                omega * dt * f64::from(k),
+                omega,
+                &front,
+                &rear,
+                0.0,
+                unbalance_g_mm,
+                0.0,
+            );
+        }
+        for (name, stepped, exact) in [
+            ("front", lat.front_vib_um_pp, exact_pp_um(0)),
+            ("rear", lat.rear_vib_um_pp, exact_pp_um(1)),
+        ] {
+            eprintln!("[unbalance] {name}: stepped {stepped:.2} um p-p, exact {exact:.2} um p-p");
+            assert!(
+                exact > 5.0 && exact < 0.7e6 * BEARING_CLEARANCE_M,
+                "{name}: not in the linear range: {exact}"
+            );
+            assert!(
+                (stepped - exact).abs() < 0.02 * exact,
+                "{name}: {stepped} um against {exact} um"
+            );
+        }
+    }
+
     #[test]
     fn flexible_beam_rotor_matches_chart_inertia_and_full_52dof_eigenvalues() {
         let chart = build_rotor_chart();
