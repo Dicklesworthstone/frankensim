@@ -1,6 +1,7 @@
 import processor from "./playable.worklet.js?raw";
+import liveDevice from "../coveredDuct.wasm?url";
 import {fullScalePa,instrument} from "./take.ts";
-import {solver,type book} from "./studyArchive.ts";
+import type {book} from "./studyArchive.ts";
 import {liveGrip,liveCard,ornament} from "./liveFingers.ts";
 import {present} from "./workshop.ts";
 import {paper,pitch,mint,trace} from "./observatory.ts";
@@ -32,6 +33,16 @@ const rows=[
   ["low-keys","ASDFGHJK",["D5","E5","F♯5","G5","A5","B5","C♯6","D6"]]
 ] as const;
 const transposed:Record<string,string>={D:"E♭","E♭":"E",E:"F",F:"F♯","F♯":"G",G:"A♭","A♭":"A",A:"B♭","B♭":"B",B:"C",C:"C♯","C♯":"D"};
+
+// Live play needs pads that cover the holes. The published recital was
+// solved on an earlier device without them, so don't take the recital's.
+let compiled:Promise<WebAssembly.Module>|undefined;
+function solver(){
+  return compiled??=fetch(liveDevice).then(async r=>{
+    if(!r.ok)throw Error("Cannot load the live air column.");
+    return WebAssembly.compile(await r.arrayBuffer());
+  }).catch(e=>{compiled=undefined;throw e;});
+}
 
 export function playable(context:()=>AudioContext,restore:()=>void){
   const dialog=get("live") as HTMLDialogElement,show=present(dialog);
@@ -456,8 +467,7 @@ export function playable(context:()=>AudioContext,restore:()=>void){
     lastFrame=0;
     shortcuts.clear();byName.clear();
     for(const [id] of rows)get(id).replaceChildren();
-    get("live-scene").append(get("stage"),get("trace"));
-    dialog.append(get("renderer"));
+    get("live-scene").append(get("stage"),get("trace"),get("renderer"));
     show();
     void drawing.then(s=>{
       if(current!==epoch)return;
@@ -469,7 +479,7 @@ export function playable(context:()=>AudioContext,restore:()=>void){
       if(navigator.userActivation?.isActive)resume();
       if(!ctx.audioWorklet||ctx.sampleRate!==48000)throw Error("A secure page with 48 kHz AudioWorklet support is required.");
       loaded??=loadProcessor(ctx).catch(e=>{loaded=undefined;throw e});
-      const [module]=await Promise.all([solver(b),loaded]);
+      const [module]=await Promise.all([solver(),loaded]);
       if(current!==epoch)return;
       const card=liveCard(b.near);
       const voice=instrument(module,card,"breath");

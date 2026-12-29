@@ -469,5 +469,6 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
     polymer.clearcoat=gold?0:.42;
     polymer.metalness=gold?.975:.09; polymer.roughness=gold?.88:1;
   }
-  return {group,display,material,relief,mouthpiece:mouthpiece!};
+  return {group,display,material,relief,mouthpiece:mouthpiece!,
+    flow:[jet.mesh.material,sheet.mesh.material]};
 }

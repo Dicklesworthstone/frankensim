@@ -7,7 +7,7 @@
 #live-exit {white-space:nowrap}
 #live-scene {border:1px solid var(--line);border-radius:12px;height:clamp(176px,calc(62dvh - 275px),335px);min-height:0;margin-top:8px}
 #live-scene #stage {filter:none;visibility:visible}
-#live #renderer {position:static;color:#91afb4;text-align:right;margin-top:6px}
+#live #renderer {position:absolute;z-index:1;inset:7px auto auto 8px;padding:0 7px;background:#07151cc7;border-radius:4px;color:#c3d6d8}
 #live-lenses {display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:4px;margin-top:6px}
 #live-lenses button,#live-labels {height:30px;padding:0 3px;font-size:12px;background-color:#0a1b24de}
 #live-labels {position:absolute;z-index:1;top:7px;right:8px;height:25px;padding:0 9px;font-size:11px}

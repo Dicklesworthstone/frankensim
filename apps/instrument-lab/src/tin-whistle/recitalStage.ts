@@ -94,7 +94,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   // copy of the solid and the cutaway fits the renderer history budget.
   // Lay out the model and probes in the actual instrument's mm.
   const master=geometry,group=new T.Group();
-  const {group:solid,display,material,relief,mouthpiece}=model(master,heads,!!inset);
+  const {group:solid,display,material,relief,mouthpiece,flow}=model(master,heads,!!inset);
   const clip=new T.Matrix4(),frustum=new T.Frustum();
   group.add(solid);
   // Retain one dimensioned rig per grip. The hands, blade and thorax
@@ -246,6 +246,13 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     // from the roof otherwise cuts across the jet like a second blade.
     if(edge)soft.position.set(0,.4,.09);
     else soft.position.set(-.2,.4,.3);
+    // WebGL's tone curve takes the shaded inside of the cut head to black.
+    // Open the exposure for that view alone, so the brass keeps its contrast.
+    // The jet is ink, not a lit surface. It keeps the colour it had.
+    if(renderer===fast){
+      const exposure=renderer.toneMappingExposure=!edge?.78:finish?1.5:2.6;
+      for(const ink of flow)ink.color.setScalar(.78/exposure);
+    }else for(const ink of flow)ink.color.setScalar(1);
     const map=view==="radiation";
     const close=view==="whistle"&&pose!==0;
     const span=close?[0,72,100,92][pose]!*mm(8)/267.3:

@@ -87,6 +87,10 @@ export function labels(a:Recording,frame:number,probe:number,enabled:boolean,wor
       const dy=compact?12:23;
       c.beginPath();c.moveTo(bx,by+dy);c.lineTo(bx-6,by+dy+10);c.lineTo(bx+6,by+dy+10);
       c.closePath();c.fillStyle=milk;c.fill();
+      // The pressure samples run behind this word. Back it like the other labels.
+      const plate=c.measureText("Balance").width+10;
+      c.fillStyle="#09171be6";c.beginPath();
+      c.roundRect(bx-plate/2,by+dy+21-px*.6-3,plate,px*1.2+6,4);c.fill();
       text("Balance",bx,by+dy+21,milk);
       const f=point(mm(8),0);
       call(f,w*.62,h*(compact?.77:.845),"Foot  "+(row[15]!*1e6).toFixed(1)+" mL/s",blue);

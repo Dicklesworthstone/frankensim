@@ -733,17 +733,41 @@ edition 25 the cuts and the quick slurs are rounded off and run into
 one another. In edition 24 the note catches for a moment as the fingers
 move. The editions differ in the phrasing and also in the device under
 the fingers, and this hearing does not separate the two. The public
-page therefore stays on edition 24. A build from the present source
-plays edition 25, so do not publish one before it has been heard beside
-edition 24 and is no longer the weaker of the two.
+page therefore stays on edition 24. The page builder accepts that
+library alone and puts the present page around it. The recital restores
+its own device from the library. Play it yourself runs the linked device
+in `src/coveredDuct.wasm`, whose pads cover the holes. Do not publish
+edition 25 or a later one until it has been heard beside edition 24 and
+is no longer the weaker of the two.
 
 ## Reproduce the studio
 
-Use the lab dependencies and the sibling FrankenThreeD checkout. The
-edition 25 player is already linked in `src/coveredDuct.wasm`. Run in
+Use the lab dependencies and the sibling FrankenThreeD checkout. Run in
 `apps/instrument-lab` using a new directory on a volume with several
-GiB free. The performance is independent of the reference file. Keep
-the solve and publication directories outside the checkout.
+GiB free. Keep the solve and publication directories outside the checkout.
+
+The published page serves its whole library, about 507 MB. Copy that,
+then build and test the page around it.
+
+```sh
+set -eu
+OUT=$(mktemp -d "${BIG_SCRATCH:-${TMPDIR:-/tmp}}/whistle.XXXXXXXX")
+export WHISTLE_LIBRARY="$OUT/library"
+node tools/whistle-bundle.mjs fetch https://frankensim.org/tin-whistle/ "$WHISTLE_LIBRARY"
+node_modules/.bin/tsc --noEmit
+node tools/build-whistle.mjs "$OUT/page"
+WHISTLE_SITE="$OUT/page" node --test tests/whistle-share.test.mjs
+node tests/whistle-study.mjs "$OUT/page" chromium "$OUT/desktop"
+node tests/whistle-study.mjs "$OUT/page" webkit "$OUT/mobile"
+node tests/whistle-study.mjs "$OUT/page" fallback "$OUT/webgl"
+node --test tests/whistle-worklet.test.mjs
+node tests/whistle-playable.mjs "$OUT/page" chromium "$OUT/keys"
+node tests/whistle-playable.mjs "$OUT/page" webkit "$OUT/touch"
+```
+
+The commands below solve edition 25 again. Its player is already linked
+in `src/coveredDuct.wasm`. The performance is independent of the
+reference file.
 
 ```sh
 set -eu
@@ -768,22 +792,13 @@ timeout -k 5s 380s python3 -BP tests/whistle_rooms.py "$OUT/solves" "$WHISTLE_LI
 timeout -k 5s 1820s node tests/whistle-replay.mjs "$OUT/solves" "$WHISTLE_LIBRARY"
 timeout -k 5s 900s node --test --test-concurrency=1 tests/whistle.test.mjs tests/whistle-air.test.mjs tests/whistle-wall.test.mjs tests/whistle-worklet.test.mjs
 bun test tools/whistle-midi.test.ts tools/midi-gestures.test.ts tools/midi-input.test.ts
-node_modules/.bin/tsc --noEmit
-node tools/build-whistle.mjs "$OUT/page"
-WHISTLE_SITE="$OUT/page" node --test tests/whistle-share.test.mjs
-node tests/whistle-study.mjs "$OUT/page" chromium "$OUT/desktop"
-node tests/whistle-study.mjs "$OUT/page" webkit "$OUT/mobile"
-node tests/whistle-study.mjs "$OUT/page" fallback "$OUT/webgl"
-node --test tests/whistle-worklet.test.mjs
-node tests/whistle-playable.mjs "$OUT/page" chromium "$OUT/keys"
-node tests/whistle-playable.mjs "$OUT/page" webkit "$OUT/touch"
 ```
 
 Serve the page over HTTPS or localhost. The tests use a local Playwright
 installation or `PLAYWRIGHT_PATH`. They silence playback at the test sink.
 The WebKit test uses a narrow viewport. It cannot establish physical phone
 performance. To test a served version at STUDIO_URL, run the following
-with the same solves. The receiver tests check 88 submitted buffers in
+with the solves of the edition it serves. The receiver tests check 88 submitted buffers in
 each engine. These include starts inside bars, both nine-second loops
 and the last eight samples. The Chromium worklet records both channels
 before sending silence to the output and compares every frame of each
@@ -807,12 +822,11 @@ independent run, choose a fresh output such as `"$OUT/library"` instead of
 reusing the cache. The packer writes only to a new directory. The publisher
 stops if it cannot find the reviewed library. Use `--control` explicitly to
 build the earlier version.
-For a private listening experiment, use `pack` without the trailing
+To hear edition 25 or a new solve, use `pack` without the trailing
 `web` argument and then `node tools/whistle-bundle.mjs page LIBRARY NEW_PREVIEW`.
 This file-based preview uses scripts to transport the compressed data.
-The web builder accepts only the reviewed manifest. A different FFT
-implementation or floating point environment may produce a different
-digest. Investigate that difference before publishing.
+The web builder accepts only the manifest of edition 24, whose digest
+begins `5fd78ee2`. It refuses the edition 25 library packed above.
 
 ### Edition 25 replay identities
 

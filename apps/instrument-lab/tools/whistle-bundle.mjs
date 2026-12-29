@@ -1,5 +1,6 @@
 // node tools/whistle-bundle.mjs pack SOLVES LIBRARY
 // node tools/whistle-bundle.mjs page LIBRARY NEW_PREVIEW
+// node tools/whistle-bundle.mjs fetch https://frankensim.org/tin-whistle/ NEW_LIBRARY
 // file: previews use classic scripts as a transport. Each individual payload
 // is independently compressed and validated, including lazy microscope pages.
 import {build} from "vite";
@@ -24,15 +25,15 @@ import {specimen,ratio,observe,centre} from "../src/tin-whistle/concert.ts";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const publish=process.argv[1].endsWith("build-whistle.mjs");
-// Edition 25. Its solves are checked, but blind listeners prefer the published edition 24 (maid-on-the-green.md, Measurements and listening).
-const reviewed="705b750c3bfa00de51fb70bc0c40c249d421b1dbfff9be97319b2d7694119b7d";
+// Edition 24. Blind listeners preferred it to edition 25 (maid-on-the-green.md, Measurements and listening).
+const reviewed="5fd78ee221cadd717d967fd15af73b9a227547b04e29b34340822381aed4b059";
 const cache=resolve(process.env.BIG_SCRATCH||tmpdir(),"frankensim-whistle",reviewed);
 const [mode,input,output,transport="local"]=publish?
   ["page",process.env.WHISTLE_LIBRARY||cache,process.argv[2],"web"]:process.argv.slice(2);
 if(publish&&!existsSync(resolve(input,"library.json")))
-  throw Error("Missing reviewed whistle performance. Set WHISTLE_LIBRARY or follow data/instruments/phrases/maid-on-the-green.md to regenerate it.");
-if(!["pack","page"].includes(mode)||!input||!output||!["web","local"].includes(transport)||process.argv.length>6)
-  throw Error("Expected pack|page INPUT OUTPUT [local|web]");
+  throw Error("Missing reviewed whistle performance. Copy it from the published page with tools/whistle-bundle.mjs fetch, then set WHISTLE_LIBRARY.");
+if(!["pack","page","fetch"].includes(mode)||!input||!output||!["web","local"].includes(transport)||process.argv.length>6)
+  throw Error("Expected pack|page|fetch INPUT OUTPUT [local|web]");
 const dest=resolve(output);
 mkdirSync(dest,{recursive:Boolean(publish)});
 const emitted=[];
@@ -53,6 +54,8 @@ const floats=b=>{
 };
 const bytes=a=>Buffer.from(a.buffer,a.byteOffset,a.byteLength);
 const json=b=>JSON.parse(b.toString("utf8"));
+const files=take=>[take.head,take.wasm,take.observer,take.overview,...take.rays,
+  ...take.pages.flatMap(p=>[p.state,...p.seats,...p.pair?[p.pair]:[]])];
 
 const common=new Map();
 const wasm=mode==="pack"?playingDevice():null;
@@ -233,6 +236,21 @@ if(mode==="pack"){
   if(records.concert.source.commands!==records.cool.source.commands)throw Error("Player changed with gas");
   if(records.concert.source.score!==records.clare.source.score)throw Error("Player schedule changed with body");
   emit("library.json",JSON.stringify(records));
+}else if(mode==="fetch"){
+  // The published page serves its whole library. The page step checks each file.
+  const get=async f=>{
+    const r=await fetch(new URL("assets/air/"+f,input),{signal:AbortSignal.timeout(120000),
+      headers:{"User-Agent":"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"}});
+    if(!r.ok)throw Error(f+" "+r.status);
+    return Buffer.from(await r.arrayBuffer());
+  };
+  const manifest=await get("library.json");
+  if(hash(manifest)!==reviewed)throw Error("Unrecognised performance archive");
+  emit("library.json",manifest);
+  const names=[...new Set(Object.values(json(manifest)).flatMap(files).map(f=>f.path))];
+  await Promise.all(Array.from({length:6},async()=>{
+    for(let f;f=names.pop();)emit(f,await get(f));
+  }));
 }else{
   const manifest=read("library.json");
   // Bind notes, geometry, receiver layout and every file digest to the
@@ -241,9 +259,9 @@ if(mode==="pack"){
     throw Error("Unrecognised performance archive");
   const library=json(manifest);
   const path=transport==="web"?"./assets/air/":relative(dest,resolve(input)).replaceAll("\\","/")+"/";
+  if(transport==="web")emit("assets/air/library.json",manifest);
   for(const take of Object.values(library)){
-    for(const file of [take.head,take.wasm,take.observer,take.overview,...take.rays,
-      ...take.pages.flatMap(p=>[p.state,...p.seats,...p.pair?[p.pair]:[]])]){
+    for(const file of files(take)){
       if(transport==="local"){
         if(!file.path.endsWith(".js")||!existsSync(resolve(input,file.path)))
           throw Error("Expected local script archive for "+file.path);
@@ -263,7 +281,9 @@ if(mode==="pack"){
   const result=await build({root,configFile:false,publicDir:false,base:"./",logLevel:"warn",
     define:{__AIR_BOOK__:JSON.stringify(library),__AIR_ROOT__:JSON.stringify(path)},
     build:{outDir:dest,write:false,emptyOutDir:false,
-      assetsInlineLimit:100000,
+      // A file: preview can't fetch the live instrument, so inline it there.
+      assetsInlineLimit:(path,bytes)=>bytes.length<100000||
+        (transport==="local"&&path.endsWith("/coveredDuct.wasm")),
       target:"es2022",modulePreload:false,rolldownOptions:{input:resolve(root,"air-study.html"),
         output:transport==="web"?undefined:{codeSplitting:false,format:"iife"}}}});
   if(!result.output.some(item=>item.type==="chunk" && Object.keys(item.modules)
