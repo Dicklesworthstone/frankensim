@@ -242,8 +242,8 @@ fn bounds(piece: &[[[f64; 3]; 3]]) -> [[f64; 3]; 2] {
     ]
 }
 
-/// The facets of every connected piece of the surface.
-fn pieces(soup: &Soup) -> Vec<Vec<[[f64; 3]; 3]>> {
+/// The numbers of the facets of every connected piece of the surface.
+fn pieces(soup: &Soup) -> Vec<Vec<usize>> {
     fn root(above: &mut [usize], mut corner: usize) -> usize {
         while above[corner] != corner {
             above[corner] = above[above[corner]];
@@ -261,24 +261,41 @@ fn pieces(soup: &Soup) -> Vec<Vec<[[f64; 3]; 3]>> {
             above[one.max(two)] = one.min(two);
         }
     }
-    let mut pieces: BTreeMap<usize, Vec<[[f64; 3]; 3]>> = BTreeMap::new();
+    let mut pieces: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (facet, corners) in soup.triangles.iter().enumerate() {
         pieces
             .entry(root(&mut above, corners[0] as usize))
             .or_default()
-            .push(soup.tri(facet).map(array));
+            .push(facet);
     }
     pieces.into_values().collect()
 }
 
-/// The wall behind the middle of every facet, straight through the part.
-fn wall(soup: &Soup, size: [f64; 3], grain: f64, limit: Option<f64>) -> Option<Wall> {
-    let tree = Bvh::build(soup);
+/// These facets by themselves.
+fn alone(soup: &Soup, facets: &[usize]) -> Soup {
+    let used = facets.iter().flat_map(|&facet| soup.triangles[facet]);
+    let corners: Vec<u32> = used.collect::<BTreeSet<_>>().into_iter().collect();
+    let own = |corner: u32| corners.partition_point(|&other| other < corner) as u32;
+    Soup {
+        positions: corners
+            .iter()
+            .map(|&corner| soup.positions[corner as usize])
+            .collect(),
+        triangles: facets
+            .iter()
+            .map(|&facet| soup.triangles[facet].map(own))
+            .collect(),
+    }
+}
+
+/// The wall behind the middle of every facet, straight through the body it belongs to.
+fn wall(body: &Soup, size: [f64; 3], grain: f64, limit: Option<f64>) -> Option<Wall> {
+    let tree = Bvh::build(body);
     let far = 2.0 * size.iter().sum::<f64>();
     let mut thinnest: Option<(f64, [f64; 3])> = None;
     let (mut seen, mut thinner, mut thinner_area) = (0, 0, 0.0);
-    for facet in 0..soup.triangles.len() {
-        let [a, b, c] = soup.tri(facet);
+    for facet in 0..body.triangles.len() {
+        let [a, b, c] = body.tri(facet);
         let (u, v) = (b.delta_from(a), c.delta_from(a));
         let across = Vec3::new(
             u.y * v.z - u.z * v.y,
@@ -297,7 +314,7 @@ fn wall(soup: &Soup, size: [f64; 3], grain: f64, limit: Option<f64>) -> Option<W
         );
         // The ray leaves the part through a facet that faces its way. The facet it starts on lies within `grain`.
         let Some(hit) = tree
-            .raycast_exact_classified(soup, middle, inward, grain, far)
+            .raycast_exact_classified(body, middle, inward, grain, far)
             .filter(|hit| hit.orientation_sign > 0)
         else {
             continue;
@@ -318,6 +335,21 @@ fn wall(soup: &Soup, size: [f64; 3], grain: f64, limit: Option<f64>) -> Option<W
         seen,
         thinner: limit.map(|_| (thinner, thinner_area)),
     })
+}
+
+/// What two bodies say together.
+fn both(one: Wall, two: Wall) -> Wall {
+    let (seen, thinner) = (one.seen + two.seen, one.thinner.zip(two.thinner));
+    let least = if two.thinnest < one.thinnest {
+        two
+    } else {
+        one
+    };
+    Wall {
+        seen,
+        thinner: thinner.map(|((n, area), (m, more))| (n + m, area + more)),
+        ..least
+    }
 }
 
 /// Everything the facets say. `limit` is the smallest wall asked for, in the unit of the file.
@@ -353,15 +385,17 @@ fn look(mut soup: Soup, unit: &str, limit: Option<f64>) -> Result<Part, Refused>
     };
     let bulk = size.iter().sum::<f64>().powi(3);
     let (mut bodies, mut cavities, mut flat, mut total) = (Vec::new(), Vec::new(), 0, 0.0);
-    for piece in pieces(&soup) {
+    for facets in pieces(&soup) {
+        let corners = facets.iter().map(|&facet| soup.tri(facet).map(array));
+        let piece: Vec<_> = corners.collect();
         let (volume, _) = MeshMoments::signed_volume_and_area(&piece).map_err(broken)?;
         total += volume;
         if volume.abs() <= 1e-15 * bulk {
             flat += 1;
         } else if volume > 0.0 {
-            bodies.push(bounds(&piece));
+            bodies.push((bounds(&piece), facets));
         } else {
-            cavities.push(bounds(&piece));
+            cavities.push((bounds(&piece), facets));
         }
     }
     let turned = total < 0.0;
@@ -371,32 +405,44 @@ fn look(mut soup: Soup, unit: &str, limit: Option<f64>) -> Result<Part, Refused>
             corners.swap(1, 2);
         }
     }
-    // The volume of a cavity is taken off, so it has to lie in a body.
+    // The volume of a cavity is taken off, so it has to lie in a body: the smallest one around it.
     let holds = |[low, high]: &[[f64; 3]; 2], [least, most]: &[[f64; 3]; 2]| {
         (0..3).all(|axis| low[axis] <= least[axis] && most[axis] <= high[axis])
     };
-    let outside = |cavity| !bodies.iter().any(|body| holds(body, cavity));
-    if let Some([low, high]) = cavities.iter().find(|cavity| outside(cavity)) {
-        let [from, to] = [low, high].map(|p| p.map(figure).join(", "));
-        return Err(refused(
-            format!(
-                "the facets of one body face the other way than the rest, so its volume has no sign: it lies between ({from}) and \
-                 ({to}) {unit}"
-            ),
-            "let the facets of every body face outward, and export the part again",
-        ));
+    let room = |[low, high]: &[[f64; 3]; 2]| {
+        let sides = (0..3).map(|axis| high[axis] - low[axis]);
+        sides.product::<f64>()
+    };
+    let counted = (bodies.len(), cavities.len());
+    for (cavity, facets) in cavities {
+        let around = bodies.iter_mut().filter(|(body, _)| holds(body, &cavity));
+        let Some((_, own)) = around.min_by(|(a, _), (b, _)| room(a).total_cmp(&room(b))) else {
+            let [from, to] = cavity.map(|p| p.map(figure).join(", "));
+            return Err(refused(
+                format!(
+                    "the facets of one body face the other way than the rest, so its volume has no sign: it lies between ({from}) \
+                     and ({to}) {unit}"
+                ),
+                "let the facets of every body face outward, and export the part again",
+            ));
+        };
+        own.extend(facets);
     }
     let moments = MeshMoments::from_soup(&soup).map_err(broken)?;
     let largest = (0..3).fold(0.0, |most: f64, axis| {
         most.max(low[axis].abs())
             .max((low[axis] + size[axis]).abs())
     });
-    let wall = wall(&soup, size, GRAIN * largest, limit);
+    // Bodies may touch or overlap. A ray through one of them must not end at another.
+    let walls = bodies
+        .iter()
+        .filter_map(|(_, facets)| wall(&alone(&soup, facets), size, GRAIN * largest, limit));
+    let wall = walls.reduce(both);
     Ok(Part {
         size,
         facets: soup.triangles.len(),
-        bodies: bodies.len(),
-        cavities: cavities.len(),
+        bodies: counted.0,
+        cavities: counted.1,
         flat,
         turned,
         moments,
@@ -927,6 +973,13 @@ mod tests {
         let two = look(with_second(20.0, false), "mm", None).unwrap();
         assert_eq!((two.bodies, two.cavities), (2, 0));
         close(two.moments.volume, 1440.0);
+        // Two boxes 0.01 mm into each other are no thinner than one of them.
+        let wall = look(with_second(11.99, false), "mm", Some(7.0))
+            .unwrap()
+            .wall;
+        let wall = wall.unwrap();
+        close(wall.thinnest, 6.0);
+        assert_eq!((wall.seen, wall.thinner.unwrap().0), (24, 8));
         let why = look(with_second(20.0, true), "mm", None).err().unwrap();
         assert!(why.what.contains("face the other way"), "{}", why.what);
 

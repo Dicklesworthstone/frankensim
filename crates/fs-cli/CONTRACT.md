@@ -10407,8 +10407,9 @@ solids, and assemblies that move or repeat a part.
 The numbers belong to these facets, or to those of the STL file.
 `fs_query::MeshMoments` integrates over them, and
 `fs_rep_mesh::Bvh` follows a ray from the middle of every facet through the
-part. The thinnest wall is the shortest of these rays; a wall may be thinner
-between them. `--wall <length>` counts the facets behind which the wall is
+body it belongs to, with that body's own cavities. Bodies that touch or overlap
+do not end each other's rays. The thinnest wall is the shortest of these rays;
+a wall may be thinner between them. `--wall <length>` counts the facets behind which the wall is
 thinner than that, and gives their share of the surface.
 
 - An STL file states no unit. Without `--unit` the command refuses
