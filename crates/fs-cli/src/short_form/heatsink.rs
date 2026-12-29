@@ -1392,7 +1392,7 @@ fn material_of(
             ));
         }
         (share, "stated in the short file".to_owned())
-    } else if let Some((share, why)) = choice.tolerance {
+    } else if let Some((share, why)) = choice.may_be_off() {
         (share, why.to_owned())
     } else {
         (

@@ -558,6 +558,15 @@ pub(crate) mod tests {
     /// envelope, so changing it alone produces different pack bytes carrying
     /// the *same* card — exactly the conflict the library key cannot absorb.
     pub(crate) fn material_bytes(chemistry: &str, pack_id: &str) -> Vec<u8> {
+        stated_material_bytes(chemistry, pack_id, UncertaintyModel::Unstated)
+    }
+
+    /// The same card with what it states about its own conductivity.
+    pub(crate) fn stated_material_bytes(
+        chemistry: &str,
+        pack_id: &str,
+        uncertainty: UncertaintyModel,
+    ) -> Vec<u8> {
         let state = MaterialStateId {
             chemistry: chemistry.to_string(),
             phase: "wrought".to_string(),
@@ -582,7 +591,7 @@ pub(crate) mod tests {
                     dims: CONDUCTIVITY_DIMS,
                 },
                 validity: ValidityDomain::unconstrained().with("T", 200.0, 450.0),
-                uncertainty: UncertaintyModel::Unstated,
+                uncertainty,
                 interpolation: InterpolationPolicy::ConstantWithinValidity,
                 observations: vec![observation],
                 provenance: provenance(),

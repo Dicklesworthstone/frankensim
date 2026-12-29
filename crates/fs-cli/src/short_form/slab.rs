@@ -400,7 +400,7 @@ fn assumptions(slab: &Slab, stated: &material::Stated) -> Vec<Assumed> {
     } = slab.middle;
     let [width, length, thick] = slab.size;
     let at_the_mean = (kelvin - slab.mean()).abs() <= 0.0;
-    let tolerance_of_card = card.tolerance.map_or_else(String::new, |(share, why)| {
+    let tolerance_of_card = card.may_be_off().map_or_else(String::new, |(share, why)| {
         format!(
             "; {why}; {:.1} % of the heat is {}",
             share * 100.0,
@@ -425,7 +425,7 @@ fn assumptions(slab: &Slab, stated: &material::Stated) -> Vec<Assumed> {
             "another name on the `material` line, or another card in this folder"
         },
         effect: card
-            .tolerance
+            .may_be_off()
             .map_or(Effect::Budget("parameters"), |(share, _)| {
                 Effect::Taken("parameters", share * slab.heat(k))
             }),

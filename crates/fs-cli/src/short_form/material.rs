@@ -9,8 +9,8 @@ use std::path::Path;
 use fs_evidence::ValidityDomain;
 use fs_matdb::{
     ClaimSelection, ClaimSet, InterpolationPolicy, MaterialStateId, NormalizedMaterialCardPack,
-    NormalizedPack, ObservationDataset, PropertyClaim, PropertyKey, PropertyValue, Provenance,
-    QueryPoint, SelectionPolicy, UncertaintyModel,
+    NormalizedPack, ObservationDataset, PropertyClaim, PropertyKey, PropertySample, PropertyValue,
+    Provenance, QueryPoint, SelectionPolicy, UncertaintyModel,
 };
 use fs_project::{TEMPERATURE_AXIS, THERMAL_CONDUCTIVITY_DIMS, THERMAL_CONDUCTIVITY_PROPERTY};
 use fs_qty::{Dims, QtyAny};
@@ -806,6 +806,8 @@ pub(super) struct Choice {
     pub(super) covers: (f64, f64),
     /// How far off its conductivity may be, and why, where this program or the reader says so.
     pub(super) tolerance: Option<(f64, &'static str)>,
+    /// The same as the card itself states it.
+    pub(super) stated: Option<(f64, &'static str)>,
     /// The reader's own number, not a card's.
     pub(super) given: bool,
     /// What the card holds for besides a temperature: conditions it gives one value of.
@@ -888,6 +890,11 @@ impl Choice {
             knots,
             range.filter(|share| *share < 1.0).map(|share| (share, why)),
         ))
+    }
+
+    /// How far off the conductivity may be, and why: as this program or the reader says, or else the card.
+    pub(super) fn may_be_off(&self) -> Option<(f64, &'static str)> {
+        self.tolerance.or(self.stated)
     }
 
     /// From where to where a run from `coldest` to `hottest` can ask it [K]: beyond both, for which it was chosen, as far
@@ -1464,6 +1471,17 @@ fn read(
     } else {
         (Vec::new(), (f64::NAN, f64::NAN))
     };
+    let itself = if lacks.is_none() {
+        stated_by_card(claims, &conditions, coldest, hottest)
+    } else {
+        None
+    };
+    let lacks = match itself {
+        Some((share, _)) if tolerance.is_none() && share >= 1.0 => {
+            Some("states an uncertainty as large as the conductivity itself".to_owned())
+        }
+        _ => lacks,
+    };
     let query = fs_project::material_query(
         "the part",
         claims,
@@ -1483,6 +1501,7 @@ fn read(
             covers: covers.unwrap_or((coldest, hottest)),
             conductivity,
             tolerance,
+            stated: itself,
             given: false,
             conditions,
             file,
@@ -1510,6 +1529,40 @@ fn conductivity(
     )
 }
 
+/// How far off a card says its conductivity may be, as a share that holds at both ends of the run's temperatures.
+fn stated_by_card(
+    claims: &ClaimSet,
+    stated: &[(String, QtyAny)],
+    coldest: f64,
+    hottest: f64,
+) -> Option<(f64, &'static str)> {
+    let (low, high) = samples(
+        claims,
+        THERMAL_CONDUCTIVITY_PROPERTY,
+        stated,
+        coldest,
+        hottest,
+    )?;
+    let share = |at: &PropertySample| {
+        at.uncertainty
+            .half_width_at(at.value)
+            .map(|half| half / at.value.abs())
+    };
+    let share = share(&low)?.max(share(&high)?);
+    Some(match low.uncertainty.confidence() {
+        None => (share, "the card states it and names no confidence level"),
+        // One standard deviation is no limit; two are what a source with 95 percent would have given.
+        Some(level) if level < 0.9 => (
+            2.0 * share,
+            "twice what the card states, which it gives with less than 90 percent confidence",
+        ),
+        Some(_) => (
+            share,
+            "the card states it with 90 percent confidence or more",
+        ),
+    })
+}
+
 /// A property at two temperatures, when one claim holds over both.
 fn value(
     claims: &ClaimSet,
@@ -1518,6 +1571,18 @@ fn value(
     coldest: f64,
     hottest: f64,
 ) -> Option<(f64, f64)> {
+    let (low, high) = samples(claims, property, stated, coldest, hottest)?;
+    Some((low.value, high.value))
+}
+
+/// What the card answers at two temperatures, when one claim holds over both.
+fn samples(
+    claims: &ClaimSet,
+    property: &str,
+    stated: &[(String, QtyAny)],
+    coldest: f64,
+    hottest: f64,
+) -> Option<(PropertySample, PropertySample)> {
     let selection = ClaimSelection::Policy(SelectionPolicy::SingleClaimOnly);
     let query = fs_project::material_query("the part", claims, property, None, stated).ok()?;
     let answer = match query {
@@ -1531,10 +1596,7 @@ fn value(
         }
     }
     .ok()?;
-    Some((
-        answer.lower.evidence.value.value,
-        answer.upper.evidence.value.value,
-    ))
+    Some((answer.lower.evidence.value, answer.upper.evidence.value))
 }
 
 /// Whether the one card in a file has a property at a temperature [K].
@@ -2380,6 +2442,59 @@ mod tests {
         for part in ["cannot be read", "bronze-C932.fsmcdpk"] {
             assert!(unread.what.contains(part), "{}", unread.what);
         }
+    }
+
+    #[test]
+    fn a_card_that_states_how_far_off_it_may_be_is_believed() {
+        let folder =
+            std::env::temp_dir().join(format!("frankensim-short-stated-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let range = |half_width: f64, relative: bool| UncertaintyModel::Range {
+            half_width,
+            relative,
+        };
+        let sure = |fraction: f64, confidence: f64| UncertaintyModel::RelativeHalfWidth {
+            fraction,
+            confidence,
+        };
+        // The conductivity of every card is 167 W/(m K).
+        for (grade, uncertainty) in [
+            ("monel wide", range(0.30, true)),
+            ("monel printed", range(8.35, false)),
+            ("monel sure", sure(0.04, 0.95)),
+            ("monel sigma", sure(0.04, 0.68)),
+            ("monel silent", UncertaintyModel::Unstated),
+            ("monel useless", sure(0.60, 0.68)),
+        ] {
+            let bytes = crate::cards::tests::stated_material_bytes(grade, grade, uncertainty);
+            let name = format!("{}.fsmcdpk", grade.replace(' ', "-"));
+            std::fs::write(folder.join(name), bytes).unwrap();
+        }
+        let file = folder.join("part.txt");
+        for (grade, share, words) in [
+            ("monel wide", 0.30, "names no confidence level"),
+            ("monel printed", 0.05, "names no confidence level"),
+            ("monel sure", 0.04, "90 percent confidence or more"),
+            ("monel sigma", 0.08, "twice what the card states"),
+        ] {
+            let card = find(grade, &file, 348.15).expect(grade);
+            assert!(
+                card.tolerance.is_none(),
+                "{grade}: the program says nothing"
+            );
+            let (off, why) = card.may_be_off().expect(grade);
+            assert!((off - share).abs() < 1e-12, "{grade}: {off}");
+            assert!(why.contains(words), "{grade}: {why}");
+        }
+        let silent = find("monel silent", &file, 348.15).unwrap();
+        assert!(silent.may_be_off().is_none());
+        let useless = find("monel useless", &file, 348.15).unwrap_err();
+        assert!(
+            useless.what.contains("as large as the conductivity itself"),
+            "{}",
+            useless.what
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
