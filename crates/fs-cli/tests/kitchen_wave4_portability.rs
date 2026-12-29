@@ -308,6 +308,12 @@ fn default_chef_band_tolerates_draws_it_was_not_chosen_on() {
     assert!(rep.feasible_cell_count >= 4);
     assert!(rep.t_set_max_c > rep.t_set_min_c);
     assert!(rep.t_pull_max_min > rep.t_pull_min_min);
+    // Counted with a second program for the same cook: the setting of least loss lies outside the band and is safe too.
+    assert_eq!(
+        (rep.grid_optimal_t_set_c, rep.grid_optimal_t_pull_min),
+        (205.0, 15.0)
+    );
+    assert_eq!(rep.grid_optimal_cooks_ok, [64, 64]);
     assert!(
         rep.fresh_draw_compliance_at_optimum >= 0.95,
         "compliance at the best setting {:.3} fell below 0.95",

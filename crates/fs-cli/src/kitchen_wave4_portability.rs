@@ -658,6 +658,8 @@ pub struct ChefToleranceBandReport {
     pub grid_optimal_t_set_c: f64,
     /// Pull time of the lowest-CVaR setting on the whole grid, in the band or not [min].
     pub grid_optimal_t_pull_min: f64,
+    /// Perturbed cooks at that setting that meet every limit, of the cooks modelled there.
+    pub grid_optimal_cooks_ok: [usize; 2],
     /// Optimal 95%-CVaR compliance-deficit loss from `fs_robust::robust_optimum`.
     pub optimal_cvar_loss: f64,
     /// Nominal mean loss of the best setting inside the band.
@@ -817,6 +819,7 @@ pub fn synthesize_chef_tolerance_band(
     let mut grid_ok = [[false; 11]; 9];
     let mut objectives = Vec::with_capacity(temps.len() * times.len());
     let mut coords = Vec::with_capacity(temps.len() * times.len());
+    let mut cooks_ok = Vec::with_capacity(temps.len() * times.len());
 
     for (i, &tc) in temps.iter().enumerate() {
         for (j, &tm) in times.iter().enumerate() {
@@ -837,6 +840,7 @@ pub fn synthesize_chef_tolerance_band(
                 vec![color.clone()],
             ));
             coords.push((tc, tm));
+            cooks_ok.push(passes);
         }
     }
 
@@ -867,15 +871,15 @@ pub fn synthesize_chef_tolerance_band(
         objectives
             .iter()
             .position(|o| o.design == design)
-            .map(|k| coords[k])
             .ok_or_else(|| "CVaR winner design lookup failed".to_string())
     };
     let report = robust_optimum(&in_band, spec.cvar_alpha)
         .map_err(|e| format!("fs_robust::robust_optimum failed: {e:?}"))?;
-    let (opt_t, opt_time) = setting_of(&report.design)?;
+    let (opt_t, opt_time) = coords[setting_of(&report.design)?];
     let grid_report = robust_optimum(&objectives, spec.cvar_alpha)
         .map_err(|e| format!("fs_robust::robust_optimum failed: {e:?}"))?;
-    let (grid_opt_t, grid_opt_time) = setting_of(&grid_report.design)?;
+    let grid_best = setting_of(&grid_report.design)?;
+    let (grid_opt_t, grid_opt_time) = coords[grid_best];
 
     let fresh_draws: Vec<PerturbationDraw> = (0..200)
         .map(|k| draw_line_perturbation(1_000 + k, spec))
@@ -894,6 +898,7 @@ pub fn synthesize_chef_tolerance_band(
         optimal_t_pull_min: opt_time,
         grid_optimal_t_set_c: grid_opt_t,
         grid_optimal_t_pull_min: grid_opt_time,
+        grid_optimal_cooks_ok: [cooks_ok[grid_best], train_draws.len()],
         optimal_cvar_loss: report.robust_value,
         optimal_nominal_loss: report.nominal_value,
         t_set_min_c: temps[i0],
@@ -2242,8 +2247,11 @@ fn exec_chef_band_cli(out_dir: &Path, mode: OutputMode) -> CommandOutput {
     if !grid_optimum_in_band {
         let _ = write!(
             summary,
-            "; {:.0} C, {:.0} min has a lower loss, but no wider band contains it",
-            rep.grid_optimal_t_set_c, rep.grid_optimal_t_pull_min
+            "; {:.0} C, {:.0} min has a lower loss and met every limit in {} of {} modelled cooks, but the widest band does not contain it",
+            rep.grid_optimal_t_set_c,
+            rep.grid_optimal_t_pull_min,
+            rep.grid_optimal_cooks_ok[0],
+            rep.grid_optimal_cooks_ok[1]
         );
     }
     let payload = format!(
