@@ -438,12 +438,13 @@ fn mesh_curves(
             cx,
         )?);
     }
-    let mut triangles = triangulation::initial(&vertices, &segments, &rings, cx)?;
-    cap("triangles", triangles.len(), options.budget.max_triangles)?;
+    let initial = triangulation::initial(&vertices, &segments, &rings, cx)?;
+    cap("triangles", initial.len(), options.budget.max_triangles)?;
+    let mut working = triangulation::Triangulation::new(initial);
     let mut insertions = 0_usize;
     loop {
         checkpoint(cx)?;
-        let adjacency = triangulation::edges(&triangles);
+        let (triangles, adjacency) = (working.triangles(), working.edges());
         if segments
             .iter()
             .any(|s| !adjacency.contains_key(&edge(s.a, s.b)))
@@ -452,7 +453,6 @@ fn mesh_curves(
                 "a constrained boundary edge was lost",
             ));
         }
-        let protected: BTreeSet<_> = segments.iter().map(|s| edge(s.a, s.b)).collect();
         // Only vertices visible through retained material can encroach. Carve
         // holes BEFORE refinement; points across a removed hole cannot trigger
         // an endless mutual segment-bisection cascade.
@@ -473,8 +473,7 @@ fn mesh_curves(
                 })
             })
             .map(|(i, _)| i);
-        let mut bad = None;
-        for (t, tri) in triangles.iter().enumerate() {
+        let bad = working.first_rejected(|tri| {
             let p = tri.map(|i| vertices[i]);
             let centre = [
                 (p[0][0] + p[1][0] + p[2][0]) / 3.0,
@@ -495,13 +494,11 @@ fn mesh_curves(
                 .map(|i| distance(p[i], p[(i + 1) % 3]))
                 .fold(0.0_f64, f64::max);
             let exempt = tri.iter().any(|i| acute.contains(i));
-            if longest > size * (1.0 + 1e-12)
-                || (!exempt && minimum_angle(p) < options.minimum_angle_deg * (1.0 - 1e-12))
-            {
-                bad = Some(t);
-                break;
-            }
-        }
+            let rejected = longest > size * (1.0 + 1e-12)
+                || (!exempt && minimum_angle(p) < options.minimum_angle_deg * (1.0 - 1e-12));
+            Ok(!rejected)
+        })?;
+        let (triangles, adjacency) = (working.triangles(), working.edges());
         if encroached.is_none() && bad.is_none() {
             break;
         }
@@ -559,16 +556,17 @@ fn mesh_curves(
             options.budget.max_triangles,
         )?;
         vertices.push(point);
-        triangulation::insert(&vertices, &mut triangles, id, &protected, cx)?;
+        working.insert(&vertices, id, cx)?;
         if let Some(i) = split {
             let s = segments[i].clone();
             segments[i].b = id;
             segments.push(Segment { a: id, ..s });
         }
         let protected = segments.iter().map(|s| edge(s.a, s.b)).collect();
-        triangulation::legalize(&vertices, &mut triangles, &protected, cx)?;
+        working.legalize(&vertices, &protected, cx)?;
         insertions += 1;
     }
+    let triangles = working.into_triangles();
     let mut chains = Vec::new();
     for (source, &(a, b)) in originals.iter().enumerate() {
         let mut chain = vec![a];

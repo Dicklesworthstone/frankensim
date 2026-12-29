@@ -2,7 +2,10 @@
 use super::*;
 use fs_ivl::incircle;
 
-pub(super) fn edges(tris: &[[usize; 3]]) -> BTreeMap<(usize, usize), Vec<(usize, usize)>> {
+/// The triangles on each edge by rising number, each with its opposite vertex.
+pub(super) type Edges = BTreeMap<(usize, usize), Vec<(usize, usize)>>;
+
+pub(super) fn edges(tris: &[[usize; 3]]) -> Edges {
     let mut out = BTreeMap::new();
     for (t, tri) in tris.iter().enumerate() {
         for i in 0..3 {
@@ -13,7 +16,7 @@ pub(super) fn edges(tris: &[[usize; 3]]) -> BTreeMap<(usize, usize), Vec<(usize,
     }
     out
 }
-fn ccw(p: &[[f64; 2]], mut t: [usize; 3]) -> Result<[usize; 3], PlanarError> {
+pub(super) fn ccw(p: &[[f64; 2]], mut t: [usize; 3]) -> Result<[usize; 3], PlanarError> {
     match orient2d(p[t[0]], p[t[1]], p[t[2]]) {
         Sign::Zero => Err(PlanarError::Precision("zero-area triangulation cell")),
         Sign::Negative => {
@@ -23,8 +26,16 @@ fn ccw(p: &[[f64; 2]], mut t: [usize; 3]) -> Result<[usize; 3], PlanarError> {
         Sign::Positive => Ok(t),
     }
 }
+/// Whether a counterclockwise triangle holds a point, its boundary included.
 pub(super) fn contains(p: &[[f64; 2]], t: [usize; 3], q: [f64; 2]) -> bool {
-    (0..3).all(|i| orient2d(p[t[i]], p[t[(i + 1) % 3]], q) != Sign::Negative)
+    // Most triangles are far away, which their extremes show without an exact sign.
+    let beyond = |k: usize| {
+        let c = t.map(|i| p[i][k]);
+        c.iter().all(|x| *x < q[k]) || c.iter().all(|x| *x > q[k])
+    };
+    !beyond(0)
+        && !beyond(1)
+        && (0..3).all(|i| orient2d(p[t[i]], p[t[(i + 1) % 3]], q) != Sign::Negative)
 }
 fn ear_clip(p: &[[f64; 2]], mut polygon: Vec<usize>) -> Result<Vec<[usize; 3]>, PlanarError> {
     if polygon.len() < 3 {
@@ -126,9 +137,9 @@ pub(super) fn initial(
     // Recover a segment by deleting its crossed triangle strip and ear-clipping
     // the two resulting polygons. No flip heuristic can strand a nonconvex
     // strip; already recovered, noncrossing constraints remain on its boundary.
+    let mut adj = edges(&tris);
     for s in segments {
         checkpoint(cx)?;
-        let adj = edges(&tris);
         if adj.contains_key(&edge(s.a, s.b)) {
             continue;
         }
@@ -191,9 +202,12 @@ pub(super) fn initial(
             .map(|(_, t)| t)
             .collect();
         tris.extend(replacement);
+        adj = edges(&tris);
     }
     let protected: BTreeSet<_> = segments.iter().map(|s| edge(s.a, s.b)).collect();
-    legalize(&p, &mut tris, &protected, cx)?;
+    let mut whole = Triangulation::new(tris);
+    whole.legalize(&p, &protected, cx)?;
+    let tris = whole.triangles;
     // Seed each exterior/hole component by its winding classification, then
     // flood ONLY through unconstrained edges. This retains concave boundaries.
     let adj = edges(&tris);
@@ -222,7 +236,7 @@ pub(super) fn initial(
             }
         }
     }
-    tris = tris
+    let tris: Vec<_> = tris
         .into_iter()
         .enumerate()
         .filter(|(i, _)| !removed[*i])
@@ -234,86 +248,188 @@ pub(super) fn initial(
     Ok(tris)
 }
 
-pub(super) fn insert(
-    p: &[[f64; 2]],
-    tris: &mut Vec<[usize; 3]>,
-    id: usize,
-    _protected: &BTreeSet<(usize, usize)>,
-    cx: &Cx<'_>,
-) -> Result<(), PlanarError> {
-    checkpoint(cx)?;
-    let t = tris
-        .iter()
-        .position(|&t| contains(p, t, p[id]))
-        .ok_or(PlanarError::Precision(
-            "refinement point is outside material",
-        ))?;
-    let original = tris[t];
-    let on =
-        (0..3).find(|&i| orient2d(p[original[i]], p[original[(i + 1) % 3]], p[id]) == Sign::Zero);
-    if let Some(i) = on {
-        let (a, b) = (original[i], original[(i + 1) % 3]);
-        let incident = edges(tris)[&edge(a, b)].clone();
-        let indices: BTreeSet<_> = incident.iter().map(|&(t, _)| t).collect();
-        let mut replacement = Vec::new();
-        for (_, c) in incident {
-            replacement.push(ccw(p, [a, id, c])?);
-            replacement.push(ccw(p, [id, b, c])?);
-        }
-        *tris = tris
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !indices.contains(i))
-            .map(|(_, t)| *t)
-            .collect();
-        tris.extend(replacement);
-    } else {
-        tris[t] = ccw(p, [original[0], original[1], id])?;
-        tris.push(ccw(p, [original[1], original[2], id])?);
-        tris.push(ccw(p, [original[2], original[0], id])?);
-    }
-    Ok(())
+/// A triangulation with its edges. A change touches only its own triangles, and
+/// only the edges and triangles it touched are examined again.
+pub(super) struct Triangulation {
+    triangles: Vec<[usize; 3]>,
+    edges: Edges,
+    /// Every edge that may fail the Delaunay test, and some that no longer exist.
+    suspect: BTreeSet<(usize, usize)>,
+    /// Triangles [`Self::first_rejected`] has accepted since they last changed.
+    accepted: Vec<bool>,
 }
 
-pub(super) fn legalize(
-    p: &[[f64; 2]],
-    tris: &mut [[usize; 3]],
-    protected: &BTreeSet<(usize, usize)>,
-    cx: &Cx<'_>,
-) -> Result<(), PlanarError> {
-    let limit = tris
-        .len()
-        .saturating_mul(tris.len())
-        .saturating_mul(8)
-        .max(1);
-    for _ in 0..limit {
-        checkpoint(cx)?;
-        let mut flipped = false;
-        for ((a, b), incident) in edges(tris) {
-            if incident.len() != 2 || protected.contains(&edge(a, b)) {
-                continue;
-            }
-            let (i, c) = incident[0];
-            let (j, d) = incident[1];
-            if !opposite(orient2d(p[c], p[d], p[a]), orient2d(p[c], p[d], p[b])) {
-                continue;
-            }
-            let t = ccw(p, [a, b, c])?;
-            if incircle(p[t[0]], p[t[1]], p[t[2]], p[d]) == Sign::Positive {
-                tris[i] = ccw(p, [c, d, a])?;
-                tris[j] = ccw(p, [d, c, b])?;
-                flipped = true;
-                break;
-            }
-        }
-        // Exact cocircular Zero is never flipped, preventing tie cycles.
-        if !flipped {
-            return Ok(());
+fn sides(t: [usize; 3]) -> [((usize, usize), usize); 3] {
+    [0, 1, 2].map(|i| (edge(t[i], t[(i + 1) % 3]), t[(i + 2) % 3]))
+}
+
+impl Triangulation {
+    pub(super) fn new(triangles: Vec<[usize; 3]>) -> Self {
+        let edges = edges(&triangles);
+        Self {
+            suspect: edges.keys().copied().collect(),
+            accepted: vec![false; triangles.len()],
+            triangles,
+            edges,
         }
     }
-    Err(PlanarError::Topology(
-        "Delaunay legalization exceeded its finite flip bound",
-    ))
+    pub(super) fn triangles(&self) -> &[[usize; 3]] {
+        &self.triangles
+    }
+    pub(super) fn edges(&self) -> &Edges {
+        &self.edges
+    }
+    pub(super) fn into_triangles(self) -> Vec<[usize; 3]> {
+        self.triangles
+    }
+
+    fn link(&mut self, t: usize) {
+        for (e, across) in sides(self.triangles[t]) {
+            let on = self.edges.entry(e).or_default();
+            let at = on.partition_point(|&(other, _)| other < t);
+            on.insert(at, (t, across));
+            self.suspect.insert(e);
+        }
+        self.accepted[t] = false;
+    }
+    fn replace(&mut self, t: usize, by: [usize; 3]) {
+        for (e, _) in sides(self.triangles[t]) {
+            if let Some(on) = self.edges.get_mut(&e) {
+                on.retain(|&(other, _)| other != t);
+                if on.is_empty() {
+                    self.edges.remove(&e);
+                }
+            }
+        }
+        self.triangles[t] = by;
+        self.link(t);
+    }
+    fn push(&mut self, t: [usize; 3]) {
+        self.triangles.push(t);
+        self.accepted.push(false);
+        self.link(self.triangles.len() - 1);
+    }
+
+    /// The first triangle `accept` turns down. `accept` must depend on nothing
+    /// but the triangle, because one it accepted is not asked about again.
+    pub(super) fn first_rejected(
+        &mut self,
+        accept: impl Fn([usize; 3]) -> Result<bool, PlanarError>,
+    ) -> Result<Option<usize>, PlanarError> {
+        for t in 0..self.triangles.len() {
+            if !self.accepted[t] {
+                if !accept(self.triangles[t])? {
+                    return Ok(Some(t));
+                }
+                self.accepted[t] = true;
+            }
+        }
+        Ok(None)
+    }
+
+    /// Add vertex `id` inside a triangle or on an edge.
+    pub(super) fn insert(
+        &mut self,
+        p: &[[f64; 2]],
+        id: usize,
+        cx: &Cx<'_>,
+    ) -> Result<(), PlanarError> {
+        checkpoint(cx)?;
+        let t = self
+            .triangles
+            .iter()
+            .position(|&t| contains(p, t, p[id]))
+            .ok_or(PlanarError::Precision(
+                "refinement point is outside material",
+            ))?;
+        let original = self.triangles[t];
+        let on = (0..3)
+            .find(|&i| orient2d(p[original[i]], p[original[(i + 1) % 3]], p[id]) == Sign::Zero);
+        let Some(i) = on else {
+            let [a, b, c] = original;
+            self.replace(t, ccw(p, [a, b, id])?);
+            self.push(ccw(p, [b, c, id])?);
+            self.push(ccw(p, [c, a, id])?);
+            return Ok(());
+        };
+        let (a, b) = (original[i], original[(i + 1) % 3]);
+        let incident = self.edges[&edge(a, b)].clone();
+        let gone = |t: usize| incident.iter().any(|&(other, _)| other == t);
+        let mut triangles = Vec::with_capacity(self.triangles.len() + incident.len());
+        let mut accepted = Vec::with_capacity(self.triangles.len() + incident.len());
+        for (t, &tri) in self.triangles.iter().enumerate() {
+            if !gone(t) {
+                triangles.push(tri);
+                accepted.push(self.accepted[t]);
+            }
+        }
+        for &(_, c) in &incident {
+            for tri in [ccw(p, [a, id, c])?, ccw(p, [id, b, c])?] {
+                self.suspect.extend(sides(tri).map(|(e, _)| e));
+                triangles.push(tri);
+                accepted.push(false);
+            }
+        }
+        // The later triangles have new numbers, so every edge is listed again.
+        self.edges = edges(&triangles);
+        self.triangles = triangles;
+        self.accepted = accepted;
+        Ok(())
+    }
+
+    /// Flip edges until every one that is not protected passes the Delaunay test,
+    /// always the lowest that fails.
+    pub(super) fn legalize(
+        &mut self,
+        p: &[[f64; 2]],
+        protected: &BTreeSet<(usize, usize)>,
+        cx: &Cx<'_>,
+    ) -> Result<(), PlanarError> {
+        let limit = self
+            .triangles
+            .len()
+            .saturating_mul(self.triangles.len())
+            .saturating_mul(8)
+            .max(1);
+        let mut flips = 0_usize;
+        while let Some(&(a, b)) = self.suspect.first() {
+            checkpoint(cx)?;
+            let Some((i, c, j, d)) = self.failing((a, b), p, protected)? else {
+                self.suspect.remove(&(a, b));
+                continue;
+            };
+            flips += 1;
+            if flips >= limit {
+                return Err(PlanarError::Topology(
+                    "Delaunay legalization exceeded its finite flip bound",
+                ));
+            }
+            self.replace(i, ccw(p, [c, d, a])?);
+            self.replace(j, ccw(p, [d, c, b])?);
+        }
+        Ok(())
+    }
+
+    /// The two triangles on an edge that must be flipped, each with its opposite
+    /// vertex. Exact cocircular Zero is never flipped, preventing tie cycles.
+    fn failing(
+        &self,
+        (a, b): (usize, usize),
+        p: &[[f64; 2]],
+        protected: &BTreeSet<(usize, usize)>,
+    ) -> Result<Option<(usize, usize, usize, usize)>, PlanarError> {
+        let Some(&[(i, c), (j, d)]) = self.edges.get(&(a, b)).map(Vec::as_slice) else {
+            return Ok(None);
+        };
+        if protected.contains(&(a, b))
+            || !opposite(orient2d(p[c], p[d], p[a]), orient2d(p[c], p[d], p[b]))
+        {
+            return Ok(None);
+        }
+        let t = ccw(p, [a, b, c])?;
+        let fails = incircle(p[t[0]], p[t[1]], p[t[2]], p[d]) == Sign::Positive;
+        Ok(fails.then_some((i, c, j, d)))
+    }
 }
 pub(super) fn circumcentre(p: [[f64; 2]; 3]) -> Result<[f64; 2], PlanarError> {
     let a = sub(p[1], p[0]);

@@ -1,5 +1,94 @@
 use super::*;
 
+/// The mesher's former steps, which list every edge again after each change.
+mod by_rebuilding {
+    use super::super::triangulation::{ccw, contains, edges};
+    use super::*;
+    use fs_ivl::incircle;
+
+    pub fn insert(
+        p: &[[f64; 2]],
+        tris: &mut Vec<[usize; 3]>,
+        id: usize,
+        _protected: &BTreeSet<(usize, usize)>,
+        cx: &Cx<'_>,
+    ) -> Result<(), PlanarError> {
+        checkpoint(cx)?;
+        let t = tris
+            .iter()
+            .position(|&t| contains(p, t, p[id]))
+            .ok_or(PlanarError::Precision(
+                "refinement point is outside material",
+            ))?;
+        let original = tris[t];
+        let on = (0..3)
+            .find(|&i| orient2d(p[original[i]], p[original[(i + 1) % 3]], p[id]) == Sign::Zero);
+        if let Some(i) = on {
+            let (a, b) = (original[i], original[(i + 1) % 3]);
+            let incident = edges(tris)[&edge(a, b)].clone();
+            let indices: BTreeSet<_> = incident.iter().map(|&(t, _)| t).collect();
+            let mut replacement = Vec::new();
+            for (_, c) in incident {
+                replacement.push(ccw(p, [a, id, c])?);
+                replacement.push(ccw(p, [id, b, c])?);
+            }
+            *tris = tris
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !indices.contains(i))
+                .map(|(_, t)| *t)
+                .collect();
+            tris.extend(replacement);
+        } else {
+            tris[t] = ccw(p, [original[0], original[1], id])?;
+            tris.push(ccw(p, [original[1], original[2], id])?);
+            tris.push(ccw(p, [original[2], original[0], id])?);
+        }
+        Ok(())
+    }
+
+    pub fn legalize(
+        p: &[[f64; 2]],
+        tris: &mut [[usize; 3]],
+        protected: &BTreeSet<(usize, usize)>,
+        cx: &Cx<'_>,
+    ) -> Result<(), PlanarError> {
+        let limit = tris
+            .len()
+            .saturating_mul(tris.len())
+            .saturating_mul(8)
+            .max(1);
+        for _ in 0..limit {
+            checkpoint(cx)?;
+            let mut flipped = false;
+            for ((a, b), incident) in edges(tris) {
+                if incident.len() != 2 || protected.contains(&edge(a, b)) {
+                    continue;
+                }
+                let (i, c) = incident[0];
+                let (j, d) = incident[1];
+                if !opposite(orient2d(p[c], p[d], p[a]), orient2d(p[c], p[d], p[b])) {
+                    continue;
+                }
+                let t = ccw(p, [a, b, c])?;
+                if incircle(p[t[0]], p[t[1]], p[t[2]], p[d]) == Sign::Positive {
+                    tris[i] = ccw(p, [c, d, a])?;
+                    tris[j] = ccw(p, [d, c, b])?;
+                    flipped = true;
+                    break;
+                }
+            }
+            // Exact cocircular Zero is never flipped, preventing tie cycles.
+            if !flipped {
+                return Ok(());
+            }
+        }
+        Err(PlanarError::Topology(
+            "Delaunay legalization exceeded its finite flip bound",
+        ))
+    }
+}
+
 fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
     let gate = fs_exec::CancelGate::new_clock_free();
     let pool = fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default());
@@ -310,5 +399,105 @@ fn g3_input_rotation_and_translation_invariance() {
         assert_eq!(a.triangles.len(), b.triangles.len());
         assert!((a.receipt.mesh_area_m2 - b.receipt.mesh_area_m2).abs() < 1e-12);
         assert!((a.receipt.minimum_angle_deg - b.receipt.minimum_angle_deg).abs() < 1e-12);
+    });
+}
+
+#[test]
+fn local_updates_give_the_triangles_a_full_rebuild_gives() {
+    let outer = [
+        [0.0, 0.0],
+        [4.0, 0.0],
+        [4.0, 1.5],
+        [2.0, 2.0],
+        [2.0, 4.0],
+        [0.0, 4.0],
+    ];
+    let hole = [[0.5, 0.5], [1.0, 0.5], [1.25, 1.0], [0.5, 1.25]];
+    let rings = vec![outer.to_vec(), hole.to_vec()];
+    let mut vertices: Vec<[f64; 2]> = rings.concat();
+    let mut segments = Vec::new();
+    for (loop_id, (first, n)) in [(0, 6), (6, 4)].into_iter().enumerate() {
+        for i in 0..n {
+            segments.push(Segment {
+                a: first + i,
+                b: first + (i + 1) % n,
+                source: segments.len(),
+                loop_id,
+            });
+        }
+    }
+    let middle = |a: [f64; 2], b: [f64; 2]| [f64::midpoint(a[0], b[0]), f64::midpoint(a[1], b[1])];
+    with_cx(|cx| {
+        let mut plain = triangulation::initial(&vertices, &segments, &rings, cx).unwrap();
+        let mut local = triangulation::Triangulation::new(plain.clone());
+        let mut state = 0x2545_f491_u64;
+        let mut next = |below: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % below
+        };
+        // Points on a segment, on another edge, and inside a triangle.
+        let mut seen = [0_usize; 3];
+        while seen.iter().sum::<usize>() < 240 {
+            // Midpoints of these coordinates are exact, so edges are truly hit.
+            let tri = plain[next(plain.len())].map(|i| vertices[i]);
+            let halfway = middle(tri[0], tri[1]);
+            let (kind, point) = match next(3) {
+                0 => {
+                    let s = &segments[next(segments.len())];
+                    (0, middle(vertices[s.a], vertices[s.b]))
+                }
+                1 => (1, halfway),
+                _ => (2, middle(halfway, tri[2])),
+            };
+            let split = segments
+                .iter()
+                .position(|s| on_segment(vertices[s.a], vertices[s.b], point));
+            seen[if split.is_some() { 0 } else { kind }] += 1;
+
+            let id = vertices.len();
+            let before = plain.len();
+            vertices.push(point);
+            let protected = segments.iter().map(|s| edge(s.a, s.b)).collect();
+            by_rebuilding::insert(&vertices, &mut plain, id, &protected, cx).unwrap();
+            local.insert(&vertices, id, cx).unwrap();
+            assert_eq!(local.triangles(), plain, "with vertex {id}");
+            assert_eq!(plain.len() - before, if split.is_some() { 1 } else { 2 });
+
+            if let Some(i) = split {
+                let s = segments[i].clone();
+                segments[i].b = id;
+                segments.push(Segment { a: id, ..s });
+            }
+            let protected = segments.iter().map(|s| edge(s.a, s.b)).collect();
+            by_rebuilding::legalize(&vertices, &mut plain, &protected, cx).unwrap();
+            local.legalize(&vertices, &protected, cx).unwrap();
+            assert_eq!(local.triangles(), plain, "after vertex {id}");
+            assert_eq!(*local.edges(), triangulation::edges(&plain));
+        }
+        assert!(seen.iter().all(|n| *n > 40), "{seen:?}");
+    });
+}
+
+#[test]
+fn an_accepted_triangle_is_asked_again_only_after_a_change() {
+    let vertices = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [0.5, 0.25]];
+    with_cx(|cx| {
+        let mut mesh = triangulation::Triangulation::new(vec![[0, 1, 2], [0, 2, 3]]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let without = |vertex: usize| {
+            let asked = &asked;
+            move |t: [usize; 3]| {
+                asked.borrow_mut().push(t);
+                Ok(!t.contains(&vertex))
+            }
+        };
+        assert_eq!(mesh.first_rejected(without(3)).unwrap(), Some(1));
+        assert_eq!(mesh.first_rejected(without(9)).unwrap(), None);
+        assert_eq!(asked.take(), [[0, 1, 2], [0, 2, 3], [0, 2, 3]]);
+        mesh.insert(&vertices, 4, cx).unwrap();
+        assert_eq!(mesh.first_rejected(without(9)).unwrap(), None);
+        assert_eq!(asked.take(), [[0, 1, 4], [1, 2, 4], [2, 0, 4]]);
     });
 }
