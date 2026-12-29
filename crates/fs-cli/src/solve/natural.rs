@@ -239,6 +239,41 @@ pub(super) fn coefficient(
     })
 }
 
+/// How far the coefficient that the law asks for can be from the solved `htc`,
+/// as a share of it, when the law's surface carries all of `heat_w` away over
+/// `area_m2`: its mean rise then solves `h(rise) rise area = heat` whatever the
+/// wall field is, so this holds for the exact field, not for one mesh.
+///
+/// At `rise = heat / (htc area)` let the law give `htc (1 + e)`. For an upright
+/// plate `d ln Nu / d ln Ra` lies between 0 and 1/3, and `Ra` goes as
+/// `rise / T_film^3`, so `d ln Ra / d ln rise` lies between -2 and 1. That keeps
+/// `d ln (h rise) / d ln rise` above 1/3, and the solution within `3 ln(1 + e)`
+/// of this rise.
+#[cfg(feature = "thermal-verification")]
+pub(super) fn balance_error(
+    law: &NaturalLaw,
+    pressure_pa: f64,
+    htc: f64,
+    heat_w: f64,
+    area_m2: f64,
+) -> Result<f64, &'static str> {
+    if law.card != CorrelationId::ChurchillChuVerticalPlate {
+        return Err("still air is covered only by the law of an upright plate");
+    }
+    let rise = heat_w / (htc * area_m2);
+    if !(rise.is_finite() && rise > 0.0) {
+        return Err("still air is covered only for a part that gives off heat");
+    }
+    let asked = coefficient(law, rise, pressure_pa)
+        .map_err(|_| "the law of still air does not cover this part's mean temperature")?;
+    let error = (asked.htc_w_m2_k / htc - 1.0).abs();
+    if error > 1e-3 {
+        return Err("the film of still air does not carry away the heat of this part");
+    }
+    // 3.01 covers the difference between `3 ln(1 + e)` and `3 e` up to there.
+    Ok(3.01 * error)
+}
+
 /// Complete wall and reservoir partials of the declared vertical-plate law.
 /// Ra is proportional to |Tw-Ta|/Tfilm^3 at fixed pressure and transport data.
 /// Its signed difference and BOTH film-density derivatives remain active.
@@ -716,6 +751,45 @@ mod tests {
         let ambient_edge = law(f64::from_bits(1));
         assert!(coefficient(&ambient_edge, 300.0 - ambient_edge.ambient_k, 101_325.0).is_ok());
         assert!(differentiated_coefficient(&ambient_edge, 300.0, 101_325.0).is_err());
+    }
+
+    /// The film that fits the heat, found by halving, against films that are off by a known share: the stated error
+    /// reaches the right one and is not much wider.
+    #[cfg(feature = "thermal-verification")]
+    #[test]
+    fn the_heat_balance_bounds_the_error_of_the_film() {
+        const P: f64 = 101_325.0;
+        let at = |law: &NaturalLaw, rise: f64| coefficient(law, rise, P).unwrap().htc_w_m2_k;
+        for (ambient, area, heat) in [
+            (293.15, 0.0048, 0.5),
+            (263.0, 0.02, 9.0),
+            (330.0, 0.001, 0.001),
+        ] {
+            let law = law(ambient);
+            let (mut low, mut high) = (1e-9, 600.0);
+            for _ in 0..200 {
+                let middle = 0.5 * (low + high);
+                if at(&law, middle) * middle * area < heat {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            let right = at(&law, low);
+            for off in [-2e-4, -1e-7, 1e-7, 2e-4] {
+                let error = balance_error(&law, P, right / (1.0 + off), heat, area).unwrap();
+                assert!(
+                    error >= off.abs() && error < 4.1 * off.abs(),
+                    "rise {low} K, {off:e}: {error:e}"
+                );
+            }
+            assert!(balance_error(&law, P, right, heat, area).unwrap() < 1e-12);
+            assert!(balance_error(&law, P, 1.01 * right, heat, area).is_err());
+            assert!(balance_error(&law, P, right, -heat, area).is_err());
+        }
+        let mut other = law(293.15);
+        other.card = CorrelationId::ChurchillChuHorizontalCylinder;
+        assert!(balance_error(&other, P, 5.0, 0.5, 0.0048).is_err());
     }
 
     #[test]

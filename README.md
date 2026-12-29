@@ -458,9 +458,9 @@ A steady run whose heat enters through declared surfaces also gets a guaranteed
 range for its hottest point from a mesh it solved ("Hottest point guaranteed
 between ..."), which fills the discretization term without a finer mesh. It
 covers parts of one material, also where its conductivity varies with
-temperature, or of several with constant ones, under fixed films or one air path
-cooling one surface; heat made inside the part, radiation, natural convection and joints
-get a stated reason instead. An Estimated QoI's verdict stays indeterminate while any budget term is
+temperature, or of several with constant ones, under fixed films, or where one
+surface gives off all the heat to one air path or to still air; heat made inside
+the part, radiation and joints get a stated reason instead. An Estimated QoI's verdict stays indeterminate while any budget term is
 NO-DATA. A project
 that declares `(solver :fidelity "ladder")` gets a measured discretization
 term from a three-rung uniform h-ladder (Richardson/GCI, or the Eça–Hoekstra

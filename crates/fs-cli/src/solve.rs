@@ -1665,6 +1665,10 @@ struct RungAdjointData {
     enclosure_heat_tolerance_w: Option<f64>,
     /// Original natural laws, pressure and feedback budget on this mesh.
     natural_goal: Option<natural::adaptive::NaturalGoal>,
+    /// The laws of still air whose settled films stand in `boundary`, and the
+    /// pressure they were evaluated at.
+    #[cfg(feature = "thermal-verification")]
+    still_air: (Vec<natural::NaturalLaw>, f64),
 }
 
 /// A two-space observation of the actual nodal maximum. Absolute nodal dual
@@ -7805,6 +7809,9 @@ fn conduction_solve_receipt(
                 radiating_boundary, radiation_patches, enclosure, open_enclosure,
                 enclosure_heat_tolerance_w: setup.enclosure_radiation.as_ref()
                     .map(|declaration| declaration.heat_tolerance.value),
+                #[cfg(feature = "thermal-verification")]
+                still_air: (natural_laws.clone(),
+                    spec.envelope.as_ref().map_or(101_325.0, |e| e.pressure.value)),
                 natural_goal: if adaptive_requested && !natural_laws.is_empty() {
                     Some(natural::adaptive::NaturalGoal::new(natural_laws,
                         spec.envelope.as_ref().map_or(101_325.0, |e| e.pressure.value),

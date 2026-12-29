@@ -305,6 +305,38 @@ fn a_part_of_one_s_own_in_millimetres_gets_the_exact_temperature_of_a_slab() {
     assert!((hottest - exact).abs() < 1e-3, "{hottest} K, not {exact} K");
 }
 
+/// The conduction receipt of a short file's full file, run after `old` in it is replaced by `new`.
+fn receipt_with(folder: &Path, name: &str, old: &str, new: &str) -> JsonValue {
+    assert_eq!(frankensim(folder, &format!("run {name}.txt .")).code, 3);
+    let full = folder.join(format!("{name}-full"));
+    let file = full.join(format!("{name}.fsim"));
+    let written = std::fs::read_to_string(&file).unwrap();
+    let changed = written.replace(old, new);
+    assert_ne!(changed, written);
+    std::fs::write(&file, changed).unwrap();
+    let solved = frankensim(&full, &format!("run {name}.fsim runs.db"));
+    assert_eq!(solved.code, 0, "{}", solved.err);
+    let explained = frankensim(&full, &format!("explain {} runs.db", run_id(&solved)));
+    let stage = explained
+        .out
+        .lines()
+        .find(|line| line.starts_with("stage=conduction "));
+    let hash = stage.unwrap().split("receipt=").nth(1).unwrap();
+    let ledger = fs_ledger::Ledger::open(full.join("runs.db").to_str().unwrap()).unwrap();
+    let receipt = ledger.get_artifact(&fs_blake3::ContentHash::from_hex(hash).unwrap());
+    JsonValue::parse(&String::from_utf8(receipt.unwrap().unwrap()).unwrap()).unwrap()
+}
+
+/// The guaranteed range holds the exact hottest temperature and is less than 2 K wide.
+fn range_around(receipt: &JsonValue, exact: f64) -> &JsonValue {
+    let range = receipt.get("hottest_point").unwrap();
+    assert_eq!(range.str_field("status"), Some("bounded"), "{range:?}");
+    let [lower, upper] = ["lower", "upper"].map(|key| range.f64_field(key).unwrap());
+    assert!(lower < exact && exact < upper, "{exact}: {range:?}");
+    assert!(upper - lower < 2.0, "{range:?}");
+    range
+}
+
 /// A wide plate got no guaranteed range: the averaging points stood in its corners, too far from its middle, and a conductivity
 /// that varies with temperature was refused. Heated evenly from below, both plates have an exact answer.
 #[test]
@@ -322,46 +354,43 @@ fn a_wide_plate_gets_a_guaranteed_range_from_an_earlier_mesh() {
              insulated sides, ends\n keep hottest point below 90 C\n"
         );
         std::fs::write(folder.join(format!("{name}.txt")), part).unwrap();
-        assert_eq!(frankensim(&folder, &format!("run {name}.txt .")).code, 3);
-        let full = folder.join(format!("{name}-full"));
-        let file = full.join(format!("{name}.fsim"));
-        let written = std::fs::read_to_string(&file).unwrap();
         // Half of this is too little for the proof on the last of the three meshes.
-        let small = written.replace(":memory-bytes 2147483648", ":memory-bytes 16777216");
-        assert_ne!(small, written);
-        std::fs::write(&file, small).unwrap();
-        let solved = frankensim(&full, &format!("run {name}.fsim runs.db"));
-        assert_eq!(solved.code, 0, "{}", solved.err);
-        let explained = frankensim(&full, &format!("explain {} runs.db", run_id(&solved)));
-        let stage = explained
-            .out
-            .lines()
-            .find(|line| line.starts_with("stage=conduction "));
-        let receipt = stage.unwrap().split("receipt=").nth(1).unwrap();
-        let ledger = fs_ledger::Ledger::open(full.join("runs.db").to_str().unwrap()).unwrap();
-        let receipt = ledger.get_artifact(&fs_blake3::ContentHash::from_hex(receipt).unwrap());
-        let receipt = String::from_utf8(receipt.unwrap().unwrap()).unwrap();
-        let receipt = JsonValue::parse(&receipt).unwrap();
-        let range = receipt.get("hottest_point").unwrap();
-        assert_eq!(range.str_field("status"), Some("bounded"), "{range:?}");
-        let number = |key: &str| range.f64_field(key).unwrap();
-        let exact = 293.15 + 20.0 + inside;
-        assert!(
-            number("lower") < exact && exact < number("upper"),
-            "{exact}: {range:?}"
+        let receipt = receipt_with(
+            &folder,
+            name,
+            ":memory-bytes 2147483648",
+            ":memory-bytes 16777216",
         );
-        assert!(number("upper") - number("lower") < 2.0, "{range:?}");
-        let published = receipt
-            .path(&["mesh", "elements"])
-            .unwrap()
-            .as_f64()
-            .unwrap();
-        assert!(number("cells") < published, "{range:?}");
+        let range = range_around(&receipt, 293.15 + 20.0 + inside);
+        let published = receipt.path(&["mesh", "elements"]).unwrap();
+        assert!(range.f64_field("cells") < published.as_f64(), "{range:?}");
         assert_eq!(
             range.get("varying_conductivity").is_some(),
             name == "aluminum"
         );
     }
+}
+
+/// The film of still air follows the wall, so a part without a fan got no guaranteed range. But all its heat leaves through
+/// the cooled top, and that settles the mean temperature there, and the film with it, before any wall field is known.
+#[test]
+fn a_plate_in_still_air_gets_a_guaranteed_range() {
+    let folder = folder("still-plate");
+    std::fs::write(folder.join("plate.stl"), box_file([80, 60, 5])).unwrap();
+    let part = "heatsink\n material test metal, 20 W/(m K), 1 %\n shape plate.stl, mm\n heat 0.5 W on the bottom\n \
+                air 20 C, 5 W/m2K\n insulated sides, ends\n keep hottest point below 90 C\n";
+    std::fs::write(folder.join("plate.txt"), part).unwrap();
+    // The short form asks for fins with still air, the full file does not.
+    let receipt = receipt_with(
+        &folder,
+        "plate",
+        "(convection :target \"body\" :coefficient 5.0kg·s^-3·K^-1 :reference-temperature 293.15K)",
+        "(natural-convection :target \"body\" :characteristic-length 0.06m :ambient-temperature 293.15K \
+         :correlation \"convection.churchill-chu-vertical-plate\")",
+    );
+    // 0.5 W on 80 x 60 mm are 104.17 W/m2. Churchill and Chu's law, solved by itself for a plate 60 mm high, carries that
+    // away at a rise of 18.632314 K; 5 mm of the metal add 104.17 x 0.005 / 20 K.
+    range_around(&receipt, 293.15 + 18.632_314 + 0.026_042);
 }
 
 /// Far from its small source the plastic is as cold as the air, and on a coarse mesh a corner comes out a little colder.

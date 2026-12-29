@@ -128,7 +128,7 @@ pub(super) fn extract(
 #[cfg(feature = "thermal-verification")]
 mod enabled {
     use super::*;
-    use crate::solve::RungAdjointData;
+    use crate::solve::{RungAdjointData, natural};
     use fs_conduction::verification::region::GoalResidualLimits;
     use fs_conduction::verification::region::peak::{
         PeakBudget, PeakConfig, PeakError, PeakLimit, VaryingConductivity, bound_peak_temperature,
@@ -144,12 +144,13 @@ mod enabled {
     /// Relative difference allowed between two sums over the same area, taken
     /// on two meshes.
     const SAME: f64 = 1e-11;
+    /// The upper limit may be this many times as far above the surroundings as
+    /// the computed hottest point. What a wrong film or heat does to the
+    /// temperature grows with that distance, so it is allowed for up to here.
+    const WIDEST: f64 = 5.0;
 
     /// The conditions under which the solved operator is the whole problem.
     fn covered(solved: &RungSolved, data: &RungAdjointData) -> Result<(), &'static str> {
-        if solved.natural_fragment.is_some() || data.natural_goal.is_some() {
-            return Err("natural convection changes with the wall temperature");
-        }
         if solved.radiation_fragment.is_some()
             || data.radiating_boundary.is_some()
             || data.enclosure.is_some()
@@ -163,19 +164,9 @@ mod enabled {
         Ok(())
     }
 
-    /// How far the air that cools the part may be from the value the solve
-    /// stopped at. All heat leaves through one surface, so the heat balance of
-    /// its air fixes the reference temperature whatever the wall field is, and
-    /// the wall follows a shift of the reference degree for degree.
-    fn air_shift(solved: &RungSolved, data: &RungAdjointData) -> Result<f64, &'static str> {
-        const SEVERAL: &str = "air that warms up along several surfaces is not covered yet";
-        let segment = match data.air_paths.as_slice() {
-            [] => return Ok(0.0),
-            [path] if path.segments().len() == 1 => &path.segments()[0],
-            _ => return Err(SEVERAL),
-        };
-        let path = &data.air_paths[0];
-        let mut used = None;
+    /// The film and the air temperature of `region`, if all heat leaves there.
+    fn only_outlet(data: &RungAdjointData, region: &str) -> Result<[f64; 2], &'static str> {
+        let mut film = None;
         for (name, condition) in data
             .boundary
             .region_names()
@@ -186,17 +177,55 @@ mod enabled {
                 ThermalBc::Robin {
                     htc: ScalarField::Uniform(h),
                     t_ref: ScalarField::Uniform(t),
-                } if name.as_str() == segment.region() && *h == segment.htc_w_per_m2_k() => {
-                    used = Some(*t)
-                }
+                } if name.as_str() == region => film = Some([*h, *t]),
                 ThermalBc::Robin { .. } | ThermalBc::Dirichlet { .. } => {
                     return Err("heat can also leave through a surface the air does not cool");
                 }
                 ThermalBc::Neumann { .. } | ThermalBc::NeumannVector { .. } => {}
             }
         }
-        let used = used.ok_or("the air path does not name a cooled surface")?;
+        film.ok_or("the air does not name a cooled surface")
+    }
+
+    /// How far the air that cools the part may be from the value the solve
+    /// stopped at. All heat leaves through one surface, so its heat balance
+    /// settles the air whatever the wall field is, and the wall follows a shift
+    /// of the reference degree for degree.
+    ///
+    /// Air of a path has another temperature. Still air has another film:
+    /// `h (1 + e) (T - air)` is `h (T - air')` with air' lower by
+    /// `e (T - air)`, which is at most `e` times `widest` if the wall is nowhere
+    /// further above its air than that.
+    fn air_shift(
+        solved: &RungSolved,
+        data: &RungAdjointData,
+        widest: f64,
+    ) -> Result<[f64; 2], &'static str> {
+        const SEVERAL: &str = "air that warms up along several surfaces is not covered yet";
         let heat = -solved.solution.report.energy.neumann_out_w;
+        let (laws, pressure) = &data.still_air;
+        let segment = match (laws.as_slice(), data.air_paths.as_slice()) {
+            ([], []) => return Ok([0.0; 2]),
+            ([], [path]) if path.segments().len() == 1 => &path.segments()[0],
+            ([law], []) => {
+                let [film, air] = only_outlet(data, &law.target)?;
+                let fluxes = &solved.solution.report.robin_fluxes;
+                let flux = fluxes.iter().find(|flux| flux.region == law.target);
+                let area = flux.map_or(f64::NAN, |flux| flux.area_m2);
+                if air != law.ambient_k {
+                    return Err("still air of two temperatures");
+                }
+                let error = natural::balance_error(law, *pressure, film, heat, area)? * widest;
+                return Ok([-error, error]);
+            }
+            ([], _) => return Err(SEVERAL),
+            _ => return Err("still air along several surfaces is not covered yet"),
+        };
+        let path = &data.air_paths[0];
+        let [film, used] = only_outlet(data, segment.region())?;
+        if film != segment.htc_w_per_m2_k() {
+            return Err("the solved film is not the one of the air path");
+        }
         let inlet = path.inlet_temperature_k();
         let march = |wall: f64| {
             path.march(&[wall])
@@ -205,12 +234,29 @@ mod enabled {
                 .ok_or("the air path gives no finite temperature")
         };
         let per_kelvin = march(inlet + 1.0)?.heat_rate_w;
-        Ok(march(inlet + heat / per_kelvin)?.reference_temperature_k - used)
+        let shift = march(inlet + heat / per_kelvin)?.reference_temperature_k - used;
+        Ok([shift.min(0.0), shift.max(0.0)])
     }
 
-    /// Whether two meshes of one ladder pose the same problem. Only the
-    /// temperature of air that takes up the heat may differ: `air_shift`
-    /// settles it on the mesh that proves the range.
+    /// The coldest air or prescribed temperature around the part.
+    fn surroundings(data: &RungAdjointData) -> f64 {
+        let conditions = data.boundary.conditions().iter();
+        conditions.fold(f64::INFINITY, |coldest, condition| match condition {
+            ThermalBc::Robin {
+                t_ref: ScalarField::Uniform(t),
+                ..
+            }
+            | ThermalBc::Dirichlet {
+                temperature: ScalarField::Uniform(t),
+            } => coldest.min(*t),
+            _ => coldest,
+        })
+    }
+
+    /// Whether two meshes of one ladder pose the same problem. Only what the
+    /// heat balance of the air settles may differ: the temperature of air that
+    /// takes up the heat, and the film of still air. `air_shift` finds their
+    /// errors on the mesh that proves the range.
     fn same_problem(one: &RungAdjointData, other: &RungAdjointData) -> bool {
         let close = |a: f64, b: f64| (a - b).abs() <= SAME * a.abs().max(b.abs());
         let same = |a: &ScalarField, b: &ScalarField| match (a, b) {
@@ -218,6 +264,7 @@ mod enabled {
             _ => false,
         };
         let air = !one.air_paths.is_empty() && !other.air_paths.is_empty();
+        let still = !one.still_air.0.is_empty() && !other.still_air.0.is_empty();
         let laws = |pair: (&ThermalBc, &ThermalBc)| match pair {
             (ThermalBc::Dirichlet { temperature: a }, ThermalBc::Dirichlet { temperature: b })
             | (ThermalBc::Neumann { outward_flux: a }, ThermalBc::Neumann { outward_flux: b }) => {
@@ -227,7 +274,7 @@ mod enabled {
                 a.iter().zip(b).all(|(a, b)| close(*a, *b))
             }
             (ThermalBc::Robin { htc: a, t_ref: s }, ThermalBc::Robin { htc: b, t_ref: t }) => {
-                same(a, b) && (air || same(s, t))
+                (still || same(a, b)) && (air || same(s, t))
             }
             _ => false,
         };
@@ -253,7 +300,7 @@ mod enabled {
         cells: usize,
         varying: Option<VaryingConductivity>,
         [lower, upper]: [f64; 2],
-        shift: f64,
+        [colder, warmer]: [f64; 2],
         half_width: f64,
     ) -> Option<String> {
         let number = canonical_f64;
@@ -292,7 +339,7 @@ mod enabled {
             number(limit.known)?,
             number(limit.error)?,
             number(limit.loose)?,
-            number(shift)?,
+            number(if warmer > -colder { warmer } else { colder })?,
             limit.certificate.hubs.len(),
             limit.patches,
             limit.tolerance_met,
@@ -334,10 +381,6 @@ mod enabled {
                 ));
             }
         }
-        let shift = match air_shift(solved, data) {
-            Ok(shift) => shift,
-            Err(reason) => return Ok(unavailable(reason)),
-        };
         let (n, ne) = (solved.mesh.vertex_count(), solved.mesh.element_count());
         let problem = ConductionProblem {
             mesh: &solved.mesh,
@@ -362,8 +405,15 @@ mod enabled {
             },
         );
         let longest = (0..3).map(|d| edge.1[d] - edge.0[d]).fold(0.0, f64::max);
-        // Heat and film that differ by `SAME` move no temperature by more than this.
-        let rounding = AIR_ROUNDING_K + 4.0 * SAME * (hottest - coldest);
+        let widest = WIDEST * (hottest - coldest.min(surroundings(data)));
+        let shift = match air_shift(solved, data, widest) {
+            Ok(shift) => shift,
+            Err(reason) => return Ok(unavailable(reason)),
+        };
+        // Heat and film may differ by `SAME`. The film moves the air by as much
+        // of the rise above it, the heat by that much times the ratio of two
+        // conductivities of one material.
+        let rounding = AIR_ROUNDING_K + 10.0 * SAME * widest;
         let config = PeakConfig {
             dual: data.linear,
             residual_limits: GoalResidualLimits {
@@ -380,7 +430,7 @@ mod enabled {
                 tolerance: (0.01 * (hottest - coldest)).max(1e-6),
                 min_radius: 1e-3 * longest,
             },
-            surroundings_error: [shift.min(0.0) - rounding, shift.max(0.0) + rounding],
+            surroundings_error: [shift[0] - rounding, shift[1] + rounding],
         };
         let (limit, varying) = match bound_peak_temperature(cx, problem, &[], temperature, config) {
             Ok(peak) => (peak.limit, peak.varying),
@@ -395,6 +445,11 @@ mod enabled {
             Err(error) => return Ok(unavailable(&reason(&error))),
         };
         let upper = limit.upper;
+        if upper - limit.coldest > widest {
+            return Ok(unavailable(
+                "the proven range is more than five times as wide as the computed rise",
+            ));
+        }
         // Another region may hold the point that is known to be hot: then only
         // the coldest surroundings bound this one from below.
         let lower = if region_count == 1 {
