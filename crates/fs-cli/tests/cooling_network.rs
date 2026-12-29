@@ -28,6 +28,36 @@ fn library_and_binary_execute_the_same_coupled_thermal_model() {
     assert!(library.stdout.contains("\"dmean_dinlet_k\":["));
 }
 
+/// What a person sees who leaves `--json` out, against the numbers that `--json` prints.
+#[test]
+fn text_mode_says_the_answer_and_the_ledger_keeps_the_numbers() {
+    let example = |name: &str| format!("{}/../../examples/cooling-network/{name}", env!("CARGO_MANIFEST_DIR"));
+    let program = |arguments: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_frankensim"))
+            .args(arguments).env_remove("FRANKENSIM_LEDGER_DIR").output().unwrap();
+        assert!(output.status.success(), "{arguments:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let steady = example("fan-hotspot.json");
+    let words = program(&["cooling-network", &steady]);
+    assert!(words.starts_with("result\n  the hottest point is 301.69 K (28.5 °C) at x, y, z = 0.025, 0.1, 0 m;"), "{words}");
+    assert!(words.contains("the file gives no limit"), "{words}");
+    let numbers = program(&["--json", "cooling-network", &steady]);
+    assert!(numbers.starts_with("{\"schema\":\"frankensim.cooling-network.result.v1\""), "{numbers}");
+    let pulse = program(&["cooling-network", &example("transient-contact-pulse.json")]);
+    assert!(pulse.contains("it has to stay at or below 303.25 K: no, it is first seen above that at 24 s"), "{pulse}");
+
+    let folder = std::env::temp_dir().join(format!("fs-cli-network-words-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let ledger = folder.join("kept.db");
+    let ledger = ledger.to_str().unwrap();
+    assert_eq!(program(&["cooling-network", &steady, "--ledger", ledger]), words);
+    let kept = program(&["--json", "cooling-network", &steady, "--ledger", ledger]);
+    let run = kept.split("\"run_id\":\"").nth(1).unwrap().split('"').next().unwrap();
+    let explained = program(&["explain", run, ledger]);
+    assert!(explained.contains("solved_by=cooling-network") && explained.contains("no_claim="), "{explained}");
+}
+
 #[cfg(unix)]
 fn is_non_utf8_filename_refusal(err: &std::io::Error) -> bool {
     #[cfg(any(target_os = "macos", target_os = "ios"))]

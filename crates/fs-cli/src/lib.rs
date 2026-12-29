@@ -72,6 +72,7 @@ mod material_command;
 mod material_state_input;
 mod modes_command;
 mod moist_air;
+mod network_answer;
 mod network_command;
 mod open_file;
 mod package;
@@ -432,11 +433,12 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
                 electrothermal_command::run(fwd, mode == OutputMode::Json)
             })
         }
-        Command::CoolingNetwork(arguments) => {
+        Command::CoolingNetwork(arguments) => network_answer::shown(
+            mode,
             workflow_ledger::drive_physics_verb("cooling-network", &arguments, mode, |fwd| {
                 network_command::run(fwd, mode == OutputMode::Json)
-            })
-        }
+            }),
+        ),
         Command::StructureRun(arguments) => {
             workflow_ledger::drive_physics_verb("structure-run", &arguments, mode, |fwd| {
                 #[cfg(feature = "structure")]
@@ -557,22 +559,26 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
                 surrogate_command::run(fwd, mode == OutputMode::Json)
             })
         }
-        Command::CoolingNetworkUq(arguments) => {
+        Command::CoolingNetworkUq(arguments) => network_answer::shown(
+            mode,
             workflow_ledger::drive_physics_verb("cooling-network-uq", &arguments, mode, |fwd| {
                 uq_command::run(fwd, mode == OutputMode::Json, context.cooling_worker)
-            })
-        }
-        Command::CoolingComponentDesign(arguments) => workflow_ledger::drive_physics_verb(
-            "cooling-component-design",
-            &arguments,
+            }),
+        ),
+        Command::CoolingComponentDesign(arguments) => network_answer::shown(
             mode,
-            |fwd| {
-                uq_command::component_design::run(
-                    fwd,
-                    mode == OutputMode::Json,
-                    context.cooling_worker,
-                )
-            },
+            workflow_ledger::drive_physics_verb(
+                "cooling-component-design",
+                &arguments,
+                mode,
+                |fwd| {
+                    uq_command::component_design::run(
+                        fwd,
+                        mode == OutputMode::Json,
+                        context.cooling_worker,
+                    )
+                },
+            ),
         ),
         Command::Cinematic(arguments) => {
             let os_args: Vec<OsString> = arguments.into_iter().map(OsString::from).collect();

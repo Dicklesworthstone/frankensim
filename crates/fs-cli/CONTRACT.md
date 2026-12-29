@@ -5397,6 +5397,25 @@ maximum with a smaller nominal margin, both verdicts `indeterminate`, and five
 of seven stages changed (`import-verify` and `assign` differ only by binding
 keys); a merely renamed project shows the hash change and a bit-identical QoI.
 
+### Cooling-network answers in words
+
+Without `--json`, `cooling-network` (with `resistance-design`),
+`cooling-network-uq` and `cooling-component-design` print their result in
+words, and so does `run` on a network file: the temperature that the file
+asks about and where it is, the limit with yes or no and the time at which it
+is first seen broken, what a search or a set of varied runs found, and where
+the heat goes. At most six walls, air streams, joints or settings are listed.
+
+The words are made from the JSON result alone, after a ledger has kept it.
+`--json` output, `explain`, `report` and `package` do not depend on them. A
+limit is called broken when the solver recorded a violation or the stored
+value is above it. A bound that a search found is rounded to the side on which
+the limit holds. A run that stopped before its end is told as that, without an
+answer. A document of another kind is printed as it is.
+
+No claim: the words add no error estimate and no verdict that the result does
+not hold, and each answer says that the model's own error is not estimated.
+
 ### Cooling-network total-enthalpy transient
 
 The experimental `cooling-network <request.json>` binary command admits an
