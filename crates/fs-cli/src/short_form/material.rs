@@ -751,8 +751,33 @@ fn own_numbers(line: &Line, write: &str) -> Result<Option<Stiffness>, Refused> {
             format!("write for example `{write}`; the largest and the smallest value, each in a run of its own, show what it is worth"),
         ));
     }
+    // Pressure units also fit shear and bulk moduli. This plate model takes
+    // Young's modulus only. A material name instead goes through card lookup.
+    if parts.len() != 2
+        || parts.iter().any(|part| {
+            if part.one(Kind::Pressure).is_some() {
+                !part.labelled(&["", "young's modulus", "young’s modulus"])
+            } else {
+                !part.labelled(&[
+                    "",
+                    "poisson",
+                    "poisson ratio",
+                    "poisson's ratio",
+                    "poisson’s ratio",
+                ])
+            }
+        })
+    {
+        return Err(line.refused(
+            format!(
+                "give only Young's modulus and the Poisson ratio in `{}`",
+                line.rest
+            ),
+            format!("write `{write}`"),
+        ));
+    }
     let (modulus, poisson) = (modulus.si(), poisson.si());
-    if !(modulus > 0.0 && (0.0..0.5).contains(&poisson)) {
+    if !(modulus.is_finite() && modulus > 0.0 && (0.0..0.5).contains(&poisson)) {
         return Err(line.refused(
             "Young's modulus has to be above 0, and the Poisson ratio between 0 and 0.5",
             format!("write for example `{write}`"),
@@ -959,6 +984,7 @@ pub(super) fn own(
     conditions: &Stated,
 ) -> Result<Option<Choice>, Refused> {
     let (mut number, mut share, mut name) = (None, None, Vec::new());
+    let mut repeated_share = false;
     for part in line.rest.split(',').map(str::trim) {
         let read = super::measure::phrases(part)
             .ok()
@@ -977,7 +1003,7 @@ pub(super) fn own(
             name.push(words);
         } else if let Some(value) = one(Kind::Percent).filter(|_| words.is_empty()) {
             // `30 % glass` is a name.
-            share = Some(value.si());
+            repeated_share |= share.replace(value.si()).is_some();
         } else {
             name.push(part.to_owned());
         }
@@ -985,6 +1011,12 @@ pub(super) fn own(
     let Some(number) = number else {
         return Ok(None);
     };
+    if repeated_share {
+        return Err(line.refused(
+            format!("the tolerance is given twice in `{}`", line.rest),
+            format!("write `{OWN}`"),
+        ));
+    }
     let number = super::heatsink::positive(line, number, "a conductivity")?;
     let tolerance = match share {
         Some(share) if (0.0..1.0).contains(&share) => (share, "stated in the short file"),
@@ -1286,6 +1318,14 @@ fn called(
     file: &Path,
     shipped: &'static [BuiltIn],
 ) -> Result<Called, Refused> {
+    // A heatsink has already consumed its optional conductivity tolerance.
+    // Otherwise a trailing "3 %" can match the 3 in a card's file name.
+    if let Some(part) = name.split(',').map(str::trim).find(|s| s.ends_with('%')) {
+        return Err(line.refused(
+            format!("`{part}` ends in a percentage, and the name of a card does not"),
+            "leave the percentage out",
+        ));
+    }
     let wanted = tokens(name);
     if wanted.is_empty() {
         return Err(line.refused(

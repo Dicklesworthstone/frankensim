@@ -875,7 +875,7 @@ fn a_new_kitchen_runs_as_it_is_and_its_bill_is_the_hand_calculated_one() {
     assert!(
         quiet
             .out
-            .contains("it rests on how hard the line `runs` says")
+            .contains("the bill uses assumptions for the power shares missing from `runs`")
     );
     let run_of = |text: &str| -> String {
         let run = text.lines().find_map(|line| line.strip_prefix("run="));

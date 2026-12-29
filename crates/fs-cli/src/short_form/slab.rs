@@ -126,7 +126,7 @@ pub(super) fn expand(file: &Path, text: &str, mut lines: Lines) -> Result<Expand
         ));
     };
     let size = size
-        .all::<3>(Kind::Length)
+        .dimensions::<3>()
         .ok_or_else(|| odd(&line, size, SIZE))?;
     for value in size {
         positive(&line, value, "every size of the slab")?;
@@ -251,7 +251,10 @@ fn limit_of(line: &Line) -> Result<f64, Refused> {
             positive(line, watts.si(), "the heat that may pass")
         }
         _ => Err(line.refused(
-            "only a limit from above can be kept",
+            format!(
+                "cannot use `{}`: only a limit from above on heat can be kept",
+                line.rest
+            ),
             format!("write for example `keep {WRITE}`"),
         )),
     }

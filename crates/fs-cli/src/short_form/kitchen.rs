@@ -372,8 +372,14 @@ fn hours(line: &Line) -> Result<Hours, Refused> {
             )));
         }
         if lower.contains("day") {
+            // `20 to 26 days` and `1 day in 2` have a second number, and `busy 10 days` is no number of open days.
+            let said: Vec<&str> = lower
+                .split_whitespace()
+                .filter(|word| !matches!(*word, "open" | "a" | "per" | "the" | "in" | "month"))
+                .collect();
+            let alone = matches!(said.as_slice(), [_, "day" | "days" | "days/month"]);
             let days = days
-                .filter(|days| *days > 0.0 && *days <= 31.0)
+                .filter(|days| *days > 0.0 && *days <= 31.0 && alone)
                 .ok_or_else(|| odd(format!("`{part}` is not a number of days in a month")))?;
             if found.days.1 {
                 return Err(odd(format!("`{part}` is a second number of days")));
@@ -381,28 +387,32 @@ fn hours(line: &Line) -> Result<Hours, Refused> {
             found.days = (days, true);
             continue;
         }
-        let times: Vec<usize> = lower
+        let said: Vec<&str> = lower
             .split_whitespace()
-            .filter(|word| word.contains(':'))
-            .map(|word| {
-                let (hour, minute) = word.split_once(':')?;
-                let (hour, minute) = (hour.parse::<usize>().ok()?, minute.parse::<usize>().ok()?);
-                (minute < 60 && minute % 15 == 0 && hour * 60 + minute <= 24 * 60)
-                    .then_some(hour * 4 + minute / 15)
-            })
-            .collect::<Option<_>>()
-            .ok_or_else(|| odd(format!("`{part}` has a time that is no quarter of an hour")))?;
-        let [from, to] = times[..] else {
-            return Err(odd(format!("`{part}` is not two times of day")));
+            .filter(|word| !matches!(*word, "open" | "from"))
+            .collect();
+        let (series, from, to) = match said.as_slice() {
+            [from, "to" | "until", to] => (&mut found.open, from, to),
+            ["busy", from, "to" | "until", to] => (&mut found.busy, from, to),
+            _ => return Err(odd(format!("`{part}` is not two times of day"))),
+        };
+        let quarter = |word: &str| {
+            let (hour, minute) = word.split_once(':')?;
+            let (hour, minute) = (hour.parse::<usize>().ok()?, minute.parse::<usize>().ok()?);
+            (minute < 60 && minute % 15 == 0 && hour * 60 + minute <= 24 * 60)
+                .then_some(hour * 4 + minute / 15)
+        };
+        let (Some(from), Some(to)) = (quarter(from), quarter(to)) else {
+            return Err(odd(format!(
+                "`{part}` has a time that is no quarter of an hour"
+            )));
         };
         // `18:00 to 02:00` goes on past midnight.
         let to = if to > from { to } else { to + DAY };
-        let series = if lower.contains("busy") {
-            &mut found.busy
-        } else {
-            &mut found.open
-        };
         for quarter in from..to {
+            if series[quarter % DAY] {
+                return Err(odd(format!("`{part}` repeats part of the same schedule")));
+            }
             series[quarter % DAY] = true;
         }
     }
@@ -436,13 +446,19 @@ impl Shares {
         cold: 1.0,
     };
 
-    /// All of them times `factor`, none above the rated power.
-    fn times(self, factor: f64) -> Self {
-        let times = |share: f64| (share * factor).min(1.0);
+    /// Vary only unreported shares. Each remains bounded by the rated power.
+    fn times(self, factor: f64, vary: [bool; 3]) -> Self {
+        let times = |share: f64, change| {
+            if change {
+                (share * factor).min(1.0)
+            } else {
+                share
+            }
+        };
         Self {
-            open: times(self.open),
-            busy: times(self.busy),
-            cold: times(self.cold),
+            open: times(self.open, vary[0]),
+            busy: times(self.busy, vary[1]),
+            cold: times(self.cold, vary[2]),
         }
     }
 
@@ -457,8 +473,8 @@ impl Shares {
     }
 }
 
-/// `runs 25 %, busy 60 %, cold 40 %`
-fn shares(line: &Line) -> Result<Shares, Refused> {
+/// Read the shares and remember which of open, busy and cold the operator supplied.
+fn shares(line: &Line) -> Result<(Shares, [bool; 3]), Refused> {
     const WRITE: &str = "25 %, busy 60 %, cold 40 %";
     let (mut open, mut busy, mut cold) = (None, None, None);
     let parts = split(line)?;
@@ -474,6 +490,10 @@ fn shares(line: &Line) -> Result<Shares, Refused> {
                 format!("write for example `runs {WRITE}`"),
             ));
         }
+        let slots = ["open", "busy", "cold"];
+        if slots.iter().filter(|word| part.says(word)).count() > 1 {
+            return Err(odd(line, part, WRITE));
+        }
         let slot = if part.says("busy") {
             &mut busy
         } else if part.says("cold") {
@@ -485,13 +505,14 @@ fn shares(line: &Line) -> Result<Shares, Refused> {
             return Err(odd(line, part, WRITE));
         }
     }
-    let assumed = Shares::ASSUMED;
-    let open = open.unwrap_or(assumed.open);
-    Ok(Shares {
+    let given = [open.is_some(), busy.is_some(), cold.is_some()];
+    let open = open.unwrap_or(Shares::ASSUMED.open);
+    let day = Shares {
         open,
-        busy: busy.unwrap_or(assumed.busy.max(open)),
-        cold: cold.unwrap_or(assumed.cold),
-    })
+        busy: busy.unwrap_or(Shares::ASSUMED.busy.max(open)),
+        cold: cold.unwrap_or(Shares::ASSUMED.cold),
+    };
+    Ok((day, given))
 }
 
 /// Prices in dollars: per kWh, per kW of the month's highest quarter of an hour, per therm.
@@ -511,11 +532,13 @@ fn prices(line: &Line) -> Result<Prices, Refused> {
         let [price] = part.numbers.as_slice() else {
             return Err(odd(line, part, PRICE));
         };
+        let says = |words: &[&str]| words.iter().any(|word| part.says(word));
         let slot = match price.kind {
-            // Gas is read by the therm only: a price for its kWh is not the one of electricity.
-            Kind::PerKwh if !part.says("gas") => &mut energy,
-            Kind::PerKw => &mut peak,
-            Kind::PerTherm => &mut gas,
+            // Gas is read by the therm only: a price for its kWh is not the one of electricity. A kWh has one price here,
+            // whatever the hour.
+            Kind::PerKwh if !says(&["gas", "peak"]) => &mut energy,
+            Kind::PerKw if !says(&["gas"]) => &mut peak,
+            Kind::PerTherm if !says(&["electricity", "peak"]) => &mut gas,
             _ => return Err(odd(line, part, PRICE)),
         };
         if slot.replace(price.si()).is_some() {
@@ -608,7 +631,9 @@ pub(super) fn expand(file: &Path, said: &str, mut lines: Lines) -> Result<Expand
     let open = lines.need("open", "when it is open", OPEN)?;
     let hours = hours(&open)?;
     let runs = lines.take("runs")?;
-    let share = runs.as_ref().map_or(Ok(Shares::ASSUMED), shares)?;
+    let (share, given) = runs
+        .as_ref()
+        .map_or(Ok((Shares::ASSUMED, [false; 3])), shares)?;
     let price = lines.need("price", "what energy costs", PRICE)?;
     let prices = prices(&price)?;
     if prices.gas.is_none() && all.iter().any(|stand| stand.gas_w > 0.0) {
@@ -645,12 +670,27 @@ pub(super) fn expand(file: &Path, said: &str, mut lines: Lines) -> Result<Expand
         .to_string_lossy()
         .into_owned();
     let full = kitchen.request(share, &kitchen.hours, prices)?;
-    let assumed = kitchen.assumptions(share, runs.is_some(), hood_line.is_some(), height_given);
+    // Match the three branches of the quarter-hour schedule. A kitchen with
+    // no cold appliances, for example, never uses the cold share.
+    let warm = kitchen.stands.iter().any(|stand| !stand.cold());
+    let omitted = [
+        !given[0] && warm && (0..DAY).any(|t| kitchen.hours.open[t] && !kitchen.hours.busy[t]),
+        !given[1] && warm && kitchen.hours.busy.contains(&true),
+        !given[2] && kitchen.stands.iter().any(Stand::cold),
+    ];
+    let basis = if !omitted.contains(&true) {
+        super::TOLD
+    } else if runs.is_some() {
+        super::PARTLY_TOLD
+    } else {
+        "shares"
+    };
+    let assumed = kitchen.assumptions(share, omitted, hood_line.is_some(), height_given);
     Ok(Expanded {
         kind: "kitchen",
         by: By::Kitchen {
             limit,
-            told: runs.is_some(),
+            shares: basis,
         },
         files: vec![
             (format!("{title}.json"), full.clone().into_bytes()),
@@ -679,7 +719,7 @@ fn room(line: &Line) -> Result<([f64; 3], bool), Refused> {
         }
     };
     let [width, depth] = floor
-        .all::<2>(Kind::Length)
+        .dimensions::<2>()
         .ok_or_else(|| odd(line, floor, WRITE))?;
     let high = match height {
         Some(phrase) => phrase
@@ -708,7 +748,10 @@ fn limit_of(line: &Line) -> Result<f64, Refused> {
             positive(line, limit.si(), "the bill that is allowed")
         }
         _ => Err(line.refused(
-            "only a limit on the month's bill can be kept",
+            format!(
+                "cannot use `{}`: only a limit on the month's bill can be kept",
+                line.rest
+            ),
             format!("write for example `keep {WRITE}`"),
         )),
     }
@@ -1019,7 +1062,7 @@ impl Kitchen {
     fn assumptions(
         &self,
         shares: Shares,
-        runs_given: bool,
+        omitted: [bool; 3],
         hood_given: bool,
         height_given: bool,
     ) -> Vec<Assumed> {
@@ -1042,10 +1085,32 @@ impl Kitchen {
                 effect: Effect::Said("they change the plan and the breaker, and not this bill".to_owned()),
             });
         }
-        if !runs_given {
+        if omitted.contains(&true) {
+            let (what, value) = if omitted == [true; 3] {
+                ("how hard they run", shares.says())
+            } else {
+                let values = [
+                    (shares.open, "while open"),
+                    (shares.busy, "in the busy hours"),
+                    (shares.cold, "day and night for what keeps cold"),
+                ];
+                let words = values
+                    .into_iter()
+                    .zip(omitted)
+                    .filter(|(_, missing)| *missing)
+                    .map(|((share, when), _)| {
+                        let percent = crate::cli_output::figure(share * 100.0);
+                        format!("{percent} % of the rated power {when}")
+                    })
+                    .collect::<Vec<_>>();
+                (
+                    "how hard they run where `runs` does not say",
+                    words.join(" and "),
+                )
+            };
             assumed.push(Assumed {
-                what: "how hard they run",
-                value: shares.says(),
+                what,
+                value,
                 source: "no measurement: the shares of the example kitchen in \
                          crates/fs-cli/tests/kitchen_capex, and a guess for what keeps cold"
                     .to_owned(),
@@ -1053,11 +1118,11 @@ impl Kitchen {
                 effect: Effect::Try(vec![
                     (
                         "half of it".to_owned(),
-                        tried(shares.times(0.5), &self.hours, self.prices),
+                        tried(shares.times(0.5, omitted), &self.hours, self.prices),
                     ),
                     (
                         "twice as much".to_owned(),
-                        tried(shares.times(2.0), &self.hours, self.prices),
+                        tried(shares.times(2.0, omitted), &self.hours, self.prices),
                     ),
                 ]),
             });
@@ -1451,6 +1516,13 @@ mod tests {
                 "no quarter of an hour",
                 "open 11:00",
             ),
+            (
+                "  open",
+                "  runs 25 %, busy and cold 60 %\n  open",
+                5,
+                "busy and cold 60 %",
+                "busy 60 %, cold 40 %",
+            ),
             (", 1.35 $/therm", "", 6, "what gas costs", "$/therm"),
             // Taken as 6 days a month, this kitchen's bill was a quarter of what it is.
             (
@@ -1472,6 +1544,20 @@ mod tests {
                 "closed 14:00 to 16:00",
                 5,
                 "`closed` means nothing here",
+                "busy 12:00",
+            ),
+            (
+                "busy 12:00 to 14:00",
+                "busy until 14:00 from 12:00",
+                5,
+                "not two times of day",
+                "busy 12:00",
+            ),
+            (
+                "busy 12:00 to 14:00",
+                "busy 12:00 to 14:00, busy 13:00 to 15:00",
+                5,
+                "repeats part of the same schedule",
                 "busy 12:00",
             ),
             ("$/kW,", "$/kW a year,", 6, "`year`", "18 $/kW"),
@@ -1552,6 +1638,38 @@ mod tests {
         assert!(listed.contains(&"a charge for the highest quarter of an hour"));
         // Each value that is tried has a full file of its own.
         let full = kitchen(&other).unwrap();
+        let missing = full
+            .assumed
+            .iter()
+            .find(|a| a.what.contains("where `runs`"))
+            .unwrap();
+        assert_eq!(
+            missing.value,
+            "60 % of the rated power in the busy hours and 40 % of the rated power day and night for what keeps cold"
+        );
+        let Effect::Try(changes) = &missing.effect else {
+            panic!("missing power trials")
+        };
+        for ((_, file), busy) in changes.iter().zip([0.3, 1.0]) {
+            let trial = JsonValue::parse(file.as_ref().unwrap()).unwrap();
+            let fryer = trial
+                .path(&[
+                    "operation",
+                    "schedule",
+                    "day_types",
+                    "open",
+                    "typed_duty",
+                    "fixtures",
+                    "50-lb-fryer-1",
+                ])
+                .unwrap()
+                .as_array()
+                .unwrap();
+            assert_eq!(fryer[44].as_f64(), Some(0.3));
+            assert_eq!(fryer[48].as_f64(), Some(busy));
+        }
+        let all = SMALL.replace("  open", "  runs 25 %, busy 60 %, cold 40 %\n  open");
+        assert!(!what(&all).iter().any(|what| what.contains("how hard")));
         assert!(full.tries() >= 3);
         for assumed in &full.assumed {
             if let Effect::Try(others) = &assumed.effect {
@@ -1610,6 +1728,21 @@ mod tests {
             assert!(out.stdout.contains(says), "no `{says}` in {}", out.stdout);
         }
         assert!(!out.stdout.contains("Fixed charges"));
+        for (runs, says) in [
+            (
+                "runs 30 %",
+                "437 $ are left, and the bill uses assumptions for the power shares missing from `runs`",
+            ),
+            (
+                "runs 25 %, busy 60 %, cold 40 %",
+                "437 $ are left, and it rests on how hard the line `runs` says the appliances run",
+            ),
+        ] {
+            let full = kitchen(&SMALL.replace("  open", &format!("  {runs}\n  open"))).unwrap();
+            let answer = super::super::Answer::read(&report(1_563.281), full.by).unwrap();
+            let words = super::super::in_words(&answer, &full.assumed);
+            assert!(words.contains(says), "{words}");
+        }
     }
 
     #[test]

@@ -206,6 +206,29 @@ pub(super) struct Phrase {
 }
 
 impl Phrase {
+    /// Match the whole label. "no fan" is not a request for a fan.
+    pub(super) fn labelled(&self, choices: &[&str]) -> bool {
+        choices.iter().any(|label| {
+            self.words
+                .iter()
+                .map(String::as_str)
+                .eq(label.split_whitespace())
+        })
+    }
+
+    /// Separators survive when each dimension has its own unit.
+    pub(super) fn dimensions<const N: usize>(&self) -> Option<[f64; N]> {
+        if self.words.len() >= N
+            || !self
+                .words
+                .iter()
+                .all(|w| matches!(w.as_str(), "x" | "×" | "by"))
+        {
+            return None;
+        }
+        self.all(Kind::Length)
+    }
+
     pub(super) fn says(&self, word: &str) -> bool {
         self.words.iter().any(|w| w == word)
     }

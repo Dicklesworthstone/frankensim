@@ -10108,6 +10108,12 @@ imported first, refusals, the examples on the help page) and
 - **The answer stands last** in text output, after the faces and the assumptions, because a terminal
   shows the end. Under it stands the `explain` command of that run (for a bracket, `report`). Text
   leaves out the run's hashes and what it took from earlier runs; `--json` keeps them.
+  For a heatsink, the run's requirements and field describe the metal. Read
+  `short_file.heatsink` for the decision after the joint, finish and omitted radiation
+  are considered. It gives `outcome` (satisfied, violated or indeterminate), `temperature_k`,
+  `limit_k`, `required_margin_k` and `known_half_width_k`. A non-null `joint_rise_k` puts
+  the temperature and limit at the source. The known width includes any stated
+  `joint_half_width_k` and `surface_half_width_k`. A missing width is null, never a measured zero.
 - **An error that nobody measured never decides the answer.** A built-in card without a stated error gets
   an assumed one (ten percent for the NASA tables). In a heatsink it is an input of the project; an assembly
   cannot hold it, so a slab stays `not decided`, and the answer says what it would be if the error is no
@@ -10131,7 +10137,15 @@ imported first, refusals, the examples on the help page) and
   It becomes `:coefficient-error` in the project, the part is solved again at both ends, and the answer can be yes or no.
   Without it the answer stays `not decided`, and the list of assumptions says so. A share beside `fan` or `still` is
   refused, because their laws bring their own. No claim: the share is the reader's, and nothing checks it.
-- **Nothing is taken silently.** What no line says is listed with the value taken, its source,
+- **Nothing is taken silently.** The short heatsink, slab, bracket and kitchen readers check
+  the labels and number of values in a setting. For example, a bracket accepts
+  `material 70 GPa, poisson 0.3` for Young's modulus and the Poisson ratio. A shear modulus
+  in GPa cannot replace Young's modulus. Material cards can still be given by name.
+  A named heatsink material can carry one conductivity tolerance after a comma.
+  The other readers refuse a percentage after a card name. A bracket load needs
+  `over` or `on` for a loaded width. In a kitchen, the bill identifies missing
+  power shares and varies only those assumptions, keeping the entered shares fixed.
+  What no line says is listed with the value taken, its source,
   the line that would change it, and its worth: a row of the run's own uncertainty budget, or
   the change in the answer when the project is solved again with half and twice the value. Those
   solves use one mesh throughout. A Reynolds number from 2300 to 3000, a name that fits several

@@ -60,7 +60,7 @@ pub(super) fn expand(file: &Path, text: &str, mut lines: Lines) -> Result<Expand
         ));
     };
     let [width, height, thick] = size
-        .all::<3>(Kind::Length)
+        .dimensions::<3>()
         .ok_or_else(|| odd(&line, size, PLATE))?;
     for value in [width, height, thick] {
         positive(&line, value, "every size of the plate")?;
@@ -128,30 +128,27 @@ pub(super) fn expand(file: &Path, text: &str, mut lines: Lines) -> Result<Expand
 /// `load 2 kN over 25 mm`: the force, and the length it acts on with whether it is given.
 fn load_of(line: &Line, side: f64) -> Result<(f64, (f64, bool)), Refused> {
     const WRITE: &str = "2 kN over 25 mm";
+    const WORDS: &[&str] = &["over", "straight", "down", "downward", "downwards"];
+    const ELSEWHERE: &[&str] = &["up", "upward", "upwards", "left", "right", "sideways"];
     let parts = split(line)?;
     let phrase = match parts.as_slice() {
-        [phrase] if !phrase.says("up") && !phrase.says("left") => phrase,
+        [phrase] if !ELSEWHERE.iter().any(|word| phrase.says(word)) => phrase,
         _ => {
             return Err(line.refused(
-                "the study knows one load: straight down, around the middle of the right side",
+                format!("cannot use `{}`: the study knows one load, straight down around the middle of the right side", line.rest),
                 format!("write for example `load {WRITE}`"),
             ));
         }
     };
-    const WORDS: &[&str] = &[
-        "over",
-        "straight",
-        "down",
-        "downward",
-        "downwards",
-        "middle",
-        "right",
-        "side",
-    ];
     known(line, &parts, WORDS, WRITE)?;
     let of = |kind: Kind| phrase.numbers.iter().filter(move |n| n.kind == kind);
     let (forces, lengths) = (of(Kind::Force).count(), of(Kind::Length).count());
-    if forces != 1 || lengths > 1 || phrase.numbers.len() != forces + lengths {
+    if forces != 1
+        || lengths > 1
+        || phrase.numbers.len() != forces + lengths
+        // A bare length could locate the load instead of giving its width.
+        || (lengths == 1) != (phrase.says("over") || phrase.says("on"))
+    {
         return Err(odd(line, phrase, WRITE));
     }
     let force = of(Kind::Force).map(|n| n.si()).sum();
@@ -188,7 +185,12 @@ fn share_of(line: &Line) -> Result<f64, Refused> {
             .one(Kind::Percent)
             .ok_or_else(|| odd(line, phrase, WRITE))?
             .si(),
-        _ => f64::NAN,
+        _ => {
+            return Err(line.refused(
+                format!("give only one share in `{}`", line.rest),
+                format!("write `use {WRITE}`"),
+            ));
+        }
     };
     if (0.05..=0.95).contains(&share) {
         Ok(share)
@@ -214,7 +216,10 @@ fn limit_of(line: &Line) -> Result<f64, Refused> {
             positive(line, bend.si(), "the bend that is allowed")
         }
         _ => Err(line.refused(
-            "only a limit from above can be kept",
+            format!(
+                "cannot use `{}`: only a limit from above on bend can be kept",
+                line.rest
+            ),
             format!("write for example `keep {WRITE}`"),
         )),
     }
@@ -492,10 +497,17 @@ mod tests {
         let cut = words(&receipt("null", "\"NO-DATA\""));
         assert!(cut.contains("gives way by 0.050 mm"), "{cut}");
         assert!(cut.contains("the error of the mesh"), "{cut}");
+        assert!(!cut.contains("known errors add up to"), "{cut}");
     }
 
     #[test]
     fn a_built_in_name_gives_the_numbers_of_its_card() {
+        let explicit = MARQUEE.replace(
+            "70 GPa, poisson 0.3",
+            "Young's modulus 70 GPa, Poisson ratio 0.3",
+        );
+        let plate = bracket(&explicit).unwrap();
+        assert!(text_of(&plate).contains("70.0 GPa, Poisson ratio 0.300"));
         let named = MARQUEE.replace("70 GPa, poisson 0.3", "aluminum 2024-T3");
         let full = bracket(&named).unwrap();
         let stiff = full
@@ -534,7 +546,9 @@ mod tests {
             ("over 25 cm", "over 2 m", 4, "only 1000 mm high"),
             ("45 %", "99 %", 5, "5 to 95 %"),
             ("below 0.1 mm", "above 0.1 mm", 6, "only a limit from above"),
-            ("25 kN over", "25 kN sideways over", 4, "`sideways`"),
+            ("25 kN over", "25 kN sideways over", 4, "straight down"),
+            ("25 kN over", "25 kN right over", 4, "straight down"),
+            ("25 kN over", "25 kN gently over", 4, "`gently`"),
             ("45 %", "at least 45 %", 5, "`least`"),
             ("bend below", "twist below", 6, "`twist`"),
             (
@@ -555,6 +569,10 @@ mod tests {
             assert!(refused.what.contains(says), "{}", refused.what);
             assert_eq!(refused.line, Some(line), "{}", refused.what);
         }
+        // The same load in more words.
+        let same = MARQUEE.replace("25 kN over", "25 kN straight down over");
+        let (same, plain) = (bracket(&same).unwrap(), bracket(MARQUEE).unwrap());
+        assert_eq!(same.faces, plain.faces);
         let bare = bracket(&MARQUEE.replace(" over 25 cm", "")).unwrap();
         assert!(
             bare.assumed

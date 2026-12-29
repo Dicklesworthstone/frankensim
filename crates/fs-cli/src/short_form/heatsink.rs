@@ -521,7 +521,7 @@ fn body(file: &Path, lines: &mut Lines) -> Result<Body, Refused> {
         ));
     };
     let size = size
-        .all::<3>(Kind::Length)
+        .dimensions::<3>()
         .ok_or_else(|| odd(&base, size, BASE))?;
     for value in size {
         positive(&base, value, "every size of the base")?;
@@ -547,14 +547,14 @@ fn fins_of(line: &Line, base: [f64; 3]) -> Result<Fins, Refused> {
         let length = phrase.one(Kind::Length);
         let says = |words: &[&str]| words.iter().any(|word| phrase.says(word));
         let to = match (phrase.one(Kind::Count), length) {
-            (Some(number), _) if count.is_none() => {
+            (Some(number), _) if count.is_none() && phrase.labelled(&["", "fins", "fin"]) => {
                 count = Some(number.si());
                 continue;
             }
             (_, Some(_)) if says(&["thick", "wide"]) => &mut thick,
             (_, Some(_)) if says(&["high", "tall"]) => &mut high,
-            (_, Some(_)) if says(&["apart", "gap"]) => &mut gap,
-            (_, Some(_)) if says(&["edge"]) => &mut edge,
+            (_, Some(_)) if says(&["apart", "gap"]) && !says(&["edge"]) => &mut gap,
+            (_, Some(_)) if says(&["edge"]) && !says(&["apart", "gap"]) => &mut edge,
             _ => return Err(odd(line, phrase, WRITE)),
         };
         if to.is_some() {
@@ -674,7 +674,10 @@ fn heat_of(line: &Line, body: &Body, assumed: &mut Vec<Assumed>) -> Result<Sourc
         }
         _ => {
             return Err(line.refused(
-                "the heat has more than one power, and a line is one source",
+                format!(
+                    "`{}` has more than one power, and a line is one source",
+                    line.rest
+                ),
                 format!("write the sum, for example `heat {WRITE}`, or a line for each source"),
             ));
         }
@@ -699,19 +702,33 @@ fn heat_of(line: &Line, body: &Body, assumed: &mut Vec<Assumed>) -> Result<Sourc
         .split_once(" at ")
         .unwrap_or((line.rest.as_str(), ""));
     let (mut lengths, mut middle) = (lengths_in(before), lengths_in(behind));
-    if lengths.is_empty() {
+    // `at 10 x 10 x 0 to 30 x 30 x 0 mm` is a box; `at 20 x 30 mm` alone is a place without a size.
+    if lengths.is_empty() && middle.len() == 6 {
         std::mem::swap(&mut lengths, &mut middle);
     }
-    let side = SIDES.iter().find(|side| says(&[side]));
+    let mut sides = SIDES.iter().filter(|side| says(&[side]));
+    let side = sides.next();
+    if let Some(second) = sides.next() {
+        return Err(line.refused(
+            format!("`{}` names more than one side", line.rest),
+            format!("write a line for each, with its own watts: `heat 3 W on the {second}`"),
+        ));
+    }
+    let metal = says(&["metal", "body"]) && !says(&["under"]);
+    // A size in the metal is neither a patch on a face nor the whole of it.
+    let buried = metal && says(&["in"]);
     let place = match (lengths.as_slice(), middle.as_slice(), side) {
-        ([], _, _) if says(&["metal", "body"]) => Place::Body,
-        ([], _, Some(side)) if *side != "bottom" => Place::Faces(body.side(line, side)?),
-        ([], _, _) => {
+        // `on the left of the body` is a side, `under the metal` is the bottom, and `on the metal` says no place.
+        ([], [], None) if metal && says(&["in", "into", "through", "whole", "evenly"]) => {
+            Place::Body
+        }
+        ([], [], Some(side)) if *side != "bottom" => Place::Faces(body.side(line, side)?),
+        ([], [], _) => {
             if side.is_none() && !says(&["under", "base"]) {
                 assumed.push(Assumed {
                     what: "where the heat enters",
                     value: "through the whole bottom, evenly".to_owned(),
-                    source: "the simplest reading; the line gives only watts".to_owned(),
+                    source: "the source names no particular face".to_owned(),
                     write: "`heat 3 W on 20 x 20 mm` for a source in the middle of the bottom",
                     effect: Effect::Said(
                         "a smaller source makes the metal above it hotter than this".to_owned(),
@@ -726,9 +743,11 @@ fn heat_of(line: &Line, body: &Body, assumed: &mut Vec<Assumed>) -> Result<Sourc
                 "say where on the bottom its middle is, from the left front corner of the base: `heat 10 W on 12 x 12 mm at 20 x 30 mm`",
             ));
         }
-        (&[a, b], &[], _) if body.made.is_some() => body.footprint(line, a, b, None)?,
-        (&[a, b], &[x, y], _) if body.made.is_some() => body.footprint(line, a, b, Some([x, y]))?,
-        (&[x0, y0, z0, x1, y1, z1], &[], _) => {
+        (&[a, b], &[], _) if body.made.is_some() && !buried => body.footprint(line, a, b, None)?,
+        (&[a, b], &[x, y], _) if body.made.is_some() && !buried => {
+            body.footprint(line, a, b, Some([x, y]))?
+        }
+        (&[x0, y0, z0, x1, y1, z1], &[], None) if !buried => {
             let low = [x0, y0, z0].map(|value| value / body.metres);
             let high = [x1, y1, z1].map(|value| value / body.metres);
             let patch = Patch {
@@ -812,34 +831,35 @@ fn air_of(
     known(
         line,
         &parts,
-        &["air", "still", "fan", "speed", "leak"],
+        &[
+            "air", "still", "inlet", "film", "fan", "pressure", "speed", "leak",
+        ],
         WRITE,
     )?;
     for phrase in &parts {
-        let one = |kind| phrase.one(kind).map(super::measure::Number::si);
-        let (field, value) = if let Some(value) = one(Kind::Temperature) {
-            (&mut inlet, value)
-        } else if let Some(value) = one(Kind::Film) {
-            (&mut film, value)
-        } else if let Some(value) = one(Kind::Flow) {
-            (&mut flow, value)
-        } else if let Some(value) = one(Kind::Pressure) {
-            (&mut pressure, value)
-        } else if let Some(value) = one(Kind::Percent).filter(|_| phrase.says("speed")) {
-            (&mut speed, value)
-        } else if let Some(value) = one(Kind::Percent).filter(|_| phrase.words.is_empty()) {
-            (&mut error, value)
-        } else if let Some(value) = one(Kind::Area).filter(|_| phrase.says("leak")) {
-            (&mut leak, value)
-        } else if phrase.says("still") && phrase.numbers.is_empty() {
+        if !still && phrase.numbers.is_empty() && phrase.labelled(&["still", "still air"]) {
             still = true;
             continue;
-        } else {
-            return Err(odd(line, &phrase, WRITE));
+        }
+        let [n] = phrase.numbers.as_slice() else {
+            return Err(odd(line, phrase, WRITE));
         };
-        if field.replace(value).is_some() {
+        let field = match n.kind {
+            Kind::Temperature if phrase.labelled(&["", "at", "inlet"]) => &mut inlet,
+            Kind::Film if phrase.labelled(&["", "film"]) => &mut film,
+            Kind::Flow if phrase.labelled(&["", "fan", "fan at"]) => &mut flow,
+            Kind::Pressure if phrase.labelled(&["", "pressure", "fan pressure"]) => &mut pressure,
+            Kind::Percent if phrase.labelled(&["speed", "fan speed"]) => &mut speed,
+            Kind::Percent if phrase.words.is_empty() => &mut error,
+            Kind::Area if phrase.labelled(&["leak"]) => &mut leak,
+            _ => return Err(odd(line, phrase, WRITE)),
+        };
+        if field.replace(n.si()).is_some() {
             return Err(line.refused(
-                "the air line gives the same setting twice",
+                format!(
+                    "the air line gives the same setting twice at `{}`",
+                    phrase.text
+                ),
                 "give each setting once, for example `air 20 C, 25 W/m2K, 10 %`",
             ));
         }
@@ -943,9 +963,9 @@ fn finish_of(line: &Line) -> Result<Finish, Refused> {
     for phrase in &parts {
         let one = |kind| phrase.one(kind).map(super::measure::Number::si);
         let (slot, value) =
-            if let Some(value) = one(Kind::Count).filter(|_| phrase.says("emissivity")) {
+            if let Some(value) = one(Kind::Count).filter(|_| phrase.labelled(&["emissivity"])) {
                 (&mut own, value)
-            } else if let Some(value) = one(Kind::Percent) {
+            } else if let Some(value) = one(Kind::Percent).filter(|_| phrase.words.is_empty()) {
                 (&mut share, value)
             } else if phrase.numbers.is_empty() {
                 words.extend(phrase.words.iter().map(String::as_str));
@@ -1196,12 +1216,15 @@ fn room_of(line: &Line, inlet: f64) -> Result<(f64, f64), Refused> {
     let parts = split(line)?;
     known(line, &parts, &["from"], "20 to 40 C")?;
     let range = match parts.as_slice() {
-        [phrase] => phrase.all::<2>(Kind::Temperature),
+        [phrase] if phrase.labelled(&["", "to", "from to"]) => phrase.all::<2>(Kind::Temperature),
         _ => None,
     };
     let Some([low, high]) = range else {
         return Err(line.refused(
-            "the room takes two temperatures",
+            format!(
+                "the room takes two temperatures, cannot read `{}`",
+                line.rest
+            ),
             "write for example `room 20 to 40 C`",
         ));
     };
@@ -1305,8 +1328,6 @@ fn keep_of(line: &Line, warmest: f64) -> Result<(f64, f64), Refused> {
         "point",
         "spot",
         "temperature",
-        "part",
-        "metal",
         "chip",
         "source",
         "spare",
@@ -1375,10 +1396,12 @@ fn material_of(
     }
     // A name may hold numbers, so only a percentage at the end is read as a number.
     let (name, stated) = match line.rest.rsplit_once(',') {
-        Some((name, last)) => match phrases(last)
-            .ok()
-            .and_then(|parts| parts.first()?.one(Kind::Percent))
-        {
+        Some((name, last)) => match phrases(last).ok().and_then(|parts| {
+            parts
+                .first()
+                .filter(|p| p.words.is_empty())?
+                .one(Kind::Percent)
+        }) {
             Some(share) => (name.trim(), Some(share.si())),
             None => (line.rest.as_str(), None),
         },
@@ -2951,6 +2974,18 @@ keep hottest point below 80 C, 5 C to spare
     }
 
     #[test]
+    fn under_the_metal_means_the_bottom_and_on_the_metal_needs_an_assumption() {
+        let heat = |line| whole(&with(PART, "heat", Some(line)));
+        let under = heat("heat 3 W under the metal");
+        let on = heat("heat 3 W on the metal");
+        assert_eq!(under.faces, heat("heat 3 W under the base").faces);
+        assert_eq!(on.faces, under.faces);
+        assert_ne!(on.faces, heat("heat 3 W in the metal").faces);
+        assert!(assumes(&on, "where the heat enters"));
+        assert!(!assumes(&under, "where the heat enters"));
+    }
+
+    #[test]
     fn a_source_sits_where_its_line_says() {
         let heat = |lines: &str| with(PART, "heat", Some(lines));
         // Said or not, the middle is the middle.
@@ -2958,6 +2993,9 @@ keep hottest point below 80 C, 5 C to spare
         let said = whole(&heat("heat 3 W on 20 x 20 mm at 40 x 30 mm"));
         assert_eq!(content(&unsaid, ".stl"), content(&said, ".stl"));
         assert_eq!(said.faces[0].says, "3 W enter here");
+        // This used to heat the whole metal evenly.
+        let left = whole(&heat("heat 3 W on the left of the body"));
+        assert_eq!(left.faces, whole(&heat("heat 3 W on the left")).faces);
 
         let two =
             heat("heat 10 W on 12 x 12 mm at 20 x 30 mm\nheat 5 W on 8 x 10 mm at 76 x 15 mm");
@@ -3017,6 +3055,17 @@ keep hottest point below 80 C, 5 C to spare
                 "heat 3 W on 20 x 20 mm at the front",
                 "not on its front",
                 "at 20 x 30 mm",
+            ),
+            // A place without a size used to be taken for the size.
+            (
+                "heat 3 W at 20 x 30 mm",
+                "cannot tell where the heat",
+                "20 x 20 mm at 20 x 30 mm",
+            ),
+            (
+                "heat 3 W on the left and right",
+                "names more than one side",
+                "a line for each",
             ),
             (
                 "heat 1 W on 8 x 8 mm\nheat 3 W on 20 x 20 mm",
@@ -3191,6 +3240,7 @@ keep hottest point below 80 C, 5 C to spare
                 "point below 75 C",
             ),
             ("keep", "keep average below 75 C", "`average`", "hottest"),
+            ("keep", "keep metal below 75 C", "`metal`", "hottest"),
             (
                 "keep",
                 "keep hottest point below 80 C, 5 C to spare, 6 C to spare",
@@ -3381,9 +3431,13 @@ keep hottest point below 80 C, 5 C to spare
             panic!("{:?}", full.assumed);
         };
         assert!((most - 10.141).abs() < 1e-3, "{most}");
-        // A coefficient of the reader's own goes before the law.
-        let own = whole(&with(PART, "air", Some("air 20 C, still, 5 W/m2K")));
+        // A stated coefficient replaces the law. Asking for both is ambiguous.
+        let own = whole(&with(PART, "air", Some("air 20 C, 5 W/m2K")));
         assert!(!assumes(&own, "heat transfer law"));
+        let why = part(&with(PART, "air", Some("air 20 C, still, 5 W/m2K"))).unwrap_err();
+        assert_eq!(why.line, Some(6));
+        assert!(why.what.contains("both still air and a stated"));
+        assert!(why.fix.contains("choose `still` or"));
     }
 
     /// The number behind `key` in a project file.

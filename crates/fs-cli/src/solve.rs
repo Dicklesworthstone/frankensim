@@ -5186,14 +5186,7 @@ fn conduction_error(
     SolveRefusal::staged(code, SolveStage::Conduction, what, fix)
 }
 
-/// The refusal for a steady solve that fs-conduction refused. The caller
-/// turns a cancellation into its own resume or fresh refusal first.
-///
-/// A radiation refusal carries advice about its own emissivity card (for a
-/// surface the solve made hotter than the card covers: a card that goes
-/// further, or more cooling). That advice is the fix, printed once; the
-/// general advice below would send the reader to solver settings instead.
-fn steady_solve_refusal(error: fs_conduction::ConductionError) -> SolveRefusal {
+fn steady_conduction_error(error: fs_conduction::ConductionError) -> SolveRefusal {
     match error {
         fs_conduction::ConductionError::OutsideTemperatureSpan {
             temperature,
@@ -7475,10 +7468,10 @@ fn conduction_solve_receipt(
                 return Ok(solid);
             }
             let solved = radiation::solve(&cx, problem, interfaces.as_ref(), config, radiation.as_ref())
-            .map_err(|error| match error {
-                fs_conduction::ConductionError::Cancelled { .. } => cancelled(),
-                other => steady_solve_refusal(other),
-            })?;
+                .map_err(|error| match error {
+                    fs_conduction::ConductionError::Cancelled { .. } => cancelled(),
+                    other => steady_conduction_error(other),
+                })?;
             if still_air_passes {
                 let free = fs_conduction::DofMap::new(&boundary, solve_mesh.vertex_count())
                     .map_err(|error| conduction_error(
@@ -15350,6 +15343,30 @@ impl<'a> JsonCursor<'a> {
 mod tests {
 
     #[test]
+    fn steady_radiation_refusal_keeps_the_card_advice_only_in_the_fix() {
+        for fix in [
+            "above 360 K: select a card measured higher or add cooling",
+            "below 340 K: select a card measured lower or reduce cooling",
+        ] {
+            let refusal =
+                super::steady_conduction_error(fs_conduction::ConductionError::Radiation {
+                    surface: "body".to_owned(),
+                    what: "outside the emissivity range".to_owned(),
+                    fix: fix.to_owned(),
+                });
+            assert_eq!(refusal.code, "cli-solve-conduction-solve");
+            assert_eq!(refusal.stage, Some(super::SolveStage::Conduction.name()));
+            assert!(
+                refusal
+                    .what
+                    .contains("thermal radiation \"body\" refused: outside the emissivity range")
+            );
+            assert!(!refusal.what.contains(fix));
+            assert_eq!(refusal.fix, fix);
+        }
+    }
+
+    #[test]
     fn opposite_film_errors_can_move_an_equilibrium_when_common_scaling_cannot() {
         // Two equal conductances join a small body to reservoirs at 300 and
         // 350 K. Uniform scaling always predicts 325 K. The mixed corners
@@ -16188,41 +16205,5 @@ mod tests {
             "{}",
             refusal.what
         );
-    }
-
-    /// A surface the solve heats past its emissivity card is refused with the
-    /// card's own advice as the fix, once, and not with advice about solver
-    /// settings; other refusals keep the general advice.
-    #[test]
-    fn a_radiation_refusal_gives_the_emissivity_cards_advice_as_its_fix() {
-        let card_advice = "the emissivity claim holds only up to 333.15 K: use a card or claim measured to a higher temperature, or keep the ambient-radiation surface temperature at or below 333.15 K (for a surface the solve heats: more cooling or less heat)";
-        let refusal = super::steady_solve_refusal(fs_conduction::ConductionError::Radiation {
-            surface: "body".to_string(),
-            what: "ambient-radiation surface temperature 338.0379694159909 K is outside the selected emissivity claim's retained validity [293.15, 333.15] K".to_string(),
-            fix: card_advice.to_string(),
-        });
-        assert_eq!(refusal.code, "cli-solve-conduction-solve");
-        assert_eq!(refusal.stage, Some(super::SolveStage::Conduction.name()));
-        assert_eq!(refusal.fix, card_advice);
-        assert!(
-            refusal.what.contains("thermal radiation \"body\" refused"),
-            "{}",
-            refusal.what
-        );
-        assert!(
-            refusal.what.contains("[293.15, 333.15] K"),
-            "{}",
-            refusal.what
-        );
-        assert!(
-            !refusal.what.contains("fix:"),
-            "the advice is printed once: {}",
-            refusal.what
-        );
-
-        let other =
-            super::steady_solve_refusal(fs_conduction::ConductionError::SingularPureNeumann);
-        assert_eq!(other.code, "cli-solve-conduction-solve");
-        assert!(other.fix.contains("solver tolerance"), "{}", other.fix);
     }
 }

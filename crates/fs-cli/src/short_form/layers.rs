@@ -5,9 +5,9 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use super::heatsink::{odd, positive, split};
+use super::heatsink::{BELOW, known, odd, positive, split};
 use super::material::{self, Choice, UNKNOWN_TOLERANCE};
-use super::measure::{Kind, Phrase, phrases};
+use super::measure::{Kind, phrases};
 use super::picture::{self, Does, Triangle};
 use super::{Assumed, By, Effect, Expanded, Face, Line, Lines, Refused, Unit, celsius};
 use crate::json_read::JsonValue;
@@ -23,39 +23,6 @@ const THICK: f64 = 0.03;
 const LONG: f64 = 0.01;
 /// How far off the studs' share of the wall may be, as a share of it.
 const PART: f64 = 0.05;
-
-/// Words that change nothing wherever they stand.
-const SMALL: &[&str] = &[
-    "a", "an", "the", "of", "and", "at", "is", "to", "in", "on", "with", "by", "x", "×",
-];
-
-/// The words of a limit from above.
-const BELOW: &[&str] = &[
-    "below", "under", "less", "than", "most", "maximum", "max", "<", "≤",
-];
-
-/// Refuse a word that this line does not know: passed over in silence, `sideways` or `per fin` would get the answer to another question.
-fn known(line: &Line, parts: &[Phrase], words: &[&str], write: &str) -> Result<(), Refused> {
-    for phrase in parts {
-        let strange = phrase
-            .words
-            .iter()
-            .map(String::as_str)
-            .find(|word| !SMALL.contains(word) && !words.contains(word));
-        if let Some(word) = strange {
-            let takes = if words.is_empty() {
-                "it takes numbers and units only".to_owned()
-            } else {
-                format!("besides numbers and units it knows {}", words.join(", "))
-            };
-            return Err(line.refused(
-                format!("cannot read `{}`: `{word}` means nothing here", phrase.text),
-                format!("write for example `{} {write}`; {takes}", line.key),
-            ));
-        }
-    }
-    Ok(())
-}
 
 /// Resistance of the air or the water at a face that the file says nothing about [m2 K/W], how far off it may be as a
 /// share of it, and where both come from.
@@ -931,7 +898,12 @@ impl Stack {
                 },
                 value,
                 source: source.to_owned(),
-                write: "the coefficient and its share: `outside air 5 C, 25 W/m2K, 10 %`",
+                write: match (name, side.film) {
+                    ("inside", 0.0) => "edit the temperature on the `inside surface` line",
+                    (_, 0.0) => "edit the temperature on the `outside surface` line",
+                    ("inside", _) => "give the coefficient in W/m2K and its uncertainty in % after the `inside` temperature",
+                    _ => "give the coefficient in W/m2K and its uncertainty in % after the `outside` temperature",
+                },
                 effect,
             });
         }
@@ -1382,7 +1354,13 @@ mod tests {
     fn both_starters_have_an_answer() {
         for kind in ["wall", "pipe"] {
             let (_, text) = KINDS.iter().find(|(name, _)| *name == kind).unwrap();
-            let words = says(&full(text).unwrap());
+            let starter = full(text).unwrap();
+            for (side, line) in [("inner", "inside"), ("outer", "outside")] {
+                let what = format!("what touches the {side} side");
+                let help = starter.assumed.iter().find(|a| a.what == what).unwrap();
+                assert!(help.write.contains(line), "{}", help.write);
+            }
+            let words = says(&starter);
             assert!(
                 words.contains(": yes") || words.contains("the answer is yes"),
                 "{kind}: {words}"

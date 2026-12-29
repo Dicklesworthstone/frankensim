@@ -158,9 +158,8 @@ enum By {
     Assembly { thick: f64, width: f64 },
     /// A study of a stiff shape; its answer is how far the load moves.
     Study(Bend),
-    /// A kitchen; its answer is the month's bill [$], which has a limit. `told` when the file says how hard its
-    /// appliances run.
-    Kitchen { limit: f64, told: bool },
+    /// A kitchen's monthly limit [$] and the basis for its appliance power shares.
+    Kitchen { limit: f64, shares: &'static str },
     /// The layers of a wall or a pipe; its answer is the heat that passes, or the temperature of one side.
     Layers,
 }
@@ -302,12 +301,23 @@ fn kind_of(text: &str) -> Option<&'static str> {
         .find(|kind| first.eq_ignore_ascii_case(kind))
 }
 
-/// The text of a short file, or `None` for any other file.
-fn short_text(file: &Path) -> Option<String> {
-    let mut text = String::new();
+/// Recognise a short file without ever solving just its first 64 KiB.
+fn short_text(file: &Path) -> Option<Result<String, Refused>> {
+    let mut bytes = Vec::new();
     let handle = std::fs::File::open(file).ok()?;
-    handle.take(MAX_BYTES).read_to_string(&mut text).ok()?;
-    kind_of(&text).map(|_| text)
+    handle.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_BYTES {
+        // The extra byte may start a multibyte character. Only the kind is
+        // needed to refuse this file. Other formats keep their own limits.
+        kind_of(&String::from_utf8_lossy(&bytes))?;
+        return Some(Err(Refused::new(
+            None,
+            "the short file exceeds 64 KiB",
+            "shorten the comments or use the full format",
+        )));
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    kind_of(&text).map(|_| Ok(text))
 }
 
 /// A short file on its way through `run`.
@@ -338,6 +348,7 @@ pub(crate) fn open(
     let Some(text) = short_text(&file) else {
         return Ok((args, None));
     };
+    let text = text.map_err(|why| why.output("run", &file, mode))?;
     let full = read(&file, &text).map_err(|why| why.output("run", &file, mode))?;
     if args.iter().any(|word| word == "--show-full") {
         return Err(show_full(&full, mode));
@@ -359,7 +370,7 @@ pub(crate) fn open(
 /// `frankensim validate <short file>`, or `None` for any other file.
 pub(crate) fn validate(file: &Path, mode: OutputMode) -> Option<CommandOutput> {
     let text = short_text(file)?;
-    Some(match read(file, &text) {
+    Some(match text.and_then(|source| read(file, &source)) {
         Ok(full) => checked(file, &full, mode),
         Err(why) => why.output("validate", file, mode),
     })
@@ -837,6 +848,9 @@ impl Unit {
     fn value(self, si: f64) -> String {
         match self {
             Self::Kelvin => celsius(si),
+            Self::Watt if si != 0.0 && si.abs() < 0.001 => {
+                format!("{} W", crate::cli_output::figure(si))
+            }
             Self::Watt => {
                 let digits = match si.abs() {
                     100.0.. => 0,
@@ -845,6 +859,9 @@ impl Unit {
                     _ => 3,
                 };
                 format!("{si:.digits$} W")
+            }
+            Self::Metre if si != 0.0 && si.abs() < 1e-6 => {
+                format!("{} mm", crate::cli_output::figure(si * 1e3))
             }
             Self::Metre => {
                 let mm = si * 1e3;
@@ -864,6 +881,9 @@ impl Unit {
     /// A difference between two answers.
     fn difference(self, si: f64) -> String {
         match self {
+            Self::Kelvin if si != 0.0 && si.abs() < 0.1 => {
+                format!("{} C", crate::cli_output::figure(si))
+            }
             Self::Kelvin => format!("{si:.1} C"),
             Self::Watt | Self::Metre | Self::Dollar => self.value(si),
         }
@@ -872,6 +892,7 @@ impl Unit {
     /// A small part of a difference.
     fn share(self, si: f64) -> String {
         match self {
+            Self::Kelvin if si != 0.0 && si.abs() < 0.01 => self.difference(si),
             Self::Kelvin => format!("{si:.2} C"),
             Self::Watt | Self::Metre | Self::Dollar => self.value(si),
         }
@@ -903,6 +924,7 @@ struct Answer {
 
 /// The row of a kitchen whose file says how hard its appliances run.
 const TOLD: &str = "shares-told";
+const PARTLY_TOLD: &str = "shares-partly-told";
 
 impl Answer {
     fn read(report: &JsonValue, by: By) -> Option<Self> {
@@ -910,7 +932,7 @@ impl Answer {
         if let By::Study(bend) = by {
             return Self::of_bend(report, bend);
         }
-        if let By::Kitchen { limit, told } = by {
+        if let By::Kitchen { limit, shares } = by {
             return Some(Self {
                 unit: Unit::Dollar,
                 value: report.path(&["bill", "month", "total_cost"])?.as_f64()?,
@@ -918,7 +940,7 @@ impl Answer {
                 spare: 0.0,
                 // How hard the appliances run is told or assumed, and never computed.
                 outcome: "indeterminate".to_owned(),
-                terms: vec![(if told { TOLD } else { "shares" }.to_owned(), None)],
+                terms: vec![(shares.to_owned(), None)],
                 best: None,
                 joint: None,
                 most: None,
@@ -1021,6 +1043,17 @@ impl Answer {
         self.terms.iter().filter_map(|(_, value)| *value).sum()
     }
 
+    /// A trial fills in missing inputs for a whole group. The known budget already includes its stated part.
+    fn additional(&self, kind: &str, trial: f64) -> f64 {
+        let stated: f64 = self
+            .terms
+            .iter()
+            .filter(|(name, _)| name == kind)
+            .filter_map(|(_, n)| *n)
+            .sum();
+        (trial - stated).max(0.0)
+    }
+
     /// The receipt of a design study: what the shape's compliance tends to on ever finer grids, or the finest value,
     /// or that of the one grid the study used.
     fn of_bend(receipt: &JsonValue, bend: Bend) -> Option<Self> {
@@ -1086,6 +1119,41 @@ impl Answer {
         })
     }
 
+    /// How much the radiation left out of the run might cool the part, if it could change the decision.
+    fn cooler(&self, assumed: &[Assumed]) -> Option<f64> {
+        assumed.iter().find_map(|one| match one.effect {
+            Effect::Cooler(most) if self.left() + most + self.known() > 0.0 => Some(most),
+            _ => None,
+        })
+    }
+
+    /// A machine reader needs the decision for the short file as well as the underlying metal.
+    fn heatsink_json(&self, json: &mut String, assumed: &[Assumed]) {
+        let outcome = match self.outcome.as_str() {
+            "violated" if self.cooler(assumed).is_some() => "indeterminate",
+            other => other,
+        };
+        json.push_str("{\"outcome\":");
+        push_json_string(json, outcome);
+        for (key, value) in [
+            ("temperature_k", Some(self.value)),
+            ("limit_k", Some(self.limit)),
+            ("required_margin_k", Some(self.spare)),
+            ("known_half_width_k", Some(self.known())),
+            ("joint_rise_k", self.joint),
+            ("joint_half_width_k", self.term("joint")),
+            ("surface_half_width_k", self.term("surface")),
+        ] {
+            let _ = write!(json, ",\"{key}\":");
+            if let Some(x) = value.filter(|x| x.is_finite()) {
+                let _ = write!(json, "{x:?}");
+            } else {
+                json.push_str("null");
+            }
+        }
+        json.push('}');
+    }
+
     fn term(&self, kind: &str) -> Option<f64> {
         self.terms
             .iter()
@@ -1112,16 +1180,13 @@ fn effect_line(
             Unit::Kelvin.difference(*most)
         ),
         Effect::Budget(kind) | Effect::Taken(kind, _) => {
-            match (
-                answer.map(|answer| (answer.unit, answer.term(kind))),
-                effect,
-            ) {
-                (Some((unit, Some(width))), _) => {
-                    format!("worth up to {} in the answer", unit.share(width))
+            match (answer.map(|answer| (answer, answer.term(kind))), effect) {
+                (Some((answer, Some(width))), _) => {
+                    format!("worth up to {} in the answer", answer.unit.share(width))
                 }
-                (Some((unit, None)), Effect::Taken(_, worth)) => format!(
+                (Some((answer, None)), Effect::Taken(_, worth)) => format!(
                     "nobody measured what it is worth; {} are assumed here",
-                    unit.share(*worth)
+                    answer.unit.share(answer.additional(kind, *worth))
                 ),
                 _ => "the run did not measure what it is worth".to_owned(),
             }
@@ -1277,6 +1342,10 @@ fn report(
                 |answer| in_words(answer, &full.assumed),
             );
             push_json_string(&mut json, &words);
+            if let (By::Cooling(_), Some(answer)) = (full.by, &answer) {
+                json.push_str(",\"heatsink\":");
+                answer.heatsink_json(&mut json, &full.assumed);
+            }
             json.push_str(",\"assumed\":[");
             for (at, (assumed, effect)) in lines.iter().enumerate() {
                 json.push_str(if at == 0 { "{" } else { ",{" });
@@ -1336,25 +1405,12 @@ fn in_words(answer: &Answer, assumed: &[Assumed]) -> String {
         .filter(|(_, value)| value.is_none())
         .map(|(kind, _)| {
             assumed.iter().find_map(|one| match one.effect {
-                Effect::Taken(row, worth) if row == kind => {
-                    // The trial substituted the missing inputs into the whole group.
-                    let stated = answer
-                        .terms
-                        .iter()
-                        .filter(|(name, _)| name == kind)
-                        .filter_map(|(_, n)| *n)
-                        .sum::<f64>();
-                    Some((worth - stated).max(0.0))
-                }
+                Effect::Taken(row, worth) if row == kind => Some(answer.additional(kind, worth)),
                 _ => None,
             })
         })
         .sum();
-    // What was left out and would cool the part, if that could bring it below the limit.
-    let cooler = assumed.iter().find_map(|one| match one.effect {
-        Effect::Cooler(most) if left + most + known > 0.0 => Some(most),
-        _ => None,
-    });
+    let cooler = answer.cooler(assumed);
     let yes = if left < 0.0 { "no" } else { "yes" };
     let then = match (taken, cooler) {
         (_, Some(most)) if left < 0.0 => format!(
@@ -1433,6 +1489,8 @@ fn in_words(answer: &Answer, assumed: &[Assumed]) -> String {
         _ if unit == Unit::Dollar => {
             let rests = if answer.terms.iter().any(|(kind, _)| kind == TOLD) {
                 "it rests on how hard the line `runs` says the appliances run".to_owned()
+            } else if answer.terms.iter().any(|(kind, _)| kind == PARTLY_TOLD) {
+                "the bill uses assumptions for the power shares missing from `runs`".to_owned()
             } else {
                 format!("nobody measured {}", open.join(" and "))
             };
@@ -1455,6 +1513,10 @@ fn in_words(answer: &Answer, assumed: &[Assumed]) -> String {
             });
             format!("not decided, {left}, and {rests}{most}")
         }
+        _ if answer.terms.iter().all(|(_, width)| width.is_none()) => format!(
+            "not decided, {left}, and nobody measured the error of {}{then}",
+            open.join(" and ")
+        ),
         _ => format!(
             "not decided, {left}, the known errors add up to {known}, and nobody measured the error of {}{then}",
             open.join(" and ")
@@ -1524,6 +1586,36 @@ mod tests {
     }
 
     #[test]
+    fn a_short_file_never_silently_drops_its_last_requirement() {
+        let dir = folder_for("whole-file");
+        let slab = include_str!("short_form/slab.txt");
+        let comment = "x".repeat(MAX_BYTES as usize - slab.len() - 3);
+        let full = format!("{slab}\n#{comment}\n");
+        let exact = dir.join("exact.txt");
+        std::fs::write(&exact, &full).unwrap();
+        assert_eq!(short_text(&exact).unwrap().unwrap(), full);
+        for (name, tail) in [
+            ("one", "!"),
+            ("utf8", "°"),
+            ("limit", "keep heat below 0.01 W"),
+        ] {
+            let file = dir.join(format!("{name}.txt"));
+            std::fs::write(&file, format!("{full}{tail}")).unwrap();
+            let args = vec!["run".into(), file.clone().into_os_string()];
+            let run = open(args, OutputMode::Text).unwrap_err();
+            let check = validate(&file, OutputMode::Text).unwrap();
+            for result in [run, check] {
+                assert_eq!(result.exit_code, exit::INPUT);
+                assert!(result.stderr.contains("64 KiB"), "{}", result.stderr);
+            }
+            assert!(!folder(&file).exists());
+        }
+        let table = dir.join("responses.csv");
+        std::fs::write(&table, format!("frequency_hz,a_re,a_im\n{full}")).unwrap();
+        assert!(short_text(&table).is_none());
+    }
+
+    #[test]
     fn only_a_file_that_starts_with_a_kind_is_short() {
         assert_eq!(
             kind_of("# mine\n\nHeatsink   # for the board\n material x"),
@@ -1542,6 +1634,120 @@ mod tests {
             let why = read(Path::new("/nowhere/part.txt"), named).unwrap_err();
             assert!(why.what.contains("dense"), "{why:?}");
             assert!(why.fix.contains("`heatsink` alone"), "{why:?}");
+        }
+    }
+
+    #[test]
+    fn changing_a_short_file_cannot_silently_change_the_question() {
+        let file = Path::new("example.txt");
+        for (_, text) in &KINDS[..4] {
+            read(file, text).unwrap();
+        }
+        for (kind, line, word) in [
+            ("heatsink", "keep hottest point above 75 C", "above"),
+            ("heatsink", "keep coldest point below 75 C", "coldest"),
+            ("heatsink", "keep average below 75 C", "average"),
+            (
+                "heatsink",
+                "keep hottest point below 75 C, 2 C to spare, 4 C to spare",
+                "4 C",
+            ),
+            ("heatsink", "heat 3 W, 50 %", "50 %"),
+            ("heatsink", "heat 3 W and 5 W under the base", "5 W"),
+            ("heatsink", "heat 3 W on 2 chips", "chips"),
+            ("heatsink", "heat 3 W per fin", "per fin"),
+            ("heatsink", "heat 3 W for 10 minutes", "minutes"),
+            ("heatsink", "heat 3 W on the left and right", "right"),
+            ("heatsink", "air 20 C, no fan 2 L/s", "no fan"),
+            ("heatsink", "air 20 C, two fans 2 L/s", "two"),
+            ("heatsink", "air 20 C, 30 C, fan 2 L/s", "30 C"),
+            ("heatsink", "fins 4 pins, 6 mm thick, 20 mm high", "pins"),
+            (
+                "heatsink",
+                "fins 4, 6 mm thick, 7 mm wide, 20 mm high",
+                "7 mm",
+            ),
+            ("heatsink", "material alloy, 25 W/mK, 5 %, 25 %", "25 %"),
+            ("bracket", "load 2 kN sideways over 25 mm", "sideways"),
+            ("bracket", "load 2 kN upwards over 25 mm", "upwards"),
+            ("bracket", "use at least 45 % of the plate", "least"),
+            ("bracket", "keep twist below 0.1 mm", "twist"),
+            ("bracket", "material 70 GPa, 90 GPa, poisson 0.3", "90 GPa"),
+            (
+                "bracket",
+                "material shear modulus 70 GPa, poisson 0.3",
+                "shear",
+            ),
+            ("bracket", "material 70 GPa bulk, poisson 0.3", "bulk"),
+            (
+                "bracket",
+                "material 70 GPa, poisson 0.3, orthotropic",
+                "orthotropic",
+            ),
+            // The names of cards hold these numbers too: one file ends in `1-3`, and many cards have a `rev 0`.
+            ("slab", "material mild steel, 3 %", "3 %"),
+            ("slab", "material mild steel 3 %", "3 %"),
+            ("bracket", "material aluminum 2024-T3, 0 %", "0 %"),
+            ("wall", "layer 12 mm plywood, 10 %", "10 %"),
+            ("heatsink", "material aluminum 6061-T6, 3 %, 5 %", "3 %"),
+            (
+                "heatsink",
+                "heat 3 W on 20 x 20 mm in the metal",
+                "in the metal",
+            ),
+            (
+                "heatsink",
+                "fins 3, 6 mm thick, 20 mm high, 2 mm gap from the edge",
+                "edge",
+            ),
+            ("bracket", "load 2 kN 25 mm down", "25 mm"),
+            ("bracket", "load 2 kN at 25 mm", "25 mm"),
+            ("slab", "warm side 34 C air", "air"),
+            ("slab", "size two of 600 x 400 x 20 mm", "two"),
+            ("kitchen", "open 10:00 to 22:00 weekdays", "weekdays"),
+            (
+                "kitchen",
+                "open 10:00 to 22:00, 24 days a month, 21 days a month",
+                "21 days",
+            ),
+            (
+                "kitchen",
+                "price 0.14 $/kWh, 0.32 $/kWh, 1.35 $/therm",
+                "0.32",
+            ),
+            ("kitchen", "keep annual bill below 4000 $", "annual"),
+            (
+                "kitchen",
+                "open 10:00 to 22:00, 20 to 26 days a month",
+                "20 to 26",
+            ),
+            (
+                "kitchen",
+                "open 10:00 to 22:00, busy 10 days a month",
+                "busy 10",
+            ),
+            ("kitchen", "open 10:00 to 22:00, 1 day in 2", "1 day in 2"),
+            ("kitchen", "price peak 0.32 $/kWh, 1.35 $/therm", "peak"),
+            (
+                "kitchen",
+                "price 0.14 $/kWh, gas 18 $/kW, 1.35 $/therm",
+                "gas 18",
+            ),
+        ] {
+            let template = KINDS.iter().find(|(name, _)| *name == kind).unwrap().1;
+            let mut rows: Vec<_> = template.lines().collect();
+            let key = line.split_whitespace().next();
+            let at = rows
+                .iter()
+                .position(|row| row.split_whitespace().next() == key)
+                .unwrap();
+            rows[at] = line;
+            let refused = read(file, &rows.join("\n")).expect_err(line);
+            assert_eq!(refused.line, Some(at + 1), "{line}: {refused:?}");
+            assert!(
+                refused.what.contains(word) && !refused.fix.is_empty(),
+                "{line}: {refused:?}"
+            );
         }
     }
 
@@ -1691,6 +1897,9 @@ mod tests {
 
     #[test]
     fn the_answer_is_said_in_words() {
+        assert_eq!(Unit::Kelvin.difference(0.039_286_1), "0.03929 C");
+        assert_eq!(Unit::Kelvin.share(0.000_42), "0.00042 C");
+        assert_eq!(Unit::Metre.difference(0.34e-6), "0.00034 mm");
         for (value, outcome, mesh, says) in [
             (
                 304.55,
@@ -1703,7 +1912,7 @@ mod tests {
                 343.1,
                 "indeterminate",
                 "0.01",
-                "not decided, 0.0 C are left and the known errors add up to 0.3 C",
+                "not decided, 0.05 C are left and the known errors add up to 0.3 C",
             ),
             (
                 304.55,
@@ -1737,7 +1946,15 @@ mod tests {
                 write: "",
                 effect: Effect::Cooler(most),
             };
-            in_words(answer, &[assumed])
+            let mut json = String::new();
+            answer.heatsink_json(&mut json, std::slice::from_ref(&assumed));
+            let decision = JsonValue::parse(&json).unwrap();
+            let words = in_words(answer, &[assumed]);
+            assert_eq!(
+                decision.str_field("outcome") == Some("indeterminate"),
+                words.contains("not decided")
+            );
+            words
         };
         let open = say(&answer, 12.0);
         assert!(
@@ -1797,6 +2014,16 @@ mod tests {
             let answer = Answer::read(&run, By::Cooling(beside)).unwrap();
             assert_eq!(answer.value, value + 10.0);
             assert_eq!(answer.limit, 358.15, "the reader's limit is back");
+            let mut json = String::new();
+            answer.heatsink_json(&mut json, &[]);
+            let decision = JsonValue::parse(&json).unwrap();
+            assert_eq!(decision.f64_field("joint_rise_k"), Some(10.0));
+            assert_eq!(decision.f64_field("joint_half_width_k"), error);
+            assert_eq!(decision.f64_field("temperature_k"), Some(value + 10.0));
+            assert_eq!(decision.f64_field("limit_k"), Some(358.15));
+            if error.is_none() {
+                assert_eq!(decision.str_field("outcome"), Some("indeterminate"));
+            }
             let assumed = Assumed {
                 what: "the joint",
                 value: String::new(),
@@ -1883,6 +2110,32 @@ mod tests {
                 "worth up to 0.121 W in the answer"
             );
         }
+    }
+
+    #[test]
+    fn a_pipe_assumes_only_the_unstated_part_of_the_heat_error() {
+        // The foam's stated range accounts for almost all of the conductivity budget.
+        let kept = JsonValue::parse(r#"{
+            "qois":[{"name":"heat","value":77.3}],
+            "requirements":[{"qoi":"heat","effective_limit":100,"required_margin":0,"outcome":"indeterminate"}],
+            "budget_terms":[{"qoi":"heat","kind":"parameters","value":null,"stated_part":6.924769460005251}]
+        }"#).unwrap();
+        let answer = Answer::read(&kept, By::Layers).unwrap();
+        let copper = Assumed {
+            what: "conductivity",
+            value: "pure copper".to_owned(),
+            source: String::new(),
+            write: "",
+            effect: Effect::Taken("parameters", 6.924_822_273_585_704),
+        };
+        let line = effect_line(&copper.effect, Some(&answer), &[]);
+        let words = in_words(&answer, &[copper]);
+        assert!(line.contains("5.281e-5 W are assumed here"), "{line}");
+        assert!(words.contains("5.281e-5 W assumed above"), "{words}");
+        assert!(
+            words.contains("not decided") && words.contains("6.92 W"),
+            "{words}"
+        );
     }
 
     #[test]
@@ -2053,6 +2306,10 @@ mod tests {
         let json = JsonValue::parse(&out(OutputMode::Json)).unwrap();
         assert_eq!(json.str_field("run"), Some("1"));
         let short = json.get("short_file").unwrap();
+        let sink = short.get("heatsink").unwrap();
+        assert_eq!(sink.str_field("outcome"), Some("satisfied"));
+        assert_eq!(sink.f64_field("known_half_width_k"), Some(0.26));
+        assert_eq!(sink.f64_field("required_margin_k"), Some(5.0));
         let assumed = short.get("assumed").and_then(JsonValue::as_array).unwrap();
         assert_eq!(assumed.len(), full.assumed.len());
         for row in assumed {
