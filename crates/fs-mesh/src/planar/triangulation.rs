@@ -23,7 +23,7 @@ fn ccw(p: &[[f64; 2]], mut t: [usize; 3]) -> Result<[usize; 3], PlanarError> {
         Sign::Positive => Ok(t),
     }
 }
-fn contains(p: &[[f64; 2]], t: [usize; 3], q: [f64; 2]) -> bool {
+pub(super) fn contains(p: &[[f64; 2]], t: [usize; 3], q: [f64; 2]) -> bool {
     (0..3).all(|i| orient2d(p[t[i]], p[t[(i + 1) % 3]], q) != Sign::Negative)
 }
 fn ear_clip(p: &[[f64; 2]], mut polygon: Vec<usize>) -> Result<Vec<[usize; 3]>, PlanarError> {

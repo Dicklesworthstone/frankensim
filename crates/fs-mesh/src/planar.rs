@@ -5,15 +5,28 @@
 //! work exhaustion is a refusal, never a partially qualified mesh. Acute input
 //! vertices retain their coordinates and are explicitly listed. This is not a
 //! theorem that every finite-precision PSLG admits the requested quality.
+//!
+//! [`regions`] adds curves inside the domain with a label for every region they
+//! make, and [`layer`] extrudes such a mesh into one layer of tetrahedra.
 
 use fs_exec::Cx;
 use fs_ivl::{Sign, orient2d};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// One conforming layer of tetrahedra over a region mesh.
+pub mod layer;
+/// Several labelled materials in one mesh, separated by internal curves.
+pub mod regions;
 #[cfg(test)]
 mod tests;
 mod triangulation;
 mod uniform;
+
+pub use layer::{ExtrudedLayer, LayerFace};
+pub use regions::{
+    CurveSegment, Interface, OnCurve, PlanarCurve, RegionMesh, RegionOutline, RegionSeed,
+    mesh_regions,
+};
 
 /// Closed curve on t in [0,1], with an explicit bound on |d²p/dt²| [m].
 /// The endpoint positions must be identical; NURBS sampling belongs in a caller
@@ -63,6 +76,32 @@ pub enum PlanarError {
     OverlappingHoles {
         first: usize,
         second: usize,
+    },
+    /// An interface touches another curve anywhere but at a shared vertex.
+    CurvesMeet {
+        first: PlanarCurve,
+        second: PlanarCurve,
+    },
+    /// An interface leaves the outline or enters a hole.
+    InterfaceOutside {
+        interface: usize,
+    },
+    /// The point of a region lies outside the domain.
+    SeedOutside {
+        seed: usize,
+    },
+    /// The point of a region lies on a curve, so it names no single region.
+    SeedOnCurve {
+        seed: usize,
+    },
+    /// Two points name the same region.
+    SeedsShareRegion {
+        first: usize,
+        second: usize,
+    },
+    /// No point names the region that contains this one.
+    RegionWithoutSeed {
+        point: [f64; 2],
     },
     Budget {
         what: &'static str,
@@ -260,6 +299,20 @@ pub fn mesh_outline(
     options: &PlanarOptions<'_>,
     cx: &Cx<'_>,
 ) -> Result<PlanarMesh, PlanarError> {
+    mesh_curves(outline, None, options, cx).map(|(mesh, _, _)| mesh)
+}
+
+/// For each interface, for each of its segments, the vertices along it.
+type InterfaceChains = Vec<Vec<Vec<usize>>>;
+
+/// The mesher of [`mesh_outline`], which adds no constraint, and of
+/// [`mesh_regions`]. Also returns the interfaces and the largest rounding.
+fn mesh_curves(
+    outline: &PlanarOutline<'_>,
+    constraints: Option<&regions::Constraints<'_>>,
+    options: &PlanarOptions<'_>,
+    cx: &Cx<'_>,
+) -> Result<(PlanarMesh, InterfaceChains, f64), PlanarError> {
     checkpoint(cx)?;
     if !options.maximum_edge_m.is_finite()
         || options.maximum_edge_m <= 0.0
@@ -273,8 +326,12 @@ pub fn mesh_outline(
     let mut rings = Vec::new();
     let mut tolerances = Vec::new();
     let mut count = 0;
+    let mut rounding = 0.0_f64;
     for input in std::iter::once(&outline.outer).chain(outline.holes.iter()) {
-        let (p, eps) = sample(input, options.budget.max_vertices.saturating_sub(count))?;
+        let (mut p, eps) = sample(input, options.budget.max_vertices.saturating_sub(count))?;
+        if let Some(constraints) = constraints {
+            rounding = rounding.max(regions::round_to_grid(&mut p, constraints.grid_m));
+        }
         count += p.len();
         rings.push(p);
         tolerances.push(eps);
@@ -367,6 +424,19 @@ pub fn mesh_outline(
                 acute.push(a);
             }
         }
+    }
+    let outline_sources = originals.len();
+    if let Some(constraints) = constraints {
+        rounding = rounding.max(regions::add(
+            constraints,
+            &rings,
+            options.budget.max_vertices,
+            &mut vertices,
+            &mut segments,
+            &mut originals,
+            &mut acute,
+            cx,
+        )?);
     }
     let mut triangles = triangulation::initial(&vertices, &segments, &rings, cx)?;
     cap("triangles", triangles.len(), options.budget.max_triangles)?;
@@ -480,7 +550,9 @@ pub fn mesh_outline(
             ));
         }
         let id = vertices.len();
-        let triangle_delta = if split.is_some() { 1 } else { 2 };
+        // Halving an edge adds one triangle on each side that has material.
+        let triangle_delta =
+            split.map_or(2, |i| adjacency[&edge(segments[i].a, segments[i].b)].len());
         cap(
             "triangles",
             triangles.len().saturating_add(triangle_delta),
@@ -514,6 +586,15 @@ pub fn mesh_outline(
         }
         chains.push(chain);
     }
+    let mut interface_chains = vec![Vec::new(); constraints.map_or(0, |c| c.interfaces.len())];
+    for (k, chain) in chains.split_off(outline_sources).into_iter().enumerate() {
+        let source = outline_sources + k;
+        let segment = segments.iter().find(|s| s.source == source);
+        let id = segment
+            .ok_or(PlanarError::Topology("an interface segment was lost"))?
+            .loop_id;
+        interface_chains[id - rings.len()].push(chain);
+    }
     let mut loops = vec![Vec::new(); rings.len()];
     for (source, chain) in chains.iter().enumerate() {
         let r = segments
@@ -546,7 +627,7 @@ pub fn mesh_outline(
             "Euler characteristic or area conservation failed",
         ));
     }
-    Ok(PlanarMesh {
+    let mesh = PlanarMesh {
         vertices,
         triangles,
         receipt: PlanarReceipt {
@@ -560,7 +641,8 @@ pub fn mesh_outline(
             chord_tolerances_m: tolerances,
             refinement_insertions: insertions,
         },
-    })
+    };
+    Ok((mesh, interface_chains, rounding))
 }
 
 /// Smallest represented triangle angle [degrees], evaluated by atan2(cross,dot).
