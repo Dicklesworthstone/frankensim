@@ -48,8 +48,8 @@ use fs_acnet::{
     ElementKind, EstimateReason, FIVE_LIMB_NOTE, FaultBranch, GaugeIsland, HalfFactors, HalfPair,
     HalfWinding, IslandLink, LeakagePair, Magnetizing, NetworkReport, NetworkSpec,
     NonlinearControls, PeakLabel, PhasorConvention, SHELL_NOTE, SplitCause, SplitCulprit,
-    SplitPart, Symmetry, THREE_LIMB_NOTE, TerminalCurrent, TestBase, ThreePhaseBank, Winding,
-    assemble, factor, peak_equivalent_xr, solve, solve_nonlinear, trace_load_family, x_over_r,
+    SplitPart, Symmetry, TerminalCurrent, TestBase, ThreePhaseBank, Winding, assemble, factor,
+    peak_equivalent_xr, solve, solve_nonlinear, trace_load_family, x_over_r,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -734,6 +734,13 @@ fn an_ungrounded_secondary_is_solved_relative_to_its_gauge_node() {
         r.gauge_islands.len() == 1
             && island.is_some_and(|g| g.gauge == "X1" && g.nodes == ["X1", "X2"]),
         &format!("{:?}", r.gauge_islands),
+    );
+    // Its domain says so too: windings feed the island and ground nothing.
+    let says = |word: &str| r.domain.predicates.contains(&word);
+    verdict(
+        "gauge/predicate",
+        says("topology.floating_island_gauge_fixed") && !says("topology.no_floating_island"),
+        &format!("{:?}", r.domain.predicates),
     );
     let i_load = currents("gauge/load", &r, "load")[0];
     let closed = C64::new(240.0, 0.0) / (leak_ohm() + C64::new(LOAD_OHM, 0.0));
@@ -1670,29 +1677,30 @@ fn an_ungrounded_delta_secondary_takes_its_three_phase_fault_and_refuses_ground_
 
 #[test]
 fn core_types_follow_the_zero_sequence_rules() {
-    let refused = bank(wye("N"), wye("n"), 0, CoreType::ThreeLimb, 5.75).elements("t");
-    verdict(
-        "core/three-limb-wye-wye",
-        matches!(&refused, Err(AcNetError::MissingInput { element, input })
-            if element == "t" && *input == "zero_sequence_magnetizing"),
-        &format!("{refused:?}"),
-    );
+    // A three-limb core has no path for zero-sequence flux, whatever the
+    // connections: without its data the unit is refused.
+    for (name, high, low, clock) in [
+        ("wye-wye", wye("N"), wye("n"), 0),
+        ("dyn1", Connection::Delta, wye("n"), 1),
+        ("ynd1", wye("N"), Connection::Delta, 1),
+        ("dd0", Connection::Delta, Connection::Delta, 0),
+    ] {
+        let refused = bank(high, low, clock, CoreType::ThreeLimb, 5.75).elements("t");
+        verdict(
+            &format!("core/three-limb-{name}"),
+            matches!(&refused, Err(AcNetError::MissingInput { element, input })
+                if element == "t" && *input == "zero_sequence_magnetizing"),
+            &format!("{refused:?}"),
+        );
+    }
     for (name, high, low, clock, core, note) in [
         (
-            "three-limb-dyn1",
+            "five-limb-dyn1",
             Connection::Delta,
             wye("n"),
             1_u8,
-            CoreType::ThreeLimb,
-            Some(THREE_LIMB_NOTE),
-        ),
-        (
-            "three-limb-ynd1",
-            wye("N"),
-            Connection::Delta,
-            1,
-            CoreType::ThreeLimb,
-            Some(THREE_LIMB_NOTE),
+            CoreType::FiveLimb,
+            Some(FIVE_LIMB_NOTE),
         ),
         (
             "five-limb-yy0",

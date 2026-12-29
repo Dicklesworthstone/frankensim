@@ -48,13 +48,14 @@ pub(crate) const PREDICATES: [&str; 5] = [
     "ideal.constraints_consistent",
 ];
 
-/// The predicate of a network with no [`IslandLink::Isolated`] island.
+/// The predicate of a network with no gauge island.
 const NO_FLOATING_ISLAND: &str = "topology.no_floating_island";
 
 /// The predicate a result names in place of `topology.no_floating_island`
-/// when its network holds an [`IslandLink::Isolated`] island: that island
-/// was solved with its gauge node held at 0 V, so only differences of its
-/// voltages, and its currents, are determined.
+/// when its network holds a gauge island, whether windings link it to an
+/// energized node set or nothing does: that island was solved with its gauge
+/// node held at 0 V, so only differences of its voltages, and its currents,
+/// are determined.
 pub const FLOATING_GAUGE_PREDICATE: &str = "topology.floating_island_gauge_fixed";
 
 /// The domain predicate of a result with a coupled unit in its network:
@@ -318,6 +319,12 @@ impl AssembledNetwork {
                 link,
             })
             .collect()
+    }
+
+    /// Whether ideal connections tie `node` to the reference.
+    pub(crate) fn at_reference(&self, node: &str) -> bool {
+        let n = self.nodes.binary_search_by(|n| n.as_str().cmp(node));
+        n.is_ok_and(|n| self.node_group[n] == self.node_group[self.reference])
     }
 
     /// The node sets the stamped elements couple, by conduction or through
@@ -803,7 +810,11 @@ fn resolve_series(
             y[r * t + (k + c)] = -v;
             y[(k + r) * t + c] = -v;
         }
-        let row_grounded = shunt_half.is_some_and(|s| (0..k).any(|c| !is_zero(s[r * k + c])));
+        let row_grounded = shunt_half.is_some_and(|s| {
+            let row = &s[r * k..(r + 1) * k];
+            let (g, b) = (row.iter().map(|y| y.re), row.iter().map(|y| y.im));
+            !is_zero(C64::new(row_sum(g), row_sum(b)))
+        });
         grounded[r] = row_grounded;
         grounded[k + r] = row_grounded;
     }
@@ -813,6 +824,15 @@ fn resolve_series(
         grounded,
         galvanic: vec![0; t],
     })
+}
+
+/// The sum of one row of a shunt matrix, or zero when it is only the rounding
+/// of its terms. A row that sums to zero joins its conductor to the others
+/// and to nothing else: a delta bank, or a cable's capacitance to its screen.
+pub(crate) fn row_sum(terms: impl Iterator<Item = f64>) -> f64 {
+    let add = |(sum, size): (f64, f64), t: f64| (sum + t, size + t.abs());
+    let (sum, size) = terms.fold((0.0, 0.0), add);
+    if sum.abs() <= 1e-12 * size { 0.0 } else { sum }
 }
 
 fn check_names(spec: &NetworkSpec) -> Result<(Vec<String>, BTreeMap<&str, usize>), AcNetError> {
@@ -1942,8 +1962,7 @@ pub(crate) fn report(asm: &AssembledNetwork, s: &Solution<'_>) -> NetworkReport 
                 .predicates
                 .iter()
                 .map(|&p| {
-                    let isolated = asm.island_links.contains(&IslandLink::Isolated);
-                    if p == NO_FLOATING_ISLAND && isolated {
+                    if p == NO_FLOATING_ISLAND && !asm.island_links.is_empty() {
                         FLOATING_GAUGE_PREDICATE
                     } else {
                         p

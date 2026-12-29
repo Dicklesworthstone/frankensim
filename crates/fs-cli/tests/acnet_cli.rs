@@ -4077,12 +4077,11 @@ fn b1_motors_behind_a_three_phase_bank_feed_the_fault() {
     );
 }
 
-/// A bank on a three-limb, five-limb or shell core names fs-acnet's model
-/// notes for that core in its `banks` entry.
+/// A bank on a five-limb or shell core names fs-acnet's model notes for that
+/// core in its `banks` entry.
 #[test]
 fn a_bank_receipt_names_its_core_notes() {
     for (name, core) in [
-        ("three_limb", CoreType::ThreeLimb),
         ("five_limb", CoreType::FiveLimb),
         ("shell", CoreType::Shell),
     ] {

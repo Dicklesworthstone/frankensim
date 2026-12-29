@@ -130,16 +130,20 @@ execution contexts).
   carries `s_rated_va / 3`; a wye winding is rated `v_line_v / sqrt 3`, a
   delta winding `v_line_v`; the `%Z` on the three-phase `base` is each
   core's on `base.s_va / 3`. `core: CoreType` is `SinglePhase` (no note),
-  `ThreeLimb` (refused wye-wye, `MissingInput { input:
-  "zero_sequence_magnetizing" }`; with a delta stamped as single-phase
-  cores with `THREE_LIMB_NOTE`), `FiveLimb` (`FIVE_LIMB_NOTE`) or `Shell`
-  (`SHELL_NOTE`). `BankMagnetizing { side, g_pct, b_pct, zero_sequence }`
+  `ThreeLimb` (refused without zero-sequence data, `MissingInput { input:
+  "zero_sequence_magnetizing" }`), `FiveLimb` (`FIVE_LIMB_NOTE`) or `Shell`
+  (`SHELL_NOTE`). The refusal is plan §6.3.1's and §6.3.3's, for the units
+  whose zero-sequence flux has no path in the core, whatever their
+  connections: beside a delta the missing path only makes a ground fault
+  larger, and stamping single-phase cores would leave that out. The other two
+  have the path. They are computed with the zero-sequence impedance of a bank
+  of single-phase units, and each note says so. `BankMagnetizing { side, g_pct, b_pct, zero_sequence }`
   puts the same branch on every core's `H` or `X` winding. With
   `zero_sequence: Some(ZeroSequenceMagnetizing { r_pct, x_pct })`
   (B-W1-ACNET-11; refused for `SinglePhase`) the cores carry none, and the
   coupled branch `{id}.m` across that side's three windings has self
   impedance `(Z_m0 + 2 Z_m1) / 3` and mutual `(Z_m0 - Z_m1) / 3`, with
-  `ZERO_SEQUENCE_NOTE`; a three-limb wye-wye bank is then computed.
+  `ZERO_SEQUENCE_NOTE`; a three-limb bank is then computed.
 - `CentreTappedUnit { s_rated_va, high, v_high_v, high_tap, low: [X1, X2,
   X3], v_half_v, low_tap, r_pct, x_pct, base, halves, magnetizing }`
   (B-W1-ACNET-03 slice 3) and `element(id) -> Result<Element,
@@ -178,11 +182,11 @@ execution contexts).
   not even magnetically, is solved the same way (FE B-W1-ACNET-13, the
   plan's `floating_gauge{island}`; it was the `FloatingIsland` refusal
   before): `GaugeIsland::link` is `IslandLink::Isolated` (`Windings` for
-  one that windings link), every refusal above guards it alike, and the
-  report names `FLOATING_GAUGE_PREDICATE`
+  one that windings link), every refusal above guards it alike. With no
+  source inside it, every voltage and current in it is exactly zero. A
+  report with an island of either link names `FLOATING_GAUGE_PREDICATE`
   (`topology.floating_island_gauge_fixed`) in place of
-  `topology.no_floating_island`. With no source inside it, every voltage
-  and current in it is exactly zero. The nonlinear trace from no load
+  `topology.no_floating_island`. The nonlinear trace from no load
   refuses an isolated island of the no-load network that a ZIP load joins
   to a node outside it (`Unsupported`), since that island has no state at
   load factor 0.
@@ -487,17 +491,31 @@ execution contexts).
     covers and does not. A set names its gauge nodes, and the open switches
     between it and the rest. A set reached only by a mutual term is not
     de-energized: its induced voltage is solved.
-  - `StoredEnergy` is of a de-energized set's capacitors: an impedance of
-    negative reactance (the net series reactance as one capacitor) and a
-    `Series` element's `shunt_half` susceptance. `prefault` is the caller's
+  - `StoredEnergy` is of a de-energized set's capacitors: an impedance or an
+    uncoupled `Series` conductor of negative reactance (the net series
+    reactance as one capacitor) and a `Series` element's `shunt_half`
+    susceptance. Conductors that an element does not couple are apart: each
+    counts in the set it is in, and so do conductors that have only one tied
+    to the reference in common (the phases of a cable with a bonded screen).
+    `prefault` is the caller's
     solve of the same nodes before the switching; the energy is the largest
     the set held at one instant of that steady cycle,
-    `(v^H C v + |v^T C v|) / 2` for RMS phasors `v`, since the instant of
-    opening is not stated. Without `prefault` it is
-    `NotComputed { missing_input: "prefault_state" }`, and a ZIP load of
-    negative vars, which states no capacitance, is
-    `NotComputed { missing_input: "element_capacitance" }`. It is never
-    reported as discharged.
+    `(v^H C v + |v^T C v|) / 2` for RMS phasors `v`. It is no upper bound on
+    what stayed behind: poles clear at successive current zeros, which leaves
+    twice as much in an ungrounded three-phase bank. Without `prefault` it is
+    `NotComputed { missing_input: "prefault_state" }`, and so it is for a
+    capacitor with no voltage across it there (up to 1e-9 of the network's
+    highest; the coupled conductors of one element are judged together): in a
+    dead set or on an open end, a steady state says nothing of the direct
+    voltage a still earlier one left. One that a closed switch shorted held
+    none, but the voltages do not tell it from those. No capacitor is
+    ever called uncharged. A ZIP load of negative vars states no capacitance,
+    and none is worked out for conductors coupled by reactances that are not
+    of coils alone or by indefinite susceptances:
+    `NotComputed { missing_input: "element_capacitance" }`. The energy is of
+    the stated capacitances: a detuning coil in the same impedance leaves
+    only the net reactance stated, and the capacitor held more (7.5 % more
+    at 7 % detuning). It is never reported as discharged.
   - `ungrounded`: each energized gauge island (the plan's
     `ungrounded_subnetwork{island, likely_cause}`), a finding beside the
     gauge-fixed solve. Its cause is `OpenSwitch` (open switches between it
@@ -1326,8 +1344,8 @@ A coupled unit refuses with:
 line voltage or tap; a clock number above 11; a clock whose parity the
 connections cannot give, since wye-wye and delta-delta take even clocks
 and wye-delta and delta-wye odd ones; a side naming one node twice), and
-`MissingInput` for a three-limb wye-wye bank. Each core's own description
-is checked where it is stamped.
+`MissingInput` for a three-limb bank without zero-sequence data. Each
+core's own description is checked where it is stamped.
 
 `CentreTappedUnit::element` refuses with `EmptyName { what: "centre-tapped
 unit" }`, `NonFinite` (a nameplate `%R` or `%X`, a rating, voltage, tap or
@@ -2274,9 +2292,9 @@ JSONL verdict per case, with the slice-1 controls:
   across its lines (as fault branches, and as ideal connections whose
   currents come from KCL) is 41,837 A, the constraint-stamped solve agrees,
   and a ground fault there is `IslandCommonMode`;
-- core types: three-limb wye-wye is `MissingInput`; three-limb with a
-  delta, five-limb and shell carry their note and the stamp of the
-  single-phase bank;
+- core types: three-limb without zero-sequence data is `MissingInput`, with
+  or without a delta; five-limb and shell carry their note and the stamp of
+  the single-phase bank;
 - seven malformed banks, each refused with its typed error;
 - zero sequence (slice 3): a zero-sequence voltage added to a Dyn1 bank's
   high-side sources moves no low-side voltage, and through YNyn0 it
@@ -2556,11 +2574,13 @@ reference temperature). It chooses no half-winding factors, tolerance
 corners or taps; those are the caller's. A centre-tapped unit's factors
 form makes the half-to-half pair consistent with the nameplate; that is
 a property of the model, not evidence of any real unit's half-winding
-impedances. A three-phase bank is three independent cores: a three-limb
-unit with a delta, a five-limb or a shell unit is stamped that way with
-a note, which models no coupling between its limbs. A gauge island's voltages are relative to its gauge node; no
+impedances. A three-phase bank is three independent cores: a five-limb or
+a shell unit is stamped that way with a note, which models no coupling
+between its limbs, and a three-limb unit needs its zero-sequence data. A
+gauge island's voltages are relative to its gauge node; no
 ground-referenced quantity is reported for it. A gauge island is a set
-of nodes with no path to the reference or an ideal source, linked by
+of nodes with no path to the reference or an ideal source (a shunt matrix
+whose rows sum to zero, up to 1e-12 of their terms, is none), linked by
 windings or by nothing, not an islanded study (a network section on its
 own sources). An isolated island with no source inside it is reported at
 zero, which discharges nothing: `island_report` gives what its capacitors

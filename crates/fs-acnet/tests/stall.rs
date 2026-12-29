@@ -432,6 +432,32 @@ fn a_switched_capacitor_is_enumerated() {
         && held.len() == 3
         && sets(&r) == held;
     verdict("switched_capacitor", ok, &format!("{held:?}"));
+    // A capacitor in series counts in every form it can be written in.
+    let series = ElementKind::Series {
+        from: vec!["b0".to_string()],
+        to: vec!["b1".to_string()],
+        z: vec![c(0.3, -0.3)],
+        shunt_half: None,
+    };
+    let source = ElementKind::TheveninSource {
+        pos: "b0".to_string(),
+        neg: "gnd".to_string(),
+        emf: c(240.0, 0.0),
+        z: c(0.01, -0.1),
+    };
+    for (id, kind) in [("w1", series), ("s", source)] {
+        let mut spec = build(false);
+        let at = spec.elements.iter().position(|e| e.id == id).expect("id");
+        spec.elements[at].kind = kind;
+        let r = study(&spec, &models, 4).expect("states");
+        let element = id.to_string();
+        let because = BracketRefusal::Capacitance { element };
+        verdict(
+            &format!("series_capacitor_{id}"),
+            r.path == StallPath::JointEnumeration { because },
+            &format!("{:?}", r.path),
+        );
+    }
     let bare = study(&build(false), &models, 4).expect("states");
     verdict(
         "no_capacitor",

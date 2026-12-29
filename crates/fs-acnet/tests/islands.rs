@@ -349,15 +349,17 @@ fn an_ungrounded_secondary_is_found_and_a_measurement_path_grounds_it() {
             && (p - q - line).abs() < 1e-6 * line.abs(),
         &format!("x1 {p:?} x2 {q:?} line {line:?}"),
     );
-    let to_earth = in_cx(|cx| {
-        factor(&measured, cx)?
-            .thevenin(&names(&["x1"]), cx)
-            .map(|_| ())
-    });
+    // Seen from x1 the two paths are in parallel, 500 kohm, and both lines
+    // stand at half of 477.778 V, the loaded secondary's voltage.
+    let at = in_cx(|cx| factor(&measured, cx)?.thevenin(&names(&["x1"]), cx)).expect("x1");
+    let half = 480.0 * 20.0 / c(20.0 + 0.092_16, 0.184_32).abs() / 2.0;
     verdict(
         "ungrounded/earth-quantity-computed",
-        to_earth.is_ok(),
-        &format!("{to_earth:?}"),
+        near(at.z_ohm[0].abs(), 5e5, 1e-6)
+            && near(at.v_open[0].abs(), half, 1e-6)
+            && near(p.abs(), half, 1e-6)
+            && near(q.abs(), half, 1e-6),
+        &format!("{at:?} against {half} V"),
     );
 }
 
@@ -421,12 +423,14 @@ fn a_dead_set_with_a_charged_capacitor_is_never_reported_discharged() {
             }),
         &format!("{found:?}"),
     );
-    // An earlier state that was already dead charged nothing.
+    // An earlier state that was already dead says nothing either: what the
+    // state before that one left in the capacitor is still there.
     let found = island_report(&s, Some(&r)).expect("report");
     verdict(
-        "dead/uncharged",
+        "dead/dead-before-too",
         found.de_energized
-            == island(StoredEnergy::Uncharged {
+            == island(StoredEnergy::NotComputed {
+                missing_input: "prefault_state",
                 elements: names(&["cap"]),
             }),
         &format!("{found:?}"),
@@ -452,6 +456,596 @@ fn a_dead_set_with_a_charged_capacitor_is_never_reported_discharged() {
         "dead/foreign-prefault",
         matches!(&refused, Err(AcNetError::UnknownNode { element, node }) if element == "cap" && node == "bus"),
         &format!("{refused:?}"),
+    );
+}
+
+#[test]
+fn a_capacitor_without_voltage_before_is_not_computed() {
+    // Source - first - mid - second - bus, a capacitor on mid and one on bus.
+    let feeder = |first: bool, second: bool| {
+        spec(
+            &["gnd", "s", "mid", "bus"],
+            vec![
+                src("vs", "s", c(120.0, 0.0)),
+                switch("first", "s", "mid", first),
+                switch("second", "mid", "bus", second),
+                imp("cap.mid", "mid", "gnd", c(0.0, -30.0)),
+                imp("cap.bus", "bus", "gnd", c(0.0, -20.0)),
+            ],
+        )
+    };
+    let stored = |now: (bool, bool), then: (bool, bool)| -> Vec<StoredEnergy> {
+        let earlier = run(&feeder(then.0, then.1));
+        let found = island_report(&feeder(now.0, now.1), Some(&earlier)).expect("report");
+        let sets = found.de_energized.into_iter();
+        sets.map(|d| d.stored_energy).collect()
+    };
+    let unknown = |ids: &[&str]| StoredEnergy::NotComputed {
+        missing_input: "prefault_state",
+        elements: names(ids),
+    };
+    let crest = |x: f64| 120.0 * 120.0 / (core::f64::consts::TAU * 60.0 * x);
+    let held = |s: &StoredEnergy, id: &str, x: f64| {
+        matches!(s, StoredEnergy::Present { elements, prefault_energy_j }
+            if elements == &names(&[id]) && near(*prefault_energy_j, crest(x), 1e-12))
+    };
+    // Both open now. Sets come by first node: bus, then mid.
+    let got = stored((false, false), (false, true));
+    verdict(
+        "dead-before/both",
+        got == [unknown(&["cap.bus"]), unknown(&["cap.mid"])],
+        &format!("{got:?}"),
+    );
+    let got = stored((false, false), (true, false));
+    verdict(
+        "dead-before/one",
+        got.len() == 2 && got[0] == unknown(&["cap.bus"]) && held(&got[1], "cap.mid", 30.0),
+        &format!("{got:?}"),
+    );
+    // Now one dead set of two capacitors, of which one was dead before: the
+    // energy of the other alone would understate what is there.
+    let got = stored((false, true), (true, false));
+    verdict(
+        "dead-before/joined",
+        got == [unknown(&["cap.bus"])],
+        &format!("{got:?}"),
+    );
+    // Planted: with both closed before, each held its crest energy.
+    let got = stored((false, false), (true, true));
+    verdict(
+        "dead-before/planted-energized",
+        got.len() == 2 && held(&got[0], "cap.bus", 20.0) && held(&got[1], "cap.mid", 30.0),
+        &format!("{got:?}"),
+    );
+
+    // Shorted by a closed switch on nodes that were at 120 V: no voltage
+    // across it, and still nothing said of what it held.
+    let shorted = spec(
+        &["gnd", "s", "bus", "y"],
+        vec![
+            src("vs", "s", c(120.0, 0.0)),
+            switch("breaker", "s", "bus", false),
+            switch("short", "bus", "y", true),
+            imp("cap", "bus", "y", c(0.0, -20.0)),
+            imp("load", "y", "gnd", c(10.0, 0.0)),
+        ],
+    );
+    let earlier = run(&before(&shorted, &["breaker"]));
+    let found = island_report(&shorted, Some(&earlier)).expect("report");
+    verdict(
+        "no-voltage/shorted",
+        found.de_energized.len() == 1 && found.de_energized[0].stored_energy == unknown(&["cap"]),
+        &format!("{found:?}"),
+    );
+}
+
+#[test]
+fn a_capacitor_on_an_open_end_is_not_computed() {
+    // Source - lead - breaker - b (10 ohm) - capacitor - m - switch - 10 ohm.
+    let feeder = |breaker: bool, end: bool| {
+        spec(
+            &["gnd", "s", "t", "b", "m", "l"],
+            vec![
+                src("vs", "s", c(120.0, 0.0)),
+                imp("lead", "s", "t", c(0.1, 0.2)),
+                switch("breaker", "t", "b", breaker),
+                imp("near", "b", "gnd", c(10.0, 0.0)),
+                imp("cap", "b", "m", c(0.0, -20.0)),
+                switch("end", "m", "l", end),
+                imp("far", "l", "gnd", c(10.0, 0.0)),
+            ],
+        )
+    };
+    let stored = |then: (bool, bool)| {
+        let earlier = run(&feeder(then.0, then.1));
+        let found = island_report(&feeder(false, false), Some(&earlier)).expect("report");
+        let set = |d: &DeEnergizedIsland| d.nodes == names(&["b", "m"]);
+        let at = found.de_energized.iter().position(set).expect("the set");
+        (
+            found.de_energized[at].stored_energy.clone(),
+            (v(&earlier, "b") - v(&earlier, "m")).abs(),
+        )
+    };
+    // The end was open already: both of its nodes stood at 119 V and no
+    // current flowed, which a charge of any size would not have changed.
+    let (energy, across) = stored((true, false));
+    verdict(
+        "open-end/not-computed",
+        across < 1e-9
+            && energy
+                == StoredEnergy::NotComputed {
+                    missing_input: "prefault_state",
+                    elements: names(&["cap"]),
+                },
+        &format!("{energy:?} with {across} V across it"),
+    );
+    // Planted: closed before, it carried the far load's current.
+    let (energy, _) = stored((true, true));
+    let branch = c(10.0, -20.0);
+    let both = c(10.0, 0.0) * branch / (c(10.0, 0.0) + branch);
+    let volts = c(120.0, 0.0) * both / (both + c(0.1, 0.2)) * c(0.0, -20.0) / branch;
+    let joules = volts.abs().powi(2) / (core::f64::consts::TAU * 60.0 * 20.0);
+    verdict(
+        "open-end/planted-closed",
+        matches!(&energy, StoredEnergy::Present { prefault_energy_j, .. } if near(*prefault_energy_j, joules, 1e-10)),
+        &format!("{energy:?} against {joules} J"),
+    );
+}
+
+/// The phasors of a balanced 120 V system.
+fn phases() -> [C64; 3] {
+    [0.0, -120.0, 120.0].map(|deg| polar(120.0, deg))
+}
+
+/// `emf` behind the open switches `sw0`..`sw2`, each on its line `b0`..`b2`.
+fn switched_lines(emf: [C64; 3], more: Vec<Element>, nodes: &[&str]) -> NetworkSpec {
+    let mut e = Vec::new();
+    for (k, emf) in emf.into_iter().enumerate() {
+        let (s, b) = (format!("s{k}"), format!("b{k}"));
+        e.push(src(&format!("e{k}"), &s, emf));
+        e.push(switch(&format!("sw{k}"), &s, &b, false));
+    }
+    e.extend(more);
+    let mut all = vec!["gnd", "s0", "s1", "s2", "b0", "b1", "b2"];
+    all.extend(nodes);
+    spec(&all, e)
+}
+
+/// A three-conductor branch from `b0`..`b2` to `to` with a diagonal `z`.
+fn three(to: [&str; 3], z: [C64; 3], shunt_half: Option<Vec<C64>>) -> Element {
+    let mut full = vec![C64::ZERO; 9];
+    for (k, z) in z.into_iter().enumerate() {
+        full[4 * k] = z;
+    }
+    el(
+        "bank",
+        ElementKind::Series {
+            from: names(&["b0", "b1", "b2"]),
+            to: names(&to),
+            z: full,
+            shunt_half,
+        },
+    )
+}
+
+/// The energy of the set that `node` is in.
+fn energy_at(now: &NetworkSpec, then: &NetworkSpec, node: &str) -> StoredEnergy {
+    let found = island_report(now, Some(&run(then))).expect("report");
+    let mut sets = found.de_energized.into_iter();
+    let set = sets.find(|d| d.nodes.iter().any(|n| n == node));
+    set.expect("the set").stored_energy
+}
+
+fn holds(energy: &StoredEnergy, id: &str, joules: f64) -> bool {
+    matches!(energy, StoredEnergy::Present { elements, prefault_energy_j }
+        if elements == &names(&[id]) && near(*prefault_energy_j, joules, 1e-9))
+}
+
+#[test]
+fn conductors_an_element_does_not_couple_hold_their_own_energy() {
+    let omega = core::f64::consts::TAU * 60.0;
+    let crest = |x: f64| 120.0 * 120.0 / (omega * x);
+    // One element is a three-phase capacitor bank. Open on all three lines,
+    // each phase is a dead set with the energy of its own capacitor.
+    let bank = three(["gnd"; 3], [c(0.0, -20.0); 3], None);
+    let s = switched_lines(phases(), vec![bank], &[]);
+    let then = before(&s, &["sw0", "sw1", "sw2"]);
+    for node in ["b0", "b1", "b2"] {
+        let e = energy_at(&s, &then, node);
+        verdict(
+            &format!("apart/{node}"),
+            holds(&e, "bank", crest(20.0)),
+            &format!("{e:?} against {} J", crest(20.0)),
+        );
+    }
+    // A phase that is still fed adds nothing to the others.
+    let fed = before(&s, &["sw2"]);
+    let e = energy_at(&fed, &then, "b0");
+    verdict(
+        "apart/one-still-fed",
+        holds(&e, "bank", crest(20.0)),
+        &format!("{e:?}"),
+    );
+    // Two phases of which one was dead before, tied together now: the energy
+    // of the other alone would understate what is there.
+    let bank = three(
+        ["gnd"; 3],
+        [c(0.0, -20.0), c(0.0, -30.0), c(1.0, 5.0)],
+        None,
+    );
+    let tied = switched_lines(phases(), vec![bank, switch("tie", "b0", "b1", true)], &[]);
+    let mut then = before(&tied, &["sw0"]);
+    for e in &mut then.elements {
+        if let (true, ElementKind::Switch { closed, .. }) = (e.id == "tie", &mut e.kind) {
+            *closed = false;
+        }
+    }
+    let e = energy_at(&tied, &then, "b0");
+    verdict(
+        "apart/one-dead-before",
+        e == StoredEnergy::NotComputed {
+            missing_input: "prefault_state",
+            elements: names(&["bank"]),
+        },
+        &format!("{e:?}"),
+    );
+    // Planted: with both fed from one line before, the two add.
+    let then = before(&tied, &["sw0"]);
+    let e = energy_at(&tied, &then, "b0");
+    verdict(
+        "apart/planted-tied-before",
+        holds(&e, "bank", crest(20.0) + crest(30.0)),
+        &format!("{e:?}"),
+    );
+}
+
+/// The susceptances of a delta: `b[k]` siemens from conductor `k` to the next.
+fn delta(b: [f64; 3]) -> Vec<C64> {
+    let mut y = vec![C64::ZERO; 9];
+    for (k, b) in b.into_iter().enumerate() {
+        let m = (k + 1) % 3;
+        for (at, b) in [(4 * k, b), (4 * m, b), (3 * k + m, -b), (3 * m + k, -b)] {
+            y[at] = y[at] + c(0.0, b);
+        }
+    }
+    y
+}
+
+/// The set's energy is not computed for want of an earlier state's.
+fn wants_earlier(energy: &StoredEnergy, id: &str) -> bool {
+    *energy
+        == StoredEnergy::NotComputed {
+            missing_input: "prefault_state",
+            elements: names(&[id]),
+        }
+}
+
+/// A cable `b0`..`b2` to `t0`..`t2` behind three open switches, with 1e-4 S
+/// from each phase to the screen `n` to `m` at each end. `bond` ties the
+/// screen to the reference at both ends.
+fn screened_cable(bond: bool) -> NetworkSpec {
+    let half = 1e-4;
+    let mut z = vec![C64::ZERO; 16];
+    let mut shunt = vec![C64::ZERO; 16];
+    for k in 0..4 {
+        z[5 * k] = c(0.1, 0.0);
+    }
+    for k in 0..3 {
+        shunt[5 * k] = c(0.0, half);
+        shunt[4 * k + 3] = c(0.0, -half);
+        shunt[12 + k] = c(0.0, -half);
+    }
+    shunt[15] = c(0.0, 3.0 * half);
+    let cable = ElementKind::Series {
+        from: names(&["b0", "b1", "b2", "n"]),
+        to: names(&["t0", "t1", "t2", "m"]),
+        z,
+        shunt_half: Some(shunt),
+    };
+    let more = vec![
+        el("cable", cable),
+        switch("bond_n", "n", "gnd", bond),
+        switch("bond_m", "m", "gnd", bond),
+    ];
+    switched_lines(phases(), more, &["n", "t0", "t1", "t2", "m"])
+}
+
+#[test]
+fn a_bonded_screen_does_not_join_the_phases_of_a_cable() {
+    // C V^2 of one phase, both ends of the cable.
+    let own = 2.0 * 120.0 * 120.0 * 1e-4 / (core::f64::consts::TAU * 60.0);
+    let now = screened_cable(true);
+    let all = before(&now, &["sw0", "sw1", "sw2"]);
+    let first = before(&now, &["sw0"]);
+    for node in ["b0", "b1", "b2"] {
+        let e = energy_at(&now, &all, node);
+        verdict(
+            &format!("screen/all-opened-{node}"),
+            holds(&e, "cable", own),
+            &format!("{e:?} against {own} J"),
+        );
+    }
+    let e = energy_at(&now, &first, "b0");
+    verdict(
+        "screen/fed-alone",
+        holds(&e, "cable", own),
+        &format!("{e:?}"),
+    );
+    // The phases that were not fed must not answer with the first one's
+    // energy, whether that one is dead now or still fed.
+    for (case, now) in [("dead", &now), ("live", &first)] {
+        let e = energy_at(now, &first, "b1");
+        verdict(
+            &format!("screen/unfed-beside-a-{case}-phase"),
+            wants_earlier(&e, "cable"),
+            &format!("{e:?}"),
+        );
+    }
+    // Planted: a screen that floats does join them, and a balanced set holds
+    // 1.5 times what one phase does.
+    let floating = screened_cable(false);
+    let e = energy_at(&floating, &before(&floating, &["sw0", "sw1", "sw2"]), "b0");
+    verdict(
+        "screen/planted-floating",
+        holds(&e, "cable", 1.5 * own),
+        &format!("{e:?} against {} J", 1.5 * own),
+    );
+    // A screen that floated at the phase's own voltage and is bonded by the
+    // switching: there was no voltage across the capacitors to it.
+    let e = energy_at(&now, &before(&floating, &["sw0"]), "b0");
+    verdict(
+        "screen/bonded-by-the-switching",
+        wants_earlier(&e, "cable"),
+        &format!("{e:?}"),
+    );
+}
+
+#[test]
+fn a_delta_in_one_element_is_the_delta_of_three() {
+    // Before the switching one line fed the bank: all its terminals stood at
+    // one voltage, and the products of its matrix cancel only to rounding.
+    let bank = |b: [f64; 3]| {
+        let ends = ["t0", "t1", "t2"];
+        let more = vec![
+            three(ends, [c(0.1, 0.0); 3], Some(delta(b))),
+            imp("load", "b0", "gnd", c(7.0, 3.0)),
+        ];
+        switched_lines(phases(), more, &ends)
+    };
+    let apart = |b: [f64; 3]| {
+        let mut more = vec![imp("load", "b0", "gnd", c(7.0, 3.0))];
+        for (k, b) in b.into_iter().enumerate() {
+            let (p, q) = (format!("b{k}"), format!("b{}", (k + 1) % 3));
+            more.push(imp(&format!("cap{k}"), &p, &q, c(0.0, -0.5 / b)));
+        }
+        switched_lines(phases(), more, &[])
+    };
+    let joules = |e: &StoredEnergy| match e {
+        StoredEnergy::Present {
+            prefault_energy_j, ..
+        } => *prefault_energy_j,
+        other => panic!("{other:?}"),
+    };
+    let mut rounded = 0;
+    for i in 0..24 {
+        let i = f64::from(i);
+        let b = [1.0 + 0.37 * i, 1.9 + 0.11 * i, 0.7 + 0.23 * i].map(|b| 1e-4 * b);
+        let off = |r: &[C64]| r.iter().fold(0.0, |sum, y| sum + y.im) != 0.0;
+        rounded += usize::from(delta(b).chunks(3).any(off));
+        let (one, three) = (bank(b), apart(b));
+        let e = energy_at(&one, &before(&one, &["sw0"]), "b0");
+        verdict(
+            &format!("delta/one-voltage-{i}"),
+            wants_earlier(&e, "bank"),
+            &format!("{e:?}"),
+        );
+        // Planted: fed on all lines it holds what three capacitors hold.
+        let all = ["sw0", "sw1", "sw2"];
+        let e = joules(&energy_at(&one, &before(&one, &all), "b0"));
+        let same = joules(&energy_at(&three, &before(&three, &all), "b0"));
+        verdict(
+            &format!("delta/planted-fed-{i}"),
+            near(e, same, 1e-7) && e > 1e-3,
+            &format!("{e} J against {same} J"),
+        );
+    }
+    verdict(
+        "delta/rounding-is-there",
+        rounded > 12,
+        &format!("{rounded} of 24 matrices have rows that sum to rounding"),
+    );
+}
+
+#[test]
+fn a_delta_in_one_element_grounds_nothing() {
+    // A floating secondary with a capacitor bank between its nodes. The rows
+    // of the bank's matrix sum to rounding, which is no path to earth.
+    let shunt = delta([1e-4, 2e-4, 3e-4]);
+    let bank = |shunt: Vec<C64>| {
+        let mut z = vec![C64::ZERO; 9];
+        for k in 0..3 {
+            z[4 * k] = c(0.1, 0.0);
+        }
+        let kind = ElementKind::Series {
+            from: names(&["x1", "x2", "x3"]),
+            to: names(&["y1", "y2", "y3"]),
+            z,
+            shunt_half: Some(shunt),
+        };
+        let extra = vec![imp("mid", "x2", "x3", c(30.0, 0.0)), el("bank", kind)];
+        let mut s = ungrounded_secondary(extra);
+        s.nodes.extend(names(&["x3", "y1", "y2", "y3"]));
+        s
+    };
+    let sums = shunt.chunks(3).map(|r| r.iter().fold(0.0, |s, y| s + y.im));
+    let sums: Vec<f64> = sums.collect();
+    verdict(
+        "delta-ground/rounding-is-there",
+        sums.iter().any(|s| *s != 0.0),
+        &format!("{sums:?} S"),
+    );
+    let floating = bank(shunt.clone());
+    let found = island_report(&floating, None).expect("report");
+    let island = UngroundedSubnetwork {
+        gauge: "x1".into(),
+        nodes: names(&["x1", "x2", "x3", "y1", "y2", "y3"]),
+        likely_cause: LikelyCause::NoBond(names(&["t1"])),
+    };
+    verdict(
+        "delta-ground/still-floating",
+        found.ungrounded == [island],
+        &format!("{found:?}"),
+    );
+    // The gauge-fixed solve is the one with three capacitors.
+    let caps = [("x1", "x2", 1e-4), ("x2", "x3", 2e-4), ("x3", "x1", 3e-4)];
+    let mut extra = vec![imp("mid", "x2", "x3", c(30.0, 0.0))];
+    for (k, (p, q, b)) in caps.into_iter().enumerate() {
+        extra.push(imp(&format!("cap{k}"), p, q, c(0.0, -0.5 / b)));
+    }
+    let mut same = ungrounded_secondary(extra);
+    same.nodes.push("x3".into());
+    let (one, three) = (run(&floating), run(&same));
+    for (p, q) in [("x1", "x2"), ("x2", "x3")] {
+        let d = (v(&one, p) - v(&one, q)) - (v(&three, p) - v(&three, q));
+        verdict(
+            &format!("delta-ground/{p}-{q}"),
+            d.abs() < 1e-3 && (v(&one, p) - v(&one, q)).abs() > 1.0,
+            &format!("{} V apart", d.abs()),
+        );
+    }
+    // Planted: 1e-9 S from one conductor to earth is a declared path.
+    let mut leaky = shunt;
+    leaky[0] = leaky[0] + c(1e-9, 0.0);
+    let found = island_report(&bank(leaky), None).expect("report");
+    verdict(
+        "delta-ground/planted-leak",
+        found.ungrounded.is_empty(),
+        &format!("{found:?}"),
+    );
+}
+
+#[test]
+fn a_coil_never_subtracts_from_a_capacitor() {
+    let omega = core::f64::consts::TAU * 60.0;
+    let b = 1e-4;
+    let wire = [c(1e-3, 0.0); 3];
+    let far = ["f0", "f1", "f2"];
+    let line = |emf: [C64; 3], y: [f64; 9]| {
+        let y = y.map(|v| c(0.0, b * v)).to_vec();
+        let s = switched_lines(emf, vec![three(far, wire, Some(y))], &far);
+        let then = before(&s, &["sw0", "sw1", "sw2"]);
+        ["b0", "b1", "b2"].map(|node| energy_at(&s, &then, node))
+    };
+    // A capacitor on one phase and coils on the others: two ends of C V^2.
+    let e = line(phases(), [1.0, 0.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0, -3.0]);
+    let joules = 2.0 * 120.0 * 120.0 * b / omega;
+    verdict(
+        "coil/other-phases",
+        holds(&e[0], "bank", joules)
+            && e[1] == StoredEnergy::NoCapacitance
+            && e[2] == StoredEnergy::NoCapacitance,
+        &format!("{e:?} against {joules} J"),
+    );
+    // Two legs at 120 and -120 V, coupled: b from each to the reference and
+    // b between them, 240 V apart. All three crest together.
+    let legs = [c(120.0, 0.0), c(-120.0, 0.0), c(120.0, 0.0)];
+    let e = line(legs, [2.0, -1.0, 0.0, -1.0, 2.0, 0.0, 0.0, 0.0, 0.0]);
+    let joules = 2.0 * b / omega * (2.0 * 120.0 * 120.0 + 240.0 * 240.0);
+    verdict(
+        "coil/coupled-capacitors",
+        holds(&e[0], "bank", joules) && e[1] == e[0] && e[2] == StoredEnergy::NoCapacitance,
+        &format!("{e:?} against {joules} J"),
+    );
+    // Coupled coils hold none, and a pair that is neither states none.
+    let e = line(legs, [-2.0, 1.0, 0.0, 1.0, -2.0, 0.0, 0.0, 0.0, 0.0]);
+    verdict(
+        "coil/coupled-coils",
+        e == [const { StoredEnergy::NoCapacitance }; 3],
+        &format!("{e:?}"),
+    );
+    let e = line(legs, [1.0, 2.0, 0.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+    let unstated = StoredEnergy::NotComputed {
+        missing_input: "element_capacitance",
+        elements: names(&["bank"]),
+    };
+    verdict(
+        "coil/neither",
+        e[0] == unstated && e[1] == unstated && e[2] == StoredEnergy::NoCapacitance,
+        &format!("{e:?}"),
+    );
+}
+
+#[test]
+fn a_series_branch_of_negative_reactance_is_a_capacitor() {
+    // One branch from two buses to ground, each behind its own breaker.
+    let energy = |z: [C64; 4]| {
+        let s = spec(
+            &["gnd", "s", "b1", "b2"],
+            vec![
+                src("vs", "s", c(120.0, 0.0)),
+                switch("sw1", "s", "b1", false),
+                switch("sw2", "s", "b2", false),
+                imp("tie", "b1", "b2", c(50.0, 0.0)),
+                el(
+                    "branch",
+                    ElementKind::Series {
+                        from: names(&["b1", "b2"]),
+                        to: names(&["gnd", "gnd"]),
+                        z: z.to_vec(),
+                        shunt_half: None,
+                    },
+                ),
+            ],
+        );
+        let earlier = run(&before(&s, &["sw1", "sw2"]));
+        let mut found = island_report(&s, Some(&earlier)).expect("report");
+        assert_eq!(found.de_energized.len(), 1, "{found:?}");
+        found.de_energized.remove(0).stored_energy
+    };
+    let (zero, coil) = (C64::ZERO, c(1.0, 5.0));
+    let crest = |x: f64| 120.0 * 120.0 / (core::f64::consts::TAU * 60.0 * x);
+    let present = |s: &StoredEnergy, joules: f64| {
+        matches!(s, StoredEnergy::Present { elements, prefault_energy_j }
+            if elements == &names(&["branch"]) && near(*prefault_energy_j, joules, 1e-12))
+    };
+    let one = energy([c(0.0, -20.0), zero, zero, coil]);
+    verdict(
+        "series/one-conductor",
+        present(&one, crest(20.0)),
+        &format!("{one:?} against {} J", crest(20.0)),
+    );
+    let two = energy([c(0.0, -20.0), zero, zero, c(0.0, -30.0)]);
+    verdict(
+        "series/both-conductors",
+        present(&two, crest(20.0) + crest(30.0)),
+        &format!("{two:?}"),
+    );
+    // Coupled conductors state an impedance matrix, not capacitances.
+    let mutual = c(0.0, 1.0);
+    let coupled = energy([c(0.0, -20.0), mutual, mutual, coil]);
+    verdict(
+        "series/coupled",
+        coupled
+            == StoredEnergy::NotComputed {
+                missing_input: "element_capacitance",
+                elements: names(&["branch"]),
+            },
+        &format!("{coupled:?}"),
+    );
+    // Nor do two equal coils whose mutual reactance exceeds their own: no
+    // pair of coils is that.
+    let beyond = energy([c(0.0, 1.0), c(0.0, 2.0), c(0.0, 2.0), c(0.0, 1.0)]);
+    verdict(
+        "series/mutual-beyond-self",
+        beyond == coupled,
+        &format!("{beyond:?}"),
+    );
+    // Planted: coils only, coupled or not, hold no charge.
+    let coils = energy([coil, mutual, mutual, coil]);
+    verdict(
+        "series/planted-coils",
+        coils == StoredEnergy::NoCapacitance,
+        &format!("{coils:?}"),
     );
 }
 
@@ -499,8 +1093,8 @@ fn the_stored_energy_is_the_largest_at_one_instant() {
         &format!("{island:?}"),
     );
 
-    // Cable charge: the shunt admittance of a two-conductor branch, against
-    // one capacitor to the reference at each of its four ends.
+    // Cable charge: the shunt admittance of a one-conductor branch, against
+    // one capacitor to the reference at each of its two ends.
     let b_half = 1e-4;
     let cable = |shunt: C64| {
         spec(

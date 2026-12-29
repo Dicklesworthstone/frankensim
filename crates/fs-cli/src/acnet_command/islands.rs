@@ -7,9 +7,9 @@
 //! `before_switching` names each switch whose position was different before,
 //! with that position. The verb solves that earlier network the same way
 //! (linear, or with the request's `nonlinear` controls), and a de-energized
-//! set's stored energy is of its capacitors there. Without it, a set that
-//! holds a capacitor reports the energy as `not_computed`, naming
-//! `prefault_state`.
+//! set's stored energy is of its capacitors there. Without it, or for a
+//! capacitor with no voltage across it in that network, the energy is
+//! `not_computed`, naming `prefault_state`.
 //!
 //! The receipt's `islands` object is written only when the request has the
 //! block, so a request without it keeps its bytes. It is refused beside
@@ -159,12 +159,6 @@ fn list<S: AsRef<str>>(items: &[S]) -> String {
 fn stored(energy: &StoredEnergy, path: &str) -> Result<String, Failure> {
     Ok(match energy {
         StoredEnergy::NoCapacitance => "{\"status\":\"no_capacitance\"}".to_string(),
-        StoredEnergy::Uncharged { elements } => {
-            format!(
-                "{{\"status\":\"uncharged\",\"elements\":{}}}",
-                list(elements)
-            )
-        }
         StoredEnergy::Present {
             elements,
             prefault_energy_j,

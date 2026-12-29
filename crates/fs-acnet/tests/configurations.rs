@@ -326,6 +326,16 @@ fn a_scott_t_pair_turns_three_phases_into_two() {
         let set = sequence_components(i, Rotation::Abc).expect("components");
         set.negative.abs() / set.positive.abs()
     };
+    // 2 x (120 V)^2 / |3 + j1 ohm| from three lines at 480 V.
+    let lines = 2.0 * 14_400.0 / c(3.0, 1.0).abs() / (3f64.sqrt() * 480.0);
+    let r = bank(height, &["main", "teaser"]);
+    let i = ["s0", "s1", "s2"].map(|id| amp(&r, id).abs());
+    let ok = i.iter().all(|i| (i - lines).abs() < 1e-6 * lines);
+    verdict(
+        "scott_t_loaded",
+        ok,
+        &format!("{i:?} A against {lines} A without leakage"),
+    );
     let (both, one) = (unbalance(&["main", "teaser"]), unbalance(&["main"]));
     verdict(
         "scott_t_balance",
@@ -419,6 +429,40 @@ fn a_buck_boost_unit_is_an_autotransformer() {
         let ok = near(amp(&r, "load"), i, 1e-11) && near(amp(&r, "s"), -i.scale(turns), 1e-11);
         verdict(case, ok, &format!("{} V", volt(&r, "out").abs()));
     }
+}
+
+#[test]
+fn two_windings_in_series_are_an_autotransformer() {
+    // 480 V across two 240 V windings of 10 kVA, 10 ohm from their joint to
+    // ground. Each winding carries I and the load 2 I, so 480 V is
+    // (4 x 10 ohm + z) I with z the leakage referred to one winding.
+    let (pct, load) = ((2.0, 3.0), c(10.0, 0.0));
+    let amps = |low: (&str, &str)| {
+        let windings = [("A", "in", "tap", 240.0), ("B", low.0, low.1, 240.0)];
+        let r = run(&net(
+            &["gnd", "in", "tap"],
+            vec![
+                source("s", "in", c(480.0, 0.0)),
+                core("t", unit(10_000.0, &windings, &[pct])),
+                imp("load", "tap", "gnd", load),
+            ],
+        ));
+        (amp(&r, "s"), amp(&r, "load"))
+    };
+    let i = c(480.0, 0.0) / (ohm(pct, 240.0, 10_000.0) + load.scale(4.0));
+    let (from_source, to_load) = amps(("tap", "gnd"));
+    verdict(
+        "autotransformer",
+        near(to_load, i.scale(2.0), 1e-11) && near(from_source, -i, 1e-11),
+        &format!("{} A to the load", to_load.abs()),
+    );
+    // Planted: one winding reversed leaves only the leakage across 480 V.
+    let (short, _) = amps(("gnd", "tap"));
+    verdict(
+        "autotransformer_reversed",
+        short.abs() > 1_000.0,
+        &format!("{} A", short.abs()),
+    );
 }
 
 /// A 500 kVA, 5 % unit from a 4,160 V delta, and what `extra` grounds.

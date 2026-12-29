@@ -896,6 +896,7 @@
     "crates/fs-checker/tests/epi_e2e.rs",
     "crates/fs-checker/tests/plugins.rs",
     "crates/fs-cli/tests/acnet_cli.rs",
+    "crates/fs-cli/tests/acnet_configurations_cli.rs",
     "crates/fs-cli/tests/acnet_dynamics_cli.rs",
     "crates/fs-cli/tests/acnet_generator_cli.rs",
     "crates/fs-cli/tests/acnet_generator_fault_cli.rs",

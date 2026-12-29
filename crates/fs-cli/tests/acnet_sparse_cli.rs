@@ -191,7 +191,7 @@ fn bank(clock: u32, neutral: C64, count: usize) -> String {
         r#"{{"id":"t","kind":"three_phase_bank","s_rated_va":500000,
     "high":{{"lines":["H1","H2","H3"],"connection":"delta","v_line_v":4160,"tap":1}},
     "low":{{"lines":["X1","X2","X3"],"connection":"wye","neutral":"N","v_line_v":480,"tap":1}},
-    "clock":{clock},"core":"three_limb","r_pct":1.1,"x_pct":5.2,"base":{{"s_va":500000,"taps":[1,1],"reference_temperature_c":75}}}}"#
+    "clock":{clock},"core":"single_phase","r_pct":1.1,"x_pct":5.2,"base":{{"s_va":500000,"taps":[1,1],"reference_temperature_c":75}}}}"#
     ));
     elements.push(impedance("ng", "N", "gnd", neutral));
     for (id, node, z) in [

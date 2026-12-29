@@ -35,12 +35,13 @@
 //!
 //! The three cores are stamped independently, which is the model of a bank
 //! of single-phase units. A three-limb core-type unit has a low
-//! zero-sequence magnetizing impedance that a wye-wye connection exposes;
-//! without it declared, a three-limb wye-wye bank is refused
-//! ([`AcNetError::MissingInput`], `zero_sequence_magnetizing`); it is never
-//! taken as the positive-sequence value. A three-limb unit with a delta
-//! winding, and a five-limb or shell unit, are stamped as single-phase cores
-//! with a domain note saying so.
+//! zero-sequence magnetizing impedance. A wye-wye connection exposes it, and
+//! beside a delta winding it lowers the zero-sequence impedance, which makes
+//! a line-to-ground fault larger. Without it declared a three-limb bank is
+//! refused ([`AcNetError::MissingInput`], `zero_sequence_magnetizing`); it is
+//! never taken as the positive-sequence value. The zero-sequence flux of a
+//! five-limb or shell unit has a path in the core: those are stamped as
+//! single-phase cores with a domain note saying so.
 //!
 //! With [`BankMagnetizing::zero_sequence`] stated, the three cores carry no
 //! magnetizing branch of their own. One more element, `{id}.m`, is a coupled
@@ -167,12 +168,10 @@ pub struct BankElements {
     pub notes: Vec<&'static str>,
 }
 
-/// Note for a three-limb unit with a delta winding.
-pub const THREE_LIMB_NOTE: &str = "three_limb core with a delta winding: stamped as three single-phase cores; its zero-sequence magnetizing impedance is not modelled";
 /// Note for a five-limb unit.
-pub const FIVE_LIMB_NOTE: &str = "five_limb core: stamped as three single-phase cores; magnetic coupling between its limbs is not modelled";
+pub const FIVE_LIMB_NOTE: &str = "five_limb core: stamped as three single-phase cores; magnetic coupling between its limbs is not modelled, so zero sequence magnetizes it like positive sequence";
 /// Note for a shell-type unit.
-pub const SHELL_NOTE: &str = "shell core: stamped as three single-phase cores; magnetic coupling between its phases is not modelled";
+pub const SHELL_NOTE: &str = "shell core: stamped as three single-phase cores; magnetic coupling between its phases is not modelled, so zero sequence magnetizes it like positive sequence";
 /// Note for a unit with a stated zero-sequence magnetizing impedance.
 pub const ZERO_SEQUENCE_NOTE: &str = "magnetizing paths stamped from the stated positive- and zero-sequence impedances: linear, and the same for every phase; a middle limb's shorter path and saturation are not modelled";
 
@@ -223,15 +222,15 @@ impl ThreePhaseBank {
     ///   magnetizing data that is out of range or given for a bank of
     ///   single-phase units;
     /// - [`AcNetError::MissingInput`] (`zero_sequence_magnetizing`) for a
-    ///   three-limb wye-wye bank without that data.
+    ///   three-limb bank without that data.
     ///
     /// Each core's own description is checked where it is stamped.
     pub fn elements(&self, id: &str) -> Result<BankElements, AcNetError> {
-        let (high_delta, low_delta) = self.checked_connections(id)?;
+        let high_delta = self.checked_high_delta(id)?;
         let shared = self
             .magnetizing
             .and_then(|m| m.zero_sequence.map(|zero| (m, zero)));
-        let notes = self.core_notes(id, high_delta || low_delta, shared.is_some())?;
+        let notes = self.core_notes(id, shared.is_some())?;
 
         let c = i32::from(self.clock);
         let (h, x) = (&self.high.lines, &self.low.lines);
@@ -324,9 +323,9 @@ impl ThreePhaseBank {
         Ok(BankElements { elements, notes })
     }
 
-    /// Whether the high and the low side are delta, once the ratings and the
-    /// clock number are in range.
-    fn checked_connections(&self, id: &str) -> Result<(bool, bool), AcNetError> {
+    /// Whether the high side is delta, once the ratings and the clock number
+    /// are in range.
+    fn checked_high_delta(&self, id: &str) -> Result<bool, AcNetError> {
         if id.is_empty() {
             return Err(AcNetError::EmptyName {
                 what: "bank",
@@ -348,35 +347,29 @@ impl ThreePhaseBank {
                 &[],
             ));
         }
-        Ok((high_delta, low_delta))
+        Ok(high_delta)
     }
 
     /// What the result says about this core's zero-sequence path.
-    fn core_notes(
-        &self,
-        id: &str,
-        delta: bool,
-        zero_sequence: bool,
-    ) -> Result<Vec<&'static str>, AcNetError> {
-        Ok(match (self.core, delta) {
-            (CoreType::SinglePhase, _) if zero_sequence => {
+    fn core_notes(&self, id: &str, zero_sequence: bool) -> Result<Vec<&'static str>, AcNetError> {
+        Ok(match self.core {
+            CoreType::SinglePhase if zero_sequence => {
                 return Err(bad(
                     id,
                     "single-phase units share no flux path, so they take no zero-sequence magnetizing data",
                     &[],
                 ));
             }
-            (CoreType::SinglePhase, _) => Vec::new(),
+            CoreType::SinglePhase => Vec::new(),
             _ if zero_sequence => vec![ZERO_SEQUENCE_NOTE],
-            (CoreType::ThreeLimb, false) => {
+            CoreType::ThreeLimb => {
                 return Err(AcNetError::MissingInput {
                     element: id.to_string(),
                     input: "zero_sequence_magnetizing",
                 });
             }
-            (CoreType::ThreeLimb, true) => vec![THREE_LIMB_NOTE],
-            (CoreType::FiveLimb, _) => vec![FIVE_LIMB_NOTE],
-            (CoreType::Shell, _) => vec![SHELL_NOTE],
+            CoreType::FiveLimb => vec![FIVE_LIMB_NOTE],
+            CoreType::Shell => vec![SHELL_NOTE],
         })
     }
 

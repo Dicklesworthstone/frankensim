@@ -93,8 +93,8 @@
 //! [`CoupledUnit::passivity`]; the nonlinear steady state and continuation
 //! refuse it ([`AcNetError::NonPassiveLeakage`]). [`ThreePhaseBank`] builds
 //! a three-phase unit at any clock number from three such cores, refusing a
-//! clock whose parity the connections cannot give and a three-limb wye-wye
-//! core ([`AcNetError::MissingInput`]). [`CentreTappedUnit`] builds a
+//! clock whose parity the connections cannot give and a three-limb core
+//! without its zero-sequence data ([`AcNetError::MissingInput`]). [`CentreTappedUnit`] builds a
 //! single-phase centre-tapped unit from declared half-winding pairs or
 //! per-half factors on its nameplate, and refuses one with neither
 //! (`half_winding_impedance`). [`CoupledUnit::stamped_pairs`] echoes each
@@ -112,8 +112,9 @@
 //! ([`AcNetError::IslandCommonMode`]). A node set linked to nothing
 //! energized, even magnetically, is solved the same way, as an island
 //! whose link is [`IslandLink::Isolated`] (the plan's `floating_gauge`
-//! diagnosis): the same refusals guard it, and the report names
-//! [`FLOATING_GAUGE_PREDICATE`] in place of `topology.no_floating_island`.
+//! diagnosis), and the same refusals guard it. With an island of either
+//! link the report names [`FLOATING_GAUGE_PREDICATE`] in place of
+//! `topology.no_floating_island`.
 //!
 //! A matrix still singular after all that, exactly or to working precision
 //! (a 1-norm condition estimate above [`CONDITION_LIMIT`]), is refused as
@@ -187,7 +188,7 @@ pub use assessment::{
 };
 pub use bank::{
     BankElements, BankMagnetizing, BankSide, Connection, CoreType, FIVE_LIMB_NOTE, SHELL_NOTE,
-    Side, THREE_LIMB_NOTE, ThreePhaseBank, ZERO_SEQUENCE_NOTE, ZeroSequenceMagnetizing,
+    Side, ThreePhaseBank, ZERO_SEQUENCE_NOTE, ZeroSequenceMagnetizing,
 };
 pub use centre_tap::{CentreTappedUnit, HalfFactors, HalfPair, HalfWinding};
 pub use continuation::{

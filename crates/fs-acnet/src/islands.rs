@@ -15,8 +15,15 @@
 //! capacitor therefore carries the energy it held before the switching, from
 //! the caller's solve of the network in that state, or names that solve as
 //! the missing input. When it discharges is a transient question.
+//!
+//! The energy is of the capacitances the elements state, in the steady cycle.
+//! A coil in the same impedance as its capacitor leaves only their net
+//! reactance stated, and the capacitor itself then held more. A direct
+//! voltage that still earlier switching left on nodes which only capacitors
+//! reach is in no steady cycle. Nor is what the opening itself adds: poles
+//! clear one after another, each at its own current zero.
 
-use crate::solve::structure;
+use crate::solve::{row_sum, structure};
 use crate::{AcNetError, ElementKind, NetworkReport, NetworkSpec};
 use fs_math::c64::C64;
 
@@ -37,25 +44,26 @@ pub const COUPLING_EXCLUDED: [&str; 3] = [
 pub enum StoredEnergy {
     /// No declared element of the set has capacitance.
     NoCapacitance,
-    /// The capacitive elements were at 0 V throughout the cycle before.
-    Uncharged {
-        /// Their ids, sorted.
-        elements: Vec<String>,
-    },
     /// They held energy, which the steady solve does not discharge.
     Present {
         /// Their ids, sorted.
         elements: Vec<String>,
         /// The largest energy they held together at one instant of the
-        /// steady cycle before the switching, in joules. The instant of
-        /// opening is not known, so this bounds what was trapped.
+        /// steady cycle before the switching, in joules, in the stated
+        /// capacitances. It is no upper bound on what stayed behind: the
+        /// poles of a switch clear at successive current zeros, which leaves
+        /// twice as much in an ungrounded three-phase bank.
         prefault_energy_j: f64,
     },
     /// The energy needs an input the caller did not give.
     NotComputed {
-        /// `prefault_state`: the solve of the network before the switching.
-        /// `element_capacitance`: a load that absorbs negative vars has no
-        /// stated capacitance.
+        /// `prefault_state`: the solve of the network before the switching,
+        /// or of a state before that when these had no voltage across them
+        /// in it. `element_capacitance`: a load that absorbs negative vars
+        /// states none, and it is not worked out for conductors coupled by
+        /// reactances that are not all coils, or by susceptances that are
+        /// neither all coils nor all capacitors. Such capacitors have to be
+        /// elements of their own.
         missing_input: &'static str,
         /// The ids that need it, sorted.
         elements: Vec<String>,
@@ -173,89 +181,248 @@ impl Charge {
         self.bilinear = self.bilinear + p * q * C64::new(farad, 0.0);
     }
 
+    fn join(&mut self, other: &Self) {
+        self.hermitian += other.hermitian;
+        self.bilinear = self.bilinear + other.bilinear;
+    }
+
     fn largest(&self) -> f64 {
         0.5 * (self.hermitian + self.bilinear.abs())
     }
 }
 
-/// How an element stores charge.
-enum Capacitance<'a> {
-    None,
-    /// The net negative reactance of a two-terminal impedance.
-    Series {
-        a: &'a str,
-        b: &'a str,
-        z: C64,
-    },
-    /// `Y/2` at each end of a branch, to the reference.
-    Shunt {
-        ends: [&'a [String]; 2],
-        y: &'a [C64],
-    },
-    /// Vars are declared, not a capacitance.
+/// Part of the network's highest voltage up to which a capacitor counts as
+/// having had none across it: a solve leaves rounding there.
+const NO_VOLTAGE: f64 = 1e-9;
+
+/// What one conductor of an element holds charge in, or several that the
+/// element couples. Conductors it does not couple are apart, because a
+/// switching can leave them in different sets.
+struct Store<'a> {
+    nodes: Vec<&'a str>,
+    held: Held,
+}
+
+enum Held {
+    /// The net negative reactance between the two nodes, as one capacitor.
+    Series(C64),
+    /// The susceptance in siemens from one of the nodes to another, or to the
+    /// reference.
+    Shunt(Vec<(f64, usize, Option<usize>)>),
+    /// Vars, or reactances that are not of coils alone: no capacitance.
     Unstated,
 }
 
-fn capacitance(kind: &ElementKind) -> Capacitance<'_> {
-    match kind {
-        ElementKind::Impedance { a, b, z } if z.im < 0.0 => Capacitance::Series { a, b, z: *z },
+impl Store<'_> {
+    /// Its charge at the node voltages `v`, and the energy it would hold with
+    /// `NO_VOLTAGE` of `top` across each of its capacitances.
+    fn charge(&self, v: &[C64], omega: f64, top: f64) -> (Charge, f64) {
+        let mut charge = Charge::default();
+        let mut farads = 0.0;
+        match &self.held {
+            Held::Series(z) => {
+                // The capacitor's own voltage: the current times its -j|X|.
+                let own = (v[0] - v[1]) / *z * C64::new(0.0, z.im);
+                farads = 1.0 / (omega * -z.im);
+                charge.add(farads, own, own);
+            }
+            Held::Shunt(capacitors) => {
+                for &(b, p, q) in capacitors {
+                    let across = v[p] - q.map_or(C64::ZERO, |q| v[q]);
+                    charge.add(b / omega, across, across);
+                    farads += b.abs() / omega;
+                }
+            }
+            Held::Unstated => {}
+        }
+        (charge, farads * (NO_VOLTAGE * top).powi(2))
+    }
+}
+
+/// The conductors `among` those of the `n x n` matrix `m`, in the groups it
+/// couples without the others.
+fn coupled(m: &[C64], n: usize, among: &[usize]) -> Vec<Vec<usize>> {
+    let mut group: Vec<usize> = (0..n).collect();
+    for (i, &r) in among.iter().enumerate() {
+        for &s in &among[..i] {
+            if m[r * n + s] != C64::ZERO || m[s * n + r] != C64::ZERO {
+                let (keep, old) = (group[r].min(group[s]), group[r].max(group[s]));
+                for g in group.iter_mut().filter(|g| **g == old) {
+                    *g = keep;
+                }
+            }
+        }
+    }
+    let of = |k: usize| {
+        let of_k = among.iter().filter(|&&i| group[i] == k);
+        of_k.copied().collect::<Vec<_>>()
+    };
+    (0..n).map(of).filter(|g| !g.is_empty()).collect()
+}
+
+/// The capacitors of the `n x n` shunt matrix `y` that touch the conductors
+/// `group`: to the reference, to each other and to the conductors `bonded`.
+/// Nodes are positions in `group` followed by `bonded`.
+fn capacitors(
+    y: &[C64],
+    n: usize,
+    group: &[usize],
+    bonded: &[usize],
+) -> Vec<(f64, usize, Option<usize>)> {
+    let b = |r: usize, s: usize| f64::midpoint(y[r * n + s].im, y[s * n + r].im);
+    let mut out = Vec::new();
+    for (i, &r) in group.iter().enumerate() {
+        out.push((row_sum((0..n).map(|s| b(r, s))), i, None));
+        for (j, &s) in group.iter().chain(bonded).enumerate().skip(i + 1) {
+            out.push((-b(r, s), i, Some(j)));
+        }
+    }
+    out
+}
+
+/// Whether `v^T m v >= 0` for every `v`, up to rounding: the pivots of
+/// Gaussian elimination on the symmetric part of the `n x n` matrix `m`.
+fn semidefinite(m: &[f64], n: usize) -> bool {
+    let mut a: Vec<f64> = (0..n * n)
+        .map(|i| f64::midpoint(m[i], m[i % n * n + i / n]))
+        .collect();
+    let largest = (0..n).map(|k| a[k * (n + 1)].abs()).fold(0.0, f64::max);
+    let near = 1e-12 * largest;
+    for k in 0..n {
+        let pivot = a[k * (n + 1)];
+        if pivot <= near {
+            if pivot < -near || (k + 1..n).any(|r| a[r * n + k].abs() > near) {
+                return false;
+            }
+            continue;
+        }
+        for r in k + 1..n {
+            for s in k + 1..n {
+                a[r * n + s] -= a[r * n + k] * a[k * n + s] / pivot;
+            }
+        }
+    }
+    true
+}
+
+/// Everything `kind` can hold charge in, empty when it holds none. `bonded`
+/// tells the nodes tied to the reference: conductors that have only such a
+/// one in common are apart, because its voltage is given.
+fn stores<'a>(kind: &'a ElementKind, bonded: &dyn Fn(&str) -> bool) -> Vec<Store<'a>> {
+    let unstated = |z: C64| {
+        let nodes = kind.terminals();
+        let held = Held::Unstated;
+        (z.im < 0.0).then_some(Store { nodes, held })
+    };
+    let (from, to, z, shunt) = match kind {
+        ElementKind::Impedance { a, b, z } if z.im < 0.0 => {
+            return vec![Store {
+                nodes: vec![a.as_str(), b.as_str()],
+                held: Held::Series(*z),
+            }];
+        }
+        ElementKind::TheveninSource { z, .. } => return unstated(*z).into_iter().collect(),
+        ElementKind::ZipLoad { s_ref_va, .. } => return unstated(*s_ref_va).into_iter().collect(),
         ElementKind::Series {
             from,
             to,
-            shunt_half: Some(y),
-            ..
-        } if (0..from.len()).any(|k| y[k * from.len() + k].im > 0.0) => Capacitance::Shunt {
-            ends: [from, to],
-            y,
-        },
-        ElementKind::ZipLoad { s_ref_va, .. } if s_ref_va.im < 0.0 => Capacitance::Unstated,
-        _ => Capacitance::None,
+            z,
+            shunt_half,
+        } => (from, to, z, shunt_half),
+        _ => return Vec::new(),
+    };
+    let n = from.len();
+    let whole = |m: &[C64]| m.len() == n * n;
+    if to.len() != n || !whole(z) || shunt.as_ref().is_some_and(|y| !whole(y)) {
+        return Vec::new(); // The assembly refuses it.
     }
+    let part = |m: &[C64], group: &[usize], sign: f64| -> Vec<f64> {
+        let row = |&r: &usize| group.iter().map(move |&s| sign * m[r * n + s].im);
+        group.iter().flat_map(row).collect()
+    };
+    let mut out = Vec::new();
+    for group in coupled(z, n, &(0..n).collect::<Vec<_>>()) {
+        if semidefinite(&part(z, &group, 1.0), group.len()) {
+            continue; // Coils and resistances.
+        }
+        let ends = |&k: &usize| [from[k].as_str(), to[k].as_str()];
+        out.push(Store {
+            nodes: group.iter().flat_map(ends).collect(),
+            held: match group[..] {
+                [k] => Held::Series(z[k * (n + 1)]),
+                _ => Held::Unstated,
+            },
+        });
+    }
+    let Some(y) = shunt else {
+        return out;
+    };
+    for end in [from, to] {
+        let (bonded, free): (Vec<_>, Vec<_>) = (0..n).partition(|&k| bonded(&end[k]));
+        for group in coupled(y, n, &free) {
+            if semidefinite(&part(y, &group, -1.0), group.len()) {
+                continue; // Coils and conductances.
+            }
+            let held = if semidefinite(&part(y, &group, 1.0), group.len()) {
+                Held::Shunt(capacitors(y, n, &group, &bonded))
+            } else {
+                Held::Unstated
+            };
+            let conductors = group.iter().chain(&bonded);
+            out.push(Store {
+                nodes: conductors.map(|&k| end[k].as_str()).collect(),
+                held,
+            });
+        }
+    }
+    out
 }
 
 /// Whether `kind` holds a capacitance, stated or as negative vars.
 pub(crate) fn has_capacitance(kind: &ElementKind) -> bool {
-    !matches!(capacitance(kind), Capacitance::None)
+    !stores(kind, &|_| false).is_empty()
 }
 
 fn stored_energy(
     spec: &NetworkSpec,
     inside: &[String],
+    bonded: &dyn Fn(&str) -> bool,
     prefault: Option<&NetworkReport>,
 ) -> Result<StoredEnergy, AcNetError> {
-    let mut unstated = Vec::new();
+    let within = |node: &str| inside.binary_search_by(|n| n.as_str().cmp(node)).is_ok();
     let mut found = Vec::new();
     for e in &spec.elements {
-        let touches = e
-            .kind
-            .terminals()
-            .iter()
-            .any(|t| inside.binary_search_by(|n| n.as_str().cmp(t)).is_ok());
-        if !touches {
-            continue;
-        }
-        match capacitance(&e.kind) {
-            Capacitance::None => {}
-            Capacitance::Unstated => unstated.push(e.id.clone()),
-            c => found.push((e.id.clone(), c)),
+        for store in stores(&e.kind, bonded) {
+            if store.nodes.iter().any(|n| within(n)) {
+                found.push((e.id.as_str(), store));
+            }
         }
     }
-    unstated.sort_unstable();
-    found.sort_by(|a, b| a.0.cmp(&b.0));
-    let ids = |found: &[(String, Capacitance<'_>)]| found.iter().map(|f| f.0.clone()).collect();
-    if !unstated.is_empty() {
-        return Ok(StoredEnergy::NotComputed {
-            missing_input: "element_capacitance",
-            elements: unstated,
-        });
-    }
+    found.sort_by_key(|(id, _)| *id);
+    // Both ends of a line, or conductors that are apart, share an id.
+    let ids = |which: &dyn Fn(usize) -> bool| {
+        let mut ids: Vec<String> = (0..found.len())
+            .filter(|&k| which(k))
+            .map(|k| found[k].0.to_string())
+            .collect();
+        ids.dedup();
+        ids
+    };
     if found.is_empty() {
         return Ok(StoredEnergy::NoCapacitance);
     }
+    let elements = ids(&|k| matches!(found[k].1.held, Held::Unstated));
+    if !elements.is_empty() {
+        return Ok(StoredEnergy::NotComputed {
+            missing_input: "element_capacitance",
+            elements,
+        });
+    }
+    let elements = ids(&|_| true);
     let Some(prefault) = prefault else {
         return Ok(StoredEnergy::NotComputed {
             missing_input: "prefault_state",
-            elements: ids(&found),
+            elements,
         });
     };
     let volts = |id: &str, node: &str| {
@@ -269,40 +436,29 @@ fn stored_energy(
             })
     };
     let omega = core::f64::consts::TAU * spec.frequency_hz;
-    let mut charge = Charge::default();
-    for (id, c) in &found {
-        match c {
-            Capacitance::Series { a, b, z } => {
-                // The capacitor's own voltage: the current times its -j|X|.
-                let i = (volts(id, a)? - volts(id, b)?) / *z;
-                let v = i * C64::new(0.0, z.im);
-                charge.add(1.0 / (omega * -z.im), v, v);
-            }
-            Capacitance::Shunt { ends, y } => {
-                for end in ends {
-                    let v = end
-                        .iter()
-                        .map(|n| volts(id, n))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    for (r, &p) in v.iter().enumerate() {
-                        for (s, &q) in v.iter().enumerate() {
-                            charge.add(y[r * v.len() + s].im / omega, p, q);
-                        }
-                    }
-                }
-            }
-            Capacitance::None | Capacitance::Unstated => {}
-        }
+    let all = prefault.node_voltages.iter().map(|v| v.voltage.abs());
+    let top = all.fold(0.0, f64::max);
+    let mut total = Charge::default();
+    let mut empty = Vec::new();
+    for (id, store) in &found {
+        let at = store.nodes.iter().map(|n| volts(id, n));
+        let (charge, none) = store.charge(&at.collect::<Result<Vec<_>, _>>()?, omega, top);
+        empty.push(charge.largest() <= none);
+        total.join(&charge);
     }
-    let largest = charge.largest();
-    let elements = ids(&found);
-    Ok(if largest > 0.0 {
+    // No voltage across a capacitor in a steady state says nothing of a
+    // direct one: a still earlier state may have left it charged.
+    let unknown = ids(&|k| empty[k]);
+    Ok(if unknown.is_empty() {
         StoredEnergy::Present {
             elements,
-            prefault_energy_j: largest,
+            prefault_energy_j: total.largest(),
         }
     } else {
-        StoredEnergy::Uncharged { elements }
+        StoredEnergy::NotComputed {
+            missing_input: "prefault_state",
+            elements: unknown,
+        }
     })
 }
 
@@ -310,8 +466,8 @@ fn stored_energy(
 ///
 /// `prefault` is the solved report of the same nodes before the switching
 /// (the same network with its switches in their earlier positions). Without
-/// it, a de-energized set that holds a capacitor reports its stored energy as
-/// not computed.
+/// it, or when a capacitor had no voltage across it there, the stored energy
+/// is reported as not computed.
 ///
 /// # Errors
 /// Any refusal of the network's assembly, and [`AcNetError::UnknownNode`] for
@@ -363,7 +519,7 @@ pub fn island_report(
             de_energized.push(DeEnergizedIsland {
                 gauges: floating.map(|g| g.gauge.clone()).collect(),
                 open_switches: open_switches(spec, &nodes),
-                stored_energy: stored_energy(spec, &nodes, prefault)?,
+                stored_energy: stored_energy(spec, &nodes, &|n| asm.at_reference(n), prefault)?,
                 nodes,
             });
         }
