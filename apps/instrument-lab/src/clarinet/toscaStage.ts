@@ -759,11 +759,14 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       // Look at the same part as the camera. A whole-bore shadow texel
       // spans most of the reed opening when it is inspected at full scale.
       if(target===web){
-        const radius=view==="tip"?.095:view==="keys"?.16:.4;
+        const radius=view==="tip"?.095:view==="keys"?.16:chest()?.24:.4;
         if(shadow.camera.right!==radius){
           Object.assign(shadow.camera,{left:-radius,right:radius,bottom:-radius,top:radius});
           shadow.camera.updateProjectionMatrix();
         }
+        // The softened edge reaches four texels out. Hold the round ribs
+        // that far clear of their own shadow.
+        shadow.normalBias=chest()?.00094:.00024;
       }
       inlay.visible=extra.visible=view!=="section";
       pixels=rasterWidth/span;

@@ -544,24 +544,28 @@ function bronchialTree(tree:Part,right:boolean){
   segment(lower,point(-32,-111,81));
   segment(lower,point(-54,-119,60));
 }
-function lung(parent:T.Group,side:number,reveal:boolean){
-  const right=side>0,rows=reveal?132:105,cols=reveal?112:96;
+function lung(parent:T.Group,side:number){
+  const right=side>0,rows=132,cols=112;
   const root=new T.Group();
   parent.add(root);
   const tint=new T.Color(),light=new T.Color(0xf1a28c),dark=new T.Color(0x782937);
   const {g,xyz,rgb,finish}=grid(rows,cols);
-  const wash=reveal?new T.BufferAttribute(new Float32Array(xyz.count*4),4):undefined;
+  const wash=new T.BufferAttribute(new Float32Array(xyz.count*4),4);
+  const seam=67/rows;
   for(let j=0;j<=rows;j++){
-    const t=j/rows;
+    const row=j/rows,carry=T.MathUtils.smoothstep(row<seam?row/seam:(1-row)/(1-seam),0,1);
     for(let k=0;k<cols;k++){
       const a=2*PI*k/cols,u=sin(a),v=cos(a),i=j*cols+k;
+      // The oblique fissure falls anteriorly. On the left it is the only
+      // one, and one row of the mesh runs along its bottom.
+      const oblique=.51+.265*v-.035*u;
+      const t=right?row:row+(oblique-seam)*carry;
       // A rounded apex above the first rib and a flared costal surface
       // ending in a narrow rim. The inferior border is lowest posteriorly.
       const radial=t<.8 ? pow(sin(PI/2*t/.8),.58)
         : sqrt(Math.max(0,1-((t-.8)/.2)**2));
-      // The oblique fissure falls anteriorly. The horizontal fissure
-      // only runs as far back as its junction with the oblique one.
-      const oblique=.51+.265*v-.035*u;
+      // The horizontal fissure only runs as far back as its junction
+      // with the oblique one.
       const fissure=bell((t-oblique)/.014);
       const minor=right?bell((t-.42-.034*v)/.014)*T.MathUtils.smoothstep(oblique,.4,.44):0;
       const joint=1-(1-fissure)*(1-minor);
@@ -585,37 +589,30 @@ function lung(parent:T.Group,side:number,reveal:boolean){
       tint.copy(dark).lerp(light,.41+.18*v+.12*u+w*(grain+.046*lobule))
         .multiplyScalar(1-.78*joint*radial);
       rgb.setXYZ(i,tint.r,tint.g,tint.b);
-      if(wash){
-        const front=T.MathUtils.smoothstep(v,-.03,.82);
-        const window=front*T.MathUtils.smoothstep(t,.015,.16)*(1-T.MathUtils.smoothstep(t,.69,.86));
-        wash.setXYZW(i,tint.r,tint.g,tint.b,1-.58*window*(1-.98*joint));
-      }
+      const front=T.MathUtils.smoothstep(v,-.03,.82);
+      const window=front*T.MathUtils.smoothstep(t,.015,.16)*(1-T.MathUtils.smoothstep(t,.69,.86));
+      wash.setXYZW(i,tint.r,tint.g,tint.b,1-.58*window*(1-.98*joint));
     }
   }
-  if(wash){
-    g.setAttribute("color",wash);
-    // With a translucent anterior wall, draw just the facing surface.
-    if(!right){
-      const ix=g.index!.array;
-      for(let i=0;i<ix.length;i+=3){
-        const j=ix[i]!;ix[i]=ix[i+1]!;ix[i+1]=j;
-      }
+  g.setAttribute("color",wash);
+  // With a translucent anterior wall, draw just the facing surface.
+  if(!right){
+    const ix=g.index!.array;
+    for(let i=0;i<ix.length;i+=3){
+      const j=ix[i]!;ix[i]=ix[i+1]!;ix[i+1]=j;
     }
   }
   finish();
-  const surface=wash?new T.MeshStandardMaterial({
+  const surface=new T.MeshStandardMaterial({
     vertexColors:true,transparent:true,depthWrite:false,roughness:.47
-  }):material;
+  });
   const envelope=polish(new T.Mesh(g,surface));
-  if(wash){
-    // Show the intrapulmonary branches against the far wall of the
-    // same deforming mesh. Keep the spine and posterior ribs outside.
-    envelope.castShadow=false;
-    const inside=new T.MeshStandardMaterial({
-      vertexColors:true,side:T.BackSide,color:0xb57772,roughness:.68
-    });
-    root.add(new T.Mesh(g,inside));
-  }
+  // Show the intrapulmonary branches against the far wall of the
+  // same deforming mesh. Keep the spine and posterior ribs outside.
+  envelope.castShadow=false;
+  root.add(new T.Mesh(g,new T.MeshStandardMaterial({
+    vertexColors:true,side:T.BackSide,color:0xb57772,roughness:.68
+  })));
   envelope.name=right?"Right lung":"Left lung";
   root.add(envelope);
   const rest=xyz.array.slice();
@@ -637,27 +634,7 @@ function lung(parent:T.Group,side:number,reveal:boolean){
     perMm+=projected*(dy[a]!+dy[b]!+dy[c]!);
   }
   const tree=new Part();
-  if(reveal)bronchialTree(tree,right);
-  else {
-    const point=(y:number,z:number,x=20):XYZ=>[x,y,side*z];
-    const fork=point(right?-34:-28,39,19);
-    const stem=[point(1,0,3),point(-11,17,10),fork,point(-54,48),point(-93,58,15)];
-    tree.cord(stem,6.1,cartilage);
-    const path=new T.CatmullRomCurve3(stem.map(a=>new V(...a)));
-    const tips:XY[]=right?[[43,45],[27,76],[-9,84],[-53,90],[-82,42],[-108,86],[-124,70]]:
-      [[43,42],[20,78],[-12,87],[-68,87],[-110,85],[-126,61]];
-    for(const [height,span] of tips){
-      const start=path.getPointAt(clamp(.18-height*.005,.24,.92));
-      const h=start.y,at=abs(start.z);
-      const mid=point(.56*height+.44*h,(span+at)/2,22);
-      const cap=point(height,span,13);
-      tree.cord([start.toArray(),mid,cap],2.55,0xdbbf98);
-      for(const sign of [-1,1]){
-        tree.cord([mid,point(.78*height+.22*h+sign*3,.78*span+.22*at,19),
-          point(height+sign*8,span-sign*10,8)],1.28,cartilage);
-      }
-    }
-  }
+  bronchialTree(tree,right);
   const branches=tree.build(root);
   const bend=deform(branches),b=branches.geometry.attributes.position!;
   // The basal segments fan over the domes. Map their last divisions into
@@ -689,7 +666,8 @@ function lung(parent:T.Group,side:number,reveal:boolean){
   };
 }
 
-function chest(showCage=false,larynx=true){
+/** The chest with its lungs open to the airways. `cage`: also build the removable front, `front`, which starts hidden. */
+function chest(cage=false,larynx=true){
   const root=new T.Group(),wall=new Part();
   root.rotation.z=lean;
   root.position.set(-80,-62,0);
@@ -710,7 +688,7 @@ function chest(showCage=false,larynx=true){
   // float. Landmarks in mm are illustrative (OpenStax A&P, section 7.4).
   const front=new T.Group(),links:((rise:number)=>void)[]=[];
   const margins=new Map<number,{at:T.Vector3;shift:T.Vector3}>();
-  if(showCage){
+  if(cage){
     root.add(front);
     const plate=new Part();
     plate.section([[61,-40],[69,-37],[79,-80],[88,-154],[88,-184],[83,-188],
@@ -729,13 +707,12 @@ function chest(showCage=false,larynx=true){
     front.visible=false;
   }
   for(let j=0;j<12;j++){
-    const r=showCage ? [76,91,106,117,126,133,138,140,139,135,134,120][j]!
-      : 102+45*sin(PI*(j+.18)/15);
+    const r=[76,91,106,117,126,133,138,140,139,135,134,120][j]!;
     const top=-33-20*j;
     // The floating ribs follow the posterolateral wall. The shortest
     // ends by the flank, well behind the anterior costal arch.
-    const arc=j<9?2.27:(showCage?[2.05,1.53,.81]:[2.05,1.65,1.34])[j-9]!;
-    const forward=showCage&&j>=10 ? (j===10?91:75) : 112;
+    const arc=j<9?2.27:[2.05,1.53,.81][j-9]!;
+    const forward=j<10?112:j===10?91:75;
     // The last two pairs have short, free anterior ends. Carrying
     // the full drop to the tip would put them below the costal margin.
     const drop=(34+3*Math.min(j,8))*arc/2.27;
@@ -747,34 +724,34 @@ function chest(showCage=false,larynx=true){
         const a=k/13*arc;
         return [forward*(1-cos(a)),-drop*pow(k/13,1.39),s*r*sin(a)] as XYZ;
       });
-      if(showCage){
-        // A narrow neck behind the tubercle, then a curved, flattened
-        // shaft. The broad face of the first rib lies almost horizontal.
-        const path=new T.CatmullRomCurve3(line.map(p=>new V(...p)));
-        const shaft=new T.TubeGeometry(path,48,4.5,16,false);
-        const pos=shaft.attributes.position!;
-        for(let k=0;k<=48;k++){
-          const t=k/48,centre=path.getPointAt(t);
-          const neck=1-.24*bell((t-.095)/.07);
-          const flat=T.MathUtils.smoothstep(t,.06,.34);
-          const broad=neck*(1+.46*flat),thin=neck*(1-.35*flat);
-          for(let h=0;h<=16;h++){
-            const i=k*17+h,v=new V().fromBufferAttribute(pos,i).sub(centre);
-            v.multiply(j===0 ? new V(broad,thin,broad) : new V(thin,broad,thin));
-            pos.setXYZ(i,...v.add(centre).toArray());
-          }
+      // A narrow neck behind the tubercle, then a curved, flattened
+      // shaft. The broad face of the first rib lies almost horizontal.
+      const path=new T.CatmullRomCurve3(line.map(p=>new V(...p)));
+      const shaft=new T.TubeGeometry(path,48,4.5,16,false);
+      const pos=shaft.attributes.position!;
+      for(let k=0;k<=48;k++){
+        const t=k/48,centre=path.getPointAt(t);
+        const neck=1-.24*bell((t-.095)/.07);
+        const flat=T.MathUtils.smoothstep(t,.06,.34);
+        const broad=neck*(1+.46*flat),thin=neck*(1-.35*flat);
+        for(let h=0;h<=16;h++){
+          const i=k*17+h,v=new V().fromBufferAttribute(pos,i).sub(centre);
+          v.multiply(j===0 ? new V(broad,thin,broad) : new V(thin,broad,thin));
+          pos.setXYZ(i,...v.add(centre).toArray());
         }
-        shaft.computeVertexNormals();
-        rib.add(shaft,bone);
-        rib.oval(0,0,0,6,5.4,6.3,bone);
-        rib.oval(...line[2]!,5.2,5.4,5.2,bone);
-      }else rib.cord(line,4.55,bone,44);
-      rib.oval(...line.at(-1)!,4.56,4.56,4.56,j<10?cartilage:bone);
+      }
+      shaft.computeVertexNormals();
+      rib.add(shaft,bone);
+      rib.oval(0,0,0,6,5.4,6.3,bone);
+      rib.oval(...line[2]!,5.2,5.4,5.2,bone);
+      // The tip closes the flattened shaft with the same three half axes.
+      const [thin,broad]=[4.5*.65*1.01,4.5*1.46*1.01];
+      rib.oval(...line.at(-1)!,j?thin:broad,j?broad:thin,j?thin:broad,j<10?cartilage:bone);
       rib.build(joint);
       // Upper ribs lift anteriorly. Lower ones swing laterally. Each
       // rotation preserves the length of the rib and its spinal joint.
       ribs.push({joint,axis:new V(-s*(.24+j/15),0,1-j/16).normalize()});
-      if(showCage&&j<10){
+      if(cage&&j<10){
         const cap=new V(...line.at(-1)!),at=cap.clone().add(joint.position);
         const rim=new Part();
         // Each false rib joins the preceding cartilage at a knot on
@@ -787,6 +764,8 @@ function chest(showCage=false,larynx=true){
         margins.set(s,{at:knee,shift});
         rim.cord([at.toArray(),[at.x+10,at.y-3,s*(abs(at.z)-9)],
           knee.toArray(),end.toArray()],4.45,0xc6d2c3,32);
+        // Round the strip off where it meets the flatter end of the bone.
+        rim.oval(at.x,at.y,at.z,4.56,4.56,4.56,0xc6d2c3);
         const strap=rim.build(front),warp=deform(strap);
         const pos=strap.geometry.getAttribute("position"),d=new V(),base=new V();
         const span=at.clone().sub(end);
@@ -810,7 +789,7 @@ function chest(showCage=false,larynx=true){
   }
   spine.build(root);
   const hilum=new T.Group();hilum.position.y=-102;root.add(hilum);
-  const left=lung(hilum,-1,showCage),right=lung(hilum,1,showCage);
+  const left=lung(hilum,-1),right=lung(hilum,1);
   const {g,xyz,rgb,finish}=grid(56,96,false);
   const diaphragm=polish(new T.Mesh(g,material));
   const edge=new T.Object3D();edge.name=edgeName;
