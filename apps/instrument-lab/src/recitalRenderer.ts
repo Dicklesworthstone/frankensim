@@ -1,5 +1,5 @@
 import "./recitalRenderer.css";
-import type {OrthographicCamera,PerspectiveCamera} from "three";
+import {ShaderChunk,type OrthographicCamera,type PerspectiveCamera} from "three";
 
 // The instrument canvas owns picking, orbit gestures, accessibility and
 // the sample readout for its lifetime. WebGL and WebGPU can't share a
@@ -89,6 +89,24 @@ export function sample(c:PerspectiveCamera|OrthographicCamera,w:number,h:number,
   m[i]=m[i]!+x/w;
   m[i+1]=m[i+1]!+y/h;
   c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
+}
+
+// The studio picture is graded with FrankenThreeD's "punchy" AgX look. The
+// AgX of WebGL has no look, so the same scene came out flat and pale there.
+// This is that look (visual_preset.mjs: power 1.28, saturation 1.25, eased
+// in the low midtones), at the same place in the curve. Call it before the
+// first frame: it reaches every WebGL program that is compiled afterwards.
+export function punchyAgx(){
+  const outset="color = AgXOutsetMatrix * color;";
+  const tone=ShaderChunk.tonemapping_pars_fragment;
+  if(tone.includes("agxPeak"))return;
+  if(!tone.includes(outset)){console.warn("AgX has changed: the WebGL picture stays without its look");return;}
+  ShaderChunk.tonemapping_pars_fragment=tone.replace(outset,`
+    color = clamp( AgXOutsetMatrix * color, 0.0, 1.0 );
+    float agxPeak = max( color.r, max( color.g, color.b ) );
+    float agxEase = smoothstep( 0.03, 0.17, agxPeak ) * ( 1.0 - smoothstep( 0.17, 0.75, agxPeak ) );
+    color = mix( pow( color, vec3( 1.28 ) ), color, agxEase );
+    color = clamp( mix( vec3( dot( color, vec3( 0.2126, 0.7152, 0.0722 ) ) ), color, 1.25 ), 0.0, 1.0 );`);
 }
 
 // The renderer may lend its canvas for copying only. A shader then reads a

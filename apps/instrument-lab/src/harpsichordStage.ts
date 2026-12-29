@@ -1,5 +1,5 @@
 import * as T from "three";
-import {frameReader,recitalRenderer} from "./recitalRenderer";
+import {frameReader,punchyAgx,recitalRenderer} from "./recitalRenderer";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import type { Playing } from "./harpsichordHands";
@@ -693,6 +693,17 @@ function stringBank(root: T.Group, wires: Wire[], height: number, metal: boolean
     emissiveIntensity: 15,
     emissiveMap: glow,
   });
+  // The studio blends light first and applies its film curve afterwards, so
+  // a glowing wire thinner than a pixel still reads as a bright line. WebGL
+  // applies the curve first and blends the result: only the covered sliver of
+  // the glow was left. Widen the coverage by the light it carries. A silent
+  // wire keeps its own coverage exactly.
+  const direct = material.clone();
+  direct.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", `#include <opaque_fragment>
+      float wireGlow = max( totalEmissiveRadiance.r, max( totalEmissiveRadiance.g, totalEmissiveRadiance.b ) );
+      gl_FragColor.a = 1.0 - ( 1.0 - gl_FragColor.a ) / ( 1.0 + gl_FragColor.a * wireGlow );`);
+  };
   const bank = wires.map((w, i) => {
     const y = height + w.diameter / 2;
     const points = [
@@ -771,6 +782,7 @@ function stringBank(root: T.Group, wires: Wire[], height: number, metal: boolean
   ) => {
     mesh.visible = !hidden;
     if (hidden) return;
+    mesh.material = camera.coordinateSystem === T.WebGPUCoordinateSystem ? material : direct;
     const footprint = Math.tan(T.MathUtils.degToRad(camera.fov / 2)) / pixels;
     let index = 0,
       changed = false;
@@ -913,7 +925,15 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       0,
     );
   }
-  slab(floorShape, -0.111, 0.019, shade);
+  // The case is closed above the floor board: the room's light comes in
+  // through the rose alone. Straight below it, a disc of radius r at the
+  // height d takes up r²/(r²+d²) of the sky. WebGL's ambient light knows
+  // no walls, so the opening looked grey there instead of deep.
+  const depth = 0.111, open = 0.06 ** 2 / (0.06 ** 2 + depth ** 2);
+  const sky = new T.DataTexture(new Uint8Array([255 * open, 255 * open, 255 * open, 255]), 1, 1);
+  sky.needsUpdate = true;
+  shade.aoMap = sky;
+  slab(floorShape, -depth, 0.019, shade);
   const outline = new T.Shape(side.map((p) => new T.Vector2(p.x, Math.max(0, p.y))));
   // Solver cells cover the full planform. Only the cabinet has a pierced rose.
   const fieldBoard = new T.ShapeGeometry(outline).rotateX(-Math.PI / 2);
@@ -1701,6 +1721,7 @@ export async function createStage(
       alpha: true,
       powerPreference: "high-performance",
     });
+    punchyAgx();
     gl.toneMapping = T.AgXToneMapping;
     gl.toneMappingExposure = 1.18;
     gl.domElement.addEventListener("webglcontextlost", (e) => {
