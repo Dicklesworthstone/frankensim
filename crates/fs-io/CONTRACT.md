@@ -991,15 +991,37 @@ NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane
   `NumericalKind::Estimate` honesty), and validates against the stock OpenCASCADE 7.8
   `holed_block.step` fixture (matching `2077.8053 mm^3` and Betti numbers `[1, 2, 1]`).
   Plane triangles include the largest normal offset of their vertices.
-  Cylinders and cones bounded by circular rings use the angular span of
+  Cylinders and cones bounded by two circular rings use the angular span of
   each triangle, including cross-ring diagonals, plus the radial residual.
+  Every other cylinder, cone, sphere and torus face, and a pair of rings that
+  misses the tolerance, is cut into triangles inside its own outline and split
+  until each triangle's bound meets `chord_tol_m` (`step_brep/round_face.rs`):
+  the distance from the centre on a sphere, elsewhere the second-order
+  remainder over the triangle's box in the surface coordinates plus the
+  distance of its corners from the surface. Its edges are shared with the next
+  face, so they are sampled at a quarter of the tolerance. A face that needs
+  finer edges asks for them, and the solid is meshed again. A face that cannot
+  be meshed refuses at stage `round_face` with its number and kind.
   For open C1 unit-weight spline patches with four rectangular line or spline
   trims, derivative control nets bound interpolation over every grid cell.
   With normalized parameters and `n` subdivisions, the chord charge is at most
   `(Muu + 2 Muv + Mvv)/(8 n²)` plus the largest offset at a shared vertex.
   Each `M` bounds a second partial derivative in metres. Unsupported weights,
   knots or trims and insufficient subdivision budgets refuse before SDF import.
-  Rational STEP data can still round-trip through decode and export. The router
+  Rational spline edges are bounded and meshed; a rational spline surface is
+  not. Rational STEP data can still round-trip through decode and export. Cone
+  angles are read in radians or degrees, whichever the file declares; any other
+  angle unit refuses a file with a cone. `step_brep_solids` lists the solids of
+  a file and refuses inner voids, solids of another kind, repeated parts and
+  assemblies that move a part, because no placement is applied here. `tests/step_brep.rs` meshes
+  fifteen drawn solids of exactly known volume at 0.1 and 0.01 mm, and ten
+  published supplier files (`data/cad-import-corpus`): nine against their
+  makers' own STL meshes, the tenth refused for its rational domes. These ten
+  are simpler than most files: of 60 drawn at random from the same library
+  (Adafruit_CAD_Parts, 27 December 2026), 45 move a part, 37 have rational
+  spline faces, and only 13 have neither these nor any other spline face, void
+  or other kind of solid. Most of the 60 are circuit boards with dozens of
+  solids; of the seven with at most three, six have none of it. The router
   charges the combined tessellation and mesh-to-SDF estimates in metres.
 - **Pure-Rust STEP AP203/AP214/AP242 B-rep export & SDF refit (`export_step_brep`,
   `refit_sdf_to_step_brep`):** emits full ISO 10303-21 product/unit/context/B-rep

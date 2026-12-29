@@ -8,16 +8,18 @@ use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_geom::router::{MemoryCostOracle, RouteRequest, Router};
 use fs_geom::{Aabb, Chart, ChartSample, Point3, Vec3};
 use fs_io::{
-    ManufacturingCheckConfig, SdfRefitStrategy, SdfToStepExportConfig, StepBSplineCurve,
-    StepBSplineSurface, StepBrepCurve, StepBrepEdge, StepBrepExportConfig, StepBrepFace,
-    StepBrepLimits, StepBrepLoop, StepBrepOrientedEdge, StepBrepProfile, StepBrepRefusal,
-    StepBrepSolid, StepBrepSurface, StepBrepVertex, StepImportRefusal, StepLengthUnit,
-    StepMeshDefectKind, decode_step_brep, evaluate_manufacturing_predicates, export_step_brep,
-    import_step_brep_to_sdf, parse_step, refit_sdf_to_step_brep, step_brep_import_converter_spec,
-    step_nurbs_refit_export_converter_spec, tessellate_step_brep,
+    DecodedStepBrep, ManufacturingCheckConfig, SdfRefitStrategy, SdfToStepExportConfig,
+    StepBSplineCurve, StepBSplineSurface, StepBrepCurve, StepBrepEdge, StepBrepExportConfig,
+    StepBrepFace, StepBrepLimits, StepBrepLoop, StepBrepOrientedEdge, StepBrepProfile,
+    StepBrepRefusal, StepBrepSolid, StepBrepSurface, StepBrepTessellation, StepBrepVertex,
+    StepEntity, StepImportRefusal, StepInstance, StepLengthUnit, StepMeshDefectKind, StepValue,
+    decode_step_brep, evaluate_manufacturing_predicates, export_step_brep, import_step_brep_to_sdf,
+    parse_step, refit_sdf_to_step_brep, step_brep_import_converter_spec, step_brep_solids,
+    step_nurbs_refit_export_converter_spec, tessellate_step_brep, write_step,
 };
 use fs_math::det;
-use fs_rep_mesh::Soup;
+use fs_rep_mesh::{Soup, signed_enclosed_volume};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::path::PathBuf;
 
 fn with_mode_cx<R>(gate: &CancelGate, mode: ExecMode, f: impl FnOnce(&Cx<'_>) -> R) -> R {
@@ -589,17 +591,23 @@ fn real_opencascade_shifted_trim_counts_the_longer_diagonal() {
             sag > 1e-5 && sag <= bound + 1e-14 && bound <= 2e-5,
             "{sag} {bound}"
         );
-        let tight = StepBrepLimits {
-            chord_tol_m: 1e-5,
-            ..limits
-        };
-        assert!(matches!(
-            tessellate_step_brep(&decoded, tight, cx),
-            Err(StepBrepRefusal::Geometry {
-                stage: "tessellate_faces",
-                ..
-            })
-        ));
+        // Joined ring to ring the face cannot meet the next two. With its diagonals turned it meets the first between
+        // the same edges. At the second the edges are sampled closely enough, 6.4232 µm, but the bound of a triangle
+        // on one of them is 6.4255 µm: the face has to ask for finer edges.
+        for (chord_tol_m, same_edges) in [(1e-5, true), (6.424e-6, false)] {
+            let tight = StepBrepLimits {
+                chord_tol_m,
+                ..limits
+            };
+            let finer = tessellate_step_brep(&decoded, tight, cx).unwrap().receipt;
+            assert!(finer.max_chordal_deviation_m <= chord_tol_m && finer.halfedge_manifold);
+            assert_eq!(
+                finer.triangle_count == mesh.receipt.triangle_count,
+                same_edges,
+                "{chord_tol_m}: {} triangles",
+                finer.triangle_count
+            );
+        }
     });
 }
 
@@ -1148,6 +1156,884 @@ fn rational_nurbs_surface_and_curve_step_ap242_roundtrip() {
         };
         assert!(re_curv.is_rational());
         assert!(curve_bot.eval(0.5).delta_from(re_curv.eval(0.5)).norm() < 1e-12);
+    });
+}
+
+const UP: [f64; 3] = [0.0, 0.0, 1.0];
+const ALONG_X: [f64; 3] = [1.0, 0.0, 0.0];
+
+fn vec3([x, y, z]: [f64; 3]) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+fn mm([x, y, z]: [f64; 3]) -> Point3 {
+    Point3::new(x * 1e-3, y * 1e-3, z * 1e-3)
+}
+
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x,
+    )
+}
+
+/// The same loop walked the other way.
+fn back(edges: &[(usize, bool)]) -> Vec<(usize, bool)> {
+    edges.iter().rev().map(|&(e, way)| (e, !way)).collect()
+}
+
+/// A solid drawn edge by edge in millimetres.
+struct Drawing(StepBrepSolid);
+
+impl Drawing {
+    fn new() -> Self {
+        Self(StepBrepSolid {
+            name: "drawing".to_string(),
+            vertices: Vec::new(),
+            edges: Vec::new(),
+            faces: Vec::new(),
+        })
+    }
+
+    fn vertex(&mut self, at: [f64; 3]) -> usize {
+        self.0.vertices.push(StepBrepVertex {
+            step_id: 0,
+            position: mm(at),
+        });
+        self.0.vertices.len() - 1
+    }
+
+    fn edge(&mut self, from: usize, to: usize, curve: StepBrepCurve) -> usize {
+        self.0.edges.push(StepBrepEdge {
+            step_id: 0,
+            start_vertex: from,
+            end_vertex: to,
+            curve,
+            same_sense: true,
+        });
+        self.0.edges.len() - 1
+    }
+
+    fn line(&mut self, from: usize, to: usize) -> usize {
+        let origin = self.0.vertices[from].position;
+        let along = self.0.vertices[to].position.delta_from(origin);
+        let dir = along.scale(1.0 / along.norm());
+        self.edge(from, to, StepBrepCurve::Line { origin, dir })
+    }
+
+    /// The arc that turns left about `axis`; the whole circle if both ends are one vertex.
+    fn arc(&mut self, from: usize, to: usize, center: [f64; 3], axis: [f64; 3]) -> usize {
+        let (center, axis) = (mm(center), vec3(axis));
+        let arm = self.0.vertices[from].position.delta_from(center);
+        let radius = arm.norm();
+        let x_dir = arm.scale(1.0 / radius);
+        let y_dir = cross(axis, x_dir);
+        self.edge(
+            from,
+            to,
+            StepBrepCurve::Circle {
+                center,
+                axis,
+                x_dir,
+                y_dir,
+                radius,
+            },
+        )
+    }
+
+    /// The whole circle of this radius about the z axis at height `z`.
+    fn ring(&mut self, radius: f64, z: f64) -> usize {
+        let start = self.vertex([radius, 0.0, z]);
+        self.arc(start, start, [0.0, 0.0, z], UP)
+    }
+
+    fn face(&mut self, surface: StepBrepSurface, same_sense: bool, loops: &[&[(usize, bool)]]) {
+        self.0.faces.push(StepBrepFace {
+            step_id: 0,
+            surface,
+            same_sense,
+            loops: loops
+                .iter()
+                .enumerate()
+                .map(|(i, edges)| StepBrepLoop {
+                    is_explicit_outer: i == 0,
+                    orientation: true,
+                    edges: edges
+                        .iter()
+                        .map(|&(edge_index, forward)| StepBrepOrientedEdge {
+                            edge_index,
+                            forward,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        });
+    }
+
+    fn plane(&mut self, origin: [f64; 3], normal: [f64; 3], loops: &[&[(usize, bool)]]) {
+        let normal = vec3(normal);
+        let aside = if normal.x.abs() < 0.6 {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        };
+        let x_dir = cross(normal, aside);
+        let x_dir = x_dir.scale(1.0 / x_dir.norm());
+        let surface = StepBrepSurface::Plane {
+            origin: mm(origin),
+            normal,
+            x_dir,
+            y_dir: cross(normal, x_dir),
+        };
+        self.face(surface, true, loops);
+    }
+}
+
+fn cylinder(origin: [f64; 3], axis: [f64; 3], x: [f64; 3], radius: f64) -> StepBrepSurface {
+    StepBrepSurface::Cylinder {
+        origin: mm(origin),
+        axis: vec3(axis),
+        x_dir: vec3(x),
+        y_dir: cross(vec3(axis), vec3(x)),
+        radius: radius * 1e-3,
+    }
+}
+
+fn sphere(center: [f64; 3], axis: [f64; 3], x: [f64; 3], radius: f64) -> StepBrepSurface {
+    StepBrepSurface::Sphere {
+        center: mm(center),
+        axis: vec3(axis),
+        x_dir: vec3(x),
+        y_dir: cross(vec3(axis), vec3(x)),
+        radius: radius * 1e-3,
+    }
+}
+
+/// A torus about an axis along z.
+fn torus(center: [f64; 3], major: f64, minor: f64) -> StepBrepSurface {
+    StepBrepSurface::Torus {
+        center: mm(center),
+        axis: vec3(UP),
+        x_dir: vec3(ALONG_X),
+        y_dir: Vec3::new(0.0, 1.0, 0.0),
+        major_radius: major * 1e-3,
+        minor_radius: minor * 1e-3,
+    }
+}
+
+/// A box with every edge and corner rounded: eight sphere, twelve cylinder and six flat faces.
+fn rounded_box(size: [f64; 3], r: f64) -> (StepBrepSolid, f64) {
+    let mut s = Drawing::new();
+    let half = size.map(|side| side / 2.0 - r);
+    // Bit d of a corner number says on which side of axis d the corner lies.
+    let sign = |q: usize, d: usize| if q >> d & 1 == 1 { 1.0 } else { -1.0 };
+    let center = |q: usize| [0, 1, 2].map(|d| sign(q, d) * half[d]);
+    let unit = |d: usize| {
+        let mut u = [0.0; 3];
+        u[d] = 1.0;
+        u
+    };
+    let mut touch = [[0; 3]; 8];
+    for (q, row) in touch.iter_mut().enumerate() {
+        for (d, vertex) in row.iter_mut().enumerate() {
+            let mut p = center(q);
+            p[d] += r * sign(q, d);
+            *vertex = s.vertex(p);
+        }
+    }
+    // Arc d of a corner runs from axis d+1 to axis d+2; the flag says whether its edge does too.
+    let mut arcs = [[(0, true); 3]; 8];
+    for q in 0..8 {
+        for d in 0..3 {
+            let (i, j) = (touch[q][(d + 1) % 3], touch[q][(d + 2) % 3]);
+            let left = sign(q, (d + 1) % 3) * sign(q, (d + 2) % 3) > 0.0;
+            let (from, to) = if left { (i, j) } else { (j, i) };
+            arcs[q][d] = (s.arc(from, to, center(q), unit(d)), left);
+        }
+        let edges = [arcs[q][2], arcs[q][0], arcs[q][1]];
+        let mirrored = sign(q, 0) * sign(q, 1) * sign(q, 2) < 0.0;
+        let edges = if mirrored {
+            back(&edges)
+        } else {
+            edges.to_vec()
+        };
+        s.face(sphere(center(q), UP, ALONG_X, r), true, &[&edges]);
+    }
+    // Straight edge [d][n][q] runs along axis d from corner q on the flat side across axis n.
+    let mut lines = [[[0; 8]; 3]; 3];
+    for d in 0..3 {
+        for n in (0..3).filter(|&n| n != d) {
+            for q in (0..8).filter(|q| q >> d & 1 == 0) {
+                lines[d][n][q] = s.line(touch[q][n], touch[q | 1 << d][n]);
+            }
+        }
+    }
+    for d in 0..3 {
+        let (i, j) = ((d + 1) % 3, (d + 2) % 3);
+        for q in (0..8).filter(|q| q >> d & 1 == 0) {
+            let far = arcs[q | 1 << d][d];
+            let edges = [
+                arcs[q][d],
+                (lines[d][j][q], true),
+                (far.0, !far.1),
+                (lines[d][i][q], false),
+            ];
+            let mirrored = sign(q, i) * sign(q, j) < 0.0;
+            let edges = if mirrored {
+                back(&edges)
+            } else {
+                edges.to_vec()
+            };
+            s.face(cylinder(center(q), unit(d), unit(i), r), true, &[&edges]);
+        }
+    }
+    for n in 0..3 {
+        let (i, j) = ((n + 1) % 3, (n + 2) % 3);
+        for side in 0..2 {
+            let q = |u: usize, v: usize| side << n | u << i | v << j;
+            let edges = [
+                (lines[i][n][q(0, 0)], true),
+                (lines[j][n][q(1, 0)], true),
+                (lines[i][n][q(0, 1)], false),
+                (lines[j][n][q(0, 0)], false),
+            ];
+            let edges = if side == 0 {
+                back(&edges)
+            } else {
+                edges.to_vec()
+            };
+            let out = sign(q(0, 0), n);
+            let normal = unit(n).map(|x| x * out);
+            s.plane(normal.map(|x| x * (half[n] + r)), normal, &[&edges]);
+        }
+    }
+    let [a, b, c] = half.map(|h| 2.0 * h);
+    let volume = a * b * c
+        + 2.0 * r * (a * b + b * c + c * a)
+        + PI * r * r * (a + b + c)
+        + 4.0 / 3.0 * PI * r.powi(3);
+    (s.0, volume)
+}
+
+fn capsule(r: f64, length: f64) -> (StepBrepSolid, f64) {
+    let mut s = Drawing::new();
+    let (low, high) = (s.ring(r, 0.0), s.ring(r, length));
+    let wall = cylinder([0.0; 3], UP, ALONG_X, r);
+    s.face(wall, true, &[&[(low, true)], &[(high, false)]]);
+    let top = sphere([0.0, 0.0, length], UP, ALONG_X, r);
+    s.face(top, true, &[&[(high, true)]]);
+    s.face(sphere([0.0; 3], UP, ALONG_X, r), true, &[&[(low, false)]]);
+    (s.0, PI * r * r * length + 4.0 / 3.0 * PI * r.powi(3))
+}
+
+/// A ball cut off flat at height `h` above its centre; the lower part is kept.
+fn flat_ball(r: f64, h: f64) -> (StepBrepSolid, f64) {
+    let mut s = Drawing::new();
+    let rim = s.ring(det::sqrt(r * r - h * h), h);
+    s.face(sphere([0.0; 3], UP, ALONG_X, r), true, &[&[(rim, false)]]);
+    s.plane([0.0, 0.0, h], UP, &[&[(rim, true)]]);
+    let gone = r - h;
+    let volume = 4.0 / 3.0 * PI * r.powi(3) - PI * gone * gone * (3.0 * r - gone) / 3.0;
+    (s.0, volume)
+}
+
+/// A ball with a round hole through its centre. The poles of the sphere lie across the hole.
+fn bead(r: f64, hole: f64) -> (StepBrepSolid, f64) {
+    let mut s = Drawing::new();
+    let h = det::sqrt(r * r - hole * hole);
+    let (low, high) = (s.ring(hole, -h), s.ring(hole, h));
+    let ball = sphere([0.0; 3], ALONG_X, UP, r);
+    s.face(ball, true, &[&[(low, true)], &[(high, false)]]);
+    let wall = cylinder([0.0; 3], UP, ALONG_X, hole);
+    s.face(wall, false, &[&[(low, false)], &[(high, true)]]);
+    (s.0, 4.0 / 3.0 * PI * h.powi(3))
+}
+
+/// How a file cuts up the walls of a drilled hole.
+#[derive(Clone, Copy, PartialEq)]
+enum Hole {
+    /// Whole rings; the tip of the cone is no vertex.
+    Rings,
+    /// Two half cylinders on two half cones that meet in the tip.
+    Halves,
+    /// One line from the ring to the tip, walked both ways.
+    Seam,
+}
+
+/// A block with a blind hole that ends in the 118 degree cone of a drill.
+fn drilled(cut: Hole) -> (StepBrepSolid, f64) {
+    let (side, height, r, depth) = (20.0, 30.0, 3.0, 15.0);
+    let angle = 59.0_f64.to_radians();
+    let (sin, cos) = det::sin_cos(angle);
+    let tip_depth = r * cos / sin;
+    let mut s = Drawing::new();
+    let mut p = Vec::new();
+    for z in [0.0, height] {
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            p.push(s.vertex([x * side / 2.0, y * side / 2.0, z]));
+        }
+    }
+    let mut e = Vec::new();
+    for (from, to) in (0..4)
+        .map(|i| (i, (i + 1) % 4))
+        .chain((0..4).map(|i| (4 + i, 4 + (i + 1) % 4)))
+        .chain((0..4).map(|i| (i, 4 + i)))
+    {
+        e.push(s.line(p[from], p[to]));
+    }
+    let bottom = back(&[(e[0], true), (e[1], true), (e[2], true), (e[3], true)]);
+    s.plane([0.0; 3], [0.0, 0.0, -1.0], &[&bottom]);
+    let normals = [
+        [0.0, -1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0],
+    ];
+    for (i, normal) in normals.into_iter().enumerate() {
+        let edges = [
+            (e[i], true),
+            (e[8 + (i + 1) % 4], true),
+            (e[4 + i], false),
+            (e[8 + i], false),
+        ];
+        s.plane(normal.map(|x| x * side / 2.0), normal, &[&edges]);
+    }
+    let top = [(e[4], true), (e[5], true), (e[6], true), (e[7], true)];
+    let floor = height - depth;
+    let wall = cylinder([0.0, 0.0, floor], UP, ALONG_X, r);
+    let cone = StepBrepSurface::Cone {
+        origin: mm([0.0, 0.0, floor]),
+        axis: vec3(UP),
+        x_dir: vec3(ALONG_X),
+        y_dir: Vec3::new(0.0, 1.0, 0.0),
+        radius: r * 1e-3,
+        semi_angle_rad: angle,
+    };
+    if cut == Hole::Halves {
+        let high = [s.vertex([r, 0.0, height]), s.vertex([-r, 0.0, height])];
+        let low = [s.vertex([r, 0.0, floor]), s.vertex([-r, 0.0, floor])];
+        let tip = s.vertex([0.0, 0.0, floor - tip_depth]);
+        let rim = [0, 1].map(|i| s.arc(high[i], high[1 - i], [0.0, 0.0, height], UP));
+        let ring = [0, 1].map(|i| s.arc(low[i], low[1 - i], [0.0, 0.0, floor], UP));
+        let up = [0, 1].map(|i| s.line(low[i], high[i]));
+        let down = [0, 1].map(|i| s.line(low[i], tip));
+        s.plane(
+            [0.0, 0.0, height],
+            UP,
+            &[&top, &[(rim[1], false), (rim[0], false)]],
+        );
+        for i in 0..2 {
+            let j = 1 - i;
+            let edges = [
+                (rim[i], true),
+                (up[j], false),
+                (ring[i], false),
+                (up[i], true),
+            ];
+            s.face(wall.clone(), false, &[&edges]);
+            let edges = [(ring[i], true), (down[j], true), (down[i], false)];
+            s.face(cone.clone(), false, &[&edges]);
+        }
+    } else {
+        let (rim, ring) = (s.ring(r, height), s.ring(r, floor));
+        s.plane([0.0, 0.0, height], UP, &[&top, &[(rim, false)]]);
+        s.face(wall, false, &[&[(rim, true)], &[(ring, false)]]);
+        if cut == Hole::Seam {
+            let tip = s.vertex([0.0, 0.0, floor - tip_depth]);
+            let start = s.0.edges[ring].start_vertex;
+            let seam = s.line(start, tip);
+            s.face(cone, false, &[&[(ring, true), (seam, true), (seam, false)]]);
+        } else {
+            s.face(cone, false, &[&[(ring, true)]]);
+        }
+    }
+    let hole = PI * r * r * depth + PI * r * r * tip_depth / 3.0;
+    (s.0, side * side * height - hole)
+}
+
+/// A shaft of two radii with a hollow fillet between them.
+fn shaft(seam: bool) -> (StepBrepSolid, f64) {
+    let (wide, narrow, fillet, low, high) = (12.0, 7.0, 2.0, 10.0, 15.0);
+    let mut s = Drawing::new();
+    let foot = s.ring(wide, 0.0);
+    let shoulder = s.ring(wide, low);
+    let outer = s.ring(narrow + fillet, low);
+    let inner = s.ring(narrow, low + fillet);
+    let end = s.ring(narrow, low + fillet + high);
+    s.plane([0.0; 3], [0.0, 0.0, -1.0], &[&[(foot, false)]]);
+    let wall = cylinder([0.0; 3], UP, ALONG_X, wide);
+    s.face(wall, true, &[&[(foot, true)], &[(shoulder, false)]]);
+    s.plane(
+        [0.0, 0.0, low],
+        UP,
+        &[&[(shoulder, true)], &[(outer, false)]],
+    );
+    let round = torus([0.0, 0.0, low + fillet], narrow + fillet, fillet);
+    if seam {
+        let (from, to) = (s.0.edges[inner].start_vertex, s.0.edges[outer].start_vertex);
+        let center = [narrow + fillet, 0.0, low + fillet];
+        let q = s.arc(from, to, center, [0.0, -1.0, 0.0]);
+        let edges = [(outer, true), (q, false), (inner, false), (q, true)];
+        s.face(round, false, &[&edges]);
+    } else {
+        s.face(round, false, &[&[(outer, true)], &[(inner, false)]]);
+    }
+    let wall = cylinder([0.0; 3], UP, ALONG_X, narrow);
+    s.face(wall, true, &[&[(inner, true)], &[(end, false)]]);
+    s.plane([0.0, 0.0, low + fillet + high], UP, &[&[(end, true)]]);
+    // Pappus: a square of the fillet's size less a quarter disc, both turned about the axis.
+    let square = TAU * fillet * fillet * (narrow + fillet / 2.0);
+    let disc = TAU * PI * fillet * fillet / 4.0 * (narrow + fillet - 4.0 * fillet / (3.0 * PI));
+    let volume = PI * wide * wide * low + PI * narrow * narrow * (high + fillet) + square - disc;
+    (s.0, volume)
+}
+
+/// A round rod bent through `turn` radians about the z axis.
+fn elbow(bend: f64, r: f64, turn: f64) -> (StepBrepSolid, f64) {
+    let mut s = Drawing::new();
+    let (sin, cos) = det::sin_cos(turn);
+    let first = s.vertex([bend + r, 0.0, 0.0]);
+    let last = s.vertex([(bend + r) * cos, (bend + r) * sin, 0.0]);
+    let (center, end) = ([bend, 0.0, 0.0], [bend * cos, bend * sin, 0.0]);
+    let a = s.arc(first, first, center, [0.0, -1.0, 0.0]);
+    let b = s.arc(last, last, end, [sin, -cos, 0.0]);
+    s.plane(center, [0.0, -1.0, 0.0], &[&[(a, true)]]);
+    s.plane(end, [-sin, cos, 0.0], &[&[(b, false)]]);
+    let bent = torus([0.0; 3], bend, r);
+    s.face(bent, true, &[&[(a, false)], &[(b, true)]]);
+    (s.0, PI * r * r * bend * turn)
+}
+
+/// A quarter of a round bar. Its arcs are written as rational splines, which are exact circles.
+fn quarter_bar(r: f64, height: f64) -> (StepBrepSolid, f64) {
+    let mut s = Drawing::new();
+    let mut p = Vec::new();
+    for z in [0.0, height] {
+        for (x, y) in [(0.0, 0.0), (r, 0.0), (0.0, r)] {
+            p.push(s.vertex([x, y, z]));
+        }
+    }
+    let arc = |z: f64| {
+        StepBrepCurve::BSpline(StepBSplineCurve {
+            degree: 2,
+            control_points: [[r, 0.0, z], [r, r, z], [0.0, r, z]].map(mm).to_vec(),
+            weights: vec![1.0, det::sqrt(0.5), 1.0],
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            closed: false,
+        })
+    };
+    let low = [
+        s.line(p[0], p[1]),
+        s.edge(p[1], p[2], arc(0.0)),
+        s.line(p[2], p[0]),
+    ];
+    let high = [
+        s.line(p[3], p[4]),
+        s.edge(p[4], p[5], arc(height)),
+        s.line(p[5], p[3]),
+    ];
+    let up = [0, 1, 2].map(|i| s.line(p[i], p[3 + i]));
+    s.plane(
+        [0.0; 3],
+        [0.0, 0.0, -1.0],
+        &[&back(&low.map(|e| (e, true)))],
+    );
+    s.plane([0.0, 0.0, height], UP, &[&high.map(|e| (e, true))]);
+    let side = |i: usize| {
+        [
+            (low[i], true),
+            (up[(i + 1) % 3], true),
+            (high[i], false),
+            (up[i], false),
+        ]
+    };
+    s.plane([0.0; 3], [0.0, -1.0, 0.0], &[&side(0)]);
+    s.face(cylinder([0.0; 3], UP, ALONG_X, r), true, &[&side(1)]);
+    s.plane([0.0; 3], [-1.0, 0.0, 0.0], &[&side(2)]);
+    (s.0, PI * r * r / 4.0 * height)
+}
+
+/// Distance of a point from the endless surface that a face is cut from.
+fn off_surface(surface: &StepBrepSurface, p: Point3) -> f64 {
+    let from_axis = |origin: Point3, axis: Vec3| {
+        let d = p.delta_from(origin);
+        let along = d.dot(axis);
+        (det::sqrt((d.dot(d) - along * along).max(0.0)), along)
+    };
+    match surface {
+        StepBrepSurface::Plane { origin, normal, .. } => p.delta_from(*origin).dot(*normal).abs(),
+        StepBrepSurface::Cylinder {
+            origin,
+            axis,
+            radius,
+            ..
+        } => (from_axis(*origin, *axis).0 - radius).abs(),
+        StepBrepSurface::Cone {
+            origin,
+            axis,
+            radius,
+            semi_angle_rad,
+            ..
+        } => {
+            let (r, z) = from_axis(*origin, *axis);
+            let (sin, cos) = det::sin_cos(*semi_angle_rad);
+            ((r - radius) * cos - z * sin).abs()
+        }
+        StepBrepSurface::Sphere { center, radius, .. } => {
+            (p.delta_from(*center).norm() - radius).abs()
+        }
+        StepBrepSurface::Torus {
+            center,
+            axis,
+            major_radius,
+            minor_radius,
+            ..
+        } => {
+            let (r, z) = from_axis(*center, *axis);
+            let r = r - major_radius;
+            (det::sqrt(r * r + z * z) - minor_radius).abs()
+        }
+        StepBrepSurface::BSpline(_) => unreachable!("no spline face is drawn here"),
+    }
+}
+
+/// Mesh one solid of a file, or the only one.
+fn mesh_solid(
+    bytes: &[u8],
+    solid_id: Option<u64>,
+    chord_tol_m: f64,
+    cx: &Cx<'_>,
+) -> Result<(DecodedStepBrep, StepBrepTessellation), StepBrepRefusal> {
+    let limits = StepBrepLimits {
+        chord_tol_m,
+        ..StepBrepLimits::default()
+    };
+    let parsed = parse_step(bytes).expect("the syntax is sound");
+    let decoded = decode_step_brep(&parsed, solid_id, limits, cx)?;
+    let mesh = tessellate_step_brep(&decoded, limits, cx)?;
+    Ok((decoded, mesh))
+}
+
+fn step_file(solid: &StepBrepSolid, cx: &Cx<'_>) -> Vec<u8> {
+    export_step_brep(solid, &StepBrepExportConfig::default(), cx)
+        .expect("the drawing is written")
+        .bytes
+}
+
+/// The mesh is closed, holds the exact volume within its own stated bound, and no point of a
+/// facet lies farther than that bound from the surface of its face.
+fn assert_within_its_bound(
+    name: &str,
+    bytes: &[u8],
+    (exact_mm3, betti): (f64, [usize; 3]),
+    chord_tol_m: f64,
+    cx: &Cx<'_>,
+) {
+    let (decoded, mesh) = mesh_solid(bytes, None, chord_tol_m, cx)
+        .unwrap_or_else(|refusal| panic!("{name} at {chord_tol_m} m: {refusal:?}"));
+    let receipt = &mesh.receipt;
+    let bound = receipt.max_chordal_deviation_m;
+    assert!(
+        receipt.halfedge_manifold,
+        "{name} at {chord_tol_m} m is open"
+    );
+    assert_eq!(receipt.betti_numbers, betti, "{name} at {chord_tol_m} m");
+    assert!(
+        bound > 0.0 && bound <= chord_tol_m,
+        "{name}: bound {bound} m for a tolerance of {chord_tol_m} m"
+    );
+    let off = (receipt.volume_m3 - exact_mm3 * 1e-9).abs();
+    assert!(
+        off <= bound * receipt.surface_area_m2,
+        "{name} at {chord_tol_m} m: volume {} m3, exactly {exact_mm3} mm3",
+        receipt.volume_m3
+    );
+    let mut farthest = 0.0_f64;
+    for (triangle, &face) in mesh.soup.triangles.iter().zip(&mesh.face_ids) {
+        let [a, b, c] = triangle.map(|v| mesh.soup.positions[v as usize]);
+        let (ab, ac) = (b.delta_from(a), c.delta_from(a));
+        for i in 0..=4_u32 {
+            for j in 0..=4 - i {
+                let p = a
+                    .offset(ab.scale(f64::from(i) / 4.0))
+                    .offset(ac.scale(f64::from(j) / 4.0));
+                farthest = farthest.max(off_surface(&decoded.solid.faces[face].surface, p));
+            }
+        }
+    }
+    assert!(
+        farthest <= bound + 1e-9,
+        "{name} at {chord_tol_m} m: a facet lies {farthest} m off its surface, bound {bound} m"
+    );
+}
+
+/// G0: solids whose volume is known exactly, at two tolerances, through a written STEP file.
+#[test]
+fn round_faces_hold_the_exact_volume_within_the_stated_bound() {
+    let ball = [1, 0, 1];
+    let shapes = [
+        ("rounded box", rounded_box([30.0, 20.0, 12.0], 3.0), ball),
+        ("capsule", capsule(5.0, 20.0), ball),
+        ("ball cut above its centre", flat_ball(10.0, 6.0), ball),
+        ("half ball", flat_ball(10.0, 0.0), ball),
+        ("small cap of a ball", flat_ball(10.0, -7.0), ball),
+        ("bead", bead(10.0, 3.0), [1, 2, 1]),
+        ("drilled block", drilled(Hole::Rings), ball),
+        ("drilled block in halves", drilled(Hole::Halves), ball),
+        ("drilled block with a seam", drilled(Hole::Seam), ball),
+        ("shaft with a fillet", shaft(false), ball),
+        ("shaft, fillet with a seam", shaft(true), ball),
+        ("rod bent by 90 degrees", elbow(20.0, 4.0, FRAC_PI_2), ball),
+        (
+            "rod bent by 200 degrees",
+            elbow(20.0, 4.0, 200.0_f64.to_radians()),
+            ball,
+        ),
+        (
+            "tight bend of 300 degrees",
+            elbow(5.0, 4.0, 300.0_f64.to_radians()),
+            ball,
+        ),
+        (
+            "quarter bar with rational arcs",
+            quarter_bar(8.0, 12.0),
+            ball,
+        ),
+    ];
+    with_cx(&CancelGate::new(), |cx| {
+        for (name, (solid, volume), betti) in &shapes {
+            let bytes = step_file(solid, cx);
+            for chord_tol_m in [1e-4, 1e-5] {
+                assert_within_its_bound(name, &bytes, (*volume, *betti), chord_tol_m, cx);
+            }
+        }
+    });
+}
+
+fn corpus(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../data/cad-import-corpus/sources")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// G2: parts as their makers publish them, each against the maker's own STL file.
+#[test]
+fn real_supplier_parts_agree_with_the_mesh_of_their_maker() {
+    with_cx(&CancelGate::new(), |cx| {
+        for (part, solids) in [
+            ("adafruit-0258-1200mah-lipo", 4),
+            ("adafruit-2278-rgb-matrix-4mm", 1),
+            ("adafruit-2719-oled-24in", 2),
+            ("adafruit-3258-microusb-panel-mount", 2),
+            ("adafruit-3898-400mah-battery", 2),
+            ("adafruit-4056-usbc-microb-cable", 2),
+            ("adafruit-413-large-solenoid", 5),
+            ("adafruit-5128-macropad-bottom", 1),
+            ("adafruit-5128-macropad-keyplate", 1),
+        ] {
+            let stl = fs_io::stl::read_stl(&corpus(&format!("{part}-stl.stl"))).unwrap();
+            let maker_m3 = signed_enclosed_volume(&stl.positions, &stl.triangles) * 1e-9;
+            let bytes = corpus(&format!("{part}-step.step"));
+            let ids = step_brep_solids(&parse_step(&bytes).unwrap()).unwrap();
+            assert_eq!(ids.len(), solids, "{part}");
+            for chord_tol_m in [1e-4, 1e-5] {
+                let (mut volume, mut slack) = (0.0, 0.0);
+                for &id in &ids {
+                    let (_, mesh) = mesh_solid(&bytes, Some(id), chord_tol_m, cx)
+                        .unwrap_or_else(|refusal| panic!("{part}, solid #{id}: {refusal:?}"));
+                    let receipt = mesh.receipt;
+                    assert!(receipt.halfedge_manifold, "{part}, solid #{id} is open");
+                    assert!(receipt.max_chordal_deviation_m <= chord_tol_m);
+                    volume += receipt.volume_m3;
+                    slack += receipt.max_chordal_deviation_m * receipt.surface_area_m2;
+                }
+                // The makers state no tolerance for their meshes: 0.1 % of the volume is allowed
+                // for it, which alone must do once ours is ten times finer.
+                let allowed = 1e-3 * maker_m3 + if chord_tol_m < 5e-5 { 0.0 } else { slack };
+                assert!(
+                    (volume - maker_m3).abs() <= allowed,
+                    "{part} at {chord_tol_m} m: {volume} m3, its maker's mesh {maker_m3} m3"
+                );
+            }
+        }
+    });
+}
+
+/// The two domes of this loudspeaker are rational spline surfaces, for which no bound exists here.
+#[test]
+fn a_face_without_a_bound_is_refused_by_its_number() {
+    with_cx(&CancelGate::new(), |cx| {
+        let bytes = corpus("adafruit-3923-mini-oval-speaker-step.step");
+        let ids = step_brep_solids(&parse_step(&bytes).unwrap()).unwrap();
+        assert_eq!(ids.len(), 8);
+        let mut refused = 0;
+        for id in ids {
+            match mesh_solid(&bytes, Some(id), 1e-4, cx) {
+                Ok((_, mesh)) => assert!(mesh.receipt.halfedge_manifold, "solid #{id} is open"),
+                Err(StepBrepRefusal::Geometry { what, .. }) if what.contains("face #") => {
+                    refused += 1;
+                }
+                Err(other) => panic!("solid #{id}: {other:?}"),
+            }
+        }
+        assert_eq!(refused, 2);
+    });
+}
+
+fn entity(name: &str, parameters: Vec<StepValue>) -> StepEntity {
+    StepEntity {
+        name: name.to_string(),
+        parameters,
+    }
+}
+
+/// A file that states its angles in this unit, with the drill cone of half angle `angle` in it.
+fn drilled_with_angles_in(unit: &str, radians: &str, angle: &str, cx: &Cx<'_>) -> Vec<u8> {
+    let bytes = step_file(&drilled(Hole::Rings).0, cx);
+    let mut document = parse_step(&bytes).unwrap().into_document();
+    let next = document.instances.iter().map(|i| i.id).max().unwrap() + 1;
+    let (mut units, mut cones) = (0, 0);
+    let mut radian = Vec::new();
+    for instance in &mut document.instances {
+        let has = |name: &str| instance.components.iter().any(|c| c.name == name);
+        if has("PLANE_ANGLE_UNIT") {
+            let named = vec![
+                entity(
+                    "CONVERSION_BASED_UNIT",
+                    vec![
+                        StepValue::String(unit.to_string()),
+                        StepValue::Reference(next),
+                    ],
+                ),
+                entity("NAMED_UNIT", vec![StepValue::Derived]),
+                entity("PLANE_ANGLE_UNIT", Vec::new()),
+            ];
+            radian = std::mem::replace(&mut instance.components, named);
+            units += 1;
+        } else if has("CONICAL_SURFACE") {
+            instance.components[0].parameters[3] = StepValue::Number(angle.to_string());
+            cones += 1;
+        }
+    }
+    assert_eq!((units, cones), (1, 1));
+    let measure = StepValue::Typed {
+        name: "PLANE_ANGLE_MEASURE".to_string(),
+        parameters: vec![StepValue::Number(radians.to_string())],
+    };
+    document.instances.push(StepInstance {
+        id: next,
+        components: vec![entity(
+            "PLANE_ANGLE_MEASURE_WITH_UNIT",
+            vec![measure, StepValue::Reference(next + 1)],
+        )],
+    });
+    document.instances.push(StepInstance {
+        id: next + 1,
+        components: radian,
+    });
+    write_step(&document).unwrap()
+}
+
+#[test]
+fn a_cone_is_read_in_the_angle_unit_of_its_file() {
+    with_cx(&CancelGate::new(), |cx| {
+        let exact = drilled(Hole::Rings).1;
+        let bytes = drilled_with_angles_in("DEGREE", "0.0174532925199433", "59.", cx);
+        assert_within_its_bound("cone in degrees", &bytes, (exact, [1, 0, 1]), 1e-4, cx);
+        let bytes = drilled_with_angles_in("GRAD", "0.015707963267949", "65.5555555555556", cx);
+        let refusal = mesh_solid(&bytes, None, 1e-4, cx).unwrap_err();
+        assert!(
+            matches!(refusal, StepBrepRefusal::Unit { .. }),
+            "{refusal:?}"
+        );
+    });
+}
+
+/// The volume of the first would be missing without a word, the second would put a part elsewhere.
+#[test]
+fn another_kind_of_solid_and_a_placement_operator_are_refused() {
+    with_cx(&CancelGate::new(), |cx| {
+        let bytes = step_file(&capsule(5.0, 20.0).0, cx);
+        assert_eq!(step_brep_solids(&parse_step(&bytes).unwrap()).unwrap().len(), 1);
+        for (added, said) in [
+            ("FACETED_BREP", "FACETED_BREP"),
+            ("CARTESIAN_TRANSFORMATION_OPERATOR_3D", "moves a part"),
+        ] {
+            let mut document = parse_step(&bytes).unwrap().into_document();
+            let next = document.instances.iter().map(|i| i.id).max().unwrap() + 1;
+            let parameters = vec![StepValue::String(String::new()), StepValue::Reference(1)];
+            document.instances.push(StepInstance {
+                id: next,
+                components: vec![entity(added, parameters)],
+            });
+            let bytes = write_step(&document).unwrap();
+            let refusal = step_brep_solids(&parse_step(&bytes).unwrap()).unwrap_err();
+            assert!(refusal.to_string().contains(said), "{refusal}");
+        }
+    });
+}
+
+#[test]
+fn an_assembly_that_moves_a_part_is_refused() {
+    with_cx(&CancelGate::new(), |cx| {
+        let bytes = step_file(&capsule(5.0, 20.0).0, cx);
+        for (moved_by, accepted) in [("0.", true), ("10.", false)] {
+            let mut document = parse_step(&bytes).unwrap().into_document();
+            let next = document.instances.iter().map(|i| i.id).max().unwrap() + 1;
+            let number = |x: &str| StepValue::Number(x.to_string());
+            let point = |x: &str| {
+                entity(
+                    "CARTESIAN_POINT",
+                    vec![
+                        StepValue::String(String::new()),
+                        StepValue::Aggregate(vec![number(x), number("0."), number("0.")]),
+                    ],
+                )
+            };
+            let place = |at: u64| {
+                entity(
+                    "AXIS2_PLACEMENT_3D",
+                    vec![
+                        StepValue::String(String::new()),
+                        StepValue::Reference(at),
+                        StepValue::Omitted,
+                        StepValue::Omitted,
+                    ],
+                )
+            };
+            let transformation = entity(
+                "ITEM_DEFINED_TRANSFORMATION",
+                vec![
+                    StepValue::String(String::new()),
+                    StepValue::String(String::new()),
+                    StepValue::Reference(next + 2),
+                    StepValue::Reference(next + 3),
+                ],
+            );
+            let added = [
+                point("0."),
+                point(moved_by),
+                place(next),
+                place(next + 1),
+                transformation,
+            ];
+            for (id, component) in (next..).zip(added) {
+                document.instances.push(StepInstance {
+                    id,
+                    components: vec![component],
+                });
+            }
+            let parsed = parse_step(&write_step(&document).unwrap()).unwrap();
+            match step_brep_solids(&parsed) {
+                Ok(ids) => assert!(accepted && ids.len() == 1, "moved by {moved_by} mm"),
+                Err(refusal) => {
+                    assert!(!accepted, "{refusal:?}");
+                    assert!(format!("{refusal:?}").contains("moves a part"));
+                }
+            }
+        }
     });
 }
 

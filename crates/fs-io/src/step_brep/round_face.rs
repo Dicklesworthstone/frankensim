@@ -1,0 +1,891 @@
+//! Meshes one trimmed cylinder, cone, sphere or torus of a STEP solid.
+//!
+//! The face is laid out in a plane: angle and height for a cylinder or cone, both angles for a
+//! torus, and for a sphere its stereographic picture from a point that is not on the face. Every
+//! corner of a triangle keeps its own place there, so the two sides of a seam may share a vertex.
+//!
+//! The outline is cut into triangles. Their edges are turned until no corner lies in the circle
+//! through its neighbour (Lawson's flips, which end in a Delaunay triangulation). Then the inner
+//! edge that bends most is halved, in every triangle that may stray too far from the surface. An
+//! edge of the outline belongs to the next face as well and is never touched, so the caller
+//! samples it at [`EDGE_SHARE`] of the tolerance.
+//!
+//! How far a triangle may stray is bounded, not sampled. On a sphere it is the distance from the
+//! centre to the triangle. Elsewhere it is the second-order remainder of the surface over the
+//! triangle's box in the plane, plus the distance of its corners from the surface.
+
+use super::{
+    POLL_STRIDE, StepBrepFace, StepBrepLimits, StepBrepRefusal, StepBrepSurface,
+    assemble_loop_vertices, check_cx, cross, orient2d_f64, point_in_polygon_2d, signed_area_2d,
+    triangulate_2d_loops, unwrap_angle, vec_add,
+};
+use fs_exec::Cx;
+use fs_geom::{Point3, Vec3};
+use fs_math::det;
+use fs_rep_mesh::point_triangle_distance;
+use std::collections::{BTreeMap, VecDeque};
+use std::f64::consts::{PI, TAU};
+
+/// The share of the chord tolerance left to the edges of a face that is meshed here. A triangle
+/// in a corner of the outline has two edges it cannot split. If each costs a quarter of the
+/// tolerance, the two together cost at most (1/2 + 1/2)² of it.
+pub(super) const EDGE_SHARE: f64 = 0.25;
+
+type Place = [f64; 2];
+/// The vertices of a triangle and their places in the plane.
+type Triangle = ([u32; 3], [Place; 3]);
+
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Cylinder,
+    Cone { slope: f64 },
+    Sphere,
+    Torus { tube: f64 },
+}
+
+/// The plane a face is laid out in.
+#[derive(Debug, Clone, Copy)]
+struct Sheet {
+    origin: Point3,
+    axis: Vec3,
+    x: Vec3,
+    y: Vec3,
+    /// Of the cylinder, of the sphere, of the cone at its origin, or of the middle of the tube.
+    radius: f64,
+    kind: Kind,
+    /// How far the outline reaches from the origin, the measure for what counts as rounding.
+    reach: f64,
+    /// -1 on a face seen from inside. The angle then runs backwards, so its loops still turn left.
+    sense: f64,
+}
+
+impl Sheet {
+    fn new(face: &StepBrepFace, rings: &[Vec<u32>], positions: &[Point3]) -> Option<Self> {
+        let (origin, axis, x, y, radius, kind) = match face.surface {
+            StepBrepSurface::Cylinder {
+                origin,
+                axis,
+                x_dir,
+                y_dir,
+                radius,
+            } => (origin, axis, x_dir, y_dir, radius, Kind::Cylinder),
+            StepBrepSurface::Cone {
+                origin,
+                axis,
+                x_dir,
+                y_dir,
+                radius,
+                semi_angle_rad,
+            } => {
+                let slope = det::tan(semi_angle_rad);
+                (origin, axis, x_dir, y_dir, radius, Kind::Cone { slope })
+            }
+            StepBrepSurface::Sphere {
+                center,
+                axis,
+                x_dir,
+                y_dir,
+                radius,
+            } => (center, axis, x_dir, y_dir, radius, Kind::Sphere),
+            StepBrepSurface::Torus {
+                center,
+                axis,
+                x_dir,
+                y_dir,
+                major_radius,
+                minor_radius,
+            } => (
+                center,
+                axis,
+                x_dir,
+                y_dir,
+                major_radius,
+                Kind::Torus { tube: minor_radius },
+            ),
+            StepBrepSurface::Plane { .. } | StepBrepSurface::BSpline(_) => return None,
+        };
+        let reach = rings
+            .iter()
+            .flatten()
+            .map(|&v| positions[v as usize].delta_from(origin).norm())
+            .fold(0.0, f64::max);
+        Some(Self {
+            origin,
+            axis,
+            x,
+            y,
+            radius,
+            kind,
+            reach,
+            sense: if face.same_sense { 1.0 } else { -1.0 },
+        })
+    }
+
+    /// The sphere's picture as seen from the point in the direction `from`, which the face must not hold.
+    fn seen_from(self, from: Vec3) -> Self {
+        let axis = from.scale(-1.0);
+        let side = if axis.x.abs() < 0.6 {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        };
+        let x = cross(axis, side);
+        let x = x.scale(x.norm().recip());
+        Self {
+            axis,
+            x,
+            y: cross(axis, x).scale(self.sense),
+            ..self
+        }
+    }
+
+    /// Where to look at a sphere from: opposite the mean normal of the face, or through a loop.
+    fn outlooks(self, rings: &[Vec<u32>], positions: &[Point3]) -> Vec<Vec3> {
+        let normals: Vec<Vec3> = rings
+            .iter()
+            .map(|ring| {
+                let mut sum = Vec3::new(0.0, 0.0, 0.0);
+                for (at, &v) in ring.iter().enumerate() {
+                    let next = ring[(at + 1) % ring.len()];
+                    sum = vec_add(
+                        sum,
+                        cross(
+                            positions[v as usize].delta_from(self.origin),
+                            positions[next as usize].delta_from(self.origin),
+                        ),
+                    );
+                }
+                sum.scale(self.sense)
+            })
+            .collect();
+        let all = normals
+            .iter()
+            .fold(Vec3::new(0.0, 0.0, 0.0), |sum, &one| vec_add(sum, one));
+        std::iter::once(all.scale(-1.0))
+            .chain(normals.iter().flat_map(|one| [one.scale(-1.0), *one]))
+            .filter(|one| one.norm() > 1e-9 * self.radius * self.radius)
+            .map(|one| one.scale(one.norm().recip()))
+            .collect()
+    }
+
+    /// Which of the two places come round again after a full turn.
+    fn turns(self) -> [bool; 2] {
+        match self.kind {
+            Kind::Sphere => [false, false],
+            Kind::Torus { .. } => [true, true],
+            Kind::Cylinder | Kind::Cone { .. } => [true, false],
+        }
+    }
+
+    /// How high the tip of a cone is above its origin.
+    fn tip(self) -> Option<f64> {
+        match self.kind {
+            Kind::Cone { slope } if slope != 0.0 => Some(-self.radius / slope),
+            _ => None,
+        }
+    }
+
+    /// How far a point is from the tip, if it is there within the rounding of a file.
+    fn at_tip(self, p: Point3) -> Option<f64> {
+        let height = self.tip()?;
+        let off = p.delta_from(self.point([0.0, height])).norm();
+        (off <= 1e-6 * self.reach).then_some(off)
+    }
+
+    fn place(self, p: Point3) -> Place {
+        let d = p.delta_from(self.origin);
+        let (x, y, z) = (d.dot(self.x), d.dot(self.y), d.dot(self.axis));
+        match self.kind {
+            Kind::Sphere => {
+                let wide = 2.0 / (1.0 + z / self.radius);
+                [x * wide, y * wide]
+            }
+            Kind::Torus { .. } => [
+                self.sense * det::atan2(y, x),
+                det::atan2(z, det::sqrt(x * x + y * y) - self.radius),
+            ],
+            Kind::Cylinder | Kind::Cone { .. } => [self.sense * det::atan2(y, x), z],
+        }
+    }
+
+    fn point(self, [a, b]: Place) -> Point3 {
+        let (radial, height) = match self.kind {
+            Kind::Sphere => {
+                let far = (a * a + b * b) / (4.0 * self.radius * self.radius);
+                let flat = vec_add(self.x.scale(a), self.y.scale(b));
+                let whole = vec_add(flat, self.axis.scale(self.radius * (1.0 - far)));
+                return self.origin.offset(whole.scale((1.0 + far).recip()));
+            }
+            Kind::Cylinder => (self.radius, b),
+            Kind::Cone { slope } => (self.radius + slope * b, b),
+            Kind::Torus { tube } => {
+                let (sin, cos) = det::sin_cos(b);
+                (self.radius + tube * cos, tube * sin)
+            }
+        };
+        let (sin, cos) = det::sin_cos(self.sense * a);
+        let around = vec_add(self.x.scale(cos * radial), self.y.scale(sin * radial));
+        self.origin.offset(around).offset(self.axis.scale(height))
+    }
+
+    /// Upper bounds of the second derivatives by angle twice, by both, and by the other place twice,
+    /// for the other place between `low` and `high`.
+    fn bends(self, low: f64, high: f64) -> [f64; 3] {
+        match self.kind {
+            Kind::Cylinder | Kind::Sphere => [self.radius, 0.0, 0.0],
+            Kind::Cone { slope } => {
+                let widest = (self.radius + slope * low)
+                    .abs()
+                    .max((self.radius + slope * high).abs());
+                [widest, slope.abs(), 0.0]
+            }
+            Kind::Torus { tube } => {
+                let outside = (high / TAU).floor() >= low / TAU;
+                let cos = if outside {
+                    1.0
+                } else {
+                    det::cos(low).max(det::cos(high))
+                };
+                // Past the axis a tube wider than its bend has the other sign.
+                let widest = (self.radius + tube * cos).max(tube - self.radius);
+                [widest, tube, tube]
+            }
+        }
+    }
+
+    /// An upper bound of the distance between a flat triangle and the surface.
+    fn strays(self, places: &[Place; 3], corners: [Point3; 3]) -> f64 {
+        if matches!(self.kind, Kind::Sphere) {
+            let [a, b, c] = corners;
+            let off = corners
+                .iter()
+                .map(|p| (p.delta_from(self.origin).norm() - self.radius).abs())
+                .fold(0.0, f64::max);
+            return off.max(self.radius - point_triangle_distance(self.origin, a, b, c));
+        }
+        // Towards the tip a cone's triangle only gets smaller, so its far side is its worst place.
+        let mut off = 0.0_f64;
+        let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        let mut reach = (f64::INFINITY, f64::NEG_INFINITY);
+        for (&place, &p) in places.iter().zip(&corners) {
+            reach = (reach.0.min(place[1]), reach.1.max(place[1]));
+            if let Some(far) = self.at_tip(p) {
+                off = off.max(far);
+                continue;
+            }
+            off = off.max(self.point(place).delta_from(p).norm());
+            for axis in 0..2 {
+                low[axis] = low[axis].min(place[axis]);
+                high[axis] = high[axis].max(place[axis]);
+            }
+        }
+        let [aa, ab, bb] = self.bends(reach.0, reach.1);
+        let (a, b) = (high[0] - low[0], high[1] - low[1]);
+        off + (aa * a * a + 2.0 * ab * a * b + bb * b * b) / 8.0
+    }
+
+    /// How much an edge bends: what halving it gains.
+    fn bend_of(self, places: [Place; 2], ends: [Point3; 2]) -> f64 {
+        if matches!(self.kind, Kind::Sphere) {
+            let d = ends[1].delta_from(ends[0]);
+            return d.dot(d);
+        }
+        if ends.iter().any(|&p| self.at_tip(p).is_some()) {
+            return 0.0;
+        }
+        let [p, q] = places;
+        let [aa, ab, bb] = self.bends(p[1].min(q[1]), p[1].max(q[1]));
+        let (a, b) = ((p[0] - q[0]).abs(), (p[1] - q[1]).abs());
+        aa * a * a + 2.0 * ab * a * b + bb * b * b
+    }
+
+    /// Scales under which equal steps bend about equally. A height does not bend at all: the whole
+    /// face is then a quarter of a radian high, which gives long triangles up the side.
+    fn stretch(self, places: &[Place]) -> [f64; 2] {
+        match self.kind {
+            Kind::Sphere => [1.0, 1.0],
+            Kind::Torus { tube } => [det::sqrt(self.radius), det::sqrt(tube)],
+            Kind::Cylinder | Kind::Cone { .. } => {
+                let (low, high) = places
+                    .iter()
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| {
+                        (low.min(p[1]), high.max(p[1]))
+                    });
+                [1.0, 0.25 / (high - low).max(f64::MIN_POSITIVE)]
+            }
+        }
+    }
+}
+
+/// The loops of a face in the plane. A vertex on a seam or a cut has two nodes.
+#[derive(Debug, Default)]
+struct Outline {
+    vertex: Vec<u32>,
+    place: Vec<Place>,
+    loops: Vec<Vec<u32>>,
+}
+
+impl Outline {
+    fn node(&mut self, vertex: u32, place: Place) -> u32 {
+        self.vertex.push(vertex);
+        self.place.push(place);
+        self.vertex.len() as u32 - 1
+    }
+
+    fn at(&self, node: u32) -> Place {
+        self.place[node as usize]
+    }
+
+    fn places(&self, ring: &[u32]) -> Vec<Place> {
+        ring.iter().map(|&node| self.at(node)).collect()
+    }
+}
+
+fn shifted(place: Place, axis: usize, turns: f64) -> Place {
+    let mut place = place;
+    place[axis] += TAU * turns;
+    place
+}
+
+/// Lay the loops out so that exactly one goes round the face and the others are holes in it.
+fn outline(
+    sheet: Sheet,
+    rings: &[Vec<u32>],
+    positions: &mut Vec<Point3>,
+) -> Result<Outline, String> {
+    let turns = sheet.turns();
+    let mut out = Outline::default();
+    // Loops that go once round, with the place that turns and its direction.
+    let mut round: Vec<(Vec<u32>, usize, f64)> = Vec::new();
+    for ring in rings {
+        let tip = ring
+            .iter()
+            .position(|&v| sheet.at_tip(positions[v as usize]).is_some());
+        // The tip last: there the angle may jump.
+        let start = tip.map_or(0, |at| at + 1);
+        let near = |mut place: Place, last: Place| {
+            for axis in 0..2 {
+                if turns[axis] {
+                    place[axis] = unwrap_angle(place[axis], last[axis]);
+                }
+            }
+            place
+        };
+        let mut nodes: Vec<u32> = Vec::with_capacity(ring.len());
+        for step in 0..ring.len() {
+            let v = ring[(start + step) % ring.len()];
+            let mut place = sheet.place(positions[v as usize]);
+            if let Some(&last) = nodes.last() {
+                if tip.is_some() && step + 1 == ring.len() {
+                    place[0] = 0.5 * (out.at(nodes[0])[0] + out.at(last)[0]);
+                } else {
+                    place = near(place, out.at(last));
+                }
+            }
+            let node = out.node(v, place);
+            nodes.push(node);
+        }
+        let (Some(&first), Some(&last)) = (nodes.first(), nodes.last()) else {
+            continue;
+        };
+        if tip.is_none() {
+            let again = near(sheet.place(positions[ring[0] as usize]), out.at(last));
+            let turned = [0, 1].map(|axis| {
+                if turns[axis] {
+                    ((again[axis] - out.at(first)[axis]) / TAU).round()
+                } else {
+                    0.0
+                }
+            });
+            match turned {
+                [0.0, 0.0] => {}
+                [a, 0.0] if a.abs() == 1.0 => {
+                    round.push((nodes, 0, a));
+                    continue;
+                }
+                [0.0, b] if b.abs() == 1.0 => {
+                    round.push((nodes, 1, b));
+                    continue;
+                }
+                _ => return Err("a loop winds round it more than once".into()),
+            }
+        }
+        out.loops.push(nodes);
+    }
+    if !round.is_empty() {
+        let whole = cut(sheet, &round, &mut out, positions)?;
+        out.loops.push(whole);
+    }
+
+    let outer: Vec<usize> = (0..out.loops.len())
+        .filter(|&at| signed_area_2d(&out.places(&out.loops[at])) > 0.0)
+        .collect();
+    let [outer] = outer[..] else {
+        return Err(format!(
+            "its {} loops make {} outlines instead of one",
+            out.loops.len(),
+            outer.len()
+        ));
+    };
+    let border = out.places(&out.loops[outer]);
+    // A hole may have been laid out a turn away.
+    let shifts = |axis: usize| -> &'static [f64] {
+        if turns[axis] {
+            &[0.0, -1.0, 1.0, -2.0, 2.0]
+        } else {
+            &[0.0]
+        }
+    };
+    for at in 0..out.loops.len() {
+        if at == outer {
+            continue;
+        }
+        let hole = out.loops[at].clone();
+        let probe = out.at(hole[0]);
+        let shift = shifts(0)
+            .iter()
+            .flat_map(|&a| shifts(1).iter().map(move |&b| [a, b]))
+            .find(|&[a, b]| point_in_polygon_2d(shifted(shifted(probe, 0, a), 1, b), &border))
+            .ok_or("a hole lies outside its outline")?;
+        for node in hole {
+            let place = &mut out.place[node as usize];
+            *place = shifted(shifted(*place, 0, shift[0]), 1, shift[1]);
+        }
+    }
+    Ok(out)
+}
+
+/// Cut a face that goes once round: between its two rims, or from its one rim to the tip of a cone.
+fn cut(
+    sheet: Sheet,
+    round: &[(Vec<u32>, usize, f64)],
+    out: &mut Outline,
+    positions: &mut Vec<Point3>,
+) -> Result<Vec<u32>, String> {
+    if let [(rim, 0, way)] = round
+        && let Some(height) = sheet.tip()
+    {
+        let [first, level] = out.at(rim[0]);
+        if way * (height - level) <= 0.0 || !out.loops.is_empty() {
+            return Err("only one loop goes round it, and it is no plain tip of a cone".into());
+        }
+        let mut whole = rim.clone();
+        whole.push(out.node(out.vertex[rim[0] as usize], [first + TAU * way, level]));
+        positions.push(sheet.point([0.0, height]));
+        whole.push(out.node(positions.len() as u32 - 1, [first + PI * way, height]));
+        return Ok(whole);
+    }
+    let [one, two] = round else {
+        return Err(format!("{} loops go round it instead of two", round.len()));
+    };
+    let axis = one.1;
+    if two.1 != axis || one.2 + two.2 != 0.0 {
+        return Err("two loops go round it the same way".into());
+    }
+    // The face is to the left of both rims: `there` turns forward, `back` turns backward.
+    let (there, back) = if one.2 > 0.0 {
+        (&one.0, &two.0)
+    } else {
+        (&two.0, &one.0)
+    };
+    let across = 1 - axis;
+    if sheet.turns()[across] {
+        // Less than one turn from the first rim to the second, on the side of the face.
+        let mean = |ring: &[u32]| {
+            ring.iter().map(|&node| out.at(node)[across]).sum::<f64>() / ring.len() as f64
+        };
+        let left = if axis == 0 { 1.0 } else { -1.0 };
+        let turns = -left * (left * (mean(back) - mean(there)) / TAU).floor();
+        for &node in back {
+            out.place[node as usize] = shifted(out.at(node), across, turns);
+        }
+    }
+    let mut lines: Vec<[Place; 2]> = Vec::new();
+    let rims = [(there, 1.0), (back, -1.0)];
+    for (ring, way) in rims
+        .into_iter()
+        .chain(out.loops.iter().map(|ring| (ring, 0.0)))
+    {
+        for (at, &node) in ring.iter().enumerate() {
+            let next = out.at(ring[(at + 1) % ring.len()]);
+            let next = if at + 1 == ring.len() {
+                shifted(next, axis, way)
+            } else {
+                next
+            };
+            lines.push([out.at(node), next]);
+        }
+    }
+    let crosses = |a: Place, b: Place| {
+        lines.iter().any(|&[c, d]| {
+            [-2.0, -1.0, 0.0, 1.0, 2.0].iter().any(|&turns| {
+                let (c, d) = (shifted(c, axis, turns), shifted(d, axis, turns));
+                orient2d_f64(a, b, c) * orient2d_f64(a, b, d) < 0.0
+                    && orient2d_f64(c, d, a) * orient2d_f64(c, d, b) < 0.0
+            })
+        })
+    };
+    // The straightest cut that crosses nothing.
+    let mut best: Option<(f64, usize, usize, f64)> = None;
+    for (i, &a) in there.iter().enumerate() {
+        let a = out.at(a);
+        for (j, &b) in back.iter().enumerate() {
+            let b = out.at(b);
+            let turns = ((a[axis] - b[axis]) / TAU).round();
+            let b = shifted(b, axis, turns);
+            let slant = (b[axis] - a[axis]).abs();
+            if best.is_none_or(|(least, ..)| slant < least) && !crosses(a, b) {
+                best = Some((slant, i, j, turns));
+            }
+        }
+    }
+    let (_, i, j, turns) = best.ok_or("no cut between its two rims misses the holes")?;
+    let mut whole = Vec::with_capacity(there.len() + back.len() + 2);
+    let mut walk = |ring: &[u32], from: usize, turns: f64, way: f64| {
+        for step in from..=from + ring.len() {
+            let node = ring[step % ring.len()];
+            let place = shifted(out.at(node), axis, turns + way * (step / ring.len()) as f64);
+            whole.push(out.node(out.vertex[node as usize], place));
+        }
+    };
+    walk(there, i, 0.0, 1.0);
+    walk(back, j, turns + 1.0, -1.0);
+    Ok(whole)
+}
+
+/// Triangles by their edges.
+struct Net {
+    sheet: Sheet,
+    stretch: [f64; 2],
+    triangles: Vec<Triangle>,
+    /// The triangle to the left of each edge.
+    left: BTreeMap<(u32, u32), usize>,
+}
+
+impl Net {
+    fn new(sheet: Sheet, stretch: [f64; 2], triangles: Vec<Triangle>) -> Result<Self, String> {
+        let mut net = Self {
+            sheet,
+            stretch,
+            triangles,
+            left: BTreeMap::new(),
+        };
+        for n in 0..net.triangles.len() {
+            let [a, b, c] = net.triangles[n].0;
+            for edge in [(a, b), (b, c), (c, a)] {
+                if edge.0 == edge.1 || net.left.insert(edge, n).is_some() {
+                    return Err("its triangles do not fit together".into());
+                }
+            }
+        }
+        Ok(net)
+    }
+
+    fn put(&mut self, n: usize, triangle: Triangle) {
+        let [a, b, c] = triangle.0;
+        for edge in [(a, b), (b, c), (c, a)] {
+            self.left.insert(edge, n);
+        }
+        if n == self.triangles.len() {
+            self.triangles.push(triangle);
+        } else {
+            self.triangles[n] = triangle;
+        }
+    }
+
+    fn lift(&mut self, n: usize) {
+        let [a, b, c] = self.triangles[n].0;
+        for edge in [(a, b), (b, c), (c, a)] {
+            self.left.remove(&edge);
+        }
+    }
+
+    /// The triangle turned so that it starts at `first`.
+    fn starting(&self, n: usize, first: u32) -> Triangle {
+        let ([a, b, c], [p, q, r]) = self.triangles[n];
+        if a == first {
+            ([a, b, c], [p, q, r])
+        } else if b == first {
+            ([b, c, a], [q, r, p])
+        } else {
+            ([c, a, b], [r, p, q])
+        }
+    }
+
+    /// Turn the edges on the stack, and those beside them, until every one is as it should be.
+    /// Returns the triangles that changed.
+    fn flip(
+        &mut self,
+        mut stack: Vec<(u32, u32)>,
+        positions: &[Point3],
+        cx: &Cx<'_>,
+    ) -> Result<Vec<usize>, StepBrepRefusal> {
+        let mut changed = Vec::new();
+        let mut steps = 0_usize;
+        while let Some((a, b)) = stack.pop() {
+            if steps.is_multiple_of(POLL_STRIDE) {
+                check_cx(cx, "round_face_flips")?;
+            }
+            steps += 1;
+            let (Some(&m), Some(&n)) = (self.left.get(&(a, b)), self.left.get(&(b, a))) else {
+                continue;
+            };
+            let ([_, _, c], [pa, pb, pc]) = self.starting(m, a);
+            let ([_, _, d], [qb, _, qd]) = self.starting(n, b);
+            let tip = |v: u32| self.sheet.at_tip(positions[v as usize]).is_some();
+            if m == n
+                || c == d
+                || self.left.contains_key(&(c, d))
+                || self.left.contains_key(&(d, c))
+                || [a, b, c, d].into_iter().any(tip)
+            {
+                continue;
+            }
+            // The far corner as the first triangle would place it; they may differ by a turn.
+            let pd = [qd[0] + pb[0] - qb[0], qd[1] + pb[1] - qb[1]];
+            if !self.should_turn([pa, pb, pc, pd]) {
+                continue;
+            }
+            self.lift(m);
+            self.lift(n);
+            self.put(m, ([a, d, c], [pa, pd, pc]));
+            self.put(n, ([d, b, c], [pd, pb, pc]));
+            changed.extend([m, n]);
+            stack.extend([(a, d), (d, b), (b, c), (c, a)]);
+        }
+        Ok(changed)
+    }
+
+    /// Whether the diagonal ab of the four corners a, d, b, c should become dc.
+    fn should_turn(&self, corners: [Place; 4]) -> bool {
+        let from = corners[0];
+        let [a, b, c, d] = corners.map(|p| {
+            [
+                (p[0] - from[0]) * self.stretch[0],
+                (p[1] - from[1]) * self.stretch[1],
+            ]
+        });
+        let size = [a, b, c, d]
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |size, value| size.max(value.abs()));
+        let flat = 1e-12 * size * size;
+        if orient2d_f64(a, d, c) <= flat || orient2d_f64(d, b, c) <= flat {
+            return false;
+        }
+        if orient2d_f64(a, b, c).min(orient2d_f64(b, a, d)) <= flat {
+            return true;
+        }
+        let [a, b, c] = [a, b, c].map(|p| [p[0] - d[0], p[1] - d[1]]);
+        let [ha, hb, hc] = [a, b, c].map(|p| p[0] * p[0] + p[1] * p[1]);
+        let inside = a[0] * (b[1] * hc - hb * c[1]) - a[1] * (b[0] * hc - hb * c[0])
+            + ha * (b[0] * c[1] - b[1] * c[0]);
+        inside > 1e-12 * size * size * size * size
+    }
+
+    fn strays(&self, n: usize, positions: &[Point3]) -> f64 {
+        let (vertices, places) = &self.triangles[n];
+        self.sheet
+            .strays(places, vertices.map(|v| positions[v as usize]))
+    }
+
+    /// Whether a triangle lies the right way up. At a tip the angle has no value of its own, so
+    /// there it is the turn between the other two corners that counts.
+    fn upright(&self, n: usize, positions: &[Point3]) -> bool {
+        let ([a, b, c], _) = self.triangles[n];
+        for first in [a, b, c] {
+            if self.sheet.at_tip(positions[first as usize]).is_some() {
+                let (_, [tip, p, q]) = self.starting(n, first);
+                return (q[0] - p[0]) * (tip[1] - p[1]) > 0.0;
+            }
+        }
+        let [p, q, r] = self.triangles[n].1;
+        orient2d_f64(p, q, r) > 0.0
+    }
+}
+
+/// Mesh a trimmed round face between its sampled edges, which it leaves as they are.
+/// Returns the triangles and how far they may be from the surface.
+pub(super) fn mesh_round_face(
+    face: &StepBrepFace,
+    edge_samples: &[Vec<u32>],
+    positions: &mut Vec<Point3>,
+    limits: StepBrepLimits,
+    source_fingerprint: u64,
+    cx: &Cx<'_>,
+) -> Result<(Vec<[u32; 3]>, f64), StepBrepRefusal> {
+    let refused = |what: String| StepBrepRefusal::Geometry {
+        source_fingerprint,
+        stage: "round_face",
+        what: format!(
+            "face #{} is a {}, and {what}",
+            face.step_id,
+            face.surface.kind_label()
+        ),
+    };
+    let rings: Vec<Vec<u32>> = face
+        .loops
+        .iter()
+        .map(|lp| assemble_loop_vertices(lp, edge_samples, true))
+        .filter(|ring| ring.len() >= 3)
+        .collect();
+    let rings = rings.as_slice();
+    let mut sheet = Sheet::new(face, rings, positions)
+        .ok_or_else(|| refused("not meshed as a round face".into()))?;
+    let laid = if matches!(sheet.kind, Kind::Sphere) {
+        let mut laid = Err("it has no edge to start from".to_string());
+        for from in sheet.outlooks(rings, positions) {
+            let view = sheet.seen_from(from);
+            let behind = rings.iter().flatten().any(|&v| {
+                let d = positions[v as usize].delta_from(view.origin);
+                1.0 + d.dot(view.axis) / view.radius < 1e-6
+            });
+            if behind {
+                continue;
+            }
+            laid = outline(view, rings, positions);
+            if laid.is_ok() {
+                sheet = view;
+                break;
+            }
+        }
+        laid
+    } else {
+        outline(sheet, rings, positions)
+    }
+    .map_err(refused)?;
+
+    let stretch = sheet.stretch(&laid.place);
+    let nodes: Vec<Point3> = laid.vertex.iter().map(|&v| positions[v as usize]).collect();
+    let size = laid.place.iter().fold(0.0_f64, |size, p| {
+        size.max((p[0] * stretch[0]).abs())
+            .max((p[1] * stretch[1]).abs())
+    });
+    let flat = triangulate_2d_loops(
+        &nodes,
+        &laid.loops,
+        &|node: u32| {
+            let p = laid.at(node);
+            [p[0] * stretch[0] / size, p[1] * stretch[1] / size]
+        },
+        source_fingerprint,
+        cx,
+    )
+    .map_err(|error| match error {
+        StepBrepRefusal::Geometry { what, .. } => refused(what),
+        other => other,
+    })?;
+    // First as one flat sheet, then with the two sides of a seam or cut sewn together.
+    let triangles = flat
+        .into_iter()
+        .map(|t| (t, t.map(|node| laid.at(node))))
+        .collect();
+    let mut net = Net::new(sheet, stretch, triangles).map_err(refused)?;
+    let edges = net.left.keys().copied().collect();
+    net.flip(edges, &nodes, cx)?;
+    let triangles = net
+        .triangles
+        .into_iter()
+        .map(|(t, places)| (t.map(|node| laid.vertex[node as usize]), places))
+        .collect();
+    let mut net = Net::new(sheet, stretch, triangles).map_err(refused)?;
+    let edges = net.left.keys().copied().collect();
+    net.flip(edges, positions, cx)?;
+    refine(
+        &mut net,
+        positions,
+        limits,
+        source_fingerprint,
+        &refused,
+        cx,
+    )?;
+
+    let mut strays = 0.0_f64;
+    for n in 0..net.triangles.len() {
+        if n.is_multiple_of(POLL_STRIDE) {
+            check_cx(cx, "round_face_bound")?;
+        }
+        if !net.upright(n, positions) {
+            return Err(refused("one of its triangles lies upside down".into()));
+        }
+        strays = strays.max(net.strays(n, positions));
+    }
+    Ok((net.triangles.into_iter().map(|(t, _)| t).collect(), strays))
+}
+
+/// Halve inner edges until no triangle may stray further than the tolerance.
+fn refine(
+    net: &mut Net,
+    positions: &mut Vec<Point3>,
+    limits: StepBrepLimits,
+    source_fingerprint: u64,
+    refused: &dyn Fn(String) -> StepBrepRefusal,
+    cx: &Cx<'_>,
+) -> Result<(), StepBrepRefusal> {
+    let mut waiting: VecDeque<usize> = (0..net.triangles.len()).collect();
+    let mut steps = 0_usize;
+    while let Some(n) = waiting.pop_front() {
+        if steps.is_multiple_of(POLL_STRIDE) {
+            check_cx(cx, "round_face_refine")?;
+        }
+        steps += 1;
+        let strays = net.strays(n, positions);
+        if strays <= limits.chord_tol_m {
+            continue;
+        }
+        let (corners, places) = net.triangles[n];
+        let mut longest: Option<(f64, u32)> = None;
+        let mut rim = 0.0_f64;
+        for k in 0..3 {
+            let (a, b) = (corners[k], corners[(k + 1) % 3]);
+            let (p, q) = (places[k], places[(k + 1) % 3]);
+            let ends = [positions[a as usize], positions[b as usize]];
+            if !net.left.contains_key(&(b, a)) {
+                // No triangle on an edge of the outline strays less than the edge does by itself.
+                let [from, to] = ends;
+                rim = rim.max(net.sheet.strays(&[p, q, q], [from, to, to]));
+                continue;
+            }
+            let bend = net.sheet.bend_of([p, q], ends);
+            if bend > 0.0 && longest.is_none_or(|(most, _)| bend > most) {
+                longest = Some((bend, a));
+            }
+        }
+        let Some((_, first)) = longest.filter(|_| rim <= limits.chord_tol_m) else {
+            return Err(refused(format!(
+                "its edges alone may stray {strays} m from it, more than the {} m allowed",
+                limits.chord_tol_m
+            )));
+        };
+        let ([a, b, c], [pa, pb, pc]) = net.starting(n, first);
+        let m = net.left[&(b, a)];
+        let ([_, _, d], [qb, qa, qd]) = net.starting(m, b);
+        if c == d {
+            return Err(refused("two of its triangles lie on each other".into()));
+        }
+        if net.triangles.len() + 2 > limits.max_output_triangles {
+            return Err(StepBrepRefusal::Resource {
+                source_fingerprint,
+                stage: "round_face_refine",
+                what: format!(
+                    "more than {} triangles for a deviation of {} m",
+                    limits.max_output_triangles, limits.chord_tol_m
+                ),
+            });
+        }
+        let half = |p: Place, q: Place| [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])];
+        let (pm, qm) = (half(pa, pb), half(qa, qb));
+        let middle = positions.len() as u32;
+        positions.push(net.sheet.point(pm));
+        net.lift(n);
+        net.lift(m);
+        let last = net.triangles.len();
+        net.put(n, ([a, middle, c], [pa, pm, pc]));
+        net.put(m, ([b, middle, d], [qb, qm, qd]));
+        net.put(last, ([middle, b, c], [pm, pb, pc]));
+        net.put(last + 1, ([middle, a, d], [qm, qa, qd]));
+        waiting.extend([n, m, last, last + 1]);
+        waiting.extend(net.flip(vec![(c, a), (b, c), (d, b), (a, d)], positions, cx)?);
+    }
+    Ok(())
+}

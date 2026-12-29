@@ -112,7 +112,8 @@ pub use step_brep::{
     StepBrepTessellation, StepBrepTessellationReceipt, StepBrepVertex, StepExportDeviationReceipt,
     StepLengthUnit, StepRoundTripReceipt, decode_step_brep, evaluate_manufacturing_predicates,
     export_step_brep, import_step_brep_to_sdf, refit_sdf_to_step_brep, soup_to_planar_step_brep,
-    step_brep_import_converter_spec, step_nurbs_refit_export_converter_spec, tessellate_step_brep,
+    step_brep_import_converter_spec, step_brep_solids, step_nurbs_refit_export_converter_spec,
+    tessellate_step_brep,
 };
 pub use step_faceted::{
     DecodedFacetedBrep, STEP_FACETED_DECODER_VERSION, STEP_FACETED_MATERIALIZER_NAME,

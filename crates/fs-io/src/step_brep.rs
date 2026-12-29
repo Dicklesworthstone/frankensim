@@ -9,6 +9,7 @@
 //!    `RATIONAL_B_SPLINE_CURVE`, `SURFACE_CURVE`, `SEAM_CURVE`), and analytic & NURBS
 //!    surfaces (`PLANE`, `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `SPHERICAL_SURFACE`,
 //!    `TOROIDAL_SURFACE`, `B_SPLINE_SURFACE_WITH_KNOTS`, `RATIONAL_B_SPLINE_SURFACE`).
+//!    Meshes every face within a stated chord bound (trimmed round faces in `round_face`).
 //!    Performs crack-free shared-edge adaptive tessellation with exact hole bridging
 //!    and routes through [`crate::import_step_tessellation`] to produce a receipt-backed
 //!    `Evidence<TiledSdf>` while refusing leaky or non-manifold solids with localized
@@ -47,8 +48,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::f64::consts::{PI, TAU};
 use std::fmt::Write as _;
 
+mod round_face;
+
 /// Versioned semantics label for the native STEP `ADVANCED_BREP` decoder & tessellator.
-pub const STEP_BREP_DECODER_VERSION: &str = "step-advanced-brep-v2";
+pub const STEP_BREP_DECODER_VERSION: &str = "step-advanced-brep-v3";
 /// Stable materializer identity stamped on STEP import receipts.
 pub const STEP_BREP_MATERIALIZER_NAME: &str = "fs-io-native-step-brep";
 /// Versioned semantics label for the pure-Rust STEP `ADVANCED_BREP` exporter.
@@ -1171,6 +1174,7 @@ pub fn decode_step_brep(
         find_manifold_solid_and_context(&by_id, solid_id, source_fingerprint)?;
     let source_unit = detect_length_unit(&by_id, context_id, source_fingerprint)?;
     let unit_scale = source_unit.to_metres();
+    let angle_scale = detect_angle_scale(&by_id, context_id);
 
     let solid_inst = get_inst(&by_id, target_solid_id, "solid", source_fingerprint)?;
     let solid_ent = find_component(solid_inst, "MANIFOLD_SOLID_BREP", "solid", source_fingerprint)?;
@@ -1207,6 +1211,7 @@ pub fn decode_step_brep(
         by_id: &by_id,
         source_fingerprint,
         unit_scale,
+        angle_scale,
         limits,
         vertices: Vec::new(),
         vertex_map: BTreeMap::new(),
@@ -1249,6 +1254,93 @@ pub fn decode_step_brep(
         },
         receipt,
     })
+}
+
+/// Solids that a file may hold beside a `MANIFOLD_SOLID_BREP`.
+const OTHER_SOLIDS: [&str; 8] = [
+    "FACETED_BREP",
+    "TESSELLATED_SOLID",
+    "CSG_SOLID",
+    "EXTRUDED_AREA_SOLID",
+    "REVOLVED_AREA_SOLID",
+    "EXTRUDED_FACE_SOLID",
+    "REVOLVED_FACE_SOLID",
+    "SWEPT_DISK_SOLID",
+];
+
+/// The IDs of every `MANIFOLD_SOLID_BREP` in a file whose solids all stand where they are drawn.
+///
+/// # Errors
+/// Returns [`StepBrepRefusal`] for a file without such a solid, for a solid with inner voids or of
+/// another kind, which would be missing from the list, and for an assembly that moves or repeats a
+/// part. [`decode_step_brep`] reads no placements, so a file that has one must not be taken for a set
+/// of parts in their places.
+pub fn step_brep_solids(parsed: &ParsedStep) -> Result<Vec<u64>, StepBrepRefusal> {
+    let source_fingerprint = parsed.receipt().source_fingerprint();
+    let by_id: BTreeMap<u64, &StepInstance> = parsed
+        .document()
+        .instances
+        .iter()
+        .map(|inst| (inst.id, inst))
+        .collect();
+    let refused = |instance_id: u64, what: &str| StepBrepRefusal::Entity {
+        source_fingerprint,
+        instance_id,
+        relationship: "root",
+        what: what.to_string(),
+    };
+    // Lengths stay in the unit of the file: only whether two places differ matters here.
+    let places = BrepDecoder {
+        by_id: &by_id,
+        source_fingerprint,
+        unit_scale: 1.0,
+        angle_scale: None,
+        limits: StepBrepLimits::default(),
+        vertices: Vec::new(),
+        vertex_map: BTreeMap::new(),
+        edges: Vec::new(),
+        edge_map: BTreeMap::new(),
+        total_control_points: 0,
+    };
+    let mut solids = Vec::new();
+    for (&id, inst) in &by_id {
+        if component(inst, "BREP_WITH_VOIDS").is_some() {
+            return Err(refused(id, "a solid with inner voids is not read yet"));
+        }
+        if component(inst, "MAPPED_ITEM").is_some() {
+            return Err(refused(id, "an assembly that repeats a part is not read yet"));
+        }
+        // The other way to place a part. It can also scale or mirror it.
+        if component(inst, "CARTESIAN_TRANSFORMATION_OPERATOR").is_some()
+            || component(inst, "CARTESIAN_TRANSFORMATION_OPERATOR_3D").is_some()
+        {
+            return Err(refused(id, "an assembly that moves a part is not read yet"));
+        }
+        for kind in OTHER_SOLIDS {
+            if component(inst, kind).is_some() {
+                return Err(refused(id, &format!("a solid of kind {kind} is not read here")));
+            }
+        }
+        if let Some(items) = component(inst, "ITEM_DEFINED_TRANSFORMATION") {
+            let place = |at: usize| {
+                expect_ref(items, at, id, "transform_item", source_fingerprint)
+                    .and_then(|item| places.decode_axis2_placement_3d(item))
+            };
+            let ((o, z, x, _), (p, w, u, _)) = (place(2)?, place(3)?);
+            let size = o.delta_from(Point3::new(0.0, 0.0, 0.0)).norm().max(1.0);
+            let turned = vec_sub(w, z).norm().max(vec_sub(u, x).norm());
+            if p.delta_from(o).norm() > 1e-9 * size || turned > 1e-9 {
+                return Err(refused(id, "an assembly that moves a part is not read yet"));
+            }
+        }
+        if component(inst, "MANIFOLD_SOLID_BREP").is_some() {
+            solids.push(id);
+        }
+    }
+    if solids.is_empty() {
+        return Err(refused(0, "STEP document contains no MANIFOLD_SOLID_BREP entity"));
+    }
+    Ok(solids)
 }
 
 fn detect_brep_profile(
@@ -1494,10 +1586,55 @@ fn detect_length_unit(
     })
 }
 
+/// The parameters of one component of an instance.
+fn component<'a>(inst: &'a StepInstance, name: &str) -> Option<&'a [StepValue]> {
+    inst.components
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(name))
+        .map(|c| c.parameters.as_slice())
+}
+
+/// Radians per unit of plane angle, `None` for a unit this reader does not know. A file that names
+/// no unit means radians.
+fn detect_angle_scale(
+    by_id: &BTreeMap<u64, &StepInstance>,
+    context_id: Option<u64>,
+) -> Option<f64> {
+    let context = context_id.and_then(|id| by_id.get(&id));
+    let units = context.and_then(|inst| component(inst, "GLOBAL_UNIT_ASSIGNED_CONTEXT"));
+    let Some(StepValue::Aggregate(units)) = units.and_then(<[StepValue]>::first) else {
+        return Some(1.0);
+    };
+    let angle = units
+        .iter()
+        .filter_map(|unit| match unit {
+            StepValue::Reference(id) => by_id.get(id),
+            _ => None,
+        })
+        .find(|inst| component(inst, "PLANE_ANGLE_UNIT").is_some());
+    let Some(angle) = angle else {
+        return Some(1.0);
+    };
+    if let Some([StepValue::String(name), ..]) = component(angle, "CONVERSION_BASED_UNIT") {
+        let degrees = name.to_ascii_uppercase().starts_with("DEG");
+        return degrees.then_some(PI / 180.0);
+    }
+    match component(angle, "SI_UNIT") {
+        Some([StepValue::Omitted, StepValue::Enumeration(name)])
+            if name.eq_ignore_ascii_case("RADIAN") =>
+        {
+            Some(1.0)
+        }
+        _ => None,
+    }
+}
+
 struct BrepDecoder<'a> {
     by_id: &'a BTreeMap<u64, &'a StepInstance>,
     source_fingerprint: u64,
     unit_scale: f64,
+    /// Radians per unit of angle, `None` if the file's unit is not known here.
+    angle_scale: Option<f64>,
     limits: StepBrepLimits,
     vertices: Vec<StepBrepVertex>,
     vertex_map: BTreeMap<u64, usize>,
@@ -2093,7 +2230,10 @@ impl BrepDecoder<'_> {
                 surf_id,
                 "conical_surface.semi_angle",
                 self.source_fingerprint,
-            )?;
+            )? * self.angle_scale.ok_or_else(|| StepBrepRefusal::Unit {
+                source_fingerprint: self.source_fingerprint,
+                what: format!("cone #{surf_id} has its angle in neither radians nor degrees"),
+            })?;
             if !(radius.is_finite()
                 && radius >= 0.0
                 && semi_angle_rad.is_finite()
@@ -2610,6 +2750,50 @@ fn second_difference(a: Point3, b: Point3, c: Point3, factors: &[[f64; 2]], i: u
     }
 }
 
+/// An upper bound of |c''| on a rational spline whose parameter runs from 0 to 1.
+///
+/// With A = w (P - o) the curve is c = o + A / w, and it stays within R = max |P - o| of o. For the
+/// least weight w0 that gives |c'| <= (|A'| + R |w'|) / w0 and
+/// |c''| <= (|A''| + 2 |c'| |w'| + R |w''|) / w0. The factors are those of `spline_factors`.
+fn rational_bend(bs: &StepBSplineCurve, factors: &[[f64; 2]]) -> f64 {
+    let (first, last) = (
+        bs.control_points[0],
+        bs.control_points[bs.control_points.len() - 1],
+    );
+    let middle = first.offset(last.delta_from(first).scale(0.5));
+    let least = bs.weights.iter().copied().fold(f64::INFINITY, f64::min);
+    let reach = bs
+        .control_points
+        .iter()
+        .map(|p| p.delta_from(middle).norm())
+        .fold(0.0, f64::max);
+    // First differences of A and w, each times its factor.
+    let slopes: Vec<(Vec3, f64)> = factors
+        .iter()
+        .enumerate()
+        .map(|(i, factor)| {
+            let [a, b] =
+                [i, i + 1].map(|k| bs.control_points[k].delta_from(middle).scale(bs.weights[k]));
+            (
+                vec_sub(b, a).scale(factor[0]),
+                (bs.weights[i + 1] - bs.weights[i]) * factor[0],
+            )
+        })
+        .collect();
+    let (mut a1, mut w1, mut a2, mut w2) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    for &(a, w) in &slopes {
+        a1 = a1.max(a.norm());
+        w1 = w1.max(w.abs());
+    }
+    for (pair, factor) in slopes.windows(2).zip(factors) {
+        a2 = a2.max(vec_sub(pair[1].0, pair[0].0).scale(factor[1]).norm());
+        w2 = w2.max(((pair[1].1 - pair[0].1) * factor[1]).abs());
+    }
+    let speed = (a1 + reach * w1) / least;
+    let bend = (a2 + 2.0 * speed * w1 + reach * w2) / least;
+    if bend.is_finite() { bend } else { f64::INFINITY }
+}
+
 // Nonnegative spline bases sum to one. Maxima of derivative control-vector
 // norms therefore bound derivatives everywhere, including between samples.
 // On an n by n grid the two linear interpolations cost (Muu+Mvv)/(8 n²).
@@ -2736,26 +2920,57 @@ fn spline_grid(
     Ok((edges, bounds))
 }
 
-/// Crack-free adaptive tessellation of a decoded STEP `ADVANCED_BREP` solid.
-///
-/// Every unique `EDGE_CURVE` is sampled once into a shared vertex pool so adjacent
-/// faces share bitwise-identical boundary vertices with zero T-junctions or seam cracks.
-///
-/// # Errors
-/// Returns [`StepBrepRefusal`] on degenerate trim loops, resource limit exhaustion,
-/// or cancellation.
-#[allow(clippy::too_many_lines)]
-pub fn tessellate_step_brep(
-    decoded: &DecodedStepBrep,
-    limits: StepBrepLimits,
-    cx: &Cx<'_>,
-) -> Result<StepBrepTessellation, StepBrepRefusal> {
-    let source_fingerprint = decoded.receipt.source_fingerprint;
-    check_cx(cx, "tessellate_step_brep")?;
-    limits.validate(source_fingerprint)?;
+fn is_round(surface: &StepBrepSurface) -> bool {
+    !matches!(
+        surface,
+        StepBrepSurface::Plane { .. } | StepBrepSurface::BSpline(_)
+    )
+}
 
-    let solid = &decoded.solid;
-    let (spline_segments, spline_bounds) = spline_grid(solid, limits, source_fingerprint, cx)?;
+fn edges_of(face: &StepBrepFace) -> impl Iterator<Item = usize> + '_ {
+    face.loops
+        .iter()
+        .flat_map(|lp| lp.edges.iter().map(|oe| oe.edge_index))
+}
+
+/// Whether a round face is bounded by anything but two whole circles and straight lines. Those two
+/// circles can be joined directly on a cylinder or cone.
+fn is_trimmed_round(solid: &StepBrepSolid, face: &StepBrepFace) -> bool {
+    let mut circles = BTreeSet::new();
+    let mut other = !matches!(
+        face.surface,
+        StepBrepSurface::Cylinder { .. } | StepBrepSurface::Cone { .. }
+    );
+    for index in edges_of(face) {
+        let edge = &solid.edges[index];
+        match edge.curve {
+            StepBrepCurve::Circle { .. } if edge.start_vertex == edge.end_vertex => {
+                circles.insert(index);
+            }
+            StepBrepCurve::Line { .. } => {}
+            _ => other = true,
+        }
+    }
+    is_round(&face.surface) && (other || circles.len() != 2)
+}
+
+struct MeshedFaces {
+    positions: Vec<Point3>,
+    triangles: Vec<[u32; 3]>,
+    face_ids: Vec<usize>,
+    max_dev_m: f64,
+}
+
+/// Sample every edge once and mesh every face between its samples. Returns `None` if a round face
+/// needs finer edges, which are then marked in `fine`.
+fn mesh_faces(
+    solid: &StepBrepSolid,
+    limits: StepBrepLimits,
+    (spline_segments, spline_bounds): (&[usize], &[f64]),
+    fine: &mut [bool],
+    source_fingerprint: u64,
+    cx: &Cx<'_>,
+) -> Result<Option<MeshedFaces>, StepBrepRefusal> {
     let mut positions: Vec<Point3> = solid.vertices.iter().map(|v| v.position).collect();
     let mut max_dev_m: f64 = 0.0;
 
@@ -2768,8 +2983,12 @@ pub fn tessellate_step_brep(
         if ei.is_multiple_of(POLL_STRIDE) {
             check_cx(cx, "tessellate_edges")?;
         }
+        let mut sampling = limits;
+        if fine[ei] {
+            sampling.chord_tol_m *= round_face::EDGE_SHARE;
+        }
         let (pts, dev) = sample_edge_curve(
-            solid, edge, limits, spline_segments[ei], &mut positions, source_fingerprint, cx,
+            solid, edge, sampling, spline_segments[ei], &mut positions, source_fingerprint, cx,
         )?;
         if !dev.is_finite() || dev > limits.chord_tol_m {
             return Err(StepBrepRefusal::Resource {
@@ -2785,12 +3004,13 @@ pub fn tessellate_step_brep(
     // Step 2: Tessellate each ADVANCED_FACE respecting exact shared edge vertices.
     let mut triangles: Vec<[u32; 3]> = Vec::new();
     let mut face_ids: Vec<usize> = Vec::new();
+    let mut again = false;
 
     for (fi, face) in solid.faces.iter().enumerate() {
         if fi.is_multiple_of(POLL_STRIDE) {
             check_cx(cx, "tessellate_faces")?;
         }
-        let (ft, surf_dev) = tessellate_face(
+        let made = tessellate_face(
             solid,
             face,
             &edge_samples,
@@ -2798,7 +3018,18 @@ pub fn tessellate_step_brep(
             limits,
             source_fingerprint,
             cx,
-        )?;
+        );
+        if is_round(&face.surface)
+            && matches!(made, Err(StepBrepRefusal::Geometry { .. }))
+            && edges_of(face).any(|edge| !fine[edge])
+        {
+            for edge in edges_of(face) {
+                fine[edge] = true;
+            }
+            again = true;
+            continue;
+        }
+        let (ft, surf_dev) = made?;
         // The spline term bounds interpolation at exact surface vertices.
         // The convex combination of actual vertex offsets costs at most
         // the largest such offset, including at shared trims.
@@ -2826,6 +3057,60 @@ pub fn tessellate_step_brep(
             face_ids.push(fi);
         }
     }
+
+    Ok((!again).then_some(MeshedFaces {
+        positions,
+        triangles,
+        face_ids,
+        max_dev_m,
+    }))
+}
+
+/// Crack-free adaptive tessellation of a decoded STEP `ADVANCED_BREP` solid.
+///
+/// Every unique `EDGE_CURVE` is sampled once into a shared vertex pool so adjacent
+/// faces share bitwise-identical boundary vertices with zero T-junctions or seam cracks.
+///
+/// # Errors
+/// Returns [`StepBrepRefusal`] on degenerate trim loops, resource limit exhaustion,
+/// or cancellation.
+#[allow(clippy::too_many_lines)]
+pub fn tessellate_step_brep(
+    decoded: &DecodedStepBrep,
+    limits: StepBrepLimits,
+    cx: &Cx<'_>,
+) -> Result<StepBrepTessellation, StepBrepRefusal> {
+    let source_fingerprint = decoded.receipt.source_fingerprint;
+    check_cx(cx, "tessellate_step_brep")?;
+    limits.validate(source_fingerprint)?;
+
+    let solid = &decoded.solid;
+    let (spline_segments, spline_bounds) = spline_grid(solid, limits, source_fingerprint, cx)?;
+    // The edges of a trimmed round face are sampled finer from the start, those of any other round
+    // face once it asks for it. Then the solid is meshed again. Edges only get finer, so this ends.
+    let mut fine = vec![false; solid.edges.len()];
+    for face in solid.faces.iter().filter(|face| is_trimmed_round(solid, face)) {
+        for edge in edges_of(face) {
+            fine[edge] = true;
+        }
+    }
+    let MeshedFaces {
+        positions,
+        triangles,
+        face_ids,
+        max_dev_m,
+    } = loop {
+        if let Some(meshed) = mesh_faces(
+            solid,
+            limits,
+            (&spline_segments, &spline_bounds),
+            &mut fine,
+            source_fingerprint,
+            cx,
+        )? {
+            break meshed;
+        }
+    };
 
     if triangles.is_empty() {
         return Err(StepBrepRefusal::Geometry {
@@ -3060,13 +3345,6 @@ fn sample_edge_curve(
         StepBrepCurve::BSpline(bs) => {
             bs.validate(source_fingerprint)?;
             let (t0, t1) = bs.domain();
-            if bs.weights.iter().any(|&w| w != 1.0) {
-                return Err(StepBrepRefusal::Geometry {
-                    source_fingerprint,
-                    stage: "spline_chord_bound",
-                    what: format!("edge #{} needs unit weights for a chord bound", edge.step_id),
-                });
-            }
             let factors = spline_factors(&bs.knots, bs.degree, edge.step_id, source_fingerprint, cx)?;
             let mut curvature = 0.0_f64;
             for (i, p) in bs.control_points.windows(3).enumerate() {
@@ -3074,6 +3352,9 @@ fn sample_edge_curve(
                     check_cx(cx, "spline_edge_bound")?;
                 }
                 curvature = curvature.max(second_difference(p[0], p[1], p[2], &factors, i));
+            }
+            if bs.weights.iter().any(|&w| w != 1.0) {
+                curvature = rational_bend(bs, &factors);
             }
             let n = if spline_segments == 0 {
                 (det::sqrt(curvature / (8.0 * limits.chord_tol_m)).ceil() as usize)
@@ -3265,58 +3546,9 @@ fn tessellate_face(
             source_fingerprint,
             cx,
         ),
-        StepBrepSurface::Sphere {
-            center,
-            axis,
-            x_dir,
-            y_dir,
-            radius,
-        } => tessellate_uv_general_face(
-            face,
-            &face.surface,
-            edge_samples,
-            positions,
-            limits,
-            source_fingerprint,
-            cx,
-            |p| {
-                let d = p.delta_from(*center);
-                let u = det::atan2(d.dot(*y_dir), d.dot(*x_dir));
-                let z = (d.dot(*axis) / (*radius).max(1e-12)).clamp(-1.0, 1.0);
-                let v = det::asin(z);
-                [u, v]
-            },
-            true,
-            false,
-        ),
-        StepBrepSurface::Torus {
-            center,
-            axis,
-            x_dir,
-            y_dir,
-            major_radius,
-            ..
-        } => tessellate_uv_general_face(
-            face,
-            &face.surface,
-            edge_samples,
-            positions,
-            limits,
-            source_fingerprint,
-            cx,
-            |p| {
-                let d = p.delta_from(*center);
-                let x = d.dot(*x_dir);
-                let y = d.dot(*y_dir);
-                let z = d.dot(*axis);
-                let u = det::atan2(y, x);
-                let r_xy = det::sqrt(x * x + y * y);
-                let v = det::atan2(z, r_xy - *major_radius);
-                [u, v]
-            },
-            true,
-            true,
-        ),
+        StepBrepSurface::Sphere { .. } | StepBrepSurface::Torus { .. } => {
+            round_face::mesh_round_face(face, edge_samples, positions, limits, source_fingerprint, cx)
+        }
     }
 }
 
@@ -3495,27 +3727,13 @@ fn tessellate_cylinder_face(
             face.same_sense,
         );
         let dev = ring_chord_bound(&tris, positions, origin, axis, radius, 0.0, cx)?;
-        return Ok((tris, dev));
+        if dev <= limits.chord_tol_m {
+            return Ok((tris, dev));
+        }
     }
 
-    // General trimmed cylindrical patch (e.g. curved slot, partial cylinder, hole on side).
-    tessellate_uv_general_face(
-        face,
-        &face.surface,
-        edge_samples,
-        positions,
-        limits,
-        source_fingerprint,
-        cx,
-        |p| {
-            let d = p.delta_from(origin);
-            let u = det::atan2(d.dot(y_dir), d.dot(x_dir));
-            let v = d.dot(axis);
-            [u, v]
-        },
-        true,
-        false,
-    )
+    // Any other outline (a fillet, a slot, a hole in the side), or rings too coarse to join directly.
+    round_face::mesh_round_face(face, edge_samples, positions, limits, source_fingerprint, cx)
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Coherent cone-face ring/apex stitcher.
@@ -3599,7 +3817,9 @@ fn tessellate_cone_face(
         let dev = ring_chord_bound(
             &tris, positions, origin, axis, radius, det::tan(semi_angle_rad), cx,
         )?;
-        return Ok((tris, dev));
+        if dev <= limits.chord_tol_m {
+            return Ok((tris, dev));
+        }
     }
 
     if !non_seam_other && full_circles.len() == 1 && let Some((z_apex, apex_vid)) = apex_vertex {
@@ -3621,26 +3841,12 @@ fn tessellate_cone_face(
         let dev = ring_chord_bound(
             &tris, positions, origin, axis, radius, det::tan(semi_angle_rad), cx,
         )?;
-        return Ok((tris, dev));
+        if dev <= limits.chord_tol_m {
+            return Ok((tris, dev));
+        }
     }
 
-    tessellate_uv_general_face(
-        face,
-        &face.surface,
-        edge_samples,
-        positions,
-        limits,
-        source_fingerprint,
-        cx,
-        |p| {
-            let d = p.delta_from(origin);
-            let u = det::atan2(d.dot(y_dir), d.dot(x_dir));
-            let v = d.dot(axis);
-            [u, v]
-        },
-        true,
-        false,
-    )
+    round_face::mesh_round_face(face, edge_samples, positions, limits, source_fingerprint, cx)
 }
 
 /// Tessellate a tensor-product `B_SPLINE_SURFACE_WITH_KNOTS` face.
@@ -3804,155 +4010,6 @@ fn tessellate_bspline_face(
         stage: "spline_grid",
         what: format!("face #{} trims do not match the four spline isolines", face.step_id),
     })
-}
-
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn tessellate_uv_general_face<F>(
-    face: &StepBrepFace,
-    surface: &StepBrepSurface,
-    edge_samples: &[Vec<u32>],
-    positions: &mut Vec<Point3>,
-    limits: StepBrepLimits,
-    source_fingerprint: u64,
-    cx: &Cx<'_>,
-    uv_of: F,
-    periodic_u: bool,
-    periodic_v: bool,
-) -> Result<(Vec<[u32; 3]>, f64), StepBrepRefusal>
-where
-    F: Fn(Point3) -> [f64; 2],
-{
-    let mut uv_map: BTreeMap<u32, [f64; 2]> = BTreeMap::new();
-    let mut loops_verts: Vec<Vec<u32>> = Vec::with_capacity(face.loops.len());
-    for lp in &face.loops {
-        let ring = assemble_loop_vertices(lp, edge_samples, true);
-        if ring.len() < 3 {
-            continue;
-        }
-        // Unwrap periodic angles continuously along the loop so seam crossings stay contiguous.
-        let mut prev_uv: Option<[f64; 2]> = None;
-        for &vid in &ring {
-            let mut uv = uv_of(positions[vid as usize]);
-            if let Some(puv) = prev_uv {
-                if periodic_u {
-                    uv[0] = unwrap_angle(uv[0], puv[0]);
-                }
-                if periodic_v {
-                    uv[1] = unwrap_angle(uv[1], puv[1]);
-                }
-            }
-            uv_map.entry(vid).or_insert(uv);
-            prev_uv = Some(uv);
-        }
-        loops_verts.push(ring);
-    }
-
-    let project = |vi: u32| -> [f64; 2] {
-        let uv = uv_map
-            .get(&vi)
-            .copied()
-            .unwrap_or_else(|| uv_of(positions[vi as usize]));
-        if face.same_sense { uv } else { [uv[1], uv[0]] }
-    };
-
-    let mut tris = triangulate_2d_loops(positions, &loops_verts, &project, source_fingerprint, cx)?;
-
-    // Taylor-expand at the barycentric point. First-order terms cancel.
-    // Each coordinate has variance <= range²/4, so Cauchy-Schwarz bounds
-    // the mixed term. Centroids are refinement sites only.
-    let mut worst_dev = 0.0_f64;
-    let max_subdiv_tris = (tris.len() * 8)
-        .min(limits.max_surface_grid * limits.max_surface_grid * 4)
-        .min(limits.max_output_triangles);
-    let mut refined = Vec::with_capacity(tris.len());
-    let mut queue: VecDeque<([u32; 3], u8)> = tris.drain(..).map(|t| (t, 0u8)).collect();
-    while let Some((tri, depth)) = queue.pop_front() {
-        check_cx(cx, "refine_uv")?;
-        let [a, b, c] = tri;
-        let uva = uv_map
-            .get(&a)
-            .copied()
-            .unwrap_or_else(|| uv_of(positions[a as usize]));
-        let uvb = uv_map
-            .get(&b)
-            .copied()
-            .unwrap_or_else(|| uv_of(positions[b as usize]));
-        let uvc = uv_map
-            .get(&c)
-            .copied()
-            .unwrap_or_else(|| uv_of(positions[c as usize]));
-        let du = uva[0].max(uvb[0]).max(uvc[0]) - uva[0].min(uvb[0]).min(uvc[0]);
-        let lo = uva[1].min(uvb[1]).min(uvc[1]);
-        let hi = uva[1].max(uvb[1]).max(uvc[1]);
-        let dv = hi - lo;
-        let (uu, uv, vv) = match *surface {
-            StepBrepSurface::Cylinder { radius, .. } => (radius, 0.0, 0.0),
-            StepBrepSurface::Sphere { radius, .. } => (radius, radius, radius),
-            StepBrepSurface::Torus {
-                major_radius,
-                minor_radius,
-                ..
-            } => (major_radius + minor_radius, minor_radius, minor_radius),
-            StepBrepSurface::Cone {
-                radius,
-                semi_angle_rad,
-                ..
-            } => {
-                let slope = det::tan(semi_angle_rad);
-                let (x, y) = (radius + lo * slope, radius + hi * slope);
-                if x.min(y) < 0.0 {
-                    return Err(StepBrepRefusal::Geometry {
-                        source_fingerprint,
-                        stage: "refine_uv",
-                        what: format!("face #{} crosses the cone apex", face.step_id),
-                    });
-                }
-                (x.max(y), slope.abs(), 0.0)
-            }
-            StepBrepSurface::Plane { .. } | StepBrepSurface::BSpline(_) => unreachable!(),
-        };
-        let mut offset = 0.0_f64;
-        for (id, [u, v]) in tri.into_iter().zip([uva, uvb, uvc]) {
-            let d = surface
-                .eval_uv(u, v)
-                .delta_from(positions[id as usize])
-                .norm();
-            offset = if d.is_finite() {
-                offset.max(d)
-            } else {
-                f64::INFINITY
-            };
-        }
-        let dev = (offset + (uu * du * du + 2.0 * uv * du * dv + vv * dv * dv) / 8.0).next_up();
-        if !dev.is_finite() || dev > limits.chord_tol_m {
-            if !dev.is_finite() || depth >= 3 || refined.len() + queue.len() + 3 > max_subdiv_tris {
-                return Err(StepBrepRefusal::Resource {
-                    source_fingerprint,
-                    stage: "refine_uv",
-                    what: format!(
-                        "face #{} at depth {depth} cannot meet {} m, bound {dev} m",
-                        face.step_id, limits.chord_tol_m
-                    ),
-                });
-            }
-            let uvm = [
-                (uva[0] + uvb[0] + uvc[0]) / 3.0,
-                (uva[1] + uvb[1] + uvc[1]) / 3.0,
-            ];
-            let surf_pt = surface.eval_uv(uvm[0], uvm[1]);
-            let mid_id = positions.len() as u32;
-            positions.push(surf_pt);
-            uv_map.insert(mid_id, uvm);
-            queue.push_back(([a, b, mid_id], depth + 1));
-            queue.push_back(([b, c, mid_id], depth + 1));
-            queue.push_back(([c, a, mid_id], depth + 1));
-        } else {
-            worst_dev = worst_dev.max(dev);
-            refined.push(tri);
-        }
-    }
-
-    Ok((refined, worst_dev))
 }
 
 fn sort_ring_by_theta(
