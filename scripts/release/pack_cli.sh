@@ -114,7 +114,8 @@ cp "$packs"/{aluminum-pure-thermal-nbs-c447,shell-heat-transfer-oil-s2-2011,stee
     "$packs/al6061t6-lathe-0p30um-vacuum.fsintpk" \
     "$out/$name/examples/contact-pair/cold-hot.fsintpk" "$out/$name/materials/"
 echo "kitchen joint cold-hot.fsintpk is the synthetic fixture in examples/contact-pair/README.md"
-# Not in materials: there a card answers to any word of its name, and `mild steel` would fit two.
+# Not in materials: there a card answers to any word of its name, and `mild steel` would fit two. In the catalog it
+# answers to its whole name.
 if [ -n "$catalog" ]; then
     mkdir "$out/$name/catalog"
     cp "$catalog"/*.fsmcdpk "$catalog/CATALOG.tsv" "$catalog/LEFT_OUT.tsv" "$out/$name/catalog/"

@@ -40,22 +40,25 @@ when it names this same card. Its binding still has to match.
 
 A release archive has a folder `catalog` with about 500 cards whose sources allow
 copies. `catalog/CATALOG.tsv` lists the properties, licence and citation of each.
-Look at a card, copy it into `materials`, then use it by the words of its name:
+Look at a card, then write its whole name in a short file:
 
 ```sh
 ./frankensim material check catalog/inconel-x750-nasa-cr-71699.fsmcdpk
-cp catalog/inconel-x750-nasa-cr-71699.fsmcdpk materials/
 ```
 
 ```text
-material    inconel x750
+material    inconel-x750-nasa-cr-71699
 ```
 
-Copy only the cards you need. A name that fits two cards in `materials` is
-refused, and some cards of the catalog are second sources for a built-in
-material. Many hold at one temperature only, or their source states none; a run
-then says what is missing. `catalog/LEFT_OUT.tsv` names the bundles of this
-repository that are not in the folder, with the reason.
+For a part of the name the program lists the cards that have it and takes none:
+`nickel` is in the names of several steels. If you use a card often, copy it into
+`materials`; there `inconel x750` is enough. Copy only the cards you need. A name
+that fits two cards in `materials` is refused, and some cards of the catalog are
+second sources for a built-in material.
+
+Many cards hold at one temperature only, or their source states none; a run then
+says what is missing. `catalog/LEFT_OUT.tsv` names the bundles of this repository
+that are not in the folder, with the reason.
 
 ## Search for a property or choose a material
 

@@ -12,7 +12,7 @@ The data come from <commit>. Any version of the program that knows `material com
 folder serves the archives of all systems: `pack_cli.sh` takes it as its fifth argument.
 
 A bundle with a thermal conductivity or a Young's modulus becomes a card with its name as the state, so that a short
-file can say `material <name>` once the card lies in `materials`. The rest are property tables for `discover`.
+file can say `material <name>`. The rest are property tables for `discover`.
 """
 import io
 import re
@@ -35,7 +35,8 @@ WHY_NOT = {
 }
 HOW_TO_USE = """\
 # The numbers of a card: frankensim material check catalog/<name>.fsmcdpk
-# To use a card by name, copy its file into `materials` beside the program, or into `materials` in your own folder.
+# To use one in a short file, write its whole name: `material <name>`. If its file lies in `materials`, beside the
+# program or in your own folder, some words of the name are enough.
 # "no licence is known": the numbers were taken as facts, with their citation. Nobody has given a licence for them.
 """
 NAMED = {"thermal-conductivity", "young-modulus"}  # what a short file asks a card for
