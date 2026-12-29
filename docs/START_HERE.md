@@ -90,6 +90,15 @@ them no licence is known: those numbers were taken as facts, with their citation
 
 If you write only `inconel`, the program lists the cards that have the word in their name.
 
+If you know what the material has to do and not what it is called, ask for it by its values:
+
+```sh
+frankensim material find thermal-conductivity above "100 W/m/K" density below "3000 kg/m^3"
+```
+
+Each answer names the temperature and the conditions its number was published for, and says when a part may still miss the
+limit.
+
 So far the answer is the temperature of the metal. For a chip under it, say where the chip sits and what is in between, by
 thickness and conductivity or by the resistance on a data sheet (`0.4 K/W`), with how far off that may be. The limit then
 holds for the chip:

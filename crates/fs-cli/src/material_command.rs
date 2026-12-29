@@ -18,8 +18,13 @@ use crate::cli_output::{
 };
 use crate::{beside, discover, is_operand};
 
+mod find;
+
 const USAGE: &str = "frankensim material compile <folder> <new-pack>\n\
                      frankensim material check <folder|pack|name>\n\
+                     frankensim material find <property> [above <value>] [below <value>] ... [at <temperature>] [in <folder>]\n\
+                     Find reads materials and catalog, beside the program and in the working directory. An example:\n\
+                     frankensim material find thermal-conductivity above \"100 W/m/K\" density below \"3000 kg/m^3\" at 300K\n\
                      frankensim material cycle <request.json> <pack>  (replay a fitted magnetic cycle)\n\
                      frankensim material creep <request.json> <pack> <height> <area> <duration>\n\
                      For a measured solder hold, include units, e.g. 0.2mm 1mm^2 100s.\n\
@@ -37,6 +42,7 @@ pub(super) fn run(arguments: &[String], mode: OutputMode) -> CommandOutput {
             compile(Path::new(folder), Some(Path::new(output)), mode)
         }
         [verb, subject] if verb == "check" && is_operand(subject) => check(subject, mode),
+        [verb, words @ ..] if verb == "find" => find::run(words, mode),
         [verb, request, pack] if verb == "cycle" && is_operand(request) && is_operand(pack) => {
             cycle(Path::new(request), Path::new(pack), mode)
         }
@@ -74,7 +80,7 @@ pub(super) fn run(arguments: &[String], mode: OutputMode) -> CommandOutput {
             &Diagnostic::new(
                 "material",
                 "cli-material-usage",
-                "`material` compiles a folder of source rows into a card, or shows a card",
+                "`material` compiles a folder of source rows into a card, shows a card, or finds cards by their values",
                 USAGE,
             ),
             None,

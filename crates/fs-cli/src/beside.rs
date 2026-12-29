@@ -197,6 +197,19 @@ pub(crate) fn installed_packs() -> Vec<PathBuf> {
     catalog_files(material_folders())
 }
 
+/// Files for a search by value: the installed packs, then the `catalog` of a release beside the program or under the
+/// working directory.
+pub(crate) fn searched_packs() -> Vec<PathBuf> {
+    let program = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.to_path_buf()));
+    let catalogs = [program, Some(PathBuf::from("."))]
+        .into_iter()
+        .flatten()
+        .map(|folder| folder.join("catalog"));
+    catalog_files(material_folders().into_iter().chain(catalogs))
+}
+
 pub(crate) fn catalog_files(folders: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     files_in(
         folders,

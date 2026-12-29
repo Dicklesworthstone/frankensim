@@ -5659,6 +5659,23 @@ pack. `material check <pack>` decodes a file or an installed name and reports
 its identity, hash and contents. Successful decoding says nothing about the
 accuracy of the supplier's numbers.
 
+`material find <property> [above <value>] [below <value>] ... [at <temperature>]
+[in <folder>]` lists the material cards and property packs whose published
+values keep every limit. It reads the installed packs and the `catalog` folder
+beside the program or in the working directory, or only `<folder>`; the same
+pack counts once. Without `at` the temperature is 293.15 K. Each value comes
+from the evaluator that binds a card to a run, under the conditions its source
+fixes. Nothing is extrapolated: a value published within 10 K of the asked
+temperature (within a thirtieth of it below 300 K) is shown with the
+temperature it was published for, and a farther one is left out. A value whose
+source names no temperature counts as one at 293.15 K and says so. A card that
+leaves a condition open is named under `needs_a_condition` and not evaluated.
+Values of one card appear together only under conditions that agree. A value
+whose stated uncertainty or spread from part to part crosses a limit is marked.
+The order is that of the first property. An unknown property, a unit of another
+kind and a folder without cards are refused. The list is no recommendation and
+no statement about materials without a card.
+
 In `--json` output for both `material check` and `material compile`, a
 tabulated property row additionally carries `curve.axis`, `curve.axis_unit`,
 `curve.interpolation` (`tabulated`, `linear` or `constant`) and
