@@ -11,14 +11,15 @@ import {compareLoads,matchedBands,mismatch,toneOf} from "../src/drums/tone";
 import {between,brightness,peaks,transform} from "../src/drums/plots";
 import {LiveSet,padPlace,pads,type Hit} from "../src/drums/live";
 
-test("faster cymbals changes only ride and hat spacing and preserves the playing controls",()=>{
+test("faster cymbals changes only the ride and the hat and preserves the playing controls",()=>{
   const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop);
   const grids=()=>Object.fromEntries(kit.timing().map(({piece})=>[piece,kit.spacing(piece)]));
   const before=grids();
   kit.wires(false);kit.press(12);
   kit.fastCymbals=true;
   assert.deepEqual(grids(),{...before,hihat:6.5,ride:4.875});
-  assert.ok(kit.spacing("hihat")>before.hihat!&&kit.spacing("ride")>before.ride!);
+  assert.ok(kit.spacing("hihat")>before.hihat!);
+  assert.equal(kit.minimumRate("ride"),24000,"the lighter ride is lighter by its clock and its waves, not by its grid");
   kit.fastCymbals=false;
   assert.deepEqual(grids(),before);
   assert.equal(kit.panel.wires,false);
@@ -186,6 +187,26 @@ test("full-rate snare and cymbals switch independently and can compare in revers
   const a={wire:.16,hz:16000},b={...a,hz:48000};
   const prior=(next:typeof a)=>compareLoads([a],next,t=>t.wire,undefined,undefined,t=>t.hz);
   assert.equal(prior(b),a);assert.equal(prior({...b,wire:0}),undefined);
+});
+
+test("the full ride keeps its waves to 19 kHz at its own rate, and faster cymbals plays the lighter one",()=>{
+  const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop);
+  const ride=()=>{
+    kit.hits.splice(0,kit.hits.length,{piece:"ride",frame:0,x:.04,y:0,v:2} as Hit);
+    const {live,trial}=kit.phrase(),track=live.tracks.find(t=>t.piece==="ride")!;
+    return {trial,scale:track.scale,reduction:track.reduction as {shortWaves?:readonly number[];without?:readonly string[]},
+      settings:"cards" in track?track.cards!.settings:""};
+  };
+  const full=ride();
+  assert.deepEqual([full.scale,kit.minimumRate("ride"),full.reduction.shortWaves],[5.5,48000,[1.3,19000]]);
+  assert.match(full.settings,/^wave-speed\tsheet$/m);
+  assert.equal(full.reduction.without,undefined);
+  assert.equal(full.trial,undefined,"half the rate cannot hold waves of 19 kHz, so there is nothing to compare");
+  kit.fastCymbals=true;
+  const light=ride();
+  assert.deepEqual([light.scale,kit.minimumRate("ride"),light.reduction.shortWaves],[4.875,24000,[2,9000]]);
+  assert.deepEqual(light.reduction.without,["wave-speed"]);
+  assert.deepEqual([light.trial!.from,light.trial!.to],[24000,48000]);
 });
 
 test("omitting cymbal peak searches leaves every plotted bin unchanged",()=>{

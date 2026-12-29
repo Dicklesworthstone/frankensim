@@ -732,7 +732,7 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
     show();padBar.append(wires);
     const speed=document.createElement("button");
     speed.id="fastCymbals";speed.textContent="Faster cymbals";
-    speed.title="Restart just the hi-hat and ride on a coarser grid. Their tone can change.";
+    speed.title="Restart just the hi-hat and ride on a coarser grid, the ride without its waves above 9 kHz. Their tone changes.";
     const choose=(on:boolean)=>{l.fastCymbals=fastCymbals=on;pressed(speed,on);};
     speed.onclick=()=>choose(!l.fastCymbals);
     choose(fastCymbals);padBar.append(speed);
@@ -813,7 +813,7 @@ function timing(l:LiveSet){
   const note=document.createElement("p"),table=document.createElement("table");
   box.id="timing";title.textContent=timingTitle(l.station);
   note.textContent="At 1× the solver takes one second to produce a second of sound. Higher is faster. Lost sound counts audio that arrived late or was skipped since each piece started."+
-    (l.station==="kit"?" Faster cymbals uses fewer grid points on the hi-hat and ride at either rate.":"");
+    (l.station==="kit"?" Faster cymbals uses fewer grid points on the hi-hat and ride at either rate, and leaves out the ride’s waves above 9 kHz.":"");
   table.innerHTML="<tr><th>Piece<th>Solve rate<th>Lost sound</tr>";
   const rows=l.timing().map(({piece})=>{
     const row=table.insertRow();
@@ -831,9 +831,9 @@ function timing(l:LiveSet){
   box.append(title);
   if(l.station==="kit"){
     const advice=document.createElement("p"),rates=document.createElement("div");
-    advice.textContent="The snare starts at 16 kHz, the hi-hat and ride at 24 kHz. Raise either minimum and strike again to compare on the same grid. Only those pieces restart. Turn it off if you hear gaps.";
+    advice.textContent="The snare starts at 16 kHz and the hi-hat at 24 kHz. Raise either minimum and strike again to compare on the same grid. Only those pieces restart. The ride’s fuller model always takes the 48 kHz its shortest waves need. Its lighter one follows the hi-hat. Turn it off if you hear gaps.";
     rates.className="bodyTools";
-    for(const [group,name,piece] of [["snare","Snare","snare"],["cymbals","Hi-hat and ride","hihat"]] as const){
+    for(const [group,name,piece] of [["snare","Snare","snare"],["cymbals","Hi-hat","hihat"]] as const){
       const b=document.createElement("button");
       b.id=group+"48";b.textContent=name+" · 48 kHz";
       const show=()=>pressed(b,l.minimumRate(piece)===48000);
@@ -864,7 +864,7 @@ function timing(l:LiveSet){
 function compared(station:Station){
   const box=document.createElement("details"),title=document.createElement("summary"),text=document.createElement("p"),table=document.createElement("table");
   box.id="comparison";title.textContent="How much does the live grid change the sound?";
-  text.textContent="These reference figures come from an earlier solver build. For your own settings, strike a drum and choose “Compare the same strike”. One stroke was solved for 0.4 seconds on the standard live grid and on a finer grid"+(station==="kit"?", using film, steel and bronze with Faster cymbals off, the snare wires at 0.09 N/m and the hi-hat open.":", using plastic heads in ordinary air.")+
+  text.textContent="These reference figures come from an earlier solver build. For your own settings, strike a drum and choose “Compare the same strike”. One stroke was solved for 0.4 seconds (the ride for 0.1) on the standard live grid and on a finer grid"+(station==="kit"?", using film, steel and bronze with Faster cymbals off and the ride’s fuller model, the snare wires at 0.09 N/m and the hi-hat open.":", using plastic heads in ordinary air.")+
     " Positive values mean louder or higher on the live grid. Peak shows how far the strongest nearby tone shifted (100 cents per semitone). Bands are octave centres within 4 dB. Bands more than 40 dB below the loudest are left out.";
   table.innerHTML="<tr><th>Piece<th>Level<br>dB<th>Peak<br>cents<th>Bands<br>Hz</tr>";
   const signed=(n:number,digits=0)=>(n>0?"+":n<0?"−":"")+Math.abs(n).toFixed(digits);
@@ -1320,10 +1320,12 @@ function preparing(){
   if(gas)write("medium",`${live.atmosphere==="helium"?"Helium":"Air"} at ${gas.pressurePa/101325} atm · ${gas.densityKgM3.toFixed(3)} kg/m³ · sound speed ${gas.soundSpeedMps.toFixed(0)} m/s`);
   const bad=[...live.problems.keys()].map(p=>liveNames[p]),slow=live.slow;
   const cymbals=slow.includes(names.hihat)||slow.includes(names.ride);
-  const high=cymbals&&live.minimumRate("hihat")===48000||slow.includes(names.snare)&&live.minimumRate("snare")===48000;
+  const high=cymbals&&live.minimumRate("hihat")===48000&&(live.fastCymbals||slow.includes(names.hihat))||slow.includes(names.snare)&&live.minimumRate("snare")===48000;
   const preparing=live.prepared+live.problems.size<live.count;
   write("ready",[preparing?`Preparing the drums: ${live.prepared} of ${live.count}. Play the ones that are lit.`:
     live.prepared?"Play with the keys, the mouse, a finger on the drum, or a MIDI pad. Every stroke is solved as you play it.":"The instruments could not start.",
+    live.growing.length?`A fuller model is still being built: ${live.growing.join(", ")}. The lighter one plays until then.`:"",
+    live.kept.length?`The fuller model needs a faster or less busy device, so the lighter one stays: ${live.kept.join(", ")}.`:"",
     bad.length?`Not playing: ${bad.join(", ")}. Press “${stations[live.station]}” to try again.`:"",slow.length?`Too much for this computer just now, so the sound had gaps: ${slow.join(", ")}.`:"",
     high?`Try turning off 48 kHz under “${timingTitle(live.station)}”.`:cymbals&&!live.fastCymbals?"Try Faster cymbals below the kit.":
       slow.length&&scene?.studio?`Try WebGL 2 under “${timingTitle(live.station)}”`:""].filter(Boolean).join(" "));

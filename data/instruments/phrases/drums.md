@@ -489,8 +489,13 @@ from [another](../descriptions/drums/session-kit.gold-14k.tsv). The slider
 "Pull on each wire" changes the pull on the snare's strands from 3 to 8 N.
 
 A coarse grid slows short bending waves down, by 9 % where six points share a
-wavelength. The bending energy of the hi-hat and the splash has one more term
-of its series, which leaves 1.5 %. The hi-hat of the performance has it too.
+wavelength. The bending energy of the hi-hat, the splash and the fuller ride
+has one more term of its series, which leaves 1.5 %. The hi-hat of the
+performance has it too.
+
+The ride comes in two models. The lighter one plays at once. The fuller one is
+built beside it, and takes over between two strokes if the device solves it at
+least twice as fast as it sounds. On a slower device the lighter one stays.
 
 The playable splash is the model that the notes of the recorded kit name, an
 8-inch Paiste PST 5. A test [weighed one](https://www.bonedo.de/artikel/einzelansicht/paiste-pst5-medium-becken-2014er-version-test.html)
@@ -510,7 +515,7 @@ in the performance. A drum struck with the mouse or a finger is struck exactly
 where it is touched.
 
 One stroke on each piece, half a second, measured with that panel on 26
-December 2026. The level is the finer solution's against the live one, at the
+December 2026, and the two rides on 28 December. The level is the finer solution's against the live one, at the
 place where the live drums are heard:
 
 | Piece | Live: points, clock | Finer: points, clock | All of it | Grid alone | Time step alone | More air shapes alone |
@@ -521,7 +526,8 @@ place where the live drums are heard:
 | Floor tom | 437, 12 kHz | 2617, 48 kHz | +1.2 dB | +0.4 dB | 0.0 dB | −0.1 dB |
 | Hi-hat | 136, 24 kHz | 828, 144 kHz | +5.5 dB | +2.4 dB | +2.1 dB | |
 | Crash | 128, 48 kHz | 1136, 96 kHz | | +1.2 dB | | |
-| Ride | 260, 24 kHz | 1312, 96 kHz | +2.0 dB | +0.9 dB | +1.1 dB | |
+| Ride | 176, 48 kHz | 1312, 96 kHz | | 0.0 dB | | |
+| Lighter ride | 260, 24 kHz | 1312, 96 kHz | +3.0 dB | +1.0 dB | 0.0 dB | |
 | Splash | 220, 48 kHz | 400, 96 kHz | −0.2 dB | −1.2 dB | +1.0 dB | |
 | Left kettle | 697, 12 kHz | 1933, 48 kHz | −0.2 dB | −0.2 dB | 0.0 dB | +0.2 dB |
 | Right kettle | 697, 12 kHz | 1933, 48 kHz | −0.3 dB | 0.0 dB | 0.0 dB | −0.2 dB |
@@ -541,15 +547,17 @@ shows what a coarse grid does:
 - A crash and a ride need short waves that their live grid cannot carry. The
   page holds those on a second, finer grid, as modes that the stick's landing
   sets off. The crash then lies within 2 dB of the finer solution in every
-  octave from 63 Hz to 8 kHz. The ride does up to 4 kHz and is 7 dB too weak
-  at 8 kHz: at its 24,000 steps a second no wave of the live plate can swing
-  faster than 6.6 kHz, so above that it has the held modes alone.
+  octave from 63 Hz to 8 kHz, and so does the fuller ride from 125 Hz to
+  8 kHz. The lighter ride does up to 4 kHz and is 6.5 dB too weak at 8 kHz: at
+  its 24,000 steps a second no wave of the live plate can swing faster than
+  6.6 kHz, so above that it has the held modes alone. Both rides were measured
+  over the first tenth of a second of a stroke, the other pieces over 0.4 s.
 - The splash runs at 48,000 steps a second. Shapes of its plate that would need
   a faster clock are slowed to one that this rate can follow. It lies within
   3.5 dB of the finer solution in every octave up to 4 kHz and is 4.5 dB too
   weak at 8 kHz.
 - The hi-hat has no second grid, because its two cymbals press on one another,
-  and it takes 24,000 steps a second like the ride. Its octave at 8 kHz is
+  and it takes 24,000 steps a second. Its octave at 8 kHz is
   18 dB too weak and the one at 2 kHz 6 dB too strong, so played live it
   sounds softer and darker than the finer solution. The coarse grid and the
   long time step each cost it about 2 dB of its level.

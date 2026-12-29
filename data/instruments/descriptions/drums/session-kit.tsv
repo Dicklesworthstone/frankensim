@@ -90,7 +90,8 @@ set	hihat	air-loss	all
 # On felts without it the closed pair bobs at 27 Hz for half a second after the foot has come down, and its rims part and meet again.
 set	hihat	felts	1.01e5,2.02e5,0.25
 
-# WAVES of the hi-hat's two sheets and of the splash. On a square grid short bending waves turn too slowly: by 9 % where six nodes share a wavelength,
+# WAVES of the hi-hat's two sheets, of the splash and of the ride. On a square grid short bending waves turn too slowly: by 9 % where six nodes share a wavelength,
 # by 23 % where 3.6 do. With `sheet` the bending energy gets the next term of its series, and the errors are 1.5 % and 9 %.
 set	hihat	wave-speed	sheet
 set	splash	wave-speed	sheet
+set	ride	wave-speed	sheet

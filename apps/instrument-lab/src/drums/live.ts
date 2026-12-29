@@ -52,6 +52,16 @@ const kits={film:kitSettings(sessionKit),gold:kitSettings(sessionKit,sessionGold
 export const strainer={min:3,max:8,...strainerOf(kits.film)};
 /** What a coarse grid needs or leaves out beside its clock and its air. */
 type Extras={shortWaves?:readonly number[];without?:readonly string[];contactAccuracy?:number;heldClockHz?:number};
+type Row={scale:number;clockHz:number;airReach:number|null}&Extras;
+/** A piece's row, or the lighter one that plays until the full one is built, and for good under Faster cymbals. */
+const rowOf=(p:Piece,light:boolean):Row=>{
+  const full=detail.pieces[p] as Row&{light?:Row&{fullRunsAt:number}};
+  return light&&full.light||full;
+};
+const hasLight=(p:Piece)=>"light" in detail.pieces[p];
+/** How many times faster than its own sound a full model must run on this device before it may take over. On a Mac
+ * kept busy by other work, a ride measured at 2.0 to 2.7 lost under 0.5% of its sound, one at 1.6 lost 0.8% and one at 1.4 1.8%. */
+const TAKES_OVER_AT=2;
 /** Each piece's grid, clock and air for playing, with one stroke's measured distance from the full solution. */
 export type Closeness={scale:number;clockHz:number;airReach:number|null;levelDb:number;cents:number;bandsDb:Record<string,number>;goodToHz:number|null};
 export const closeness=(s:Station)=>cast(s).map(p=>({piece:p as Piece,...detail.pieces[p] as Closeness}));
@@ -61,7 +71,10 @@ const hatOrRide=(p:string)=>p==="hihat"||p==="ride";
 // Keep the snare's wire settling and enclosed air small enough for one browser.
 /** What a finer grid still leaves out. The hi-hat keeps the live number of places where its rims can meet: with the
  * performance's 150 a comparison would take minutes. */
-const finerReduction=(p:Piece|"snare-off")=>p==="hihat"?{slowestClockHz:48000,airReach:undefined,without:(detail.pieces.hihat as Extras).without??[]}:undefined;
+const finerReduction=(p:Piece|"snare-off",shortWaves?:readonly number[])=>p==="hihat"?{slowestClockHz:48000,airReach:undefined,without:(detail.pieces.hihat as Extras).without??[]}:
+  heldBeside(p,shortWaves)?{slowestClockHz:48000,airReach:undefined,shortWaves}:undefined;
+/** Short waves from a grid finer than the comparison's own, which it therefore cannot carry itself. */
+const heldBeside=(p:Piece|"snare-off",shortWaves?:readonly number[])=>shortWaves&&shortWaves[0]!<finerGrid(p)?shortWaves:undefined;
 const finerGrid=(p:Piece|"snare-off")=>p==="snare"||p==="snare-off"?4:vessel(p)?1.2:p.startsWith("tom-")?1.4:2;
 /** A place to play: fractions of the radius, and the speed of a firm stroke there [m/s]. */
 export type Pad=Attack & {key:string;label:string};
@@ -116,7 +129,11 @@ function picture(grid:Parameters<typeof surfaceMap>[0],inner:number,facing=1){
   const map=surfaceMap(grid,inner,RINGS,SPOKES);
   return {map,facing,travel:new Float32Array(map.length),velocity:new Float32Array(map.length)};
 }
-type Lane={lane:KitLane;ready?:KitReady;field?:KitField;pending:KitField[];asleep:boolean;rate?:number;
+type Lane={lane:KitLane;
+  /** What the mixer calls it, and whether it is the piece's lighter model. */
+  name:string;light:boolean;
+  /** A lighter model that has been relieved keeps its lane at least until this frame. */
+  until?:number;ready?:KitReady;field?:KitField;pending:KitField[];asleep:boolean;rate?:number;
   upper?:ReturnType<typeof picture>;lower?:ReturnType<typeof picture>;peak:number;missed:number;gap:number;clear?:boolean};
 /** Pressures the vessels can be solved in, in atmospheres. */
 export const airs=[.1,.2,.35,.5,.7,1,1.5,2,3,4];
@@ -152,6 +169,11 @@ export class LiveSet{
   private readonly forces=new Map<Voice,Bearing>();
   private readonly wrists=new Map<Voice,Bearing>();
   private readonly lanes=new Map<Voice,Lane>();
+  /** Full models still being built, and lighter ones that still ring after theirs took over. */
+  private readonly coming=new Map<Voice,KitLane>();
+  private readonly leaving=new Map<Voice,Lane>();
+  /** Pieces whose lighter model stays because this device is not fast enough for the full one. */
+  private readonly stayed=new Set<Voice>();
   private coarse=false;
   private fullRate={snare:false,cymbals:false};
   private closed=false;
@@ -341,7 +363,7 @@ export class LiveSet{
       // packets the worker sent but that reached the mixer too late.
       let lost=0;
       for(const l of this.lanes.values()){
-        const stats=delivered[l.lane.piece];
+        const stats=delivered[l.name];
         if(!stats||!l.ready)continue;
         const missed=stats.gapFrames+stats.lateFrames;
         if(missed>l.missed){
@@ -380,19 +402,25 @@ export class LiveSet{
   toggleRate(group:"snare"|"cymbals"){
     if(this.closed||this.station!=="kit")return;
     this.fullRate[group]=!this.fullRate[group];
-    this.rebuild(group==="snare"?["snare"]:["hihat","ride"]);
+    this.rebuild(group==="snare"?["snare"]:(["hihat","ride"] as const).filter(p=>this.row(p).clockHz<48000));
   }
-  minimumRate(piece:Voice){
+  /** The model that sounds: the lighter one while the full one is being built, and under Faster cymbals. */
+  private isLight(piece:Voice){return this.coarse||!!this.lanes.get(piece)?.light;}
+  private row(piece:Voice,light=this.isLight(piece)){return rowOf(piece,light);}
+  minimumRate(piece:Voice,light=this.isLight(piece)){
     const full=piece==="snare"?this.fullRate.snare:hatOrRide(piece)&&this.fullRate.cymbals;
-    return full?48000:detail.pieces[piece].clockHz;
+    return full?48000:this.row(piece,light).clockHz;
   }
+  /** Names of the pieces whose full model is still being built beside a lighter one. */
+  get growing(){return [...this.coming.keys()].map(p=>liveNames[p]);}
+  get kept(){return [...this.stayed].map(p=>liveNames[p]);}
   solverRate(piece:Voice){return this.lanes.get(piece)?.ready?.info.rate??this.minimumRate(piece);}
   /** Only the visitor can trade spatial detail for speed. Keep the two
    * plates, pedal load, material, time step and common pressure gain. */
-  spacing(piece:Voice){
+  spacing(piece:Voice,light=this.isLight(piece)){
     if(this.coarse&&piece==="hihat")return 6.5;
     if(this.coarse&&piece==="ride")return 4.875;
-    return detail.pieces[piece].scale;
+    return this.row(piece,light).scale;
   }
   private rebuild(pieces:Voice[]){
     this.clearTrial?.();
@@ -400,6 +428,8 @@ export class LiveSet{
     const active=pieces.filter(p=>this.lanes.has(p));
     if(!active.length||!this.mix)return;
     for(const piece of active){
+      this.coming.get(piece)?.dispose();this.coming.delete(piece);this.stayed.delete(piece);
+      this.leaving.get(piece)?.lane.dispose();this.leaving.delete(piece);
       this.lanes.get(piece)!.lane.dispose();
       this.lanes.delete(piece);
       this.scoring.delete(piece);
@@ -424,18 +454,18 @@ export class LiveSet{
     }
     return [...rows].map(row=>row.join("\t")).join("\n");
   }
-  private assembly(piece:Voice,wires=this.panel.wires){
+  private assembly(piece:Voice,wires=this.panel.wires,light=this.isLight(piece)){
     const fill=this.atmosphere;
     const skins=this.palm?this.gold?goldVessels:vessels:(this.gold?goldFingers:fingers).cards;
     const gasRecord=fill==="helium"?"mixture 293.15 101325 mole 1 He 1":fill===1?undefined:`293.15 ${101325*fill} 0`;
     const off=piece==="snare"&&!wires;
     // The first nonuniform cavity modes in helium lie above the 900 Hz
     // live air cutoff. Retain the kettle description's full 1400 Hz.
-    const {airReach}=detail.pieces[piece],{shortWaves,without,contactAccuracy,heldClockHz}=detail.pieces[piece] as Extras;
+    const {airReach,shortWaves,without,contactAccuracy,heldClockHz}=this.row(piece,light);
     const name=off?"snare-off" as const:piece;
-    return {piece:name,scale:this.spacing(piece),
+    return {piece:name,scale:this.spacing(piece,light),
       strikers:piece.startsWith("bongo-")?bongoStrikers:undefined,
-      reduction:{slowestClockHz:this.minimumRate(piece),airReach:fill==="helium"?undefined:airReach??undefined,
+      reduction:{slowestClockHz:this.minimumRate(piece,light),airReach:fill==="helium"?undefined:airReach??undefined,
         ...(shortWaves&&{shortWaves}),...(without&&{without}),...(contactAccuracy&&{contactAccuracy}),...(heldClockHz&&{heldClockHz})},
       ...(vessel(piece)?{description:kettle(piece)?this.range.deck(piece,this.tuning[piece]):skins[piece],gasRecord}:
         {cards:{settings:this.settings(piece,!off)}})};
@@ -471,14 +501,16 @@ export class LiveSet{
     const live={type:"phrase",tracks,frames:end-start,compiled:this.compiled};
     // Every pass uses this snapshot, even if the pedal has since moved.
     // As in compareGrids, omit the live clock and air reductions on finer grids.
-    const finer={...live,tracks:tracks.map(t=>({...t,scale:finerGrid(t.piece),reduction:finerReduction(t.piece)}))};
+    const finer={...live,tracks:tracks.map(t=>({...t,scale:finerGrid(t.piece),reduction:finerReduction(t.piece,t.reduction.shortWaves)}))};
     // Keep the grid and 48 kHz output fixed. Compare either live setting to the other.
     const from=this.minimumRate("hihat"),to=from===48000?24000:48000;
-    const first=Math.min(pedal,hits.find(h=>hatOrRide(h.piece))?.frame??Infinity);
+    // The full ride needs 48 kHz for its short waves, so only the lighter one has two rates to compare.
+    const turns=(p:string)=>p==="hihat"||p==="ride"&&this.row(p).clockHz<48000;
+    const first=Math.min(pedal,hits.find(h=>turns(h.piece))?.frame??Infinity);
     // With just a foot, the opening can precede the closure by more
     // than the entire analysis window. Measure from the final move.
     const trial=Number.isFinite(first)?{from,to,at:(hits.length?first:last)-start,request:{...live,tracks:tracks.map(t=>
-      hatOrRide(t.piece)?{...t,reduction:{...t.reduction,slowestClockHz:to}}:t)}}:undefined;
+      turns(t.piece)?{...t,reduction:{...t.reduction,slowestClockHz:to}}:t)}}:undefined;
     return {live,finer,trial,count:hits.length};
   }
   solvePhrase(request:ReturnType<LiveSet["phrase"]>["live"|"finer"]){
@@ -497,8 +529,7 @@ export class LiveSet{
     const steady={...live,reduction:{...live.reduction,slowestClockHz:even}};
     const full={...live,reduction:{...live.reduction,slowestClockHz:even,airReach:undefined}};
     const options:{mode:string;title:string;labels:[string,string];note:string;first:typeof live;alternate?:typeof live}[]=[];
-    const {clockHz}=detail.pieces[piece];
-    const {shortWaves,heldClockHz}=detail.pieces[piece] as Extras;
+    const {clockHz,shortWaves,heldClockHz}=this.row(piece);
     if(live.reduction.airReach!==undefined||asked<48000||heldClockHz)
       options.push({mode:"full",title:"Live vs finer grid",labels:["Live","Finer"],first:live,
         alternate:piece==="hihat"?{...live,scale:finer,reduction:finerReduction(piece)!}:undefined,
@@ -506,10 +537,11 @@ export class LiveSet{
           hasHeads(piece)?"The finer grid also restores the full clock, the air settings and the stretch that travels through the heads.":
           heldClockHz?"The finer grid also steps as fast as the stiff bell asks. The live one slows the bell’s few fastest shapes instead.":
           "The finer grid also restores the full clock and air settings."});
-    // A coarse plate's short waves are held on a grid of their own. The finer grid holds them itself.
+    // A coarse plate's short waves are held on a grid of their own. The finer grid holds them itself, unless they are too short for it as well.
+    const beside=heldBeside(piece,shortWaves);
     options.push({mode:"grid",title:"Grid spacing only",labels:["Current","Finer"],first:{...fullClock,reduction:{...fullClock.reduction,heldClockHz:undefined}},
-      alternate:{...fullClock,scale:finer,reduction:{...fullClock.reduction,shortWaves:undefined,heldClockHz:undefined}},
-      note:shortWaves?"Both grids use the finer grid’s time step. The current one holds the short waves on a grid of their own.":
+      alternate:{...fullClock,scale:finer,reduction:{...fullClock.reduction,shortWaves:beside,heldClockHz:undefined}},
+      note:beside?"Both grids use the same time step and hold the shortest waves on one more grid, finer than either. Building that twice can take a few minutes.":shortWaves?"Both grids use the finer grid’s time step. The current one holds the short waves on a grid of their own.":
         "Both grids use the finer grid’s time step and the same air settings."});
     if(heldClockHz)
       options.push({mode:"clock",title:"Time step only",labels:["Held","Free"],first:live,alternate:{...live,reduction:{...live.reduction,heldClockHz:undefined}},
@@ -550,11 +582,77 @@ export class LiveSet{
     if(this.closed)return;
     this.compiled=compiled;
     await Promise.all(voices.map(async piece=>{
-      const {piece:name,scale,...setup}=this.assembly(piece);
-      const lane=new KitLane(mix,name,{compiled,aheadFrames:AHEAD,fieldFrames:1024,displacement:true,waitForInput:true,bursts:true,
+      const l=this.lane(mix,piece,hasLight(piece)),{lane}=l;this.lanes.set(piece,l);
+      try{
+        const ready=await lane.ready;
+        if(this.closed||this.lanes.get(piece)!==l)return;
+        this.open(piece,l,ready);
+        const force=this.forces.get(piece)?.last;
+        if(force){
+          this.forces.delete(piece);
+          const frame=this.frame();
+          this.load(piece,force.to,vessel(piece)?.015:HIHAT_TRANSITION_SECONDS,frame);
+          if(piece==="hihat")this.restoredPedal=frame;
+        }
+        if(this.player.rolling)this.schedule();
+      }catch(e){
+        if(this.closed||this.lanes.get(piece)!==l)return;
+        this.problems.set(piece,e instanceof Error?e.message:String(e));
+      }
+      if(!this.closed){this.change();this.onTiming?.();}
+    }));
+    // One at a time, once everything can be played: a build keeps a whole core busy.
+    for(const piece of voices)await this.complete(mix,piece);
+  }
+  /** Build the full model beside the lighter one that plays, and give it every stroke from then on. What the lighter
+   * one was struck with rings out. Where the full one cannot be built or would run too slowly, the lighter one plays on. */
+  private async complete(mix:LiveMix,piece:Voice){
+    const old=this.lanes.get(piece);
+    if(!old?.light||!old.ready||this.coarse||this.closed||this.coming.has(piece))return;
+    const {light}=detail.pieces[piece] as {light?:{fullRunsAt:number}};
+    if(old.ready.realtime!*light!.fullRunsAt<TAKES_OVER_AT){this.stayed.add(piece);this.change();return;}
+    const l=this.lane(mix,piece,false);
+    this.coming.set(piece,l.lane);this.change();
+    try{
+      const ready=await l.lane.ready;
+      if(this.closed||this.coming.get(piece)!==l.lane)return;
+      if(ready.realtime!<TAKES_OVER_AT)throw Error("too slow here");
+      this.open(piece,l,ready);
+      this.lanes.set(piece,l);
+      this.leaving.set(piece,old);old.until=this.frame()+24000;
+      if(this.scoring.has(piece)){old.lane.score([],this.frame());this.schedule();}
+      this.leave(piece);
+      this.clearTrial?.();
+    }catch{
+      if(this.closed||this.coming.get(piece)!==l.lane)return;
+      l.lane.dispose();this.stayed.add(piece);
+    }
+    if(this.coming.get(piece)===l.lane){this.coming.delete(piece);this.change();this.onTiming?.();}
+  }
+  /** A lighter model goes once its last stroke has been heard and it is silent. */
+  private leave(piece:Voice){
+    const old=this.leaving.get(piece);
+    if(!old||this.closed)return;
+    if(!old.asleep||this.soundingFrame<old.until!){window.setTimeout(()=>this.leave(piece),600);return;}
+    this.leaving.delete(piece);old.lane.dispose();
+  }
+  private open(piece:Voice,l:Lane,ready:KitReady){
+    const inner=/^(hihat|crash|splash|ride)/.test(piece)?.0065:0;
+    l.upper=picture(ready,inner);
+    if(ready.lower)l.lower=picture(ready.lower,inner,ready.lower.facing);
+    l.ready=ready;
+    if(this.ahead!==AHEAD)l.lane.ahead(this.ahead);
+  }
+  /** One model of a piece in a worker of its own, with everything it reports. */
+  private lane(mix:LiveMix,piece:Voice,light:boolean):Lane{
+      const {piece:model,scale,...setup}=this.assembly(piece,undefined,light);
+      // Two models of one piece can sound at once, so the mixer needs a name for each.
+      const name=!light&&hasLight(piece)?model+" in full":model;
+      const room:LiveMix=name===model?mix:{...mix,attach:(_,port)=>mix.attach(name,port),dropLane:()=>mix.dropLane(name)};
+      const lane=new KitLane(room,model,{compiled:this.compiled,aheadFrames:AHEAD,fieldFrames:1024,displacement:true,waitForInput:true,bursts:true,
         scales:[scale],...setup,
         ...(piece==="hihat"?{hihatPedal:{initialForceN:HIHAT_CLOSED_FORCE_N}}:{})});
-      const l:Lane={lane,pending:[],asleep:true,peak:.05,missed:0,gap:-1e9};this.lanes.set(piece,l);
+      const l:Lane={lane,name,light,pending:[],asleep:true,peak:.05,missed:0,gap:-1e9};
       lane.onField=f=>{
         // Fields can arrive ahead of the sound. Do not show the impact
         // until the audio clock reaches it. Bound the queue in a hidden tab.
@@ -584,29 +682,10 @@ export class LiveSet{
         if(s.asleep){l.asleep=true;this.draw();}
       };
       lane.onFailure=e=>{l.ready=undefined;l.field=undefined;l.pending.length=0;l.asleep=true;
-        this.problems.set(piece,e.message);this.change();this.draw();};
-      try{
-        const ready=await lane.ready;
-        if(this.closed||this.lanes.get(piece)!==l)return;
-        const inner=/^(hihat|crash|splash|ride)/.test(piece)?.0065:0;
-        l.upper=picture(ready,inner);
-        if(ready.lower)l.lower=picture(ready.lower,inner,ready.lower.facing);
-        l.ready=ready;
-        if(this.ahead!==AHEAD)lane.ahead(this.ahead);
-        const force=this.forces.get(piece)?.last;
-        if(force){
-          this.forces.delete(piece);
-          const frame=this.frame();
-          this.load(piece,force.to,vessel(piece)?.015:HIHAT_TRANSITION_SECONDS,frame);
-          if(piece==="hihat")this.restoredPedal=frame;
-        }
-        if(this.player.rolling)this.schedule();
-      }catch(e){
-        if(this.closed||this.lanes.get(piece)!==l)return;
-        this.problems.set(piece,e instanceof Error?e.message:String(e));
-      }
-      if(!this.closed){this.change();this.onTiming?.();}
-    }));
+        if(this.leaving.get(piece)===l)this.leaving.delete(piece);
+        if(this.lanes.get(piece)===l)this.problems.set(piece,e.message);
+        this.change();this.draw();};
+      return l;
   }
   /** Resolve an event once, on the common 48 kHz clock, before sending it to any worker. */
   private frame(stamp?:number){
@@ -767,7 +846,8 @@ export class LiveSet{
   dress(set:DrumSet){
     const frame=this.mix?.frame()??0;
     set.drums.snare.wires!.strands.visible=this.panel.wires;
-    for(const [piece,l] of this.lanes){
+    for(const [piece,now] of this.lanes){
+      const past=this.leaving.get(piece),l=past&&!now.field&&!now.pending.length?past:now;
       const face=set.faces[piece],under=set.lower[piece],{upper,lower}=l;
       const old=l.field;
       while(l.pending.length&&l.pending[0]!.frame<=frame)l.field=l.pending.shift();
@@ -802,7 +882,7 @@ export class LiveSet{
   }
   get moving(){
     const frame=this.mix?.frame()??0;
-    return frame-(this.hits.at(-1)?.frame??-Infinity)<.6*48000||[...this.lanes.values()].some(l=>!l.asleep||l.pending.length)
+    return frame-(this.hits.at(-1)?.frame??-Infinity)<.6*48000||[...this.lanes.values(),...this.leaving.values()].some(l=>!l.asleep||l.pending.length)
       ||[...this.forces.values(),...this.wrists.values()].some(p=>p.last&&frame<=p.last.frame+p.last.span);
   }
   dispose(){
@@ -810,7 +890,8 @@ export class LiveSet{
     this.clearPhrase?.();
     this.stopReplay?.();
     this.closed=true;this.onTiming=undefined;clearTimeout(this.timer);clearTimeout(this.gapTimer);this.midi?.ports.dispose();this.player.reset();
-    for(const l of this.lanes.values())l.lane.dispose();
+    for(const l of [...this.lanes.values(),...this.leaving.values()])l.lane.dispose();
+    for(const lane of this.coming.values())lane.dispose();
     this.mix?.dispose();void this.context?.close();
   }
 }
