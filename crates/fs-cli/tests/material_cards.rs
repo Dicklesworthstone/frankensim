@@ -793,6 +793,24 @@ fn a_name_finds_one_card_or_lists_what_it_could_mean() {
         (code == 0, text(&none, "code")),
         (false, "cli-card-name-unknown")
     );
+
+    // The catalog of a release: a card opens by its whole name, and a part of the name gets the names it fits.
+    std::fs::create_dir(folder.join("catalog")).unwrap();
+    for name in ["nickel-alloy-7-sheet", "nickel-alloy-9-sheet"] {
+        let file = folder.join(format!("catalog/{name}.fsmcdpk"));
+        std::fs::write(file, ALUMINUM).unwrap();
+    }
+    let (code, whole) = check("nickel-alloy-7-sheet");
+    assert_eq!(code, 0, "{whole}");
+    assert!(text(&whole, "file").ends_with("nickel-alloy-7-sheet.fsmcdpk"));
+    let (code, part) = check("nickel alloy");
+    assert_eq!(
+        (code == 0, text(&part, "code")),
+        (false, "cli-card-name-unknown")
+    );
+    for name in ["`nickel-alloy-7-sheet`", "`nickel-alloy-9-sheet`"] {
+        assert!(part.contains(name), "{part}");
+    }
 }
 
 #[test]

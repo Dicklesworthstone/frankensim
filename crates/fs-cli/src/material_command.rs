@@ -16,6 +16,7 @@ use crate::cli_output::{
     CommandOutput, Diagnostic, OutputMode, RESULT_SCHEMA, escape_text, exit, push_json_string,
     refusal,
 };
+use crate::short_form::tokens;
 use crate::{beside, discover, is_operand};
 
 pub(crate) mod find;
@@ -591,17 +592,32 @@ fn check(subject: &str, mode: OutputMode) -> CommandOutput {
             ),
         };
     }
-    match installed(subject, None) {
+    let mut fix =
+        "give a pack path, a full material state or the hash of one installed card".to_owned();
+    let mut found = installed(subject, None);
+    if matches!(found, Err((_, "cli-card-name-unknown", _))) {
+        // `material find` prints the file names of the catalog. A whole one opens its card, a part gets the names it fits.
+        let words = tokens(subject);
+        let near = beside::catalog_called(|name| {
+            let has = tokens(name);
+            !words.is_empty() && words.iter().all(|word| has.contains(word))
+        });
+        if let Some((_, path)) = near.iter().find(|(name, _)| tokens(name) == words) {
+            found = discover::read_pack(path)
+                .map(|pack| (path.clone(), pack))
+                .map_err(|(status, _, detail)| (status, "cli-material-read", detail));
+        } else if !near.is_empty() {
+            let names: BTreeSet<_> = near.iter().map(|(name, _)| format!("`{name}`")).collect();
+            let names = find::named(&Vec::from_iter(names));
+            fix = format!("the catalog has {names}: write the whole name of the one you mean");
+        }
+    }
+    match found {
         Ok((path, pack)) => show(&pack, &path, mode),
         Err((status, code, message)) => refusal(
             mode,
             status,
-            &Diagnostic::new(
-                "material",
-                code,
-                message,
-                "give a pack path, a full material state or the hash of one installed card",
-            ),
+            &Diagnostic::new("material", code, message, fix),
             None,
         ),
     }

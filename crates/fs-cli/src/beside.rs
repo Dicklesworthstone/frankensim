@@ -197,17 +197,29 @@ pub(crate) fn installed_packs() -> Vec<PathBuf> {
     catalog_files(material_folders())
 }
 
-/// Files for a search by value: the installed packs, then the `catalog` of a release beside the program or under the
-/// working directory.
-pub(crate) fn searched_packs() -> Vec<PathBuf> {
+/// The `catalog` of a release, beside the program and under the working directory.
+fn catalogs() -> impl Iterator<Item = PathBuf> {
     let program = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.to_path_buf()));
-    let catalogs = [program, Some(PathBuf::from("."))]
+    [program, Some(PathBuf::from("."))]
         .into_iter()
         .flatten()
-        .map(|folder| folder.join("catalog"));
-    catalog_files(material_folders().into_iter().chain(catalogs))
+        .map(|folder| folder.join("catalog"))
+}
+
+/// Files for a search by value: the installed packs, then the catalog.
+pub(crate) fn searched_packs() -> Vec<PathBuf> {
+    catalog_files(material_folders().into_iter().chain(catalogs()))
+}
+
+/// Files of the catalog whose names, without the ending, pass `fits`. None of them is read.
+pub(crate) fn catalog_called(fits: impl Fn(&str) -> bool) -> Vec<(String, PathBuf)> {
+    catalog_files(catalogs())
+        .into_iter()
+        .filter_map(|path| Some((path.file_stem()?.to_str()?.to_owned(), path)))
+        .filter(|(name, _)| fits(name))
+        .collect()
 }
 
 pub(crate) fn catalog_files(folders: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {

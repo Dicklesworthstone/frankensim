@@ -5697,8 +5697,10 @@ references are documented in `examples/cooling-network/TRANSIENT_COOLING.md`.
 publishes a new file only when both passes agree. It never replaces an
 existing file. `material check <folder>` checks the source without writing a
 pack. `material check <pack>` decodes a file or an installed name and reports
-its identity, hash and contents. Successful decoding says nothing about the
-accuracy of the supplier's numbers.
+its identity, hash and contents. A name that no installed pack has opens the
+card of the `catalog` with that whole file name, as `material find` prints it;
+a part of a name is refused with the names it fits.
+Successful decoding says nothing about the accuracy of the supplier's numbers.
 
 `material find <property> [above <value>] [below <value>] ... [at <temperature>]
 [in <folder>]` lists the material cards and property packs whose published

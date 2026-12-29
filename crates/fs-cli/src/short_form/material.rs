@@ -1754,7 +1754,7 @@ fn numbered(grade: &str) -> bool {
 }
 
 /// The words of a name: lower case, with `aluminium`, `fibreboard`, `AA6061` and `SS 304` written one way.
-fn tokens(name: &str) -> Vec<String> {
+pub(crate) fn tokens(name: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     let mut parts = name
         .split(|c: char| !c.is_alphanumeric())

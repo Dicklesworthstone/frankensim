@@ -575,7 +575,7 @@ pub(crate) fn stated_range(sample: &PropertySample) -> Option<(f64, f64)> {
 }
 
 /// `a, b and 3 more`
-fn named(names: &[String]) -> String {
+pub(super) fn named(names: &[String]) -> String {
     let first = names[..names.len().min(MOST_NAMED)].join(", ");
     match names.len().saturating_sub(MOST_NAMED) {
         0 => first,
