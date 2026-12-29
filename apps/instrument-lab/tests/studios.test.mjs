@@ -7,6 +7,7 @@ import {join} from "node:path";
 import worker,{shareTags} from "../cloudflare/studios.mjs";
 import drumKit from "../cloudflare/drum-kit.mjs";
 import cello from "../cloudflare/cello.mjs";
+import violin from "../cloudflare/violin.mjs";
 import {build} from "../tools/studios-build.mjs";
 
 const site="https://frankensim.org";
@@ -40,6 +41,17 @@ test("the cello keeps its playable page and its gold studio apart from older rec
     ["/cello/play/","assets"],["/cello/assets/pressure-gold-studio.bin","assets"],
     ["/cello/assets/pressure-old.bin","studios"],["/cello/golden/","studios"]])
     assert.equal(await (await at(path)).text(),owner);
+});
+
+test("the violin's page reads its takes, cards and listening room where they were published",async()=>{
+  const at=path=>violin.fetch(new Request(site+path),{STUDIOS:{fetch:request=>worker.fetch(request,env)}});
+  for(const [path,owner,file] of [
+    ["/violin/assets/0123.bin","explorer","/instrument-tests/violin/assets/0123.bin"],
+    ["/violin/listening/","explorer","/instrument-tests/violin/listening/"],
+    ["/violin/twitter-image-0123456789ab.png","assets","/violin/twitter-image-0123456789ab.png"]]){
+    assert.equal(await (await at(path)).text(),owner);
+    assert.deepEqual(seen.at(-1),[owner,file]);
+  }
 });
 
 test("every old studio page opens the instrument's own address and keeps its query",async()=>{

@@ -1,0 +1,27 @@
+// The recital at frankensim.org/violin/. Only the page is here. Its recordings
+// and solver frames stay with the Explorer, which STUDIOS reads.
+// From apps/instrument-lab, with an empty dist/violin-site:
+// curl -o catalog.json https://frankensim.org/violin/catalog.json
+// node tools/build-violin.mjs dist/violin-site --published=catalog.json
+// wrangler deploy --config cloudflare/violin.jsonc
+// New takes: publish their files with the Explorer first.
+{
+  "name": "frankensim-violin",
+  "compatibility_date": "2026-10-01",
+  "main": "./violin.mjs",
+  "workers_dev": false,
+  "preview_urls": false,
+  "services": [
+    { "binding": "STUDIOS", "service": "frankensim-studios" }
+  ],
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "../dist/violin-site",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    // The playable violin's longer route, /violin/live/*, still wins.
+    { "pattern": "frankensim.org/violin/*", "zone_name": "frankensim.org" }
+  ]
+}

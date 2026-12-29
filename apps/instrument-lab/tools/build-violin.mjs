@@ -8,18 +8,22 @@ import { tmpdir } from "node:os";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
+import { shareTags } from "../cloudflare/studios.mjs";
 
 const root = fileURLToPath(new URL("../",import.meta.url));
 const folder = process.argv.includes("--folder");
 const portable = folder || process.argv.includes("--portable");
 const family = process.argv.find(a=>a.startsWith("--explorer="))?.slice("--explorer=".length);
+// The catalogue of the takes that are already public. Build only the page around them.
+const published = process.argv.find(a=>a.startsWith("--published="))?.slice("--published=".length);
 const [out, wound, solid, alloy, concert] = process.argv.slice(2).filter(arg=>!arg.startsWith("--"));
 if(family && (portable||!solid))throw Error("Explorer requires both complete takes and separate assets");
+if(published && (portable||family||wound))throw Error("A published catalogue names its own takes");
 const digest = data => createHash("sha256").update(data).digest("hex");
 const geo = resolve(root,"../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026");
 const shell = digest(readFileSync(resolve(geo,"shell-assembly-h6.tsv")));
 const score = digest(readFileSync(resolve(root,"../../data/instruments/phrases/bwv1004.tsv")));
-const site = family?resolve(out,"violin"):resolve(out);
+const site = family||published?resolve(out,"violin"):resolve(out);
 const embedded = [];
 const emitted = new Set();
 mkdirSync(resolve(site,"assets"),{recursive:true});
@@ -193,7 +197,7 @@ function concertLine(study,concert){
   return line;
 }
 let first,steel;
-const catalog = [wound,solid,alloy,concert].filter(Boolean).map((folder,i)=>{
+const catalog = published ? JSON.parse(readFileSync(published,"utf8")) : [wound,solid,alloy,concert].filter(Boolean).map((folder,i)=>{
   const audio=readFileSync(resolve(folder,"take.flac")), bytes=readFileSync(resolve(folder,"field.bin"));
   const offset=8+bytes.readUInt32LE(4);
   const m=JSON.parse(bytes.toString("utf8",8,offset));
@@ -258,8 +262,16 @@ if (!bundle.output.some(o=>o.type==="chunk" && Object.keys(o.modules).some(p=>p.
 for(const o of bundle.output) {
   const path=resolve(site,o.fileName==="violin.html"?"index.html":o.fileName);
   mkdirSync(dirname(path),{recursive:true});
-  writeFileSync(path,o.type==="chunk"?o.code:o.source,{flag:"wx"});
+  let content=o.type==="chunk"?o.code:o.source;
+  if(published && o.fileName==="violin.html"){
+    const card=JSON.parse(readFileSync(resolve(root,"share/violin/meta.json"),"utf8"));
+    for(const kind of ["opengraph","twitter"])
+      card[kind]=kind+"-image-"+digest(readFileSync(resolve(root,"share/violin",kind+"-image.png"))).slice(0,12)+".png";
+    content=String(content).replace("</head>",()=>shareTags("violin",card)+"\n</head>");
+  }
+  writeFileSync(path,content,{flag:"wx"});
 }
+writeFileSync(resolve(site,"catalog.json"),JSON.stringify(catalog),{flag:"wx"});
 copyFileSync(resolve(root,"../../../franken_threed/LICENSE"),resolve(site,"franken_threed-LICENSE.txt"));
 if(portable){
   const js=bundle.output.filter(o=>o.type==="chunk");

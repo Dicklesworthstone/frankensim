@@ -95,17 +95,15 @@ export function handStudies(canvas:HTMLCanvasElement,scene:T.Scene,group:T.Group
         // Draw into the lower left before the main pass. On a WebGL phone
         // this shares all the original vertex buffers, textures and shaders.
         const viewport=stage.getViewport(new T.Vector4()),ratio=stage.getPixelRatio();
-        const exposure=stage.toneMappingExposure,shadows=stage.shadowMap.enabled;
+        const exposure=stage.toneMappingExposure;
         try{
           stage.setViewport(0,0,cols/ratio,rows/ratio);
           stage.toneMappingExposure=.61;
-          stage.shadowMap.enabled=false;
           stage.render(scene,lens);
           p.ctx.drawImage(canvas,0,canvas.height-rows,cols,rows,0,0,cols,rows);
         }finally{
           stage.setViewport(viewport);
           stage.toneMappingExposure=exposure;
-          stage.shadowMap.enabled=shadows;
         }
       }else{
         render!.render(scene,lens);

@@ -824,6 +824,15 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     device.onDeviceLost=()=>{if(!dead&&native===device)fallbackStage("Graphics device lost")};
     native=device;
   }
+  // The studio lifts the hall's dim walls. WebGL's tone curve takes them to
+  // black, so give it brighter paint and a veil that starts behind the player.
+  function lightHall(){
+    scene.fog=cinematic?null:new T.Fog(0x1d2742,2.5,9);
+    const paint=cinematic?new T.Color(0x827e86):new T.Color(2.6,1.75,.95);
+    room?.traverse(p=>{
+      if(p instanceof T.Mesh&&p.material.isMeshBasicMaterial&&p.material.map)p.material.color.copy(paint);
+    });
+  }
   function activate(studio:boolean){
     cancelAnimationFrame(pending);still=0;lastMs=-1;
     cinematic=studio?native:undefined;
@@ -836,6 +845,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     // varnish from the gallery without blowing out the ivory and tendon.
     scene.environment=studio?null:(environment??=galleryLight());
     scene.environmentIntensity=studio?1:.27;
+    lightHall();
     if(!studio){
       for(const k of ["preset","lighting","samples","idle"])delete canvas.dataset[k];
       status.textContent=compact?"WebGL · Mobile":"WebGL 2 · Fast";
@@ -852,7 +862,9 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   try{
     webgl=new T.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:"high-performance"});
     webgl.toneMapping=T.ACESFilmicToneMapping;
-    webgl.shadowMap.enabled=true;
+    // One shadow map serves the insets and the main view of a frame. Turning
+    // shadows off for the insets would compile shared materials without them.
+    webgl.shadowMap.enabled=true;webgl.shadowMap.autoUpdate=false;
     webgl.shadowMap.type=T.PCFShadowMap;
     webgl.outputColorSpace=T.SRGBColorSpace;webgl.toneMappingExposure=.74;
   }catch(e){if(!gpu||!load)throw e;}
@@ -887,7 +899,10 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
         camera.near=near;camera.far=far;camera.updateProjectionMatrix();
       }
       if(study())resolveStrings(0);
+      if(webgl)webgl.shadowMap.needsUpdate=!cinematic;
+      key.castShadow=!cinematic; // the studio's shadow map is not WebGL's
       insets.draw(study(),tissue(),webgl);
+      key.castShadow=true;
       resolveStrings(2*controls.getDistance()/(camera.projectionMatrix.elements[5]*displayHeight));
       drawOverlay();
     }
@@ -949,7 +964,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
     current=view;
     const close=view===1, portrait=view===0, narrow=camera.aspect<1.23;
     const hall=portrait||view===5;
-    if(hall&&!room){room=auditorium(meta);scene.add(room)}
+    if(hall&&!room){room=auditorium(meta);scene.add(room);lightHall()}
     if(room)room.visible=hall;
     group.rotation.set(0,0,portrait?(narrow?-.66:-1.03):view===4?0:view===5?-Math.PI/2:close?-.15:-.49);
     controls.target.set(0,portrait?-.021:close?-.08:-.09,close?.046:.013).applyEuler(group.rotation);
@@ -1004,7 +1019,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
         if(side){
           controls.target.x+=size*camera.aspect*.154;
         }else{
-          controls.target.x+=.005;
+          // On a phone the bow tip passes beside the column of zoom buttons.
+          controls.target.x+=phone&&!interactive?.05:.005;
           controls.target.y-=size*(phone?.174:interactive?.183:.202);
         }
       }
