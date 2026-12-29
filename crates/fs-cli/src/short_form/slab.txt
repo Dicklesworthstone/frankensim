@@ -11,6 +11,7 @@ slab
   keep        heat below 10 W
 
   # Other materials that come with the program: aluminum 6061-T6, 2024-T3 or 7075-T6, pure aluminum,
+  # cast aluminum A356-T6, 356-T6, 319-T7 or 206-T6 (these four from 25 C up),
   # pure copper, brass 70/30, red brass 85/15, magnesium AZ31B, titanium Ti-6Al-4V, mild steel,
   # stainless 303, 304 (also 304L), 316 (also 316L), 321, 347, 410 or 430, dry plywood, damp plywood,
   # Douglas fir, southern pine, white pine, spruce, western red cedar, red oak, sugar maple (all across the grain),

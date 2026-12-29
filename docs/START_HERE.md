@@ -73,7 +73,7 @@ frankensim run my-heatsink.txt
 Now the hottest point is at 83.6 C. That is 8.6 C over the limit, but the known errors add up to 10.8 C, so the answer is
 `not decided`.
 
-The program knows fifty materials by name; the comments in `frankensim new slab my-slab.txt` list them. For any other, look
+The program knows fifty-four materials by name; the comments in `frankensim new slab my-slab.txt` list them. For any other, look
 its thermal conductivity up and write it down, with how far off it may be:
 
 ```text

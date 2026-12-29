@@ -9,6 +9,10 @@ or in `packs` next to its folder, as here. The dozen-line heatsink (`frankensim 
 | `aa6061.fsmcdpk` | 167 W/(m K), 200 to 450 K | a fixture that cites no measurement, kept for the examples that name it; take the card above for your own part | own work |
 | `aluminum-2024-t3-mil-hdbk-5j.fsmcdpk` | 123.3 W/(m K) at 300 K, 200 to 450 K | 2024 in the T3 temper; MIL-HDBK-5J, Figure 3.2.3.0 | public domain |
 | `aluminum-7075-t6-mil-hdbk-5j.fsmcdpk` | 132.0 W/(m K) at 300 K, 296 to 430 K | 7075 in the T6 temper; MIL-HDBK-5J, Figure 3.7.6.0 | public domain |
+| `aluminum-a356-t6-cast-ornl.fsmcdpk` | 163 W/(m K) at 25 C, 25 to 149 C, to 7 percent | cast A356 in the T6 temper, one composition; Roy and others (2017), Table 5 | numbers with their citation; no licence |
+| `aluminum-356-t6-cast-ornl.fsmcdpk` | 159 W/(m K) at 25 C, 25 to 199 C, to 7 percent | cast 356 in the T6 temper, one composition; Roy and others (2017), Table 5 | numbers with their citation; no licence |
+| `aluminum-319-t7-cast-ornl.fsmcdpk` | 141 W/(m K) at 25 C, 25 to 224 C, to 7 percent | cast 319 in the T7 temper, one composition; Roy and others (2017), Table 5 | numbers with their citation; no licence |
+| `aluminum-206-t6-cast-ornl.fsmcdpk` | 151 W/(m K) at 25 C, 25 to 174 C, to 7 percent | cast 206 in the T6 temper, one composition; Roy and others (2017), Table 5 | numbers with their citation; no licence |
 | `magnesium-az31b-mil-hdbk-5j.fsmcdpk` | 76.0 W/(m K) at 300 K, 250 to 600 K | AZ31B, O and H24; MIL-HDBK-5J, Figure 4.2.1.0; several suppliers state 96 | public domain |
 | `titanium-ti6al4v-mil-hdbk-5j.fsmcdpk` | 7.3 W/(m K) at 300 K, 280 to 800 K | wrought Ti-6Al-4V; MIL-HDBK-5J, Figure 5.4.1.0 | public domain |
 | `brass-70-30-c26000-ho-1978.fsmcdpk` | 122 W/(m K) at 300 K, 200 to 700 K, to 10 percent | cartridge brass C26000, CuZn30; Ho and others (1978), Table 17 | numbers with their citation; no licence |
@@ -80,6 +84,14 @@ cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-2024-t3-
   --material-state "Aluminum 2024" sheet T3 0 --out aluminum-2024-t3-mil-hdbk-5j.fsmcdpk
 cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-7075-t6-mil-hdbk-5j/manifest.tsv \
   --material-state "Aluminum 7075" sheet T6 0 --out aluminum-7075-t6-mil-hdbk-5j.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-a356-t6-cast-ornl-2017/manifest.tsv \
+  --material-state "Aluminum A356" cast T6 0 --out aluminum-a356-t6-cast-ornl.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-356-t6-cast-ornl-2017/manifest.tsv \
+  --material-state "Aluminum 356" cast T6 0 --out aluminum-356-t6-cast-ornl.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-319-t7-cast-ornl-2017/manifest.tsv \
+  --material-state "Aluminum 319" cast T7 0 --out aluminum-319-t7-cast-ornl.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-206-t6-cast-ornl-2017/manifest.tsv \
+  --material-state "Aluminum 206" cast T6 0 --out aluminum-206-t6-cast-ornl.fsmcdpk
 cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/magnesium-az31b-mil-hdbk-5j/manifest.tsv \
   --material-state "Magnesium AZ31B" sheet O-or-H24 0 --out magnesium-az31b-mil-hdbk-5j.fsmcdpk
 cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/titanium-ti6al4v-mil-hdbk-5j/manifest.tsv \

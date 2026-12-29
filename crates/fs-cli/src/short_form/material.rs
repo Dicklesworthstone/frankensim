@@ -29,6 +29,9 @@ struct BuiltIn {
     tolerance: (f64, &'static str),
 }
 
+/// The source of the cast alloys' cards and of their 7 percent.
+const CAST: &str = "Roy and others (2017), Table 5, for one composition and heat treatment; the authors put the uncertainty at about 7 percent and name no confidence level";
+
 const BUILT_IN: &[BuiltIn] = &[
     BuiltIn {
         name: "aluminum 6061-T6",
@@ -56,6 +59,30 @@ const BUILT_IN: &[BuiltIn] = &[
             0.10,
             "MIL-HDBK-5J Figure 3.7.6.0 for the T6 tempers, which states no uncertainty; 10 percent is an assumption of the short form",
         ),
+    },
+    BuiltIn {
+        name: "aluminum A356-T6",
+        file: "aluminum-a356-t6-cast-ornl.fsmcdpk",
+        bytes: include_bytes!("../../../../examples/packs/aluminum-a356-t6-cast-ornl.fsmcdpk"),
+        tolerance: (0.07, CAST),
+    },
+    BuiltIn {
+        name: "aluminum 356-T6",
+        file: "aluminum-356-t6-cast-ornl.fsmcdpk",
+        bytes: include_bytes!("../../../../examples/packs/aluminum-356-t6-cast-ornl.fsmcdpk"),
+        tolerance: (0.07, CAST),
+    },
+    BuiltIn {
+        name: "aluminum 319-T7",
+        file: "aluminum-319-t7-cast-ornl.fsmcdpk",
+        bytes: include_bytes!("../../../../examples/packs/aluminum-319-t7-cast-ornl.fsmcdpk"),
+        tolerance: (0.07, CAST),
+    },
+    BuiltIn {
+        name: "aluminum 206-T6",
+        file: "aluminum-206-t6-cast-ornl.fsmcdpk",
+        bytes: include_bytes!("../../../../examples/packs/aluminum-206-t6-cast-ornl.fsmcdpk"),
+        tolerance: (0.07, CAST),
     },
     BuiltIn {
         name: "pure aluminum",
@@ -1779,6 +1806,60 @@ mod tests {
             let stiff = stiffness(&named, nowhere).expect(name);
             assert!((stiff.modulus * 1e-9 - modulus).abs() < 0.05, "{stiff:?}");
         }
+    }
+
+    #[test]
+    fn cast_aluminum_is_found_by_its_alloy() {
+        let nowhere = Path::new("/nowhere/part.txt");
+        // The table's own rows at 298 and 323 K.
+        let warm = |name: &str| super::find(&line(), name, nowhere, (298.0, 323.0), &Vec::new());
+        for (names, state, knots) in [
+            (
+                ["aluminum A356-T6", "A356", "cast aluminum A356"],
+                "Aluminum A356/cast/T6 rev 0",
+                (163.0, 168.0),
+            ),
+            (
+                ["aluminum 356-T6", "356", "cast aluminum 356"],
+                "Aluminum 356/cast/T6 rev 0",
+                (159.0, 162.0),
+            ),
+            (
+                ["aluminum 319-T7", "319", "cast aluminum 319"],
+                "Aluminum 319/cast/T7 rev 0",
+                (141.0, 145.0),
+            ),
+            (
+                ["aluminum 206-T6", "206", "cast aluminum 206"],
+                "Aluminum 206/cast/T6 rev 0",
+                (151.0, 156.0),
+            ),
+        ] {
+            for name in names {
+                let metal = warm(name).expect(name);
+                assert_eq!(metal.state, state, "{name}");
+                assert_eq!(metal.conductivity, knots, "{name}");
+                assert_eq!(metal.tolerance.unwrap().0, 0.07, "{name}");
+            }
+        }
+        // The four differ by up to 16 percent, so the word alone does not choose one.
+        let which = warm("cast aluminum").unwrap_err();
+        for name in [
+            "aluminum A356-T6",
+            "aluminum 356-T6",
+            "aluminum 319-T7",
+            "aluminum 206-T6",
+        ] {
+            assert!(which.what.contains(&format!("`{name}`")), "{}", which.what);
+        }
+        // An alloy or a temper without a card is not taken for a neighbour.
+        for name in ["aluminum 380", "aluminum A356-T61"] {
+            let none = warm(name).unwrap_err();
+            assert!(none.what.contains("no card is called"), "{}", none.what);
+        }
+        // The measurements start at 298 K: they say nothing about a run at 20 C.
+        let cold = find("A356", nowhere, 348.15).unwrap_err();
+        assert!(cold.what.contains("covers 24.9 C to"), "{}", cold.what);
     }
 
     #[test]
