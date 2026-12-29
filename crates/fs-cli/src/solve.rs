@@ -5545,8 +5545,8 @@ fn material_models(
             )
         })?;
         let table = binding_conductivity(binding, card.claims(), name)?;
-        // A Parameters vertex re-solve moves every declared tolerance to one
-        // bound together (lower conductivity heats the part). The published
+        // A Parameters vertex re-solve moves the tolerances the vertex's project
+        // holds to one bound (lower conductivity heats the part). The published
         // solve (side 0) keeps the card's own sampled table and receipts.
         let table = match &binding.conductivity_tolerance {
             Some(tolerance) if conductivity_side != 0.0 => {
@@ -9194,56 +9194,12 @@ fn propagate_declared_inputs(
         }
     };
 
-    // Parameters: every declared material conductivity tolerance moved to its
-    // lower and then its upper bound together. Undeclared stays NO-DATA; the
-    // card claims themselves state no conductivity uncertainty.
-    let declared: Vec<String> = spec
-        .materials
-        .iter()
-        .flatten()
-        .filter_map(|binding| {
-            binding.conductivity_tolerance.as_ref().map(|t| {
-                format!(
-                    "`{}` +/-{} ({}: {})",
-                    binding.region, t.rel, t.basis, t.source
-                )
-            })
-        })
-        .collect();
-    let parameters = if declared.is_empty() {
-        PropagatedTerm::Unmeasured {
-            reason: "no material binding declares a conductivity tolerance and the bound cards state none".to_string(),
-        }
-    } else {
-        let mut values = Vec::new();
-        let mut refusal = None;
-        for side in [-1.0, 1.0] {
-            match vertex_with(
-                format!(
-                    "declared conductivity at its {} bound",
-                    if side < 0.0 { "lower" } else { "upper" }
-                ),
-                &base,
-                1.0,
-                side,
-            )? {
-                Ok(row) => values.push(row),
-                Err(reason) => refusal = refusal.or(Some(reason)),
-            }
-        }
-        match refusal {
-            Some(reason) => PropagatedTerm::Unmeasured { reason },
-            None => PropagatedTerm::Measured {
-                half_width_k: deviation(&values),
-                method: "interval-vertex-resolve",
-                detail: format!(
-                    "every declared relative conductivity tolerance moved to its bounds together: {}; an engineering declaration, not a validated statistical interval",
-                    declared.join("; ")
-                ),
-                vertices: values,
-            },
-        }
-    };
+    // Parameters: each declared material conductivity tolerance moved to its
+    // bounds as an input of its own. Undeclared stays NO-DATA; the card claims
+    // themselves state no conductivity uncertainty.
+    let parameters = joint_parameters::conductivity(&base, nominal, |label, project, side| {
+        vertex_with(label, project, 1.0, side)
+    })?;
 
     // Extend declared-parameter propagation without changing the original
     // conductivity-only path or inventing distributions from joint tolerances.

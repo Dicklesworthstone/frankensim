@@ -1,4 +1,5 @@
-//! Declared manufactured-joint bands through the ordinary native thermal solve.
+//! Declared conductivity tolerances and manufactured-joint bands through the
+//! ordinary native thermal solve.
 use super::{
     BindingRequirements, BindingTarget, CardPackSet, EvidenceWork, ProjectSpec, PropagatedTerm,
     SolveRefusal, conduction_error, resolve_bindings,
@@ -6,9 +7,166 @@ use super::{
 use fs_matdb::{ClaimId, ClaimSelection, SelectionPolicy};
 use fs_project::InterfaceState;
 use fs_project::interface_state::band::{ResistanceBand, resistance_band};
+use fs_project::spec::MaterialTolerance;
 
 const MAX_VERTICES: usize = 64;
 const MAX_SOURCE_CANDIDATES: usize = 1024;
+/// Up to this many conductivity tolerances are solved in every combination.
+const MAX_CROSSED: usize = 3;
+
+/// One combination of conductivity errors. `shares` moves each material binding
+/// by its own share. Without it the project is solved as declared, at `side`.
+struct Corner {
+    label: String,
+    shares: Option<Vec<Option<f64>>>,
+    side: f64,
+}
+
+impl Corner {
+    fn apply(&self, spec: &ProjectSpec) -> ProjectSpec {
+        let mut moved = spec.clone();
+        let bindings = moved.materials.iter_mut().flatten();
+        for (binding, share) in bindings.zip(self.shares.iter().flatten()) {
+            binding.conductivity_tolerance = binding
+                .conductivity_tolerance
+                .take()
+                .zip(*share)
+                .map(|(tolerance, rel)| MaterialTolerance { rel, ..tolerance });
+        }
+        moved
+    }
+}
+
+/// The solves for the declared conductivity tolerances, in groups. Within a
+/// group the largest change counts, and the changes of the groups are added.
+///
+/// The bodies' errors are independent. Two bodies in series between two fixed
+/// temperatures share the drop, so moving both conductivities together changes
+/// nothing there. Up to `MAX_CROSSED` tolerances make one group with every
+/// combination of their bounds. More of them are moved one at a time, one group
+/// each: that covers every combination to first order without letting two errors
+/// cancel.
+fn conductivity_design(spec: &ProjectSpec) -> Vec<Vec<Corner>> {
+    let bindings = spec.materials.as_deref().unwrap_or(&[]);
+    let declared: Vec<(usize, f64)> = bindings
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| b.conductivity_tolerance.as_ref().map(|t| (i, t.rel)))
+        .collect();
+    let bound = |side: f64| if side < 0.0 { "lower" } else { "upper" };
+    let apart = |moves: &[(usize, f64, f64)]| {
+        let mut shares = vec![None; bindings.len()];
+        let mut names = Vec::with_capacity(moves.len());
+        for &(i, rel, side) in moves {
+            shares[i] = Some(side * rel);
+            names.push(format!("`{}` {}", bindings[i].region, bound(side)));
+        }
+        Corner {
+            label: format!("declared conductivity bounds: {}", names.join(", ")),
+            shares: Some(shares),
+            side: 1.0,
+        }
+    };
+    match declared.len() {
+        0 => Vec::new(),
+        1 => vec![
+            [-1.0, 1.0]
+                .into_iter()
+                .map(|side| Corner {
+                    label: format!("declared conductivity at its {} bound", bound(side)),
+                    shares: None,
+                    side,
+                })
+                .collect(),
+        ],
+        n if n <= MAX_CROSSED => vec![
+            (0..1_usize << n)
+                .map(|mask| {
+                    let moves: Vec<_> = declared
+                        .iter()
+                        .enumerate()
+                        .map(|(bit, &(i, rel))| {
+                            (i, rel, if mask & (1 << bit) == 0 { -1.0 } else { 1.0 })
+                        })
+                        .collect();
+                    apart(&moves)
+                })
+                .collect(),
+        ],
+        _ => declared
+            .iter()
+            .map(|&(i, rel)| [-1.0, 1.0].map(|side| apart(&[(i, rel, side)])).into())
+            .collect(),
+    }
+}
+
+/// The effect of the declared conductivity tolerances on the decision maximum.
+/// Undeclared stays unmeasured: the cards state no conductivity uncertainty.
+/// A refused vertex leaves the whole term unmeasured with its reason.
+pub(super) fn conductivity(
+    base: &ProjectSpec,
+    nominal: f64,
+    mut evaluate: impl FnMut(
+        String,
+        &ProjectSpec,
+        f64,
+    ) -> Result<Result<(String, f64), String>, SolveRefusal>,
+) -> Result<PropagatedTerm, SolveRefusal> {
+    let design = conductivity_design(base);
+    if design.is_empty() {
+        return Ok(gap(
+            "no material binding declares a conductivity tolerance and the bound cards state none",
+        ));
+    }
+    let declared = base
+        .materials
+        .iter()
+        .flatten()
+        .filter_map(|binding| {
+            binding.conductivity_tolerance.as_ref().map(|t| {
+                format!(
+                    "`{}` +/-{} ({}: {})",
+                    binding.region, t.rel, t.basis, t.source
+                )
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let how = match design.as_slice() {
+        [one] if one.len() == 2 => {
+            "every declared relative conductivity tolerance moved to its bounds together"
+        }
+        [_] => {
+            "each declared relative conductivity tolerance moved to its bounds on its own, in every combination"
+        }
+        _ => {
+            "each declared relative conductivity tolerance moved to its bounds one at a time, and the largest changes added"
+        }
+    };
+    let mut half_width_k = 0.0;
+    let mut vertices = Vec::new();
+    for group in &design {
+        let mut largest = 0.0_f64;
+        for corner in group {
+            match evaluate(corner.label.clone(), &corner.apply(base), corner.side)? {
+                Ok(row) => {
+                    largest = largest.max((row.1 - nominal).abs());
+                    vertices.push(row);
+                }
+                Err(reason) => return Ok(gap(reason)),
+            }
+        }
+        half_width_k += largest;
+    }
+    Ok(PropagatedTerm::Measured {
+        half_width_k,
+        method: "interval-vertex-resolve",
+        detail: format!(
+            "{how}: {declared}; an engineering declaration, not a validated statistical interval"
+        ),
+        vertices,
+    })
+}
 
 fn width(state: &InterfaceState) -> f64 {
     match state {
@@ -46,17 +204,19 @@ fn poll(work: EvidenceWork<'_>) -> Result<(), SolveRefusal> {
         Ok(())
     }
 }
-fn corner_count(varying: usize, conductivity: bool) -> Option<usize> {
+fn corner_count(varying: usize, conductivity_corners: usize) -> Option<usize> {
     u32::try_from(varying)
         .ok()
         .and_then(|n| 1usize.checked_shl(n))
-        .and_then(|n| n.checked_mul(if conductivity { 2 } else { 1 }))
+        .and_then(|n| n.checked_mul(conductivity_corners))
         .filter(|n| *n <= MAX_VERTICES)
 }
 
 /// Extend the legacy conductivity calculation only when a nonzero joint band
 /// is explicitly declared. Enumerate ALL combinations of resistance extrema,
-/// crossed with the existing common conductivity lower/upper perturbations.
+/// crossed with every combination of the conductivity bounds. Where the
+/// conductivities were moved one at a time, the joints are too: their largest
+/// change is added.
 /// Admit the complete joint design BEFORE additional physical work; no partial maximum.
 /// A card query/physical failure leaves the term unmeasured; cancellation and
 /// invocation-work errors propagate through the caller's existing vertex seam.
@@ -84,11 +244,8 @@ pub(super) fn propagate(
     if declarations.len() > MAX_VERTICES {
         return Ok(gap("joint-band declaration allowance exhausted"));
     }
-    let has_conductivity = base
-        .materials
-        .iter()
-        .flatten()
-        .any(|b| b.conductivity_tolerance.is_some());
+    let design = conductivity_design(base);
+    let has_conductivity = !design.is_empty();
     // A failed declared conductivity solve cannot be repaired by reporting only
     // the successful contact subproblem. With no conductivity tolerance, this
     // is explicitly a joint-only sensitivity at the nominal material law.
@@ -174,30 +331,51 @@ pub(super) fn propagate(
         }
     }
     poll(work)?;
-    let Some(count) = corner_count(bands.len(), has_conductivity) else {
+    let as_declared = [Corner {
+        label: String::new(),
+        shares: None,
+        side: 0.0,
+    }];
+    let conductivities = match design.as_slice() {
+        [crossed] => crossed.as_slice(),
+        _ => &as_declared[..],
+    };
+    let Some(count) = corner_count(bands.len(), conductivities.len()) else {
         return Ok(gap(
             "joint/conductivity corner design exceeds 64 physical re-solves; no partial parameter bound was produced",
         ));
     };
-    let (mut half_width, mut vertices, conductivity_detail) = match conductivity {
+    let (conductivity_width, mut vertices, conductivity_detail) = match conductivity {
         PropagatedTerm::Measured { half_width_k, detail, vertices, .. } => (half_width_k, vertices, detail),
         PropagatedTerm::Unmeasured { .. } | PropagatedTerm::UnmeasuredWithDetail { .. } => (0.0, Vec::new(),
             "no conductivity tolerance declared: material laws held at their nominal values; unprovided material uncertainty is not bounded".into()),
     };
-    if !nominal.is_finite() || !half_width.is_finite() || half_width < 0.0 {
+    if !nominal.is_finite() || !conductivity_width.is_finite() || conductivity_width < 0.0 {
         return Ok(gap(
             "nonfinite nominal value or conductivity width in joint-band propagation",
         ));
     }
+    let (added, mut largest, crossing) = match design.len() {
+        0 | 1 if conductivities.len() <= 2 => (
+            0.0,
+            conductivity_width,
+            "all independent contact resistance extrema crossed with the existing common conductivity perturbations",
+        ),
+        1 => (
+            0.0,
+            conductivity_width,
+            "all independent contact resistance extrema crossed with every combination of the conductivity bounds",
+        ),
+        _ => (
+            conductivity_width,
+            0.0,
+            "all independent contact resistance extrema crossed with each other, and their largest change added to the changes of the conductivities",
+        ),
+    };
     // Flat selected laws cannot change the contact operator. Preserve legacy
     // conductivity results without spending duplicate physical solves.
     if !bands.is_empty() {
-        let sides: &[f64] = if has_conductivity {
-            &[-1.0, 1.0]
-        } else {
-            &[0.0]
-        };
-        for mask in 0..count / sides.len() {
+        for mask in 0..count / conductivities.len() {
             poll(work)?;
             let mut vertex = base.clone();
             let mut labels = Vec::new();
@@ -214,15 +392,17 @@ pub(super) fn propagate(
                 };
                 labels.push(format!("{} {}", row.interface, row.state.render()));
             }
-            for &side in sides {
+            for corner in conductivities {
                 poll(work)?;
-                let label = format!(
-                    "joint corner {mask}: {}; conductivity side {side}",
-                    labels.join("; ")
-                );
-                match evaluate(label, &vertex, side)? {
+                let conductivity = if corner.shares.is_some() {
+                    corner.label.clone()
+                } else {
+                    format!("conductivity side {}", corner.side)
+                };
+                let label = format!("joint corner {mask}: {}; {conductivity}", labels.join("; "));
+                match evaluate(label, &corner.apply(&vertex), corner.side)? {
                     Ok(row) if row.1.is_finite() && (row.1 - nominal).is_finite() => {
-                        half_width = half_width.max((row.1 - nominal).abs());
+                        largest = largest.max((row.1 - nominal).abs());
                         vertices.push(row);
                     }
                     Ok(_) => {
@@ -241,10 +421,10 @@ pub(super) fn propagate(
     }
     poll(work)?;
     Ok(PropagatedTerm::Measured {
-        half_width_k: half_width,
+        half_width_k: added + largest,
         method: "joint-state-resistance-corner-resolve",
         detail: format!(
-            "{}; {conductivity_detail}; all independent contact resistance extrema crossed with the existing common conductivity perturbations; source knots included when finding resistance extrema; internal vertices are point states, not bands applied twice; nominal project and cards unchanged; assumes monotone thermal response in each resistance; no probability law, validated interval, missing-source bound or parameter/ambient interaction certificate",
+            "{}; {conductivity_detail}; {crossing}; source knots included when finding resistance extrema; internal vertices are point states, not bands applied twice; nominal project and cards unchanged; assumes monotone thermal response in each resistance; no probability law, validated interval, missing-source bound or parameter/ambient interaction certificate",
             detail.join("; ")
         ),
         vertices,
@@ -256,13 +436,15 @@ mod tests {
     use super::*;
     #[test]
     fn complete_corner_design_is_admitted_before_any_subset_can_be_published() {
-        assert_eq!(corner_count(0, false), Some(1));
-        assert_eq!(corner_count(5, true), Some(64));
-        assert_eq!(corner_count(6, false), Some(64));
-        assert_eq!(corner_count(6, true), None);
-        assert_eq!(corner_count(usize::MAX, false), None);
+        assert_eq!(corner_count(0, 1), Some(1));
+        assert_eq!(corner_count(5, 2), Some(64));
+        assert_eq!(corner_count(6, 1), Some(64));
+        assert_eq!(corner_count(6, 2), None);
+        assert_eq!(corner_count(3, 8), Some(64));
+        assert_eq!(corner_count(4, 8), None);
+        assert_eq!(corner_count(usize::MAX, 1), None);
         let mut choices = std::collections::BTreeSet::new();
-        for mask in 0..corner_count(3, false).unwrap() {
+        for mask in 0..corner_count(3, 1).unwrap() {
             choices.insert(
                 (0..3)
                     .map(|bit| mask & (1usize << bit) != 0)
@@ -274,5 +456,85 @@ mod tests {
             choices.contains(&vec![false, true, false]),
             "mixed corners must not be omitted"
         );
+    }
+
+    /// Slabs with a declared 10 % conductivity tolerance each.
+    fn slabs(tolerances: usize) -> ProjectSpec {
+        let mut spec = fs_project::parse_sexpr_migrating(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/reference-project/cooling-radiation.fsim"
+        )))
+        .unwrap()
+        .decoded
+        .spec;
+        let bindings = spec.materials.as_mut().unwrap();
+        let first = bindings[0].clone();
+        *bindings = (0..tolerances.max(2))
+            .map(|i| {
+                let mut slab = first.clone();
+                slab.region = format!("slab-{i}");
+                slab.conductivity_tolerance = (i < tolerances).then(|| MaterialTolerance {
+                    rel: 0.1,
+                    basis: "test".into(),
+                    source: "test".into(),
+                });
+                slab
+            })
+            .collect();
+        spec
+    }
+
+    /// Two equal slabs in series between 300 K and 340 K: the temperature where
+    /// they meet, from their two resistances. Further slabs do not matter to it.
+    fn meeting_point(spec: &ProjectSpec, side: f64) -> f64 {
+        let resistance = |i: usize| {
+            let slab = &spec.materials.as_ref().unwrap()[i];
+            let share = slab.conductivity_tolerance.as_ref().map_or(0.0, |t| t.rel);
+            1.0 / (1.0 + side * share)
+        };
+        300.0 + 40.0 * resistance(0) / (resistance(0) + resistance(1))
+    }
+
+    #[test]
+    fn a_second_uncertain_body_cannot_cancel_the_error_of_the_first() {
+        let measure = |tolerances: usize| {
+            let term = conductivity(&slabs(tolerances), 320.0, |label, spec, side| {
+                Ok(Ok((label, meeting_point(spec, side))))
+            })
+            .unwrap_or_else(|refusal| panic!("{}", refusal.what));
+            match term {
+                PropagatedTerm::Measured {
+                    half_width_k,
+                    detail,
+                    vertices,
+                    ..
+                } => (half_width_k, detail, vertices),
+                _ => panic!("every slab project here can be solved"),
+            }
+        };
+        // Moved together, two slabs leave the point exactly where it was.
+        let two = slabs(2);
+        assert!((meeting_point(&two, -1.0) - 320.0).abs() < 1e-12);
+        assert!((meeting_point(&two, 1.0) - 320.0).abs() < 1e-12);
+
+        let (one, detail, vertices) = measure(1);
+        assert!((one - 20.0 / 19.0).abs() < 1e-12, "{one}");
+        assert!(detail.starts_with("every declared relative"), "{detail}");
+        assert_eq!(vertices[0].0, "declared conductivity at its lower bound");
+        assert_eq!(vertices[1].0, "declared conductivity at its upper bound");
+
+        // One slab 10 % low and the other 10 % high: 40 K times 0.55 or 0.45.
+        let (both, detail, vertices) = measure(2);
+        assert!((both - 2.0).abs() < 1e-12, "{both}");
+        assert!(detail.contains("in every combination"), "{detail}");
+        assert_eq!(vertices.len(), 4);
+        assert_eq!(measure(3).2.len(), 8);
+
+        // Four are moved one at a time and added, which must still cover both.
+        let (four, detail, vertices) = measure(4);
+        assert!((four - 40.0 / 19.0).abs() < 1e-12, "{four}");
+        assert!(four >= both);
+        assert!(detail.contains("one at a time"), "{detail}");
+        assert_eq!(vertices.len(), 8);
     }
 }

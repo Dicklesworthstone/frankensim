@@ -4380,6 +4380,51 @@ fn g1_contact_ladder_refines_both_traces_and_preserves_heat_and_jump() {
     assert!(!receipt.contains("interface-pairs-bind-base-faces"));
 }
 
+/// Both bodies stand between two fixed temperatures, and the limit is on the
+/// cold one. A lower conductivity there and a higher one in the hot body both
+/// warm it, so what is unknown about the second body must add to the error.
+#[test]
+fn g3_a_second_uncertain_body_adds_to_the_stated_error() {
+    let width = |uncertain: &[&str]| {
+        let mut spec = contact_refinement_project("auto");
+        spec.requirements.as_mut().unwrap()[0].region = "cold".to_string();
+        spec.power.as_mut().unwrap()[0].watts.value = 0.0;
+        let setup = spec.cooling.as_mut().unwrap().conduction.as_mut().unwrap();
+        setup.boundaries[1].condition = ThermalBoundaryCondition::FixedTemperature {
+            temperature: QtyAny::new(340.0, fs_project::spec::dims::TEMPERATURE),
+        };
+        for binding in spec.materials.as_mut().unwrap() {
+            if uncertain.contains(&binding.region.as_str()) {
+                binding.conductivity_tolerance = Some(fs_project::spec::MaterialTolerance {
+                    rel: 0.1,
+                    basis: "test".to_string(),
+                    source: "test".to_string(),
+                });
+            }
+        }
+        let ledger = Ledger::open(":memory:").unwrap();
+        import_multi_region_contact(&ledger, &spec);
+        let outcome = run_solve(
+            &ledger,
+            &CancelGate::new_clock_free(),
+            &mut benign_clock(),
+            &decode(&spec),
+            &contact_cards(),
+            &mut Vec::new(),
+        )
+        .expect("the pair between two fixed temperatures is solved");
+        let receipts = stage_receipt_hashes(&ledger, &outcome.run);
+        let receipt = String::from_utf8(artifact_bytes(&ledger, &receipts[4])).unwrap();
+        let parameters = receipt.split("\"parameters\":{").nth(1).unwrap();
+        receipt_number_field(parameters, "half_width_k")
+    };
+    let (cold, hot) = (width(&["cold"]), width(&["hot"]));
+    let both = width(&["cold", "hot"]);
+    assert!(cold > 0.0 && hot > 0.0, "{cold} {hot}");
+    assert!(both > cold.max(hot), "{both} against {cold} and {hot}");
+    assert!((both / (cold + hot) - 1.0).abs() < 0.01, "{both}");
+}
+
 #[test]
 fn g1_contact_adaptive_probes_the_actual_hot_maximum_with_the_contact_operator() {
     let spec = contact_refinement_project("adaptive");
