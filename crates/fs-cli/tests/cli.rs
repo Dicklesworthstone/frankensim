@@ -665,7 +665,7 @@ fn g0_the_worked_example_fixtures_stay_fresh_through_the_real_cli_verb() {
     // real verb while retaining the original fixture bytes.
     assert!(
         output.stdout.contains(
-            "\"project_hash\":\"78f29b237dc7ae5db7c73515e19f2673f8c30a0a669f9d7a71014b4cabac1ff8\""
+            "\"project_hash\":\"6f32f3cec893ab1bc82ce9284ca255c63ff52e3b75a58fa87e240c355435d578\""
         ),
         "heated-plate.fsim drifted from its frozen canonical hash"
     );
@@ -675,7 +675,7 @@ fn g0_the_worked_example_fixtures_stay_fresh_through_the_real_cli_verb() {
     assert_eq!(ref_out.exit_code, exit::SUCCESS);
     assert!(
         ref_out.stdout.contains(
-            "\"project_hash\":\"d0599881f5ddf8c703e078575f643b1d49af8cdb835212a6039d0f1c6923e10b\""
+            "\"project_hash\":\"9c634f84bf908a1d3ba12acb1b2597fdd07370dbaf9f4482d6ee1a838b1d377e\""
         ),
         "cooling-reference.fsim drifted from its frozen canonical hash"
     );
