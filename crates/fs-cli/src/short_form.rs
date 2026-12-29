@@ -129,6 +129,9 @@ struct Bend {
     per_joule: f64,
     /// How far it may bend [m].
     limit: f64,
+    /// How much further it may bend than that for what the card says about its modulus and about its Poisson ratio, as
+    /// shares. None where the card does not say it.
+    further: (Option<f64>, Option<f64>),
 }
 
 /// What lies between a source and the metal it sits on. The heat crosses it evenly, so the source is hotter than the
@@ -1071,18 +1074,30 @@ impl Answer {
             .or_else(finest)
             .or_else(|| read(&["final_compliance_j"]))?;
         let metres = |joules: f64| joules * bend.per_joule;
+        let margin = margin.map(metres);
+        let mut terms = vec![("discretization".to_owned(), margin)];
+        // The mesh and the card may both be off in the same direction.
+        let most = metres(joules) + margin.unwrap_or(0.0);
+        match bend.further {
+            (Some(modulus), Some(poisson)) => {
+                let both = (1.0 + modulus) * (1.0 + poisson) - 1.0;
+                terms.push(("parameters".to_owned(), Some(most * both)));
+            }
+            (Some(modulus), None) => {
+                terms.push(("parameters".to_owned(), Some(most * modulus)));
+                terms.push(("poisson".to_owned(), None));
+            }
+            (None, _) => terms.push(("parameters".to_owned(), None)),
+        }
+        terms.push(("model-form".to_owned(), None));
         Some(Self {
             unit: Unit::Metre,
             value: metres(joules),
             limit: bend.limit,
             spare: 0.0,
-            // The study judges no limit, and nobody measured the other two errors.
+            // The study judges no limit, and nobody measured the error of the model.
             outcome: "indeterminate".to_owned(),
-            terms: vec![
-                ("discretization".to_owned(), margin.map(metres)),
-                ("parameters".to_owned(), None),
-                ("model-form".to_owned(), None),
-            ],
+            terms,
             best: read(&["compliance_limit", "lower_limit_j"]).map(metres),
             joint: None,
             most: None,
@@ -1392,6 +1407,7 @@ fn in_words(answer: &Answer, assumed: &[Assumed]) -> String {
         .map(|(kind, _)| match kind.as_str() {
             "discretization" => "the mesh",
             "parameters" => "the material's numbers",
+            "poisson" => "the Poisson ratio",
             "model-form" => "the model",
             "shares" => "how hard the appliances run",
             "joint" => "the joint",

@@ -46,6 +46,25 @@ impl Bracket {
         let (e, v) = (self.made_of.modulus, self.made_of.poisson);
         (e * (1.0 + 2.0 * v) / ((1.0 + v) * (1.0 + v)), v / (1.0 + v))
     }
+
+    /// How much further this shape may bend than the run says, as shares of its bend: with the softest modulus the card
+    /// allows, and with the worst Poisson ratio.
+    ///
+    /// The bend goes with one over the modulus. The energy at a point of a thin plate goes with
+    /// `s1^2 + s2^2 - 2 v s1 s2`, which a change `d` of `v` alters by a share of `d / (1 - v)` at most. The stresses in the
+    /// plate are those with the least energy that carry the load, so the bend changes by no larger share.
+    fn further(&self) -> (Option<f64>, Option<f64>) {
+        let made_of = &self.made_of;
+        let modulus = made_of
+            .modulus_off
+            .map(|(off, _)| off)
+            .filter(|off| *off < 1.0);
+        let poisson = made_of.poisson_off.map(|(off, _)| off * made_of.poisson);
+        (
+            modulus.map(|off| off / (1.0 - off)),
+            poisson.map(|off| off / (1.0 - made_of.poisson)),
+        )
+    }
 }
 
 /// Read the lines of a bracket and write the full file.
@@ -107,6 +126,7 @@ pub(super) fn expand(file: &Path, text: &str, mut lines: Lines) -> Result<Expand
         by: By::Study(Bend {
             per_joule: bracket.side / (bracket.pressure() * bracket.band()),
             limit: bracket.limit,
+            further: bracket.further(),
         }),
         files: vec![
             (
@@ -310,6 +330,11 @@ fn picture(title: &str, bracket: &Bracket, faces: &[Face]) -> String {
 
 fn assumptions(bracket: &Bracket) -> Vec<Assumed> {
     let made_of = &bracket.made_of;
+    let off = |number: &str, stated: Option<(f64, &str)>| {
+        stated.map_or_else(String::new, |(share, why)| {
+            format!("; the {number} may be {:.1} % off: {why}", share * 100.0)
+        })
+    };
     let mut assumed = Vec::new();
     if !made_of.given {
         assumed.push(Assumed {
@@ -323,7 +348,12 @@ fn assumptions(bracket: &Bracket) -> Vec<Assumed> {
                     .at
                     .map_or_else(String::new, |at| format!(", at {}", super::celsius(at)))
             ),
-            source: made_of.source.clone(),
+            source: format!(
+                "{}{}{}",
+                made_of.source,
+                off("modulus", made_of.modulus_off),
+                off("Poisson ratio", made_of.poisson_off)
+            ),
             write: "your own numbers: `material 200 GPa, poisson 0.26`",
             effect: Effect::Said("a material 5 % softer bends 5 % further".to_owned()),
         });
@@ -501,6 +531,86 @@ mod tests {
     }
 
     #[test]
+    fn the_error_a_card_states_counts_and_only_the_rest_stays_open() {
+        let folder =
+            std::env::temp_dir().join(format!("frankensim-bracket-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // 13.2 J/m and 0.54 J/m of error on the grids, on the plate of the example: 0.1 m / 25 kN metres per joule.
+        let receipt = JsonValue::parse(
+            "{\"design_compliance\":{\"estimate_j\":13.2,\
+             \"error_terms\":{\"discretization_cut_cells_and_quadrature_j\":0.54}}}",
+        )
+        .unwrap();
+        let (mesh, most) = (0.54 * 0.1 / 25e3, (13.2 + 0.54) * 0.1 / 25e3);
+        let five = "relative\t0.05\t1\tnot-given\t-";
+        // 0.026 of a Poisson ratio of 0.35 is worth 0.026 / 0.65 of the bend.
+        let ratio = "absolute\t0.026\t1\tnot-given\t-";
+        let silent = "unstated\t-\t-\t-\t-";
+        let soft = 1.0 / 0.95;
+        for (name, modulus, poisson, share, open) in [
+            ("lensplast", five, ratio, soft * 1.04 - 1.0, "the model"),
+            (
+                "castplast",
+                five,
+                silent,
+                soft - 1.0,
+                "the Poisson ratio and the model",
+            ),
+            (
+                "sheetplast",
+                silent,
+                ratio,
+                0.0,
+                "the material's numbers and the model",
+            ),
+        ] {
+            let source = folder.join(name);
+            std::fs::create_dir_all(&source).unwrap();
+            let manifest = format!(
+                "frankensim.matdb-manifest.v1\npack_id\t{name}\nmaterial\t{name}\tsolid\tas supplied\n\
+                 redistribution\tprivate\town use\ncitation\tinvented for this test\nlicense\tprivate\n\
+                 source\tprimary\tproperties.tsv\tmaterial-tsv-v1\n"
+            );
+            let properties = format!(
+                "frankensim.matdb-source.v1\nobservation\tsheet\t{name}\tinvented\troom temperature\n\
+                 scalar\te\tsheet\tyoung_modulus\t2\tGPa\tconstant\nuncertainty\te\t{modulus}\n\
+                 validity\te\ttemperature\t290\t310\tK\n\
+                 scalar\tnu\tsheet\tpoisson_ratio\t0.35\t1\tconstant\nuncertainty\tnu\t{poisson}\n\
+                 validity\tnu\ttemperature\t290\t310\tK\n"
+            );
+            std::fs::write(source.join("manifest.tsv"), manifest).unwrap();
+            std::fs::write(source.join("properties.tsv"), properties).unwrap();
+            let card = folder.join(format!("{name}.fsmcdpk"));
+            if let Err(why) = fs_matdb::compiler::own::compile_folder(&source, Some(&card)) {
+                panic!("{name}: {why}");
+            }
+            let text = MARQUEE.replace("70 GPa, poisson 0.3", name);
+            let full = read(&folder.join("arm.txt"), &text).unwrap();
+            let answer = Answer::read(&receipt, full.by).unwrap();
+            let known = mesh + share * most;
+            assert!(
+                (answer.known() - known).abs() < 1e-15,
+                "{name}: {}",
+                answer.known()
+            );
+            let words = in_words(&answer, &full.assumed);
+            assert!(words.contains("not decided"), "{name}: {words}");
+            let says = format!("nobody measured the error of {open};");
+            assert!(words.contains(&says), "{name}: no `{says}` in {words}");
+            let stiff = &full.assumed[0];
+            assert_eq!(
+                stiff
+                    .source
+                    .contains("the modulus may be 5.0 % off: the card states it"),
+                share > 0.0,
+                "{name}: {}",
+                stiff.source
+            );
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn a_built_in_name_gives_the_numbers_of_its_card() {
         let explicit = MARQUEE.replace(
             "70 GPa, poisson 0.3",
@@ -555,7 +665,7 @@ mod tests {
                 "70 GPa, poisson 0.3",
                 "70 GPa, poisson 0.3, 5 %",
                 2,
-                "takes the stiffness as exact",
+                "takes no percentage",
             ),
             ("70 GPa, poisson 0.3", "70 GPa", 2, "two numbers"),
             (

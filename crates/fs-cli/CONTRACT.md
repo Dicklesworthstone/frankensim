@@ -10300,7 +10300,9 @@ triangles but for 16 without an area; that of `srm1453_slab.fsim` has the shippe
 The air speed stated in the assumptions is that of the solver's receipt. Tests: `src/short_form/*` and `tests/short_form.rs`.
 A bracket's bend is that of ever finer grids when the study's receipt has them. Otherwise it is that of the study's own
 grid, the mesh is named among the errors that nobody measured, and the line says that a coarse grid makes a shape too
-stiff. A finished run whose report does not hold the number
+stiff. What the card states about its modulus and its Poisson ratio counts among the known errors, as shares of the
+bend and of its mesh error: `e / (1 - e)` for a modulus up to `e` off, `d / (1 - v)` for a Poisson ratio up to `d` off.
+What the card does not state is named among the errors that nobody measured. A finished run whose report does not hold the number
 that was asked for says so in place of the answer.
 
 ## Steady heat through walls and pipes (`3gc12.29.100`, `3gc12.29.105`)

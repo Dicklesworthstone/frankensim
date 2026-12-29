@@ -637,12 +637,18 @@ const POISSON: [&str; 2] = ["poisson-ratio", "poisson_ratio"];
 /// Where a card gives a range, its numbers are read at this temperature [K].
 const ROOM: f64 = 293.15;
 
+/// How far off a number may be, as a share of it, and who says so.
+type Off = (f64, &'static str);
+
 /// How stiff a material is.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Stiffness {
     /// Young's modulus [Pa].
     pub(super) modulus: f64,
     pub(super) poisson: f64,
+    /// How far off each of the two may be, as a share, and why, where the card says it.
+    pub(super) modulus_off: Option<Off>,
+    pub(super) poisson_off: Option<Off>,
     /// The material, and where its numbers come from.
     pub(super) named: String,
     pub(super) source: String,
@@ -678,9 +684,11 @@ pub(super) fn stiffness(line: &Line, file: &Path) -> Result<Stiffness, Refused> 
                     Ok((modulus, poisson, at))
                 });
             match read {
-                Ok((modulus, poisson, at)) => found.push(Stiffness {
+                Ok(((modulus, modulus_off), (poisson, poisson_off), at)) => found.push(Stiffness {
                     modulus,
                     poisson,
+                    modulus_off,
+                    poisson_off,
                     named: pack.identity().to_owned(),
                     source: built_in
                         .map_or_else(|| name.clone(), |(_, why)| format!("{name}: {why}")),
@@ -747,7 +755,7 @@ fn own_numbers(line: &Line, write: &str) -> Result<Option<Stiffness>, Refused> {
     };
     if of(Kind::Percent).is_some() {
         return Err(line.refused(
-            "the study takes the stiffness as exact and has no use for how far off it may be",
+            "this line takes no percentage: it does not say which of the two numbers is meant",
             format!("write for example `{write}`; the largest and the smallest value, each in a run of its own, show what it is worth"),
         ));
     }
@@ -786,6 +794,8 @@ fn own_numbers(line: &Line, write: &str) -> Result<Option<Stiffness>, Refused> {
     Ok(Some(Stiffness {
         modulus,
         poisson,
+        modulus_off: None,
+        poisson_off: None,
         named: format!("{:.1} GPa, Poisson ratio {poisson:.3}", modulus * 1e-9),
         source: "the file".to_owned(),
         at: None,
@@ -793,8 +803,13 @@ fn own_numbers(line: &Line, write: &str) -> Result<Option<Stiffness>, Refused> {
     }))
 }
 
-/// One number of a card at room temperature or as near as the card goes, and the temperature it holds at.
-fn number(claims: &ClaimSet, names: &[&str], says: &str) -> Result<(f64, Option<f64>), String> {
+/// One number of a card at room temperature or as near as the card goes, with how far off the card says it may be, and
+/// the temperature it holds at.
+fn number(
+    claims: &ClaimSet,
+    names: &[&str],
+    says: &str,
+) -> Result<((f64, Option<Off>), Option<f64>), String> {
     for property in names {
         let conditions = fs_project::claim_conditions(claims, property);
         let claim = match conditions.as_slice() {
@@ -810,7 +825,10 @@ fn number(claims: &ClaimSet, names: &[&str], says: &str) -> Result<(f64, Option<
         let at = claim.covers.map(|(low, high)| ROOM.clamp(low, high));
         let kelvin = at.unwrap_or(ROOM);
         return value(claims, property, &claim.only, kelvin, kelvin)
-            .map(|(number, _)| (number, at))
+            .map(|(number, _)| {
+                let off = stated_by_card(claims, property, &claim.only, kelvin, kelvin);
+                ((number, off), at)
+            })
             .ok_or_else(|| format!("gives a {says} without the temperature it holds at"));
     }
     Err(format!("has no {says}"))
@@ -1564,7 +1582,13 @@ fn read(
         (Vec::new(), (f64::NAN, f64::NAN))
     };
     let itself = if lacks.is_none() {
-        stated_by_card(claims, &conditions, coldest, hottest)
+        stated_by_card(
+            claims,
+            THERMAL_CONDUCTIVITY_PROPERTY,
+            &conditions,
+            coldest,
+            hottest,
+        )
     } else {
         None
     };
@@ -1621,20 +1645,15 @@ fn conductivity(
     )
 }
 
-/// How far off a card says its conductivity may be, as a share that holds at both ends of the run's temperatures.
+/// How far off a card says a property may be, as a share that holds at both ends of the run's temperatures.
 fn stated_by_card(
     claims: &ClaimSet,
+    property: &str,
     stated: &[(String, QtyAny)],
     coldest: f64,
     hottest: f64,
-) -> Option<(f64, &'static str)> {
-    let (low, high) = samples(
-        claims,
-        THERMAL_CONDUCTIVITY_PROPERTY,
-        stated,
-        coldest,
-        hottest,
-    )?;
+) -> Option<Off> {
+    let (low, high) = samples(claims, property, stated, coldest, hottest)?;
     let share = |at: &PropertySample| {
         at.uncertainty
             .half_width_at(at.value)
