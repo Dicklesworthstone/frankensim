@@ -101,3 +101,16 @@ validity	loss-factor-tension-dominant	temperature_known	0	0	1
 scalar	loss-factor-bending-dominant	lampis-jasael-2024-loss-derived	loss_factor_bending_dominant	0.0009398496240601503	1	constant
 uncertainty	loss-factor-bending-dominant	unstated	-	-	-	-
 validity	loss-factor-bending-dominant	temperature_known	0	0	1
+observation	lampis-jasael-2024-fig1-read	READ FROM A FIGURE and FITTED, not printed by the paper: the D'Addario Kaplan and the Thomastik-Infeld Dominant cello G strings of lampis-jasael-2024, figure 1 left, which plots the quality factor of each of the first 30 partials of the breaking-wire plucks with a fitted curve through them (Lampis, Mayer, Chatziioannou, JASA Express Letters 4, 113201 (2024), https://doi.org/10.1121/10.0034330).	The curve was read from a rendering of the page and described by two constant loss factors, 1/Q_n = (T eta_F + EI eta_B k^2)/(T + EI k^2) + (air), with the T, EI, density and diameter of Table 1 on 0.70 m and the drag of still air on a thin cylinder (viscosity 1.51e-5 m^2/s, 1.2 kg/m^3) computed and taken off first. The friction rows are eta_F, the bending rows eta_B, both without the air. With the air left in, the same fit gives 6.88e-4 and 0.210 for the Kaplan, 6.12e-4 and 0.029 for the Dominant.	Fitted values. The air was not measured apart from the string by the paper. A solver that computes the drag of the air must use these rows and not the ones derived from a mean quality factor, which hold the air as well. The bending term is the larger one from the eighth partial of the Kaplan and the sixteenth of the Dominant. Nothing here speaks of loss in the bow contact or of a finger.
+scalar	loss-friction-kaplan	lampis-jasael-2024-fig1-read	loss_friction_kaplan	0.000548	1	constant
+uncertainty	loss-friction-kaplan	unstated	-	-	-	-
+validity	loss-friction-kaplan	temperature_known	0	0	1
+scalar	loss-bending-kaplan	lampis-jasael-2024-fig1-read	loss_bending_kaplan	0.217	1	constant
+uncertainty	loss-bending-kaplan	unstated	-	-	-	-
+validity	loss-bending-kaplan	temperature_known	0	0	1
+scalar	loss-friction-dominant	lampis-jasael-2024-fig1-read	loss_friction_dominant	0.000429	1	constant
+uncertainty	loss-friction-dominant	unstated	-	-	-	-
+validity	loss-friction-dominant	temperature_known	0	0	1
+scalar	loss-bending-dominant	lampis-jasael-2024-fig1-read	loss_bending_dominant	0.034	1	constant
+uncertainty	loss-bending-dominant	unstated	-	-	-	-
+validity	loss-bending-dominant	temperature_known	0	0	1

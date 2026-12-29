@@ -112,6 +112,75 @@ fn cello_g_strings_satisfy_the_string_identities() {
     );
 }
 
+/// Modified Bessel functions K0 and K1 of (1 + i) x, from their integrals over exp(-z cosh t), as (real, imaginary) pairs.
+fn bessel_k01_on_the_diagonal(x: f64) -> [(f64, f64); 2] {
+    let step = 0.05;
+    let mut sums = [(0.0, 0.0); 2];
+    for j in 0..=160 {
+        let c = (f64::from(j) * step).cosh();
+        let size = if j == 0 { 0.5 } else { 1.0 } * step * (-x * c).exp();
+        let (sine, cosine) = (-x * c).sin_cos();
+        for (sum, weight) in sums.iter_mut().zip([size, size * c]) {
+            sum.0 += weight * cosine;
+            sum.1 += weight * sine;
+        }
+    }
+    sums
+}
+
+/// Drag of still air on a thin cylinder swinging across its axis, N per metre and m/s (Stokes 1851): the real part of
+/// i omega rho pi a^2 (1 + 4 K1(m) / (m K0(m))), m = a sqrt(i omega / nu).
+fn stokes_drag(radius: f64, omega: f64) -> f64 {
+    let (nu, rho) = (1.51e-5, 1.2);
+    let x = radius * (omega / (2.0 * nu)).sqrt();
+    let [(a, b), (c, d)] = bessel_k01_on_the_diagonal(x);
+    // K1 / (m K0) with m = (1 + i) x. Only its imaginary part takes power out.
+    let (p, q) = (x * (a - b), x * (a + b));
+    let imaginary = (d * p - c * q) / (p * p + q * q);
+    -4.0 * omega * rho * std::f64::consts::PI * radius * radius * imaginary
+}
+
+/// The loss rows read from the paper's figure hold the string without the air. With the drag of the air computed, they give back the
+/// quality factor that the paper PRINTS, the mean over the first 30 modes, for both strings: 521 and 1064 (9 and 10 percent high, the
+/// scatter of single partials left out by a smooth curve). Without the air they miss it by 16 and 22 percent.
+#[test]
+fn g2_the_figure_read_losses_and_the_computed_air_give_the_printed_mean_q() {
+    let s = load_pack("cello-g-strings-whole-lampis-2024", "CC-BY-4.0");
+    // Fast motion of a 4 mm rod drags a layer thin against its radius: 2 pi a rho sqrt(2 nu omega) (1 + 1 / (2 x)).
+    let (radius, omega) = (0.002, 1.2e4_f64);
+    let layer = 2.0 * std::f64::consts::PI * radius * 1.2 * (2.0 * 1.51e-5 * omega).sqrt();
+    let x = radius * (omega / (2.0 * 1.51e-5)).sqrt();
+    assert!((stokes_drag(radius, omega) / layer - 1.0 - 0.5 / x).abs() < 1e-3);
+    let l = s["playing_length"];
+    for name in ["kaplan", "dominant"] {
+        let get = |key: &str| s[&format!("{key}_{name}")];
+        let (t, mu, ei) = (
+            get("tension"),
+            get("linear_density"),
+            get("bending_stiffness"),
+        );
+        let (friction, bending) = (get("loss_friction"), get("loss_bending"));
+        let (mut heard, mut in_vacuo) = (0.0, 0.0);
+        for n in 1..=30 {
+            let k = f64::from(n) * std::f64::consts::PI / l;
+            let omega = k * ((t + ei * k * k) / mu).sqrt();
+            let solid = (t * friction + ei * bending * k * k) / (t + ei * k * k);
+            let air = stokes_drag(get("diameter") / 2.0, omega) / (mu * omega);
+            heard += 1.0 / (30.0 * (solid + air));
+            in_vacuo += 1.0 / (30.0 * solid);
+        }
+        let printed = get("mean_quality_factor_first_30_modes");
+        assert!(
+            (heard / printed - 1.0).abs() < 0.12,
+            "{name}: {heard} against {printed}"
+        );
+        assert!(
+            in_vacuo / printed > 1.15,
+            "{name}: {in_vacuo} without the air"
+        );
+    }
+}
+
 /// The Dominant's two loss rows are derived, not printed. The paper prints one loss number for the string, the quality factor averaged
 /// over the first 30 modes of the pluck decays (1064); the rows read it as a constant loss factor, eta_F = eta_B = 1 / 1064. With the two
 /// equal, the friction and bending terms of Woodhouse 2004 eq. (8) give zeta = (T eta_F + EI eta_B k^2) / (2 (T + EI k^2)) = eta / 2 for

@@ -19,16 +19,16 @@ use std::{
 };
 
 const SHELL: &str = include_str!(
-    "../data/instruments/geometry/cello-castelbarco-1697-shell/shell-assembly-h12.5-outline-r24-bem.tsv"
+    "../data/instruments/geometry/cello-castelbarco-1697-shell/shell-assembly-h12.5-outline-r24-corners-bridge-bem.tsv"
 );
 const ASSEMBLY: &str = include_str!(
     "../data/instruments/geometry/cello-castelbarco-1697-shell/cello-quartet.assembly"
 );
-const MAPLE: &str = include_str!(
-    "../data/matdb/seed-v1/violin-maple-sycamore-sonderegger2013-shell/properties.tsv"
-);
+const MAPLE: &str =
+    include_str!("../data/matdb/seed-v1/maple-bridge-rodgers-masino1990-shell/properties.tsv");
 const GOLD: &str = include_str!("../data/matdb/seed-v1/gold-14k-px0314/properties.tsv");
 type Point = [f64; 2];
+const NODES: usize = 2868;
 
 fn scalar(card: &str, key: &str) -> f64 {
     let mut rows = card.lines().map(|s| s.split('\t').collect::<Vec<_>>());
@@ -37,12 +37,13 @@ fn scalar(card: &str, key: &str) -> f64 {
         .unwrap()
 }
 
-// The shell's first material axis is +Y (along the bridge), second
-// across the grain. Engineering shear, plane stress, SI units.
+// The first material axis follows the wood's fibres. A bridge blank is cut
+// to carry them across (+X); the second axis runs up the bridge (+Y).
+// Engineering shear, plane stress, SI units.
 fn membrane(gold: bool, thickness: f64) -> SheetMatrix {
-    let (ey, ex, nu, shear) = if gold {
-        let e = scalar(GOLD, "young_modulus");
-        let nu = scalar(GOLD, "poisson_ratio");
+    let (ex, ey, nu, shear) = if gold {
+        let e = scalar(GOLD, "young_modulus_from_composition");
+        let nu = scalar(GOLD, "poisson_ratio_from_composition");
         (e, e, nu, e / (2. * (1. + nu)))
     } else {
         (
@@ -52,11 +53,9 @@ fn membrane(gold: bool, thickness: f64) -> SheetMatrix {
             scalar(MAPLE, "shear_modulus_12"),
         )
     };
-    let sheet = QuadraticMembrane::new(ey * thickness, ex * thickness, nu, shear * thickness)
-        .unwrap();
-    // The grain is exactly parallel to y. Permute the two normal axes.
-    let &[yy, xy, _, _, xx, _, _, _, g] = sheet.matrix().coefficients();
-    SheetMatrix::orthotropic(xx, yy, xy, g).unwrap()
+    *QuadraticMembrane::new(ex * thickness, ey * thickness, nu, shear * thickness)
+        .unwrap()
+        .matrix()
 }
 
 struct Solution {
@@ -69,8 +68,15 @@ fn solve(gold: bool) -> Solution {
         .lines()
         .skip_while(|s| !s.starts_with("component\tbridge\t"));
     let head = rows.next().unwrap().split_whitespace().collect::<Vec<_>>();
-    assert_eq!(head[2], "maple");
-    let thickness: f64 = head[3].parse().unwrap();
+    assert_eq!(head[2], "bridgemaple");
+    // The bridge tapers: its depth is given at every node.
+    let depth: Vec<f64> = SHELL
+        .lines()
+        .find_map(|s| s.strip_prefix("meta\tnodal_thickness_mm_bridge\t"))
+        .unwrap()
+        .split_whitespace()
+        .map(|s| s.parse::<f64>().unwrap() * 1e-3)
+        .collect();
     let mut nodes = Vec::<Point>::new();
     let mut faces = Vec::<[usize; 3]>::new();
     let mut fixed = vec![];
@@ -78,7 +84,7 @@ fn solve(gold: bool) -> Solution {
         let r = line.split_whitespace().collect::<Vec<_>>();
         match r[0] {
             "region" => {
-                assert!(r[1].parse::<f64>().unwrap() == 0. && r[2].parse::<f64>().unwrap() == 1.)
+                assert!(r[1].parse::<f64>().unwrap() == 1. && r[2].parse::<f64>().unwrap() == 0.)
             }
             "node" => nodes.push([r[1].parse().unwrap(), r[2].parse().unwrap()]),
             "tri" => faces.push(std::array::from_fn(|i| r[i + 1].parse().unwrap())),
@@ -93,7 +99,12 @@ fn solve(gold: bool) -> Solution {
             _ => (),
         }
     }
-    assert_eq!((nodes.len(), faces.len(), fixed.len()), (463, 723, 8));
+    assert_eq!((nodes.len(), faces.len(), fixed.len()), (NODES, 5180, 8));
+    assert_eq!(depth.len(), NODES);
+    let thickness: Vec<f64> = faces
+        .iter()
+        .map(|f| f.iter().map(|&i| depth[i]).sum::<f64>() / 3.)
+        .collect();
     let loads: Vec<_> = ASSEMBLY
         .lines()
         .filter(|s| s.starts_with("bridge "))
@@ -120,7 +131,7 @@ fn solve(gold: bool) -> Solution {
     for &i in &fixed {
         fixed_axes[i] = [true; 2];
     }
-    let sections = vec![membrane(gold, thickness); mesh.tris.len()];
+    let sections: Vec<_> = thickness.iter().map(|&t| membrane(gold, t)).collect();
     let plate = PreparedMembrane::prepare(&mesh, &sections, &fixed_axes, || false).unwrap();
     let mut basis = vec![[0.; 8]; mesh.tris.len()];
     let mut displacement = vec![[0.; 8]; nodes.len() * 2];
@@ -147,8 +158,8 @@ fn solve(gold: bool) -> Solution {
             }
         }
         assert!(fx.abs() + fy.abs() + moment.abs() < 1e-8);
-        for (row, n) in basis.iter_mut().zip(&field.resultant_n_m) {
-            row[col] = (n[1] / thickness) as f32;
+        for ((row, n), t) in basis.iter_mut().zip(&field.resultant_n_m).zip(&thickness) {
+            row[col] = (n[1] / t) as f32;
         }
     }
     Solution {
@@ -191,7 +202,7 @@ fn g0_balanced_bridge() {
     assert_ne!(basis.stress, gold.stress);
     assert_ne!(basis.displacement, gold.displacement);
     for solution in [&basis, &gold] {
-        assert_eq!(solution.displacement.len(), 2 * 463);
+        assert_eq!(solution.displacement.len(), 2 * NODES);
         assert_eq!(
             solution
                 .displacement
@@ -203,6 +214,8 @@ fn g0_balanced_bridge() {
     }
     let gold_sheet = membrane(true, 1.);
     assert_eq!(gold_sheet.coefficients()[0], gold_sheet.coefficients()[4]);
+    let maple = membrane(false, 1.);
+    assert!(maple.coefficients()[0] > maple.coefficients()[4]);
     for i in 0..8 {
         assert!(gold.stress.iter().any(|row| row[i] > 0.));
         assert!(gold.stress.iter().any(|row| row[i] < 0.));
