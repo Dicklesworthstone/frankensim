@@ -41,6 +41,8 @@ impl PlanarMesh {
     /// Split every triangle into four. `place` receives each edge with its
     /// midpoint and returns where the new vertex goes. The polygon's area is
     /// that of the new boundary when a vertex moved.
+    // Exact equality is meant: a midpoint that rounds onto an end of its edge is refused.
+    #[allow(clippy::too_many_lines, clippy::float_cmp)]
     pub(super) fn split_in_four(
         &self,
         budget: PlanarBudget,

@@ -8,6 +8,7 @@
 //! Labels come from one declared point in every region. A region without a
 //! point, or with two, refuses: a label is never guessed.
 
+#[allow(clippy::wildcard_imports)] // This module extends planar's own types and helpers.
 use super::*;
 
 /// A curve inside the domain that the mesh must follow.
@@ -23,20 +24,26 @@ pub enum Interface<'a> {
 /// carry the same label.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RegionSeed {
+    /// The region's label.
     pub label: u32,
+    /// A point strictly inside the region.
     pub point: [f64; 2],
 }
 
 /// A domain, its internal curves and the label of every region they make.
 pub struct RegionOutline<'a> {
+    /// The domain.
     pub outline: PlanarOutline<'a>,
+    /// The curves inside it.
     pub interfaces: Vec<Interface<'a>>,
+    /// One point and label for each region.
     pub seeds: Vec<RegionSeed>,
 }
 
 /// A curve of a [`RegionOutline`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PlanarCurve {
+    /// The outline's outer loop.
     Outer,
     /// Index into [`PlanarOutline::holes`].
     Hole(usize),
@@ -48,17 +55,20 @@ pub enum PlanarCurve {
 /// (the one from its vertex `segment` to the next).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CurveSegment {
+    /// The curve.
     pub curve: PlanarCurve,
+    /// The index of the segment's first vertex on the curve.
     pub segment: usize,
 }
 
-/// Where a new vertex halfway along an edge of a curve belongs, or `None` to
-/// leave it on the straight edge.
+/// Where a vertex between the ends of a curve's segment belongs, or `None` to
+/// leave it on the straight side.
 pub type OnCurve<'a> = dyn Fn(CurveSegment, [f64; 2]) -> Option<[f64; 2]> + 'a;
 
 /// A mesh whose triangles each belong to one labelled region.
 #[derive(Debug, Clone)]
 pub struct RegionMesh {
+    /// The triangles.
     pub mesh: PlanarMesh,
     /// The label of each triangle, in the order of `mesh.triangles`.
     pub region_of_triangle: Vec<u32>,
@@ -324,6 +334,25 @@ pub fn mesh_regions(
     Ok(out)
 }
 
+/// The vertices between the ends of a curve's segment. The mesher puts them on the
+/// straight side when it splits one. A vertex that two curves share stays put.
+fn within_segments(
+    curves: &BTreeMap<(usize, usize), CurveSegment>,
+) -> BTreeMap<usize, CurveSegment> {
+    let mut at = BTreeMap::<usize, Vec<CurveSegment>>::new();
+    for (&(a, b), &on) in curves {
+        for v in [a, b] {
+            at.entry(v).or_default().push(on);
+        }
+    }
+    at.into_iter()
+        .filter_map(|(v, on)| match on[..] {
+            [one, other] if one == other => Some((v, one)),
+            _ => None,
+        })
+        .collect()
+}
+
 fn centre(mesh: &PlanarMesh, t: [usize; 3]) -> [f64; 2] {
     let p = t.map(|i| mesh.vertices[i]);
     [0, 1].map(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0)
@@ -387,9 +416,9 @@ impl RegionMesh {
     }
 
     /// Split every triangle into four and keep every label. With `on_curve` each
-    /// new vertex halfway along a curve moves onto the true curve, so a ladder of
-    /// refinements converges to the curved geometry. Without it the domain keeps
-    /// its polygons.
+    /// new vertex halfway along a curve moves onto the true curve, and so does one
+    /// where the mesher split a side of the polygon. A ladder of refinements then
+    /// converges to the curved geometry. Without it the domain keeps its polygons.
     ///
     /// # Errors
     /// The refusals of [`PlanarMesh::refine_uniform`] except its demand for exactly
@@ -401,7 +430,18 @@ impl RegionMesh {
         cx: &Cx<'_>,
     ) -> Result<Self, PlanarError> {
         let curves = self.curve_edges()?;
-        let (mesh, midpoint) = self.mesh.split_in_four(budget, cx, &|e, middle| {
+        let mut parent = self.mesh.clone();
+        if let Some(place) = on_curve {
+            for (v, on) in within_segments(&curves) {
+                if let Some(p) = place(on, parent.vertices[v]) {
+                    if p.iter().any(|x| !x.is_finite()) {
+                        return Err(PlanarError::Precision("a vertex moved to no finite place"));
+                    }
+                    parent.vertices[v] = p;
+                }
+            }
+        }
+        let (mesh, midpoint) = parent.split_in_four(budget, cx, &|e, middle| {
             let moved = curves
                 .get(&e)
                 .and_then(|&c| on_curve.and_then(|f| f(c, middle)));

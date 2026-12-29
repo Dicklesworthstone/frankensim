@@ -622,6 +622,39 @@ fs-conduction's constant, and conductor heat `I^2 R(T)` from a stated table.
   the cable, burial, thermal insulation around the cable, or heat along the conductor; nothing about a rating or
   about how stable an equilibrium is.
 
+## Cables in insulation
+
+`cable_section` solves the steady temperatures of cables buried in one layer of
+insulation from one cross-section that holds all of them.
+
+- **Section.** A layer of stated depth between two faces, each with a film
+  coefficient to its own surroundings, and round or flat parts that lie wholly
+  inside or wholly beside each other. Every part has its own conductivity, which
+  may depend on temperature. The sides are adiabatic at a stated margin, which
+  can only leave the cables warmer than a wider layer would.
+- **Flat cables.** `FlatCable` lists the parts of an NM-B cable: two insulated
+  conductors, a bare one in a separator between them, filler and jacket. Parts
+  that touch in the cable are drawn a stated clearance apart; the room comes from
+  the coverings, and a covering that would lose more than a quarter of its
+  thickness refuses.
+- **Mesh.** `fs_mesh::planar::mesh_regions`, halved one to three times with new
+  vertices on the true curves, and extruded by one layer. A section keeps its
+  meshes, so several distributions of heat are solved with one operator.
+- **Mesh error.** Every temperature comes with its change from the mesh before.
+  The meshes approach the limit at second order. With heat in one part and
+  conductivities that do not depend on temperature, that part's mean is too low
+  on a mesh with the same curves, so the change must be added, not ignored.
+- **Refusals.** Parts that cross, touch or come too close to mesh; a part at a
+  face; no way for heat to leave; a conductivity not stated at a temperature the
+  solution needs; heat for a part that does not exist.
+- **Cancellation.** The mesher and the solver poll `Cx`.
+- **Tests** (`tests/cable_section.rs`): Kennelly's resistance of a buried
+  cylinder; areas by hand; deeper insulation; one, two and three loaded cables of
+  one bundle; equal effect of two conductors on each other; a conductivity that
+  rises with temperature between its two constant ends; refusals.
+- **No claim:** steady state only; long, straight, parallel cables; one uniform
+  layer without framing; films as the caller states them; nothing about a rating.
+
 ## Compartment-fire correlation rung and public comparison data
 
 `fire` reuses the existing typed quantities, source provenance, and validity

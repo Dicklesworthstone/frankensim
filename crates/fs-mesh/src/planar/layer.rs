@@ -11,6 +11,7 @@
 //! treat the top and bottom of an edge alike. The effect falls with the ratio of
 //! thickness to edge length; about the shortest edge is a good thickness.
 
+#[allow(clippy::wildcard_imports)] // This module extends planar's own types and helpers.
 use super::*;
 use fs_rep_mesh::TetComplex;
 
@@ -29,11 +30,13 @@ pub enum LayerFace {
 /// One layer of tetrahedra over a [`RegionMesh`].
 #[derive(Debug, Clone)]
 pub struct ExtrudedLayer {
+    /// The tetrahedra.
     pub complex: TetComplex,
     /// The section's vertices at zero, then the same at the full thickness [m].
     pub positions: Vec<[f64; 3]>,
     /// The label of each tetrahedron.
     pub region_of_tet: Vec<u32>,
+    /// The layer's thickness [m].
     pub thickness_m: f64,
     curves: BTreeMap<(usize, usize), CurveSegment>,
 }

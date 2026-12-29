@@ -145,7 +145,7 @@ fn nested_curves_give_each_region_its_label_and_area() {
         close(mesh.region_area_m2(COPPER), metal, 1e-10);
         close(mesh.region_area_m2(INSULATION), cover - metal, 1e-10);
         close(mesh.region_area_m2(FILLER), 4.0 - 0.04 - cover, 1e-10);
-        assert!(mesh.region_area_m2(BOARD) == 0.0);
+        assert!(mesh.region_area_m2(BOARD) <= 0.0);
         assert!(mesh.maximum_rounding_m <= GRID / 2.0);
         assert!(mesh.shortest_edge_m() > 0.0);
         println!(
@@ -461,6 +461,44 @@ fn refinement_onto_the_curves_reaches_their_areas_at_second_order() {
         assert!(matches!(
             rungs[0].refine(None, small, cx),
             Err(PlanarError::Budget { .. })
+        ));
+    });
+}
+
+#[test]
+fn refinement_moves_the_meshers_own_vertices_onto_the_curve() {
+    with_cx(|cx| {
+        // The farthest vertex of the wire's surface from its circle.
+        let off = |mesh: &RegionMesh| {
+            let curves = mesh.curve_edges().expect("the receipt is consistent");
+            curves
+                .iter()
+                .filter(|(_, on)| on.curve == PlanarCurve::Interface(0))
+                .flat_map(|(&(a, b), _)| [a, b])
+                .map(|v| {
+                    let [x, y] = mesh.mesh.vertices[v];
+                    (fs_math::det::sqrt(x * x + y * y) - 0.2).abs()
+                })
+                .fold(0.0, f64::max)
+        };
+        // Shorter edges than the sixteen sides (0.078): the mesher splits them, on
+        // the straight side, up to 0.2 (1 - cos(pi / 16)) = 0.0038 off the circle.
+        let coarse = wire(0.07, cx);
+        assert!(off(&coarse) > 1e-3, "{}", off(&coarse));
+        let fine = coarse
+            .refine(Some(&onto_circle), BUDGET, cx)
+            .expect("a finer mesh");
+        audit_labels(&fine);
+        assert!(off(&fine) < 1e-12, "{}", off(&fine));
+        // Without the curves they stay where the mesher put them.
+        let straight = coarse.refine(None, BUDGET, cx).expect("a finer mesh");
+        assert!(off(&straight) >= off(&coarse));
+        let nowhere = |c: CurveSegment, _: [f64; 2]| {
+            (c.curve == PlanarCurve::Interface(0)).then_some([f64::NAN; 2])
+        };
+        assert!(matches!(
+            coarse.refine(Some(&nowhere), BUDGET, cx),
+            Err(PlanarError::Precision(_))
         ));
     });
 }

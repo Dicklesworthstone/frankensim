@@ -79,28 +79,36 @@ pub enum PlanarError {
     },
     /// An interface touches another curve anywhere but at a shared vertex.
     CurvesMeet {
+        /// One of the two curves.
         first: PlanarCurve,
+        /// The curve it touches.
         second: PlanarCurve,
     },
     /// An interface leaves the outline or enters a hole.
     InterfaceOutside {
+        /// The interface's index.
         interface: usize,
     },
     /// The point of a region lies outside the domain.
     SeedOutside {
+        /// The seed's index.
         seed: usize,
     },
     /// The point of a region lies on a curve, so it names no single region.
     SeedOnCurve {
+        /// The seed's index.
         seed: usize,
     },
     /// Two points name the same region.
     SeedsShareRegion {
+        /// The first seed's index.
         first: usize,
+        /// The other seed's index.
         second: usize,
     },
     /// No point names the region that contains this one.
     RegionWithoutSeed {
+        /// A point inside the region.
         point: [f64; 2],
     },
     Budget {
@@ -307,6 +315,7 @@ type InterfaceChains = Vec<Vec<Vec<usize>>>;
 
 /// The mesher of [`mesh_outline`], which adds no constraint, and of
 /// [`mesh_regions`]. Also returns the interfaces and the largest rounding.
+#[allow(clippy::too_many_lines)] // One pass from outline to qualified mesh.
 fn mesh_curves(
     outline: &PlanarOutline<'_>,
     constraints: Option<&regions::Constraints<'_>>,

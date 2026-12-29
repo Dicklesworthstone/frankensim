@@ -1361,6 +1361,7 @@ dependencies = [
  "fs-exec",
  "fs-matdb",
  "fs-math",
+ "fs-mesh",
  "fs-ports",
  "fs-qty",
  "fs-thermal",

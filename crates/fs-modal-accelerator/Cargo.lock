@@ -671,6 +671,7 @@ dependencies = [
  "fs-evidence",
  "fs-exec",
  "fs-math",
+ "fs-mesh",
  "fs-qty",
 ]
 
