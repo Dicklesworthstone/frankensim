@@ -300,6 +300,23 @@ fn a_part_of_one_s_own_in_millimetres_gets_the_exact_temperature_of_a_slab() {
     assert!((hottest - exact).abs() < 1e-3, "{hottest} K, not {exact} K");
 }
 
+/// Far from its small source the plastic is as cold as the air, and on a coarse mesh a corner comes out a little colder.
+/// The run stopped there, at the lower end of the material's range, and called the part too hot.
+#[test]
+fn a_small_source_on_a_poor_conductor_gets_an_answer() {
+    let folder = folder("poor-conductor");
+    let part = "heatsink\n material plastic, 0.5 W/(m K), 1 %\n base 9 x 6 x 5 mm\n \
+                fins 2, 3 mm thick, 3 mm high\n heat 0.05 W on 3 x 3 mm under the base\n \
+                air 20 C, 500 W/(m^2 K)\n surface black painted\n keep hottest point below 400 C\n";
+    std::fs::write(folder.join("part.txt"), part).unwrap();
+    let solved = frankensim(&folder, "run part.txt");
+    assert_eq!(solved.code, 0);
+    let rise = hottest(&folder, &run_id(&solved)) - 293.15;
+    // All the heat straight up through 8 mm above the source and off its 3 x 3 mm would be the worst case.
+    let column = 0.05 / (0.003 * 0.003) * (0.008 / 0.5 + 1.0 / 500.0);
+    assert!(rise > 1.0 && rise < column, "{rise} K, column {column} K");
+}
+
 /// Some 11 C over its limit, this part was refused, because the card of its surface ended at that limit.
 #[test]
 fn a_part_far_over_its_limit_is_told_so() {

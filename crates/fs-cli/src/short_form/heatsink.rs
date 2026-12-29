@@ -900,7 +900,10 @@ fn skin(part: &Part, finish: Finish) -> Result<Skin, (String, String)> {
         terms: "worked out for one short file from the numbers it states or cites",
         property: (SURFACE_EMISSIVITY_PROPERTY, EMISSIVITY_DIMS),
         value: emissivity,
-        span: (part.room.0, material::STATED_UP_TO.max(part.limit)),
+        span: (
+            material::STATED_DOWN_TO,
+            material::STATED_UP_TO.max(part.limit),
+        ),
     }
     .card()
     .and_then(|bytes| {
@@ -1154,7 +1157,7 @@ fn material_of(
     conditions: &material::Stated,
     assumed: &mut Vec<Assumed>,
 ) -> Result<(Choice, (f64, String)), Refused> {
-    let stated = (span.0, material::STATED_UP_TO.max(span.1));
+    let stated = (material::STATED_DOWN_TO, material::STATED_UP_TO.max(span.1));
     if let Some(own) = material::own(line, stated, conditions)? {
         let (share, why) = own.tolerance.unwrap_or((material::UNKNOWN_TOLERANCE, ""));
         assumed.push(Assumed {
@@ -2059,8 +2062,9 @@ fn full_text(part: &Part, refined: bool) -> Result<String, (String, String)> {
             fs_project::conditions_row(&card.conditions)
         )
     };
-    // As far as the card goes, so that a part that gets too hot is told how much too hot.
-    let hottest = card.reach(part.room.0, part.limit);
+    // As far as the card goes: up, so that a part that gets too hot is told how much too hot; down, because a coarse mesh
+    // can put a strongly cooled corner a little below the air, and the solver stops at the end of the range.
+    let (lowest, hottest) = card.reach(part.room.0, part.limit);
     let (solves, memory) = if refined {
         ("ladder", 2_u64 << 30)
     } else {
@@ -2078,7 +2082,7 @@ fn full_text(part: &Part, refined: bool) -> Result<String, (String, String)> {
          (assignments {assigns}) (assembly (assembly-decl :name \"assembly\" :display \"Assembly\") \
          (part :parent \"assembly\" :name \"part\" :display \"Heatsink\") \
          (region :parent \"part\" :name \"body\" :display \"The whole part\") {faces}) \
-         (materials (binding :region \"body\" :card \"{card_hash}\" :state {state} :temp-lo {coldest:?}K \
+         (materials (binding :region \"body\" :card \"{card_hash}\" :state {state} :temp-lo {lowest:?}K \
          :temp-hi {hottest:?}K :source \"short file\" :conductivity-tolerance-rel {tolerance:?} \
          :tolerance-basis \"source-discrepancy\" :tolerance-source {tolerance_source}{conditions})) (interface-cards) \
          (power (dissipation :region \"{source}\" :watts {watts:?}W :duty 1.0)) \
@@ -2743,24 +2747,24 @@ keep hottest point below 80 C, 5 C to spare
     fn a_part_may_get_far_hotter_than_its_limit() {
         let ends = |text: &str| {
             let full = whole(text);
-            let text = std::str::from_utf8(content(&full, ".fsim"))
-                .unwrap()
-                .to_owned();
-            let after = text.split(":temp-hi ").nth(1).unwrap();
-            let hot: f64 = after[..after.find('K').unwrap()].parse().unwrap();
-            hot
+            let text = std::str::from_utf8(content(&full, ".fsim")).unwrap();
+            [":temp-lo ", ":temp-hi "].map(|end| {
+                let after = text.split(end).nth(1).unwrap();
+                after[..after.find('K').unwrap()].parse::<f64>().unwrap()
+            })
         };
-        // The card of 6061-T6 covers 200 K to 589 K.
-        assert_eq!(
-            ends(&with(PART, "material", Some("material aluminum 6061-T6"))),
-            589.0
-        );
+        // The card of 6061-T6 covers 200 K to 589 K. The limit is 60 K above the air, so the range starts 60 K below it.
+        let [low, high] = ends(&with(PART, "material", Some("material aluminum 6061-T6")));
+        assert_eq!(high, 589.0);
+        assert!((low - 233.15).abs() < 1e-9, "{low}");
         let stated = with(
             PART,
             "material",
             Some("material cast aluminum, 96 W/(m K), 15 %"),
         );
-        assert_eq!(ends(&stated), material::STATED_UP_TO);
+        let [low, high] = ends(&stated);
+        assert_eq!(high, material::STATED_UP_TO);
+        assert!(low < 293.0, "{low}");
         let black = with(
             PART,
             "air",

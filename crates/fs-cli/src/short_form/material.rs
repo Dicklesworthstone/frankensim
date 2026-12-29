@@ -790,6 +790,8 @@ struct Named {
     lacks: Option<String>,
     /// What to change in the file to make it usable.
     fix: Option<String>,
+    /// Where it ends inside the run's temperatures [K], and its conductivity there [W/(m K)].
+    ends: Option<(f64, f64)>,
 }
 
 impl Choice {
@@ -855,25 +857,30 @@ impl Choice {
         ))
     }
 
-    /// Up to where a run from `coldest` can ask it [K]: as far as one claim of it holds, and at least to `hottest`, to
-    /// which it was chosen.
-    pub(super) fn reach(&self, coldest: f64, hottest: f64) -> f64 {
+    /// From where to where a run from `coldest` to `hottest` can ask it [K]: beyond both, for which it was chosen, as far
+    /// as one claim of it holds.
+    pub(super) fn reach(&self, coldest: f64, hottest: f64) -> (f64, f64) {
         let set = admit(&self.file, &self.bytes);
         let library = set.as_ref().map(CardPackSet::library);
         let claims = library
             .as_ref()
             .and_then(|library| library.material(&self.card))
             .map(|card| card.claims());
+        let holds = |low: f64, high: f64| {
+            claims.is_some_and(|claims| conductivity(claims, &self.conditions, low, high).is_some())
+        };
         let twice = (2.0 * hottest - coldest).min(self.covers.1);
-        [self.covers.1, twice]
+        let high = [self.covers.1, twice]
             .into_iter()
-            .filter(|end| *end > hottest)
-            .find(|end| {
-                claims.is_some_and(|claims| {
-                    conductivity(claims, &self.conditions, coldest, *end).is_some()
-                })
-            })
-            .unwrap_or(hottest)
+            .find(|end| *end > hottest && holds(coldest, *end))
+            .unwrap_or(hottest);
+        let below = (2.0 * coldest - hottest).max(self.covers.0);
+        let low = if below < coldest && holds(below, high) {
+            below
+        } else {
+            coldest
+        };
+        (low, high)
     }
 
     /// Its conductivity [W/(m K)] at each of these temperatures [K], if the card reaches all of them.
@@ -895,6 +902,9 @@ pub(super) const UNKNOWN_TOLERANCE: f64 = 0.10;
 /// Up to where a number is taken that a short file states without a temperature [K]. It is far above any limit, so that
 /// a part that gets much too hot is told how hot, and not that a card ends.
 pub(super) const STATED_UP_TO: f64 = 1273.15;
+
+/// Down to where such a number is taken [K]. It is far below any air.
+pub(super) const STATED_DOWN_TO: f64 = 1.0;
 /// How a reader gives a conductivity instead of a card.
 pub(super) const OWN: &str = "material brick, 0.72 W/(m K), 10 %";
 
@@ -1173,11 +1183,17 @@ pub(super) fn find(
                     )
                 })
                 .collect();
+            let last = named.iter().find_map(|card| card.ends);
+            let own = last.map(|(end, there)| {
+                format!(
+                    "give its conductivity yourself: `material {name}, {there:.4} W/(m K), 10 %`; the number is what the card \
+                     has at {}, and how far off it may be is yours to say",
+                    super::celsius(end)
+                )
+            });
             Err(line.refused(
                 format!("no card for `{name}` can be used: {}", why.join("; ")),
-                named
-                    .iter()
-                    .find_map(|card| card.fix.clone())
+                own.or_else(|| named.iter().find_map(|card| card.fix.clone()))
                     .unwrap_or_else(|| {
                         format!("name another material; built in: {}", built_in(BUILT_IN))
                     }),
@@ -1361,6 +1377,13 @@ fn read(
         open.extend(left.into_iter().map(|(_, words)| words));
     }
     // A condition with one possible value is taken and listed. A choice between values is the reader's.
+    let ends = match (covers, sets.as_slice()) {
+        (Some((low, high)), [only]) if unknown.is_none() && (coldest < low || hottest > high) => {
+            let end = if coldest < low { low } else { high };
+            conductivity(claims, only, end, end).map(|(there, _)| (end, there))
+        }
+        _ => None,
+    };
     let mut answers: Vec<(Stated, (f64, f64))> = sets
         .into_iter()
         .filter_map(|stated| {
@@ -1434,6 +1457,7 @@ fn read(
         },
         lacks,
         fix,
+        ends,
     })
 }
 
@@ -2239,6 +2263,21 @@ mod tests {
             hot.what
         );
         assert!(hot.what.contains("350.0 C"), "{}", hot.what);
+        // The line it offers instead is one that is taken: with the card's last value, or with its first one.
+        let sheet = find("aluminum 7075-T6", nowhere, 348.15).unwrap_err();
+        for (left, end) in [(hot, "315.9 C"), (sheet, "22.9 C")] {
+            assert!(left.fix.contains(end), "{}", left.fix);
+            let offered = left.fix.split('`').nth(1).unwrap();
+            let line = Line {
+                rest: offered.strip_prefix("material ").unwrap().to_owned(),
+                ..line()
+            };
+            let own = own(&line, (293.15, 623.15), &Vec::new()).unwrap().unwrap();
+            assert!(
+                own.given && (100.0..200.0).contains(&own.conductivity.0),
+                "{offered}"
+            );
+        }
     }
 
     /// A damaged card, or one from a newer program, is not "no card".
