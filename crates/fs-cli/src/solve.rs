@@ -361,7 +361,13 @@ pub const SOLVE_RUN_IDENTITY_DOMAIN: &str = "org.frankensim.fs-cli.solve-run.v1"
 /// states interval bounds and required margins in the published evidence.
 /// Version 145 varies user-supplied convection coefficients independently
 /// of one another and of the coefficient range from the heat-transfer law.
-pub const SOLVE_DRIVER_VERSION: u32 = 145;
+/// Version 146 proves the guaranteed range of the hottest point for one material whose
+/// conductivity varies with temperature too, on the finest solved mesh that is not too
+/// large for it, and for a part that one surface cools in still air; it is the
+/// discretization term wherever it is no wider than the estimate. Conductivity
+/// tolerances of several bodies move one by one instead of together. A ladder whose
+/// first subdivision is refused for a thin element starts from another mesh.
+pub const SOLVE_DRIVER_VERSION: u32 = 146;
 
 const SOLVE_STAGE_SCHEMA: &str = "frankensim.cli.solve-stage.v1";
 const SOLVE_RUN_RECEIPT_SCHEMA: &str = "frankensim.cli.solve-run-receipt.v1";
@@ -8102,7 +8108,7 @@ fn conduction_solve_receipt(
     let discretization = if transient_requested {
         space_time_discretization
     } else {
-        ladder_estimate
+        let estimated = ladder_estimate
             .half_width_k
             .map(|half_width_k| LadderDiscretization {
                 half_width_k,
@@ -8110,8 +8116,8 @@ fn conduction_solve_receipt(
                 order: ladder_estimate.order,
                 rungs: ladder_estimate.rungs,
             })
-            .or(adaptive_discretization)
-            .or(range_discretization)
+            .or(adaptive_discretization);
+        peak_limit::narrower(range_discretization, estimated)
     };
     // For a transient field the net input is physical heat storage. Numerical
     // closure additionally subtracts the independently checked final ΔU/dt.

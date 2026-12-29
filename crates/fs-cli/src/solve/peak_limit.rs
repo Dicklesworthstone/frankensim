@@ -37,6 +37,19 @@ fn unavailable(reason: &str) -> Range {
     }
 }
 
+/// The mesh error to state: what is proven, unless an estimate is narrower.
+pub(super) fn narrower(
+    proven: Option<LadderDiscretization>,
+    estimated: Option<LadderDiscretization>,
+) -> Option<LadderDiscretization> {
+    match (proven, estimated) {
+        (Some(proven), Some(estimated)) if proven.half_width_k > estimated.half_width_k => {
+            Some(estimated)
+        }
+        (proven, estimated) => proven.or(estimated),
+    }
+}
+
 /// `None` when no surface carries power: a part without heat through its skin
 /// is hottest inside or as hot as its surroundings, which this cannot judge.
 pub(super) fn extract(
@@ -313,5 +326,32 @@ mod enabled {
             "the hottest-point range was cancelled",
             "resume the accepted pipeline prefix; no partial range was published",
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Three meshes without an order state three times their spread; a box of mine had 20.1 K that way
+    /// and 10.4 K proven.
+    #[test]
+    fn the_proven_error_is_stated_unless_the_estimate_is_narrower() {
+        let term = |half_width_k, status| {
+            Some(LadderDiscretization {
+                half_width_k,
+                status,
+                order: None,
+                rungs: 3,
+            })
+        };
+        let stated = |proven, estimated| narrower(proven, estimated).map(|term| term.status);
+        let (wide, narrow) = (term(20.12, "data-range"), term(0.02, "observed-order"));
+        let proven = term(10.37, STATUS);
+        assert_eq!(stated(proven, wide), Some(STATUS));
+        assert_eq!(stated(proven, narrow), Some("observed-order"));
+        assert_eq!(stated(proven, None), Some(STATUS));
+        assert_eq!(stated(None, wide), Some("data-range"));
+        assert_eq!(stated(None, None), None);
     }
 }
