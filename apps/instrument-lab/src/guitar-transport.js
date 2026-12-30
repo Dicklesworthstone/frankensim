@@ -1,6 +1,7 @@
 import {Guitar,RATE,STRIDE,SECTION,INTERVAL,PA_FULL_SCALE,STUDIO,HALL,baseName,liveAssembly,replayAssembly} from "./guitar-engine.js";
 import {at,moment,PACKET,ROW_AT,SECTION_AT,width,traceAt} from "./guitar-pages.js";
 import liveURL from "./guitar-live.js?worker&url";
+import {playAsMusic} from "./live/liveAudio";
 
 export const channels=[0,1,2,STUDIO,HALL];
 const HISTORY=16*PACKET;
@@ -195,6 +196,7 @@ export class Transport {
     };
   }
   async context(){
+    if(!this.ctx)playAsMusic();
     const ctx=this.ctx??=new AudioContext({sampleRate:RATE,latencyHint:"interactive"});
     if(ctx.sampleRate!==RATE)throw Error("This studio needs a 48 kHz audio context.");
     if(this.monitor?.input.context!==ctx){
