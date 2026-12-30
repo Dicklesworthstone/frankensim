@@ -129,6 +129,8 @@ export type Readout = {
   take: Take;
   p: Probes;
   audio: AudioBuffer;
+  /** Whether the samples around this moment have arrived. */
+  heard: boolean;
   frame: number;
   index: number;
   s: number;
@@ -581,13 +583,14 @@ export function scopes(d: Readout) {
           : Math.round(d.s * t.rate);
   const channel = (ch: number) => {
     const samples = audio.getChannelData(ch);
-    return (i: number) => 2 * (samples[centre - 576 + i] ?? 0);
+    // A canvas path skips NaN: no curve for a pressure that is not known yet.
+    return (i: number) => d.heard ? 2 * (samples[centre - 576 + i] ?? 0) : NaN;
   };
   const stereo = audio.numberOfChannels === 2;
   trace(
     2,
     "Pressure",
-    fmt(1000 * channel(0)(576), 1) + " mPa",
+    d.heard ? fmt(1000 * channel(0)(576), 1) + " mPa" : "arriving",
     stereo
       ? "Chamber · left / right   /   24 ms"
       : (document.body.dataset.mic === "seat" ? "Keyboard" : "Close · 46 cm high") + "   /   24 ms",

@@ -1,6 +1,7 @@
 import "./harpsichord.css";
 import { manual as liveManual } from "./harpsichordLive";
 import { offlineBank } from "./harpsichordOffline";
+import { arrived, arrivingFlac, here, soon, voice, whole, type Voice } from "./arrivingSound";
 import { contactAt, scoreHands, liveHands, supportAt, type HandMode } from "./harpsichordHands";
 import type { createStage, Layout, View, Layer, CrossSection } from "./harpsichordStage";
 import {
@@ -134,20 +135,24 @@ async function bytes(path: string) {
     for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
     return u.buffer;
   }
+  return (await open(path)).arrayBuffer();
+}
+async function open(path: string) {
   const res = await fetch(new URL("./data/k208-cantabile/" + path, document.baseURI));
   if (!res.ok) throw Error(path + " unavailable");
-  return res.arrayBuffer();
+  return res;
 }
 async function checksum(data: ArrayBuffer) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }
-async function read(t: Take, key: string) {
+function owned(t: Take, key: string) {
   const asset = t.assets[key]!;
   if (asset.take !== t.id || !asset.file.startsWith(t.id.slice(0, 12) + "-"))
     throw Error("Different performance");
-  return unpack(asset, key, t.attackRows + t.returnRows);
+  return asset;
 }
+const read = async (t: Take, key: string) => unpack(owned(t, key), key, t.attackRows + t.returnRows);
 async function unpack(asset: Pick<Asset, "file" | "sha" | "decoded" | "delta">, key: string, stride = 0) {
   const data = await bytes(asset.file);
   const hash = await checksum(data);
@@ -489,10 +494,27 @@ function loadTake(entry: Entry) {
   });
 }
 const mechanics = (t: Take) => cached(models, t.id, 2, () => loadProbes(t));
+// The studio's recordings play while they arrive. The travel edition
+// carries its own and needs no network.
 const recordingFor = (t: Take, key: string) =>
-  cached(recordings, t.id + key, smallDevice ? 1 : 2, async () =>
-    context.decodeAudioData(await read(t, key)),
-  );
+  cached(recordings, t.id + key, smallDevice ? 1 : 2, async () => {
+    if (concert) return context.decodeAudioData(await read(t, key));
+    const asset = owned(t, key);
+    const sound = await arrivingFlac(await open(asset.file), asset.sha);
+    whole(sound)!.catch((e) => {
+      recordings.delete(t.id + key);
+      if (buffer !== sound) return;
+      // Play fetches it again and goes on from this place.
+      stop();
+      recording = false;
+      dropped = true;
+      message.classList.remove("busy");
+      message.textContent =
+        "Playback stopped · " + (e instanceof TypeError ? "The connection was lost" : e.message) +
+        " · Press Play to try again";
+    });
+    return sound;
+  });
 let counterpart: Take | undefined;
 let pairing: Take | undefined;
 // The unison clocks need a second score, never a second audio source.
@@ -684,7 +706,7 @@ let view: View = "case",
   ready = false,
   position = 0,
   origin = 0;
-let source: AudioBufferSourceNode | undefined, buffer: AudioBuffer | undefined, context: AudioContext;
+let source: Voice | undefined, buffer: AudioBuffer | undefined, context: AudioContext;
 let slow = 0,
   returning = false,
   inspectIndex = -1,
@@ -730,9 +752,9 @@ const strokeOrigin = (i: number, v: View) =>
 const slipMark = (i: number) => 192 + take.escapes[2 * i + Number(rank.value)]![0] - earlierSlip(i);
 let codes = new Int16Array(),
   envelope = new Float32Array();
-const now = () => {
+const now = (at = context.currentTime) => {
   if (!source) return position;
-  const raw = (context.currentTime - origin) * rate;
+  const raw = position + Math.max(0, at - origin) * rate;
   const a = starts[loopBar]!,
     b = starts[loopBar + 1]!;
   return source.loop && raw >= b ? a + ((raw - a) % (b - a)) : clamp(raw, previewUntil || take.seconds);
@@ -742,12 +764,22 @@ const barAt = (s: number) => {
   return i < 0 ? starts.length - 2 : Math.max(0, i - 1);
 };
 let recording = false,
+  /** Its download broke off. Drawing goes on without it until Play asks again. */
+  dropped = false,
   waitingForSound = false;
 function playState(active: boolean) {
   const label = active ? "Pause" : "Play";
   play.setAttribute("aria-label", label);
   play.querySelector("span")!.textContent = label;
   play.querySelector("path")!.setAttribute("d", active ? "M5 3h5v18H5zm9 0h5v18h-5z" : "M6 3v18l15-9z");
+}
+// The clock stands still while a jump, a bar loop or a slower speed waits for
+// its part of the recording.
+function awaitSound() {
+  const waits = !!source && context.state === "suspended";
+  if (loading || message.classList.contains("busy") === waits) return;
+  message.classList.toggle("busy", waits);
+  message.textContent = waits ? "Opening recording…" : "";
 }
 function stop() {
   if (waitingForSound || source) playState(false);
@@ -759,9 +791,12 @@ function stop() {
   source.disconnect();
   source = undefined;
 }
-function start() {
+// A source that is still sounding plays up to the moment its successor begins.
+function start(previous?: Voice) {
   if (!ready || !buffer) return;
   renders?.pause();
+  const when = soon(context);
+  if (previous) position = now(when);
   // A speed or microphone change can restart the source after the preview
   // ran out of samples but before the browser delivered its ended event.
   if (previewUntil && position >= previewUntil) return playbackEnded();
@@ -775,8 +810,11 @@ function start() {
   manual = false;
   pinned = previewUntil > 0;
   if (position >= take.seconds) position = 0;
-  source = context.createBufferSource();
-  source.buffer = buffer;
+  if (previous) {
+    previous.onended = null;
+    previous.stop(when);
+  }
+  source = voice(context, buffer);
   source.connect(context.destination);
   rate = speed();
   source.playbackRate.value = rate;
@@ -786,10 +824,10 @@ function start() {
     source.loopStart = starts[loopBar]!;
     source.loopEnd = starts[loopBar + 1]!;
   }
-  origin = context.currentTime - position / rate;
+  origin = when;
   source.onended = playbackEnded;
-  if (previewUntil) source.start(0, position, previewUntil - position);
-  else source.start(0, position);
+  if (previewUntil) source.start(when, position, previewUntil - position);
+  else source.start(when, position);
   wake();
   playState(true);
 }
@@ -1034,13 +1072,19 @@ async function change(listen = false) {
       sound.length !== (request ? Math.round(target.seconds * target.rate) : 577)
     )
       throw Error("Unexpected microphone format");
+    // Keep the old take playing until the new one has arrived up to this place.
+    for (let coming; source && (coming = arrived(sound, source.loop || rate !== 1 ? Infinity : now() + 3)); ) {
+      await coming;
+      if (ticket !== turn) return;
+    }
     if (take !== target) stage?.prepare(target);
     const levels = Float32Array.from(audio.outline, (x) => x / 255);
     const requested = waitingForSound;
     recording = request;
+    dropped = false;
     loading = false;
     const resume = !!source;
-    stop();
+    if (!resume) stop();
     if (take !== target) {
       el("model").style.visibility = "hidden";
       el("stage").setAttribute("aria-busy", "true");
@@ -1100,7 +1144,7 @@ async function change(listen = false) {
       (isMetal(take) ? " GPa isotropic · SHA-256 " : " GPa along grain · SHA-256 ") +
       take.id;
     detail.style.visibility = "visible";
-    if (resume || requested) start();
+    if (resume || requested) start(source);
     wake();
   } catch (e) {
     if (ticket === turn) fail(e);
@@ -1700,11 +1744,20 @@ function frame() {
   if (!manual && sampleView()) trackSample(inspectIndex, s);
   if (ready && buffer) {
     const useSound = position > 0 || view === "spectrum" || sampleView();
-    if (!recording && useSound) {
+    if (!recording && useSound && !dropped) {
       if (!loading) void change(true);
       // Data arrival or render completion schedules the next paused frame.
       return;
     }
+    // The pressure trace shows the samples around this instant, the spectrum
+    // 1.25 s to either side. Paused, draw both again when these are there.
+    const heard = !useSound || here(buffer, s + 0.2),
+      spectral = view !== "spectrum" || here(buffer, s + 1.3);
+    if (!source && !(heard && spectral))
+      arrived(buffer, s + 1.3)?.then(() => {
+        last = -1;
+        wake();
+      }, () => {});
     const f = Math.floor((s * take.rate + 1e-6) / 800) - 1;
     const dirty =
       densityChanged || s !== last || score.clientWidth !== prevWidth || score.clientHeight !== prevHeight;
@@ -1759,7 +1812,7 @@ function frame() {
       void pairScore(take);
       return;
     }
-    if (!measurements(f, showingPlayer() ? i : index)) {
+    if (!measurements(f, showingPlayer() ? i : index) || !spectral) {
       el("stage").setAttribute("aria-busy", "true");
       // Data arrival or render completion schedules the next paused frame.
       return;
@@ -1771,6 +1824,7 @@ function frame() {
       take,
       p: probes,
       audio: buffer,
+      heard,
       frame: f,
       index: showingPlayer() || pinned || microView ? index : i,
       fingers: showingPlayer(),
@@ -2119,18 +2173,12 @@ function connect(t: Take) {
   el("earlier").onclick = () => move(starts[Math.max(0, barAt(now()) - 1)]!);
   el("later").onclick = () => move(starts[Math.min(starts.length - 2, barAt(now()) + 1)]!);
   el("speed").onchange = () => {
-    if (source) {
-      stop();
-      start();
-    }
+    if (source) start(source);
   };
   el("loop").onclick = () => {
-    // Read the wrapped position while the old loop is still active.
-    const playing = !!source;
-    if (playing) stop();
     loop = !loop;
     el("loop").setAttribute("aria-pressed", String(loop));
-    if (playing) start();
+    if (source) start(source);
   };
   for (const [id, k] of [
     ["back", -1],
@@ -2276,6 +2324,7 @@ async function init() {
   const startLive = !concert && new URLSearchParams(location.search).get("live") === "1";
   if (!startLive) void mechanics(first);
   context = new AudioContext({ sampleRate: first.rate, latencyHint: "interactive" });
+  context.onstatechange = awaitSound;
   connect(first);
   // The instrument is playable as soon as its construction is known,
   // even if the separate score assets are still loading or unavailable.
