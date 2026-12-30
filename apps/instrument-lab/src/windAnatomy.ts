@@ -5,6 +5,7 @@ import * as T from "three";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {hands} from "./dudukHands.ts";
 import {contactForce,digitAt} from "./windContacts.ts";
+import {spreading} from "./anatomy/softNormals.ts";
 export {contactForce,digitAt};
 import adult from "../../../data/anatomy/human/airway.json" with {type:"json"};
 export { Part, chest, dentition };
@@ -616,7 +617,6 @@ function lung(parent:T.Group,side:number){
   })));
   envelope.name=right?"Right lung":"Left lung";
   root.add(envelope);
-  const rest=xyz.array.slice();
   // Enclose the air in each compartment, including its residual share.
   // Before transverse expansion the displacement is vertical and linear
   // in diaphragm travel. Integrate height over each oriented projection
@@ -636,33 +636,26 @@ function lung(parent:T.Group,side:number){
   }
   const tree=new Part();
   bronchialTree(tree,right);
-  const branches=tree.build(root);
-  const bend=deform(branches),b=branches.geometry.attributes.position!;
-  // The basal segments fan over the domes. Map their last divisions into
-  // the local depth below the hila, keeping both bifurcations and tips
-  // above the pleura even at the end of expiration.
-  const basal=Float32Array.from({length:b.count},(_,i)=>{
-    const floor=diaphragmHeight(b.getX(i),b.getZ(i),0)+102;
-    const depth=Math.max(0,-b.getY(i)-40)/112;
-    return depth*(floor+152);
-  });
+  const branches=tree.build(root),b=branches.geometry.attributes.position!;
   const travel=Float32Array.from({length:b.count},(_,i)=>{
     const x=b.getX(i),z=b.getZ(i);
     return (diaphragmHeight(x,z,1)-diaphragmHeight(x,z,0))*T.MathUtils.smoothstep(-b.getY(i),0,152);
   });
+  // The main bronchi hold still at the carina and go with the lung from its root on.
+  const carry=Float64Array.from({length:b.count},(_,i)=>T.MathUtils.smoothstep(abs(b.getZ(i)),6,37));
+  // The basal segments fan over the domes. Map their last divisions into
+  // the local depth below the hila, keeping both bifurcations and tips
+  // above the pleura even at the end of expiration.
+  for(let i=0;i<b.count;i++){
+    const floor=diaphragmHeight(b.getX(i),b.getZ(i),0)+102;
+    b.setY(i,b.getY(i)+Math.max(0,-b.getY(i)-40)/112*(floor+152));
+  }
+  const fill=spreading(g,posterior,dy),bend=spreading(branches.geometry,posterior,travel,carry);
   return (ml:number,descent:number)=>{
     const portion=right?1-adult.left_fraction:adult.left_fraction;
     const volume=ml+portion*adult.residual_m3*1e6;
     const span=sqrt(volume/abs(resting+perMm*descent));
-    for(let i=0;i<xyz.count;i++){
-      const x=rest[3*i]!,y=rest[3*i+1]!,z=rest[3*i+2]!;
-      xyz.setXYZ(i,expand(x,span),y+dy[i]!*descent,z*span);
-    }
-    finish();
-    bend((x,y,z,i)=>{
-      const carry=T.MathUtils.smoothstep(abs(z),6,37);
-      b.setXYZ(i,expand(x,1+(span-1)*carry),y+basal[i]!+descent*travel[i]!,z*(1+(span-1)*carry));
-    });
+    fill(span-1,descent);bend(span-1,descent);
     return span;
   };
 }
@@ -809,7 +802,12 @@ function chest(cage=false,larynx=true){
       .lerp(c,1-T.MathUtils.smoothstep(leaf,.83,1.07));
     rgb.setXYZ(i,d.r,d.g,d.b);
   }
-  const rest=xyz.array.slice();
+  // At each point: its place at rest, how far it sinks with each mm of the
+  // central tendon, and how much of the right half's widening it takes.
+  const rest=Array.from({length:xyz.count},(_,i)=>{
+    const x=xyz.getX(i),z=xyz.getZ(i),y=diaphragmHeight(x,z,0);
+    return {x,y,z,sinks:diaphragmHeight(x,z,1)-y,half:T.MathUtils.smoothstep(z,-12,12)};
+  });
   let lastLeft=NaN,lastRight=NaN,lastDescent=NaN;
   // Air above residual in mL, central tendon descent from rest in mm.
   function poseMl(leftMl:number,rightMl:number,delta:number){
@@ -822,12 +820,11 @@ function chest(cage=false,larynx=true){
     const swing=Math.atan2(stroke,230);
     for(const {joint,axis} of ribs)joint.quaternion.setFromAxisAngle(axis,swing);
     for(const move of links)move(190*sin(swing));
-    for(let i=0;i<xyz.count;i++){
-      // The solver reports displacement of the central tendon. The ribs
-      // move outward, the domes flatten and the attachments move less.
-      const x=rest[3*i]!,z=rest[3*i+2]!;
-      const flare=l+(r-l)*T.MathUtils.smoothstep(z,-12,12);
-      xyz.setXYZ(i,expand(x,flare),diaphragmHeight(x,z,delta),z*flare);
+    // The solver reports displacement of the central tendon. The ribs
+    // move outward, the domes flatten and the attachments move less.
+    for(let i=0;i<rest.length;i++){
+      const {x,y,z,sinks,half}=rest[i]!,flare=l+(r-l)*half;
+      xyz.setXYZ(i,expand(x,flare),y+delta*sinks,z*flare);
     }
     edge.position.fromBufferAttribute(xyz,54*97+58);
     finish();

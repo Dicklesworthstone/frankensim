@@ -44,7 +44,8 @@ h2{font:460 clamp(20px,2vw,30px)/1.15 var(--book);letter-spacing:-.02em}
 .shell input{accent-color:var(--glow)}
 nav{display:flex;gap:2px;padding:0 10px;border-bottom:1px solid var(--stage-rule);overflow-x:auto;scrollbar-width:none}
 nav::-webkit-scrollbar{display:none}
-.shell nav button{flex:none;min-height:46px;padding:0 10px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;font-size:14px;color:var(--stage-dim)}
+/* No fade: a view that is built when it is first opened would hold a fade still, with the line under the old name. */
+.shell nav button{flex:none;min-height:46px;padding:0 10px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;font-size:14px;color:var(--stage-dim);transition:none}
 .shell nav button:hover{color:var(--stage-ink)}
 .shell nav button[aria-pressed=true]{background:none;color:var(--stage-ink);border-bottom-color:var(--glow)}
 #scene{position:relative;flex:1;min-height:clamp(380px,50vh,720px);overflow:hidden;isolation:isolate}

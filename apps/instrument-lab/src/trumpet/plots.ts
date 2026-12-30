@@ -272,10 +272,13 @@ export type Lobes={f:number[];angle:number[];lobe:number[][]};
 const RHO=1.2041,SOUND=343.23;
 /** Harmonics of the flow at the rim, m³/s: [cosine, sine] of each, from one stored vibration. */
 export function bellHarmonics(v:Vibration,take:Take){
-  const n=take.phases,out:[number,number][]=[];
-  for(let k=1;k<n/2;k++){let a=0,b=0;for(let j=0;j<n;j++){const q=v.tip(j/n,TIP.bell)*1e-6*2/n;a+=q*cos(TAU*k*j/n);b+=q*sin(TAU*k*j/n);}out.push([a,b]);}
+  const n=take.phases,out:[number,number][]=[],flow=Float64Array.from({length:n},(_,j)=>v.tip(j/n,TIP.bell)*1e-6*2/n);
+  if(turns.length!==n)turns=Array.from({length:n},(_,j)=>[cos(TAU*j/n),sin(TAU*j/n)]);
+  for(let k=1;k<n/2;k++){let a=0,b=0;for(let j=0;j<n;j++){const q=flow[j]!,t=turns[k*j%n]!;a+=q*t[0];b+=q*t[1];}out.push([a,b]);}
   return out;
 }
+/** Cosine and sine of each stored phase of a vibration. */
+let turns:(readonly[number,number])[]=[];
 function lobeAt(l:Lobes,f:number){
   let i=1;while(i<l.f.length-1&&l.f[i]!<f)i++;
   const u=max(0,min(1,(f-l.f[i-1]!)/(l.f[i]!-l.f[i-1]!)));
@@ -290,37 +293,43 @@ export function radiated(v:Vibration,take:Take,l:Lobes){
   });
   return W;
 }
-let screen:{w:number;h:number;image:ImageData;canvas:HTMLCanvasElement;r:Uint16Array;t:Float32Array;reach:number}|undefined;
+/** What stays from picture to picture at one size: for every point of the picture its place in the table of distances and directions, and how far on towards the next direction it lies. */
+let screen:{w:number;h:number;image:ImageData;canvas:HTMLCanvasElement;at:Uint32Array;on:Float32Array;table:Float32Array;wave:Float64Array;reach:number}|undefined;
+/** The colours of `shade` from full suction to full pressure in even steps, three bytes each. */
+const STEPS=16384;let tones:Uint8ClampedArray|undefined;
+function toned(){
+  if(!tones){tones=new Uint8ClampedArray(3*(2*STEPS+1));for(let i=0;i<=2*STEPS;i++)tones.set(shade(i/STEPS-1,1),3*i);}
+  return tones;
+}
 /** The pressure field in the plane of the bell's axis. The bell's own size is to scale. */
 export function airView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,bore:Bore,phase:number,seats:{name:string;r:number;angle:number;on:boolean}[]){
   // Wide enough for the seat straight ahead and for one behind the bell. The field is the same all round the axis, so the bell stands high where that brings the seat beside it into the picture.
   const reach=4.5,back=max(.55,...seats.map(z=>.25-z.r*cos(z.angle))),k=w/(reach+back),deep=1.7,x0=back*k,y0=max(min(112,h*.4),min(h*.54,h-48-deep*k)),B=2,sw=Math.ceil(w/B),sh=Math.ceil(h/B);
-  const far=hypot(reach,(h-y0)/k)+.1,R=Math.ceil(225*far);
-  if(!screen||screen.w!==sw||screen.h!==sh||screen.reach!==k){
+  const far=hypot(reach,(h-y0)/k)+.1,R=Math.ceil(225*far),A=l.angle.length;
+  if(!screen||screen.w!==w||screen.h!==h||screen.reach!==k||screen.table.length!==A*R){
     const canvas=document.createElement("canvas");canvas.width=sw;canvas.height=sh;
-    const r=new Uint16Array(sw*sh),t=new Float32Array(sw*sh);
+    const image=new ImageData(sw,sh),at=new Uint32Array(sw*sh),on=new Float32Array(sw*sh);
     for(let j=0;j<sh;j++)for(let i=0;i<sw;i++){
-      const x=(B*(i+.5)-x0)/k,y=(B*(j+.5)-y0)/k,d=hypot(x,y);
-      r[j*sw+i]=min(R-1,round(d/far*R));t[j*sw+i]=Math.atan2(abs(y),x)/PI*l.angle.length-.5;
+      const x=(B*(i+.5)-x0)/k,y=(B*(j+.5)-y0)/k,q=min(R-1,round(hypot(x,y)/far*R)),t=max(0,min(A-1.001,Math.atan2(abs(y),x)/PI*A-.5)),z=t|0,m=j*sw+i;
+      at[m]=z*R+q;on[m]=t-z;image.data[4*m+3]=235*min(1,q/R*far/.14);
     }
-    screen={w:sw,h:sh,image:new ImageData(sw,sh),canvas,r,t,reach:k};
+    screen={w,h,image,canvas,at,on,table:new Float32Array(A*R),wave:new Float64Array(R),reach:k};
   }
-  const s=screen,f0=take.rate/v.period,H=bellHarmonics(v,take),A=l.angle.length,table=new Float32Array(A*R);
+  const s=screen,{at,on,table,wave}=s,f0=take.rate/v.period,H=bellHarmonics(v,take);table.fill(0);
   // Pressure times distance, so that a wave keeps its colour as it spreads.
   H.forEach(([a,b],i)=>{
     const n=i+1,om=TAU*f0*n,d=lobeAt(l,f0*n),g=RHO/(4*PI)*om;
     if(hypot(a,b)*g<1e-5)return;
-    for(let q=0;q<R;q++){
-      const th=TAU*n*phase-om*(q/R*far)/SOUND,p=g*(-a*sin(th)+b*cos(th));
-      for(let z=0;z<A;z++)table[z*R+q]!+=p*d[z]!;
-    }
+    // The wave of one harmonic at one moment, from the bell outwards: from each distance to the next its phase turns by the same angle.
+    const turn=om*far/(R*SOUND),ct=cos(turn),st=sin(turn);let C=g*cos(TAU*n*phase),S=g*sin(TAU*n*phase);
+    for(let q=0;q<R;q++){wave[q]=b*C-a*S;const next=C*ct+S*st;S=S*ct-C*st;C=next;}
+    for(let z=0,m=0;z<A;z++){const e=d[z]!;for(let q=0;q<R;q++)table[m++]!+=wave[q]!*e;}
   });
   let top=0;for(let q=0;q<R;q++)top=max(top,abs(table[q]!));
-  const scale=max(.35,top*.8),D=s.image.data;
-  for(let i=0;i<s.r.length;i++){
-    const q=s.r[i]!,t=max(0,min(A-1.001,s.t[i]!)),z=t|0,u=t-z,p=table[z*R+q]!*(1-u)+table[(z+1)*R+q]!*u,[r,g,b]=shade(p,scale),j=4*i;
-    const near=min(1,q/R*far/.14);
-    D[j]=r;D[j+1]=g;D[j+2]=b;D[j+3]=235*near;
+  const D=s.image.data,colour=toned(),steps=STEPS/max(.35,top*.8);
+  for(let i=0,j=0;i<at.length;i++,j+=4){
+    const m=at[i]!,u=on[i]!,p=(table[m]!*(1-u)+table[m+R]!*u)*steps,q=3*((p<-STEPS?0:p>STEPS?2*STEPS:p+STEPS+.5)|0);
+    D[j]=colour[q]!;D[j+1]=colour[q+1]!;D[j+2]=colour[q+2]!;
   }
   s.canvas.getContext("2d")!.putImageData(s.image,0,0);
   c.imageSmoothingEnabled=true;c.imageSmoothingQuality="high";c.drawImage(s.canvas,0,0,w,h);

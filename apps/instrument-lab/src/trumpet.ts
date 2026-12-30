@@ -77,6 +77,8 @@ const fail=(e:unknown)=>{console.error(e);outdated||=e instanceof Outdated;say(e
 const LATE="Part of the picture has not arrived yet. The page keeps asking for it.";
 const late=(e:unknown)=>{if(e instanceof Outdated)fail(e);else{console.warn(e);if(!el("notice").textContent)say(LATE);}};
 const came=()=>{if(el("notice").textContent===LATE)say("");};
+/** A part of the player is built when it is first looked at. The page says so in one picture and builds in the next, so that a tap is answered at once. */
+const BUILDING="Building this view…";
 const refresh=()=>{shown=-1;};
 /** The take a view is compared with. The metal of the bell is compared with the other metal, everything else with the other air. */
 const other=()=>model!=="silver"?"silver":view==="wall"?"gold":"linear";
@@ -417,8 +419,12 @@ function draw(ms:number){
   aside(p,d,v,phase,lips,down,key,sounding,fine,note);
   const inner=limb(view);if(inner)p.wantBody();
   const [c,w,h]=plot.pen(sheet("ink")),seat=pick(playsLive?"liveSeat":"seat").value,body=inner?p.body(cursor):undefined,traced=inner&&(view!=="hands"||box("bones").checked),panel=traced&&w>=700?Math.min(330,.32*w):0,legend=view==="hands"?20:0,floor=traced&&w<700?Math.min(158,.38*h)+legend:0;
-  if(!flat(view))scene!.draw({pistons:down,field:field(take,v,phase),bell:view==="trumpet"&&box("shake").checked?shaken(take,v,phase):undefined,body,lips,covered:panel,below:floor,above:floor||view==="player"&&inner?58:0,
-    player:view==="player"?inner?"inside":"body":view==="hands"?box("bones").checked&&body?"bones":"hands":view==="mouth"||view==="chest"?view:"none"},view==="valves"||view==="trumpet"&&box("cut").checked);
+  const player=view==="player"?inner?"inside":"body":view==="hands"?box("bones").checked&&body?"bones":"hands":view==="mouth"||view==="chest"?view:"none";
+  if(!flat(view)){
+    if(!el("notice").textContent&&scene!.lacks({player,body})){say(BUILDING);refresh();return;}
+    scene!.draw({pistons:down,field:field(take,v,phase),bell:view==="trumpet"&&box("shake").checked?shaken(take,v,phase):undefined,body,lips,covered:panel,below:floor,above:floor||view==="player"&&inner?58:0,player},view==="valves"||view==="trumpet"&&box("cut").checked);
+  }
+  if(el("notice").textContent===BUILDING&&(flat(view)||!scene!.lacks({player,body})))say("");
   if(panel&&body&&limb(view)){
     const {from,to,rows}=bodyCourses(p,view,t);
     const shade=c.createLinearGradient(w-panel-26,0,w-panel,0);shade.addColorStop(0,"rgba(23,18,26,0)");shade.addColorStop(1,"rgba(23,18,26,.96)");c.fillStyle=shade;c.fillRect(w-panel-26,0,panel+26,h);

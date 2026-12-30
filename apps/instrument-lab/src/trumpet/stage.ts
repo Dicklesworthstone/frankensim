@@ -231,6 +231,14 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     e.preventDefault();e.stopPropagation();
   });
 
+  /** What can be shown of the player: without the solved body neither the opened player nor the bones. */
+  const seen=({player:asked="none",body}:Pick<Frame,"player"|"body">)=>body?asked:asked==="inside"?"body":asked==="bones"?"hands":asked;
+  /** Whether the next picture has to build a part of the player first, which takes a phone a second or two. */
+  const lacks=(f:Pick<Frame,"player"|"body">)=>{
+    const show=seen(f);
+    return!!horn&&(show==="mouth"?!head:show==="chest"?!trunk:show!=="none"&&(!who||(show==="bones"||show==="inside")&&!skeleton||show==="inside"&&!who.names.length));
+  };
+
   const colour=new T.Color();
   function draw(f:Frame,cutaway:boolean){
     const engine=gpu??fast;
@@ -238,7 +246,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     if(pending){dirty=true;return;}
     const key=f.pistons.map(x=>x.toFixed(4)).join();
     if(key!==shown){horn.press(f.pistons);shown=key;dirty=true;}
-    const body=f.body,asked=f.player??"none",show=body?asked:asked==="inside"?"body":asked==="bones"?"hands":asked;
+    const body=f.body,show=seen(f);
     const alone=show==="mouth"||show==="chest",whole=show==="body"||show==="inside"||show==="hands"?show:undefined,bones=show==="bones"||show==="inside",person=!!whole||bones;
     const pulls=body?[0,1,2].map(i=>({press:body[BODY.finger+6*i+2]!,flexor:body[BODY.finger+6*i+3]!,extensor:body[BODY.finger+6*i+4]!})):[];
     const near=`${show}${bones}${person?key:""}${bones?pulls.map(p=>`${p.press.toFixed(1)},${p.flexor.toFixed(0)},${p.extensor.toFixed(0)}`).join():""}`;
@@ -287,7 +295,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     const root=(of==="mouth"?head:trunk)?.root;
     return root?.visible?NAMES[of].map(([name,p,dx,dy])=>[name,p.clone().applyMatrix4(root.matrixWorld),dx,dy] as [string,V,number,number]):[];
   };
-  return{build,draw,reset,foresee,project,names,get focus(){return focus;},get layout(){return horn?.layout;},
+  return{build,draw,lacks,reset,foresee,project,names,get focus(){return focus;},get layout(){return horn?.layout;},
     /** Round to the other side; the cup is looked into from behind on either side. */turn(){yaw=focus==="cup"?PI-yaw:yaw+PI;dirty=true;},view:()=>({yaw,pitch,zoom,heading:atan2(sin(yaw),cos(yaw))}),
     needsDraw:()=>!!(fast||gpu)&&!pending&&(dirty||density!==devicePixelRatio||canvas.clientWidth!==w||canvas.clientHeight!==h)};
 }

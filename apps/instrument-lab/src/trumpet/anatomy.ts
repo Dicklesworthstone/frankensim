@@ -85,7 +85,7 @@ export function airway(bore:Bore){
 
 /** The chest, its two lungs and the diaphragm at the volumes the breath has left. */
 export function lungs(){
-  const {root,poseMl}=chest(true);
+  const {root,poseMl}=chest();
   root.rotation.set(0,0,0);root.position.set(0,150,0);
   root.traverse(o=>{if(o instanceof T.Mesh)quickNormals(o.geometry);});
   return{root,pose:(b:Float32Array)=>poseMl(b[BODY.left]!,b[BODY.right]!,b[BODY.descent]!)};
@@ -98,8 +98,8 @@ export type Arm={wrist:V;elbow:V;shoulder:V;span:V};
  *  The lungs, the diaphragm, the tongue and the jaw stand where the solve has them. The rest is drawn from common anatomy. */
 export function opened(parent:T.Group,skin:T.Mesh,{mouth,look,crown,joint,front,up,arms}:{mouth:V;look:V;crown:V;joint:V;front:V;up:V;arms:readonly[Arm,Arm]}){
   const root=new T.Group(),right=front.clone().cross(up);root.name="Opened body";parent.add(root);
-  // The front of the rib cage stays off, so that the lungs are seen.
-  const trunk=chest(true,false);trunk.front.visible=false;root.add(trunk.root);
+  // Without the front of the rib cage, so that the lungs are seen.
+  const trunk=chest(false,false);root.add(trunk.root);
   const {position,quaternion}=trunk.root;
   position.copy(joint).addScaledVector(front,32).addScaledVector(up,56);quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(front,up,right));
   const back=quaternion.clone().invert(),into=(p:V)=>p.clone().sub(position).applyQuaternion(back);
