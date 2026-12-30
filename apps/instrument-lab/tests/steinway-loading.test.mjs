@@ -229,3 +229,24 @@ test("a loop over the seam of two pages keeps both pictures", async () => {
   assert.deepEqual(asked.filter(a => a.url.startsWith("motion")).map(a => a.stopped), [false, false]);
   rec.dispose();
 });
+
+test("after a jump back, a picture far ahead does not hold up the one that is needed", async () => {
+  connect(() => "ok");
+  const { rec } = recital(20), wanted = [], given = [], look = () => {
+    const next = rec.ahead(rec.position());
+    if (next >= 0) rec.pages.request(next).catch(() => {});
+  };
+  rec.pages.load = (index, signal) => {
+    wanted.push(index);
+    return index !== 15 ? Promise.resolve({ index }) : new Promise((_, no) =>
+      signal.addEventListener("abort", () => { given.push(index); no(signal.reason); }));
+  };
+  rec.seek(14.5 * PAGE, true);
+  await pass(1, look);
+  assert.deepEqual([wanted, given], [[14, 15], []]);
+  rec.seek(2.25 * PAGE, true);
+  await pass(1, look);
+  assert.deepEqual(given, [15]);
+  assert.ok(rec.pages.get(2) && rec.pages.get(3));
+  rec.dispose();
+});

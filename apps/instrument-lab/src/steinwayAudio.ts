@@ -18,8 +18,9 @@ class Cache<T> {
   get waiting(){return [...this.items.values()].some(item=>item.data===undefined);}
   // On a line slower than the motion, the music overtakes its pictures.
   // Those would only take the line from the sound that comes next.
-  overtaken(index:number){
-    for(const [i,item] of this.items)if(i<index&&item.data===undefined)this.drop(i,item);
+  // After a jump back the same is true of those far ahead.
+  overtaken(index:number,last=Infinity){
+    for(const [i,item] of this.items)if((i<index||i>last)&&item.data===undefined)this.drop(i,item);
   }
   get(index:number){return this.items.get(index)?.data;}
   request(index:number){
@@ -130,7 +131,7 @@ export class Recital {
   ahead(s:number){
     if(!this.playing||this.slow||this.loop)return;
     const i=this.index(s);
-    this.pages.overtaken(i);
+    this.pages.overtaken(i,this.index(s+(this.pages.lag+3)*RATE)+1);
     // One that failed is asked for again only on the next page.
     if(i!==this.heard){this.heard=i;this.asked=-1;}
     if(this.pages.waiting)return -1;
