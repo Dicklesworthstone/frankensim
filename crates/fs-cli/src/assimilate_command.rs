@@ -232,18 +232,37 @@ fn parse_trust_tier(raw: &str) -> Result<TrustTier, String> {
     }
 }
 
+/// The sensors a reading may come from, by the name the request gives them.
+const SENSORS: [(&str, PhysicalSensorKind); 8] = [
+    ("walkin_temp_probe", PhysicalSensorKind::WalkInTempProbe),
+    ("door_reed_switch", PhysicalSensorKind::DoorReedSwitch),
+    ("compressor_ct_clamp", PhysicalSensorKind::CompressorCtClamp),
+    (
+        "carrier_temp_rh_logger",
+        PhysicalSensorKind::CarrierTempRhLogger,
+    ),
+    (
+        "usb_pass_scale_weigh_receipt",
+        PhysicalSensorKind::UsbPassScaleWeighReceipt,
+    ),
+    ("kds_timestamp", PhysicalSensorKind::KdsTimestamp),
+    (
+        "airlocked_texture_temp_flag",
+        PhysicalSensorKind::AirlockedTextureTempFlag,
+    ),
+    (
+        "appliance_probe_thermometer",
+        PhysicalSensorKind::ApplianceProbeThermometer,
+    ),
+];
+
 fn parse_sensor_kind(raw: &str) -> Result<PhysicalSensorKind, String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "walkin_temp_probe" => Ok(PhysicalSensorKind::WalkInTempProbe),
-        "door_reed_switch" => Ok(PhysicalSensorKind::DoorReedSwitch),
-        "compressor_ct_clamp" => Ok(PhysicalSensorKind::CompressorCtClamp),
-        "carrier_temp_rh_logger" => Ok(PhysicalSensorKind::CarrierTempRhLogger),
-        "usb_pass_scale_weigh_receipt" => Ok(PhysicalSensorKind::UsbPassScaleWeighReceipt),
-        "kds_timestamp" => Ok(PhysicalSensorKind::KdsTimestamp),
-        "airlocked_texture_temp_flag" => Ok(PhysicalSensorKind::AirlockedTextureTempFlag),
-        "appliance_probe_thermometer" => Ok(PhysicalSensorKind::ApplianceProbeThermometer),
-        other => Err(format!("unknown physical sensor_kind `{other}`")),
-    }
+    let name = raw.trim().to_ascii_lowercase();
+    let known = SENSORS.iter().find(|(known, _)| *known == name);
+    known.map(|(_, kind)| *kind).ok_or_else(|| {
+        let names = SENSORS.map(|(name, _)| name).join(", ");
+        format!("unknown sensor_kind `{name}`; it is one of {names}")
+    })
 }
 
 fn parse_parameter_target(raw: &str) -> Result<EquipmentParameterKind, String> {
@@ -251,7 +270,11 @@ fn parse_parameter_target(raw: &str) -> Result<EquipmentParameterKind, String> {
     EquipmentParameterKind::ALL
         .into_iter()
         .find(|p| p.as_str() == name)
-        .ok_or_else(|| format!("unknown parameter_target `{name}`"))
+        .ok_or_else(|| {
+            let names = EquipmentParameterKind::ALL.map(EquipmentParameterKind::as_str);
+            let names = names.join(", ");
+            format!("unknown parameter_target `{name}`; it is one of {names}")
+        })
 }
 
 /// What a reading states, and what it adds when its prediction does not come from a stored run.

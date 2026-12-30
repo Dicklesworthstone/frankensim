@@ -120,6 +120,30 @@ fn cli_assimilate_help_healthy_pool_and_active_sensing_end_to_end() {
         "{unstated}"
     );
     assert!(unstated.contains("\"maturity\":\"M3\""));
+
+    // A name outside its list is answered with the list.
+    for (right, wrong, list) in [
+        (
+            "usb_pass_scale_weigh_receipt",
+            "scale",
+            "one of walkin_temp_probe, door_reed_switch,",
+        ),
+        (
+            "combi_humidity_bias",
+            "humidity",
+            "one of condenser_fouling_factor, walkin_ua_w_per_k,",
+        ),
+    ] {
+        let path = dir.join("wrong_name.json");
+        fs::write(&path, payload.replacen(right, wrong, 1)).expect("write request");
+        let out = fs_cli::run([
+            "assimilate".to_string(),
+            path.to_string_lossy().into_owned(),
+            ledger_path.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(out.exit_code, 4, "{wrong}: {}", out.stdout);
+        assert!(out.stderr.contains(&format!("`{wrong}`; it is {list}")));
+    }
 }
 
 /// A misspelt name used to be passed over, and this program's own value taken instead.
