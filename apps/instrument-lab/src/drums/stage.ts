@@ -427,6 +427,11 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
       }else{busy=true;renderer.render(scene,camera);finish();}
     }catch(error){report(error);}
   }
+  /** A canvas that held another kind of picture cannot be used again. */
+  function fresh(){
+    const next=canvas.cloneNode(false) as HTMLCanvasElement;
+    canvas.replaceWith(next);canvas=next;
+  }
   const first=await adapter;
   if(library&&first){
     try{
@@ -443,14 +448,20 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
           if(renderer!==device||destroyed||lost)return;
           lost=true;busy=queued=false;delete canvas.dataset.ready;status("Restoring the picture…");
           console.warn("Lost the drums' graphics device",info.message);
-          try{device.dispose();await init();lost=false;status("");draw();}catch(e){report(e);}
+          try{device.dispose();await init();lost=false;status("");draw();}
+          catch(e){
+            console.warn("Studio renderer did not come back",e);
+            if(destroyed)return;
+            try{resize.unobserve(canvas);fresh();fallback();resize.observe(canvas);lost=busy=queued=false;status("");draw();}
+            catch(e){report(e);}
+          }
         };
       };
       await init();
     }catch(e){
       console.warn("Studio renderer unavailable",e);
       renderer!?.dispose();
-      const fresh=canvas.cloneNode(false) as HTMLCanvasElement;canvas.replaceWith(fresh);canvas=fresh;fallback();
+      fresh();fallback();
     }
   }else fallback();
 
@@ -474,7 +485,8 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
     draw();
   },{signal});
   host.addEventListener("lostpointercapture",e=>{if(pointers.delete(e.pointerId)){moving=pointers.size;if(!moving)draw();}},{signal});
-  host.addEventListener("dblclick",reset,{signal});
+  // Two quick strokes on a drum are two strokes.
+  host.addEventListener("dblclick",e=>{if(!document.body.classList.contains("live")||!pick(e.clientX,e.clientY))reset();},{signal});
   host.addEventListener("wheel",e=>{e.preventDefault();zoom(Math.exp(T.MathUtils.clamp(e.deltaY*(e.ctrlKey?.012:.0015),-.5,.5)));},{signal,passive:false});
   const resize=new ResizeObserver(()=>draw());resize.observe(canvas);
 

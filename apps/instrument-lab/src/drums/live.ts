@@ -9,6 +9,7 @@ import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,flankingPad
 import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {surfaceMap} from "./surface";
+import {watched} from "./trace";
 import {names} from "./plots";
 import detail from "./liveDetail.json";
 import sessionKit from "../../../../data/instruments/descriptions/drums/session-kit.tsv?raw";
@@ -121,9 +122,14 @@ const GAP_SHOWN_MS=8000;
 // instantiates its own memory and solves its own piece from rest.
 let engine:Promise<WebAssembly.Module|undefined>|undefined;
 function kitEngine(){
-  return engine??=WebAssembly.compileStreaming(fetch(`${LIVE_BASE_URL}/kit/engine_bg.wasm`))
+  let quiet=false;
+  return engine??=WebAssembly.compileStreaming(watched(`${LIVE_BASE_URL}/kit/engine_bg.wasm`,{},()=>{quiet=true;}))
     .then(module=>structuredClone(module))
-    .catch(()=>{engine=undefined;return undefined;}); // worker fetch on older hosts or a wrong MIME type
+    .catch(()=>{
+      engine=undefined;
+      if(quiet)throw Error("The connection went quiet before the drums had arrived. Try again.");
+      return undefined; // worker fetch on older hosts or a wrong MIME type
+    });
 }
 function picture(grid:Parameters<typeof surfaceMap>[0],inner:number,facing=1){
   const map=surfaceMap(grid,inner,RINGS,SPOKES);
@@ -147,7 +153,8 @@ export type Hit={piece:Piece;x:number;y:number;v:number;frame:number;repeat:bool
 export class LiveSet{
   private mix?:LiveMix;
   private compiled?:WebAssembly.Module;
-  clearTrial?:()=>void;
+  /** End the comparison on show: any, or only one of this piece. */
+  clearTrial?:(piece?:Piece)=>void;
   stopGrid?:()=>void;
   clearPhrase?:()=>void;
   private replayStart=0;
@@ -352,11 +359,13 @@ export class LiveSet{
   async start(volume:number){
     const c=this.context=createLiveAudioContext();
     const out=this.master=c.createGain();out.gain.value=volume*levels[this.station];out.connect(c.destination);
-    if(typeof WebAssembly.compileStreaming==="function")void kitEngine();
+    const arriving=typeof WebAssembly.compileStreaming==="function"?kitEngine():Promise.resolve(undefined);
+    const broken=new Promise<never>((_,refuse)=>{arriving.catch(refuse);});
+    broken.catch(()=>{});
     await c.resume();
     if(this.closed)return;
     const monitor=this.monitor=c.createGain();monitor.connect(out);
-    const mix=this.mix=await createLiveMix(c,monitor);
+    const mix=this.mix=await Promise.race([createLiveMix(c,monitor),broken]);
     if(this.closed){mix.dispose();return;}
     mix.onStats((_,delivered)=>{
       // Count actual missing samples at the speaker end, including
@@ -383,7 +392,7 @@ export class LiveSet{
       this.change();clearTimeout(this.gapTimer);
       this.gapTimer=window.setTimeout(()=>this.change(),GAP_SHOWN_MS+50);
     });
-    await this.prepare(mix,this.voices);
+    await this.prepare(mix,this.voices,arriving);
   }
   /** The strainer selects a different physical assembly. Rebuild only
    * the snare, preserving the other instruments and the pedal load. */
@@ -528,7 +537,9 @@ export class LiveSet{
     const even=bound?2*now:48000;
     const steady={...live,reduction:{...live.reduction,slowestClockHz:even}};
     const full={...live,reduction:{...live.reduction,slowestClockHz:even,airReach:undefined}};
-    const options:{mode:string;title:string;labels:[string,string];note:string;first:typeof live;alternate?:typeof live}[]=[];
+    const options:{mode:string;title:string;labels:[string,string];note:string;first:typeof live;alternate?:typeof live;
+      /** How long both solves together may take, where two minutes are not enough. */
+      minutes?:number}[]=[];
     const {clockHz,shortWaves,heldClockHz}=this.row(piece);
     if(live.reduction.airReach!==undefined||asked<48000||heldClockHz)
       options.push({mode:"full",title:"Live vs finer grid",labels:["Live","Finer"],first:live,
@@ -541,8 +552,9 @@ export class LiveSet{
     const beside=heldBeside(piece,shortWaves);
     options.push({mode:"grid",title:"Grid spacing only",labels:["Current","Finer"],first:{...fullClock,reduction:{...fullClock.reduction,heldClockHz:undefined}},
       alternate:{...fullClock,scale:finer,reduction:{...fullClock.reduction,shortWaves:beside,heldClockHz:undefined}},
-      note:beside?"Both grids use the same time step and hold the shortest waves on one more grid, finer than either. Building that twice can take a few minutes.":shortWaves?"Both grids use the finer grid’s time step. The current one holds the short waves on a grid of their own.":
-        "Both grids use the finer grid’s time step and the same air settings."});
+      note:beside?"Both grids use the same time step and hold the shortest waves on one more grid, finer than either. Building that twice takes long.":shortWaves?"Both grids use the finer grid’s time step. The current one holds the short waves on a grid of their own.":
+        "Both grids use the finer grid’s time step and the same air settings.",
+      minutes:beside?8:undefined});
     if(heldClockHz)
       options.push({mode:"clock",title:"Time step only",labels:["Held","Free"],first:live,alternate:{...live,reduction:{...live.reduction,heldClockHz:undefined}},
         note:`The current clock is held at ${heldClockHz/1000} kHz, and the few shapes of the stiff bell that are too fast for it are slowed. The other steps as fast as they ask, on the same grid.`});
@@ -577,8 +589,8 @@ export class LiveSet{
       return w;
     }catch(e){w.terminate();throw e;}
   }
-  private async prepare(mix:LiveMix,voices:Voice[]){
-    const compiled=await engine;
+  private async prepare(mix:LiveMix,voices:Voice[],arriving=engine){
+    const compiled=await arriving;
     if(this.closed)return;
     this.compiled=compiled;
     await Promise.all(voices.map(async piece=>{
@@ -622,7 +634,7 @@ export class LiveSet{
       this.leaving.set(piece,old);old.until=this.frame()+24000;
       if(this.scoring.has(piece)){old.lane.score([],this.frame());this.schedule();}
       this.leave(piece);
-      this.clearTrial?.();
+      this.clearTrial?.(piece);
     }catch{
       if(this.closed||this.coming.get(piece)!==l.lane)return;
       l.lane.dispose();this.stayed.add(piece);

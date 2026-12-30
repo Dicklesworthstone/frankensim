@@ -9,6 +9,7 @@ body.practice :is(#recital,#views,#score,#legend),body.practice:not(.live) :is(#
 body.practice:not(.live) #workspace{grid-template-columns:minmax(0,1fr)}
 body.practice #features button:hover{border-color:var(--brass)}
 button[aria-pressed=true]:hover:not(:disabled,.replays *){color:var(--brass);background:#483b2b}
+#state button{margin-left:6px;min-height:30px;padding:2px 11px;font-size:12px;border-color:#a5675a;color:#ffd0c4}
 #stems{display:flex;gap:5px;flex-wrap:wrap}
 #stems button{min-height:30px;padding:2px 11px;font-size:12.5px;border-color:#374146;border-radius:15px;color:#dbe1dd}
 #stems button[aria-pressed=false]{color:#7e8a8d;text-decoration:line-through;border-style:dashed}
@@ -111,7 +112,7 @@ body.live :is(#panel>:not(#desk),#score,#legend){display:none}
 html:has(body.wide){scrollbar-gutter:auto}
 body.live.wide{--tray:128px}
 body.live.wide .deck{display:none}
-body.live.wide #pads{position:fixed;inset:auto 0 0;height:var(--tray);z-index:7;margin:0;padding:10px 14px;background:#101516;overflow-y:auto;align-content:flex-start}
+body.live.wide #pads{position:fixed;inset:auto 0 0;height:var(--tray);z-index:7;margin:0;padding:10px max(14px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));background:#101516;overflow-y:auto;align-content:flex-start}
 /* The picture keeps its size whatever stands beside it. */
 @media(min-width:941px){
   #workspace{height:clamp(600px,62vh,760px)}
@@ -125,7 +126,7 @@ body.live.wide #pads{position:fixed;inset:auto 0 0;height:var(--tray);z-index:7;
   body.live .instrument{display:flex;flex-direction:column}
   body.live #workspace{display:contents}
   body.live .scene{border:1px solid #394143;box-sizing:content-box}
-  body.live.wide{--tray:232px}
+  body.live.wide{--tray:calc(232px + env(safe-area-inset-bottom))}
   body.live #pads{order:1}
   body.live #panel{order:2;display:block}
 }
@@ -153,4 +154,21 @@ body.live.wide #pads{position:fixed;inset:auto 0 0;height:var(--tray);z-index:7;
   .bodyTools button,#switches .bodyTools button{padding-inline:8px;min-height:37px}
   footer{flex-wrap:wrap}
   #reference{white-space:nowrap}
+  /* Every pad fits under the enlarged picture. */
+  body.live.wide #pads{gap:6px}
+  body.live.wide #pads .stations button{flex:1;min-height:34px;padding:3px 6px}
+  body.live.wide #pads button[data-key]{flex-basis:21%;min-height:46px;padding:2px 3px;font-size:12px;line-height:1.1}
+  body.live.wide #pads kbd{display:none}
+}
+/* A phone lying down: part of the page stays beside the picture, so that a finger can still scroll it. */
+@media(max-height:500px){
+  .scene{height:max(200px,75vh);height:max(200px,75svh);min-height:0}
+  body.live.wide{--tray:calc(120px + env(safe-area-inset-bottom))}
+  body.live.wide #pads{gap:6px;padding-top:7px}
+  body.live.wide #pads .stations,body.live.wide #pads kbd{display:none}
+  body.live.wide #pads button[data-key]{flex:1 1 13%;min-width:0;min-height:46px;padding:2px 3px;font-size:12px;line-height:1.1}
+}
+@media(max-height:500px) and (min-width:941px){
+  #workspace{height:max(260px,78vh);height:max(260px,78svh)}
+  .instrument .scene{height:auto}
 }

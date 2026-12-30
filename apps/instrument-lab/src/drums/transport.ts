@@ -2,9 +2,18 @@
 // All of them start on one sample of one context; muting one is the listener's choice, not a new take.
 import {RATE,clamp,type Sounds,type Take} from "./trace";
 import type {Piece} from "./set";
+import {playAsMusic} from "../live/liveAudio";
 
-let context:AudioContext|undefined;
-export function output(){return context??=new AudioContext({sampleRate:RATE,latencyHint:"interactive"});}
+let context:AudioContext|undefined,stopped=()=>{};
+export function output(){
+  if(!context){
+    playAsMusic();
+    context=new AudioContext({sampleRate:RATE,latencyHint:"interactive"});
+    // A phone call, Siri or another program can take the device away. The clock then stands still.
+    context.onstatechange=()=>{if(context!.state!=="running")stopped();};
+  }
+  return context;
+}
 export type Loop={from:number;to:number};
 type Voice={source:AudioBufferSourceNode;gain:GainNode};
 
@@ -96,7 +105,9 @@ export class Transport{
   async sit(place:number){
     const id=++this.seating;
     if(place===this.place)return;
-    const sounds=await this.take.hear(place);
+    let sounds:Sounds;
+    try{sounds=await this.take.hear(place);}
+    catch(e){if(id!==this.seating)return;throw e;} // another place was chosen meanwhile
     if(id!==this.seating)return;
     this.place=place;this.sounds=sounds;
     const old=this.voices;
@@ -119,6 +130,7 @@ export class Transport{
       // does not have to wait for the page, which may be busy building its picture.
       this.from=this.at;this.began=c.currentTime+.03;
       this.launch(this.began,this.from);
+      stopped=()=>{if(id===this.epoch&&this.playing){this.pause();this.fail(Error("The sound was interrupted. Press Play to go on."));}};
       c.resume().catch(e=>{if(id===this.epoch){this.halt();this.fail(e);this.change();}});
     }else this.timer=window.setInterval(()=>{if(!this.loop&&this.position()>=this.end-2)this.finish();},60);
     this.change();

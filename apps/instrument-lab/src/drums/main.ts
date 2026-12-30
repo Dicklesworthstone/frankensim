@@ -108,7 +108,13 @@ let arrows=true,grid=false,contact=true,strikeGain=1,hatGain=1,caption=()=>{};
 const studyingHat=()=>piece==="hihat"&&(view==="head"||view==="energy"||view==="strike");
 const magnification=()=>view==="player"||view==="pedal"?1:studyingHat()?hatGain:view==="strike"?strikeGain:gain;
 /** The player's body arrives after the first picture; the music does not wait for it. */
-let player:Player|undefined,company=true;
+let player:Player|undefined,company=true,awaited=false,missing=false;
+function fetchPlayer(){
+  if(player||awaited)return;
+  awaited=true;
+  void import("./player").then(m=>{player=new m.Player();missing=false;},e=>{missing=true;console.error("The player's body did not load",e);})
+    .finally(()=>{awaited=false;if(view==="player")tools();invalidate();});
+}
 const study:Study={detail:"both",layer:"skin"};
 const focus:Record<Station,Framing>={kit:"hands",timpani:"mallets",bongos:"palms"};
 const detailName:Record<Detail,string>={figure:"Full figure",both:"Both hands",left:"Left hand",right:"Right hand",foot:"Kick foot",hat:"Hi-hat foot"};
@@ -126,7 +132,26 @@ function fail(e:unknown){
   error=e instanceof Error?e.message:String(e);
   const target=practice?"what":"state";
   byId(target).classList.add("error");write(target,error);console.error(e);
+  if(again&&!practice){
+    const b=document.createElement("button");b.textContent="Try again";b.onclick=again;byId("state").append(" ",b);
+  }
 }
+/** What could not be fetched can be asked for again. */
+let again:(()=>void)|undefined;
+/** The visitor went on. Without a whole take to play, the message stays until one has arrived. */
+function settle(){
+  if(!error||again&&!transport)return;
+  again=undefined;error="";byId("state").classList.remove("error");
+}
+/** The transport that is fetching the sound at another place. */
+let fetching:Transport|undefined;
+/** A close look slows the music by itself, and stops it. What is played next goes on at the speed that was chosen before. */
+let usual:number|undefined;
+function pace(t:Transport,rate:number){t.rate=rate;select("speed").value=String(rate).replace(/^0\./,".");}
+function look(t:Transport,rate:number){usual??=t.rate;t.pause();pace(t,rate);}
+function looked(t:Transport){if(usual!==undefined){pace(t,usual);usual=undefined;}}
+/** Whether the last thing used was a pointer. A button chosen with it does not keep the space bar for itself. */
+let pointed=false;
 function invalidate(){if(!tick)tick=requestAnimationFrame(()=>{tick=0;paint();});}
 
 const take=()=>transport?.take,motion=():Motion|undefined=>take()?.motions.get(piece);
@@ -179,7 +204,7 @@ function report(){
   offer(t.playing);
   pressed(button("loop"),!!t.loop);pressed(button("mute"),t.mute);
   for(const b of byId("stems").children)pressed(b as HTMLElement,!t.silent.has((b as HTMLElement).dataset.piece as Piece));
-  if(!error)write("state",loading?opening():t.rate!==1?"Silent slow motion":t.loop?"Looping":t.playing?"Playing":"Ready");
+  if(!error)write("state",loading?opening():fetching===t?"Fetching the sound at this place…":t.rate!==1?"Silent slow motion":t.loop?"Looping":t.playing?"Playing":"Ready");
   invalidate();
 }
 
@@ -190,12 +215,14 @@ async function open(next:Feature,metal=edition){
   if(!golden.has(next.id+metal))metal="";
   if(live)leave();
   // The live station can open before the first performance has downloaded.
+  let since=0,went=false;
   if(!transport){
     if(ahead&&loading&&next===feature)return;
+    if(ahead&&next===feature){since=ahead.position();went=ahead.playing;}
     ahead?.dispose();ahead=undefined;feature=next;playbackControls();offer(false);
   }
   const id=++rounds,key=next.id+metal;
-  loading=true;error="";share=0;byId("state").classList.remove("error");write("state",opening());
+  loading=true;error="";again=undefined;share=0;byId("state").classList.remove("error");write("state",opening());
   try{
     if(!cache.has(key)){
       const p=load(`${base}${key}/`,output,seat,(a,b)=>{if(id===rounds&&loading&&!error){share=Math.round(100*a/b);write("state",opening());}},asked);
@@ -210,7 +237,9 @@ async function open(next:Feature,metal=edition){
     const seated=()=>{const t=new Transport(loaded,sounds,place,report,fail);t.volume=volume;if(muted)t.mute=true;return t;};
     if(!transport){
       // Nothing plays yet, so nothing has to go on: the sound can start, and the picture joins it wherever it is by then.
-      ahead=seated();introduce(next,ahead);playbackControls();report();
+      ahead=seated();introduce(next,ahead);playbackControls();
+      if(since)ahead.seek(since);
+      if(went)ahead.play();else report();
     }
     await loaded.moves;
     // Another place may have been taken meanwhile, in the edition that still plays.
@@ -230,14 +259,14 @@ async function open(next:Feature,metal=edition){
     }
     old?.dispose();
     feature=next;edition=metal;picked=undefined;
-    if(!same)shape=-1;
+    if(!same){shape=-1;usual=undefined;}
     else adaptShape(piece);
     if(feet()&&featureStation()!=="kit")study.detail="both";
     if(!loaded.motions.has(piece)){piece=next.first;chosen=false;}
     if(!allowed(view))view="set";
     if(!early)transport.seek(at);
     introduce(next,transport);stems();if(on&&same)transport.play();
-  }catch(e){if(id===rounds)fail(e);}
+  }catch(e){if(id===rounds){again=()=>void open(next,metal);fail(e);}}
   finally{
     if(id===rounds){
       loading=false;
@@ -269,7 +298,7 @@ function introduce(f:Feature,t:Transport){
 
 function playbackControls(){
   for(const control of document.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>(
-    ":is(#recital,#score,#views) :is(button,input,select):not(#mute,#volume)"))control.disabled=!(control.id==="go"?heard():transport);
+    ":is(#recital,#score,#views) :is(button,input,select):not(#mute,#volume,#state button)"))control.disabled=!(control.id==="go"?heard():transport);
 }
 
 function origin({take:{meta:m},place}:Transport){
@@ -309,6 +338,7 @@ function change(v:View){
   if(!transport||live)return;
   if(v==="player"&&picked&&!forDetail().includes(picked))picked=undefined;
   view=v;shape=-1;
+  if(v==="player")fetchPlayer();
   if(!shows(v,piece))piece=take()!.meta.pieces.find(h=>shows(v,h.piece))!.piece;
   // A drum still waiting for its first stroke has nothing to show. Unless the visitor asked for it, open on the one struck last.
   const sample=transport.position();
@@ -398,7 +428,7 @@ function tools(){
       "The fingers close against the thumb and turn the shaft. The tip outruns the hand. Watch the approach, then inspect the contact to see how the stroke ends.");
     const approach=add("Watch approach",()=>{
       const t=transport!,s=current(t.position());if(!s)return;
-      t.pause();t.rate=.04;select("speed").value=".04";
+      look(t,.04);
       goTo(t.take.motions.get(s.piece)!.gestures[s.n]!.first,false,preparationMs*48);t.play();
     });
     approach.id="approach";approach.hidden=study.detail==="hat";
@@ -414,7 +444,7 @@ function tools(){
     l.append(studyingHat()?"Enlarge motion":view==="strike"?"Enlarge head":view==="set"&&featureStation()==="kit"?"Enlarge heads":"Enlarge",r,o);box.append(l);
   }
   if(view!=="spectrum"&&view!=="player"){
-    add("Show player",()=>{company=!company;tools();invalidate();},company);
+    add("Show player",()=>{company=!company;if(company)fetchPlayer();tools();invalidate();},company);
   }
   byId("spectrum").hidden=view!=="spectrum";
   byId("stage").style.visibility=view==="spectrum"?"hidden":"visible";
@@ -422,7 +452,8 @@ function tools(){
   for(const id of ["minus","plus","home","renderer"])byId(id).hidden=view==="spectrum";
   const mo=motion(),scale=(low:string,{bar}:typeof skinTones,high:Text)=>{const s=document.createElement("span"),i=document.createElement("i");i.style.background=bar;s.append(low,i,high);return s;};
   const lines:(string|HTMLElement)[]=[];
-  if(view==="player")lines.push(study.detail==="figure"?"Full figure":detailName[study.detail]+" · "+study.layer);
+  if(view==="player"&&missing)lines.push("The player’s body did not load. Reload the page to see it.");
+  else if(view==="player")lines.push(study.detail==="figure"?"Full figure":detailName[study.detail]+" · "+study.layer);
   else if(view==="spectrum")lines.push("dB re 1 Pa · Hz · the left of the two points");
   else{
     headScale=document.createTextNode("towards the player");airScale=view==="air"&&mo?document.createTextNode(""):undefined;
@@ -551,14 +582,16 @@ function paint(){
   if(!t){if(ahead)overture(ahead);return;}
   let sample=t.position();
   const meta=t.take.meta;
-  // A magnified stroke stops at a meaningful sample. A second press on
-  // Play resumes from there, and choosing a view never pauses playback.
+  // A magnified stroke stops at a meaningful sample. Play then resumes from there at the
+  // speed chosen before it, and choosing a view never pauses playback.
   if(t.playing&&picked&&((view==="player"&&t.rate===.04)||(view==="strike"&&t.rate===.0025))){
     const stop=Math.round(picked.t*RATE)+(view==="player"?0:meta.touch_frames-1);
     if(sample>=stop){t.pause();t.seek(stop);sample=t.position();}
   }
   write("time",clock(sample));write("sample",Math.floor(sample).toLocaleString("en-US"));
-  if(!input("seek").matches(":active"))input("seek").value=String(Math.floor(sample));
+  const seek=input("seek"),told=clock(sample);
+  if(!seek.matches(":active"))seek.value=String(Math.floor(sample));
+  if(seek.getAttribute("aria-valuetext")!==told)seek.setAttribute("aria-valuetext",told);
   waveform(t,sample);score(t,sample,picked);
   const s=current(sample);write("strike",s?`${meta.strokes.indexOf(s)+1} / ${meta.strokes.length}`:"");
   // Numbers a person reads change ten times a second; the drawing moves with the screen.
@@ -687,8 +720,11 @@ function techniqueBar(l:LiveSet){
 
 /** Sit down at one of the three stations; each solves only its own drums. */
 function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&&live.gold){
+  const at=document.activeElement as HTMLElement|null;
+  const held=!pointed&&at&&[document.getElementById("technique"),padBar,desk].some(box=>box?.contains(at))?{id:at.id,text:at.textContent}:undefined;
   heard()?.pause();
-  if(practice&&error){error="";byId("what").classList.remove("error");write("what","Choose an instrument");}
+  if(!practice)settle();
+  else if(error){error="";byId("what").classList.remove("error");write("what","Choose an instrument");}
   const l:LiveSet=new LiveSet(station,()=>{if(live===l){report();preparing();}},invalidate,text=>{if(live===l)write("midi",text);},fill,gold);
   if(live){l.inherit(live);leave();}
   live=l;
@@ -803,6 +839,8 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
   desk.append(timing(l),compared(station));
   byId("workspace").before(techniqueBar(l));byId("workspace").after(padBar);byId("panel").append(desk);
   view="set";tools();preparing();
+  if(held)(held.id?document.getElementById(held.id):[...document.querySelectorAll<HTMLElement>("#technique button,#pads button,#desk button")]
+    .find(b=>b.textContent===held.text))?.focus({preventScroll:true});
   void l.start(liveLevel()).then(preparing).catch(e=>{if(live===l){fail(e);leave();}});
   if(midiWanted!==false)l.autoConnect();
 }
@@ -864,7 +902,7 @@ function timing(l:LiveSet){
 function compared(station:Station){
   const box=document.createElement("details"),title=document.createElement("summary"),text=document.createElement("p"),table=document.createElement("table");
   box.id="comparison";title.textContent="How much does the live grid change the sound?";
-  text.textContent="These reference figures come from an earlier solver build. For your own settings, strike a drum and choose “Compare the same strike”. One stroke was solved for 0.4 seconds (the ride for 0.1) on the standard live grid and on a finer grid"+(station==="kit"?", using film, steel and bronze with Faster cymbals off and the ride’s fuller model, the snare wires at 0.09 N/m and the hi-hat open.":", using plastic heads in ordinary air.")+
+  text.textContent="These reference figures come from an earlier solver build. For your own settings, strike a drum and choose “Compare the same strike”. One stroke was solved for 0.4 seconds (the ride for 0.1) on the standard live grid and on a finer grid"+(station==="kit"?", using film, steel and bronze with Faster cymbals off and the ride’s fuller model, the snare wires on and the hi-hat open.":", using plastic heads in ordinary air.")+
     " Positive values mean louder or higher on the live grid. Peak shows how far the strongest nearby tone shifted (100 cents per semitone). Bands are octave centres within 4 dB. Bands more than 40 dB below the loudest are left out.";
   table.innerHTML="<tr><th>Piece<th>Level<br>dB<th>Peak<br>cents<th>Bands<br>Hz</tr>";
   const signed=(n:number,digits=0)=>(n>0?"+":n<0?"−":"")+Math.abs(n).toFixed(digits);
@@ -1031,22 +1069,22 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
   const choice=document.createElement("select");
   choice.setAttribute("aria-label","What to compare");
   box.append(title,choice,pedal,note,action,status,result);
-  let worker:Worker|undefined,timer=0,preferred="";
+  let worker:Worker|undefined,timer=0,preferred="",shown:Piece|undefined;
   function stop(message:string){
     if(worker){worker.onmessage=worker.onerror=null;worker.terminate();worker=undefined;}
     clearTimeout(timer);status.textContent=message;action.textContent="Solve both";
   }
   function clear(){box.hidden=true;stop("");result.replaceChildren();}
-  l.clearTrial=clear;
+  l.clearTrial=p=>{if(p===undefined||p===shown)clear();};
   l.stopGrid=()=>{if(worker)stop("Stopped.");};
   function show(hit:Hit,load:number|undefined){
     clear();box.hidden=false;
-    const {piece}=hit;
+    const {piece}=hit;shown=piece;
     const options=l.trials(piece);
     choice.replaceChildren(...options.map(o=>new Option(o.title,o.mode)));
     if(options.some(o=>o.mode===preferred))choice.value=preferred;
     choice.hidden=options.length===1;
-    const selected=()=>options[choice.selectedIndex]!;
+    const selected=()=>options[choice.selectedIndex]!,allowed=()=>selected().minutes??2;
     const hat=piece==="hihat",hand=l.station!=="kit",held=load??0;
     keep.checked=held>0;
     pedal.hidden=!keep.checked;
@@ -1060,7 +1098,7 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
         load===undefined?"The pedal moved, so both pairs start open.":"Both pairs start open."):
         !hand?"Both start at rest.":keep.checked?"Both heads take the same hand pressure before the strike.":
         load===undefined?"The hand moved, so both start free.":"Both start without hand pressure.";
-      note.textContent=`${name}${medium} · ${impactSpeed(hit)}. ${start} ${selected().note} Allow up to two minutes. A new stroke stops the test.`;
+      note.textContent=`${name}${medium} · ${impactSpeed(hit)}. ${start} ${selected().note} Allow up to ${allowed()} minutes. A new stroke stops the test.`;
     };
     choice.onchange=()=>{preferred=choice.value;describe();};
     keep.onchange=describe;describe();
@@ -1070,7 +1108,8 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
       const trial=selected();
       try{worker=l.compare(hit,keep.checked?held:0,trial);}catch(e){stop(String(e));return;}
       result.replaceChildren();action.textContent="Stop comparison";status.textContent="Starting…";
-      timer=window.setTimeout(()=>stop("Stopped after two minutes on this device."),120000);
+      const minutes=allowed();
+      timer=window.setTimeout(()=>stop(`Stopped after ${minutes} minutes on this device.`),60000*minutes);
       worker.onerror=e=>stop(e.message||"Could not start the comparison.");
       worker.onmessage=({data:m})=>{
         const label=trial.labels[m.grid];
@@ -1419,12 +1458,31 @@ function wire(){
     b.innerHTML=`<svg viewBox="0 0 24 24"><path d="${symbols[k]}"/></svg> ${views[k][0]}`;b.onclick=()=>change(k);viewButtons.set(k,b);return b;
   }));
   select("edition").onchange=()=>void open(feature,select("edition").value);
-  select("seat").onchange=()=>{seat=Number(select("seat").value);const t=transport;t?.sit(seat).then(()=>{if(t===transport)origin(t);}).catch(fail);};
+  select("seat").onchange=()=>{
+    const t=transport,place=Number(select("seat").value),here=()=>t===transport&&seat===place;
+    seat=place;
+    if(!t)return;
+    settle();fetching=place===t.place?undefined:t;report();
+    // The sound goes on where it was heard before until the other place has arrived, and if it does not arrive.
+    t.sit(place).then(()=>{if(here()){fetching=undefined;origin(t);report();}},e=>{
+      if(!here())return;
+      fetching=undefined;seat=t.place;select("seat").value=String(seat);fail(e);
+    });
+  };
   const t=()=>transport!;
-  button("go").onclick=()=>{if(live)leave();picked=undefined;const h=heard();if(h?.playing)h.pause();else h?.play();};
-  button("restart").onclick=()=>{picked=undefined;t().seek(0);};
-  input("seek").oninput=()=>{picked=undefined;t().seek(Number(input("seek").value));};
-  select("speed").onchange=()=>{t().rate=Number(select("speed").value);};
+  button("go").onclick=()=>{
+    if(live)leave();
+    picked=undefined;
+    const h=heard();
+    if(!h)return;
+    if(h.playing){h.pause();return;}
+    settle();
+    looked(h);
+    h.play();
+  };
+  button("restart").onclick=()=>{picked=undefined;looked(t());t().seek(0);};
+  input("seek").oninput=()=>{picked=undefined;looked(t());t().seek(Number(input("seek").value));};
+  select("speed").onchange=()=>{usual=undefined;t().rate=Number(select("speed").value);};
   button("mute").onclick=()=>{
     muted=!muted;pressed(button("mute"),muted);
     const h=heard();if(h)h.mute=muted;
@@ -1445,9 +1503,9 @@ function wire(){
   button("inspect").onclick=()=>{
     const s=current(t().position());
     if(!s)return;
-    view="strike";select("speed").value=".0025";t().pause();t().rate=.0025;goTo(s,false,96);t().play();
+    view="strike";look(t(),.0025);goTo(s,false,96);t().play();
   };
-  button("lead").onclick=()=>{const s=current(t().position());if(!s)return;select("speed").value="1";t().pause();t().rate=1;goTo(s,true,RATE*.6);};
+  button("lead").onclick=()=>{const s=current(t().position());if(!s)return;usual=undefined;t().pause();pace(t(),1);goTo(s,true,RATE*.6);};
   byId("roll").onclick=e=>{const s=transport&&choose(e);if(s){t().pause();goTo(s);}};
   byId("plot").onclick=e=>{if(plotted){t().pause();t().seek(plotted.from+e.offsetX/byId("plot").clientWidth*plotted.count);}};
   button("minus").onclick=()=>scene?.zoom(1.2);button("plus").onclick=()=>scene?.zoom(1/1.2);button("home").onclick=()=>scene?.reset();
@@ -1480,6 +1538,11 @@ function wire(){
     byId("stage").setPointerCapture(e.pointerId);
     live.strike(pointerId(e.pointerId),{piece:at.piece,u:at.x,v:at.y,speed:live.firm(at.piece)*touch*force(e),exact:true},e.timeStamp);
   },{capture:true});
+  addEventListener("pointerdown",()=>{pointed=true;},{capture:true});
+  addEventListener("keydown",e=>{if(e.key==="Tab"||(e.target as HTMLElement).tagName==="SELECT")pointed=false;},{capture:true});
+  // After a choice by pointer the keys belong to the music again, not to the menu.
+  addEventListener("change",e=>{if(pointed&&e.target instanceof HTMLSelectElement)e.target.blur();});
+  addEventListener("online",()=>{if(!transport)again?.();});
   addEventListener("keydown",e=>{
     const el=e.target as HTMLElement;
     if(!heard()&&!live||e.metaKey||e.ctrlKey||e.altKey||/^(SELECT|TEXTAREA)$/.test(el.tagName)||byId<HTMLDialogElement>("method").open)return;
@@ -1498,10 +1561,20 @@ function wire(){
       else if(hit(k,e.shiftKey?1.5:1,keyId(e),e.timeStamp))e.preventDefault();
       return;
     }
-    if(e.code==="Space"){e.preventDefault();el.blur?.();button("go").click();}
+    if(e.code==="Space"){
+      // Someone who came to a button with the keyboard presses that button.
+      if(!pointed&&el.closest?.("button,a[href],summary,input:not([type=range])"))return;
+      e.preventDefault();
+      if(e.repeat)return;
+      if(pointed)el.blur?.();
+      button("go").click();
+    }
     else if(transport&&(e.code==="ArrowLeft"||e.code==="ArrowRight")){
       if(el instanceof HTMLInputElement&&el.id!=="seek")return;
-      e.preventDefault();const d=e.code==="ArrowLeft"?-1:1;if(e.shiftKey)neighbour(d);else step(d);
+      e.preventDefault();const d=e.code==="ArrowLeft"?-1:1;
+      if(e.shiftKey)neighbour(d);
+      else if(el.id==="seek"&&!pointed){picked=undefined;transport.seek(transport.position()+d*RATE);} // the timeline itself, by keyboard: a second
+      else step(d);
     }
   });
   new ResizeObserver(invalidate).observe(byId("workspace"));
@@ -1516,5 +1589,5 @@ if(!practice){
 }
 void stage(byId("stage"),s=>write("loading",s),query.has("webgl"),underway).then(s=>{
   scene=s;write("renderer",s.canvas.dataset.renderer??"");write("loading","");invalidate();
-  return import("./player").then(m=>{player=new m.Player();invalidate();},e=>console.error("The player's body did not load",e));
+  fetchPlayer();
 }).catch(e=>{console.error(e);write("loading","3D could not start. The sound and the graphs are available.");});

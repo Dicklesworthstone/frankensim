@@ -30,20 +30,42 @@ export type Meta={
 };
 export const clamp=(x:number,a:number,b:number)=>Math.max(a,Math.min(b,x));
 
-async function get(url:string){
-  const r=await fetch(url);
-  if(!r.ok)throw Error(`Could not load ${url.split("/").pop()} (${r.status}).`);
-  return r;
+/** A file as it arrives. A line can die without a word, and the browser then waits for minutes. After this long without a
+ * byte the request is given up, so that it can be made again. */
+const QUIET_MS=20000;
+export async function watched(url:string,init:RequestInit={},quiet=()=>{}):Promise<Response>{
+  const stop=new AbortController();
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  const alive=()=>{clearTimeout(timer);timer=setTimeout(()=>{quiet();stop.abort();},QUIET_MS);};
+  alive();
+  try{
+    const r=await fetch(url,{...init,signal:stop.signal});
+    if(!r.ok||!r.body){clearTimeout(timer);return r;}
+    alive();
+    return new Response(r.body.pipeThrough(new TransformStream<Uint8Array<ArrayBuffer>,Uint8Array<ArrayBuffer>>({
+      transform(bytes,on){alive();on.enqueue(bytes);},flush(){clearTimeout(timer);}})),{status:r.status,headers:r.headers});
+  }catch(e){clearTimeout(timer);throw e;}
 }
-
-// A different performance of the same length can have the same clock
-// and mesh. Check the packer's digest before playing or drawing it.
-async function part(base:string,file:string,digest:string){
-  if(!/^[a-f0-9]{64}$/.test(digest))throw Error(`Missing take digest for ${file}.`);
-  const hash=btoa(digest.match(/../g)!.map(b=>String.fromCharCode(parseInt(b,16))).join(""));
-  const r=await fetch(base+file,{integrity:"sha256-"+hash}).catch(()=>null);
-  if(!r?.ok)throw Error(`Could not load the matching ${file} for this take. Try again.`);
-  return r;
+/** The whole file, asked for up to three times.
+ * A different performance of the same length can have the same clock and mesh, so the packer's digest is checked before
+ * anything is played or drawn. */
+async function whole(url:string,digest?:string){
+  const name=url.split("/").pop();
+  if(digest!==undefined&&!/^[a-f0-9]{64}$/.test(digest))throw Error(`Missing take digest for ${name}.`);
+  let why="";
+  for(let go=0;go<3;go++){
+    if(go)await new Promise(done=>setTimeout(done,1500*go));
+    try{
+      const r=await watched(url,go?{cache:"reload"}:{});
+      if(!r.ok){why=`the server answered ${r.status}`;if(r.status===404)break;continue;}
+      const data=await r.arrayBuffer();
+      if(digest===undefined)return data;
+      const sum=[...new Uint8Array(await crypto.subtle.digest("SHA-256",data))].map(b=>b.toString(16).padStart(2,"0")).join("");
+      if(sum===digest)return data;
+      why="it belongs to another take";
+    }catch{why="the connection broke off";}
+  }
+  throw Error(`Could not load ${name}: ${why}.`);
 }
 
 /** Undo the packer's coding: each block holds the `order`th differences down its columns, column after column, folded
@@ -353,7 +375,7 @@ export type Take={meta:Meta;motions:Map<Piece,Motion>;
  * `output` is asked for when the first sound has arrived: opening the device can hold the page for a second, which the other
  * files spend on their way. `asked` is called once the sound's files have been requested. */
 export async function load(base:string,output:()=>BaseAudioContext,place:number,progress:(done:number,all:number)=>void,asked=()=>{}):Promise<Take>{
-  const meta=await (await get(base+"take.json")).json() as Meta;
+  const meta=JSON.parse(new TextDecoder().decode(await whole(base+"take.json"))) as Meta;
   if(meta.schema!=="frankensim.drum-take.v3"||meta.rate!==RATE||meta.rings!==RINGS||meta.spokes!==SPOKES)
     throw Error("This take was made for another version of the page.");
   const motions=new Map<Piece,Motion>(),heard=new Map<number,Promise<Sounds>>();
@@ -361,7 +383,7 @@ export async function load(base:string,output:()=>BaseAudioContext,place:number,
   const step=()=>{if(done<2*meta.pieces.length)progress(++done,2*meta.pieces.length);};
   const bytes:Promise<unknown>[]=[];
   const sound=async(head:Header,k:number):Promise<[Piece,AudioBuffer]>=>{
-    const coming=part(base,head.audio[k]!,head.audio_sha256[k]!).then(r=>r.arrayBuffer());
+    const coming=whole(base+head.audio[k]!,head.audio_sha256[k]!);
     if(!motions.size)bytes.push(coming);
     const packed=await coming;
     const b=await output().decodeAudioData(packed);
@@ -381,7 +403,7 @@ export async function load(base:string,output:()=>BaseAudioContext,place:number,
   const sounds=hear(Math.min(place,meta.places.length-1));
   // On a slow line the two would share it, and Play would wait for bytes that nobody hears.
   const moves=Promise.all(bytes).then(()=>Promise.all(meta.pieces.map(async head=>{
-    const packed=(await part(base,head.view,head.view_sha256)).body!.pipeThrough(new DecompressionStream("gzip"));
+    const packed=new Response(await whole(base+head.view,head.view_sha256)).body!.pipeThrough(new DecompressionStream("gzip"));
     const data=decode(new Uint8Array(await new Response(packed).arrayBuffer()),head.at);
     motions.set(head.piece,new Motion(head,data,meta,meta.strokes.filter(s=>s.piece===head.piece)));step();
   })));
