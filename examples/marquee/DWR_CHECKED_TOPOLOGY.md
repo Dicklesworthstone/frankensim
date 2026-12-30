@@ -13,10 +13,14 @@ cargo run -p fs-cli -- --json study --resume study-<receipt-hash> dwr-study.db
 cargo run -p fs-cli -- --json report study-<receipt-hash> dwr-study.db
 ```
 
-This example as shipped accepts no step. The check refuses all 16 candidates of
-the first search, so `study` ends `no-feasible-descent` (exit 4) with the
-starting bracket, and `--resume` returns the same result. It shows the check
-refusing steps, not an improved bracket.
+Measured 2026-12-29 with a debug build: the example completes both steps. On its
+own 32 by 32 grid the compliance falls from 1.0089e-3 to 9.766e-4 J, 3.2 %, at
+the same area. In the second step the estimated error changes by at most
+1.70e-6 J, and half the gain, 9.25e-6 J, is allowed.
+
+With `:mesh-level 3` the check refuses all 16 candidates of the first search:
+the grid error is larger than the gain. `study` then ends `no-feasible-descent`
+(exit 4) with the starting bracket, and `--resume` returns the same result.
 
 The optional declaration follows `:cg-poll-iters` (and `:refine-from`, when
 present), before prescribed design regions:

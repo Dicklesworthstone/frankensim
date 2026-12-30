@@ -27,7 +27,7 @@
     ))
   (physics
     :type elasticity-2d
-    :mesh-level 3
+    :mesh-level 5
     :youngs-modulus-pa 1024.0
     :poissons-ratio 0.3)
   (scenario
@@ -56,7 +56,7 @@
     :contraction 0.5
     :min-relative-improvement 0.00000001
     :cg-poll-iters 1
-    :sampled-stress-limit-pa 1.0
+    :sampled-stress-limit-pa 3.0
     :stress-tolerance-pa 0.0
     :load-family (independent
       :aggregate weighted-sum

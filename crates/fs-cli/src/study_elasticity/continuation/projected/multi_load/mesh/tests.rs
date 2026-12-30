@@ -7,8 +7,10 @@ const EXAMPLE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../examples/marquee/bracket-multi-load-mesh-2d.fsim"
 ));
+/// The example with a tolerance of zero, on a grid of 8 by 8 cells to keep the tests short.
 fn source(strict: bool) -> String {
     EXAMPLE
+        .replace(":mesh-level 5", ":mesh-level 3")
         .replace(
             ":absolute-compliance-tolerance-j 0.00001953125",
             if strict {

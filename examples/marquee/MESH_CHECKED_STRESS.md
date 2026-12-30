@@ -12,9 +12,15 @@ cargo run -p fs-cli --bin frankensim -- --json study \
 
 This is a numerical software example with explicit synthetic material/load
 scales and a 20 Pa sample limit, not a calibrated bracket or an engineering
-allowable. Neither baseline admission, mesh agreement nor descent is promised.
-Inspect the actual status and measurements; do not raise a limit to conceal a
-refinement-sensitive stress concentration.
+allowable. Do not raise a limit to conceal a refinement-sensitive stress
+concentration.
+
+Measured 2026-12-29 with a debug build: the example completes both steps. On its
+own 32 by 32 grid the compliance falls from 1.0089e-3 to 9.766e-4 J and the
+highest sampled stress from 3.178 to 3.011 Pa. The final design has 3.341 Pa on
+the 64 by 64 grid. Both are below the 20 Pa limit, and they are still 11 %
+apart: the sampled stress is not converged. Another shape, load or grid can stop
+with `mesh-unresolved` or `no-feasible-descent`.
 
 Place this block after `:stress-tolerance-pa` and before any `:design-regions`:
 

@@ -6,8 +6,9 @@ const EXAMPLE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../examples/marquee/bracket-dwr-checked-2d.fsim"
 ));
+/// The example on a grid of 8 by 8 cells, to keep the tests short.
 fn spec() -> ElasticitySpec {
-    parse_study(EXAMPLE).unwrap()
+    parse_study(&EXAMPLE.replace(":mesh-level 5", ":mesh-level 3")).unwrap()
 }
 fn gate() -> CancelGate {
     CancelGate::new_clock_free()

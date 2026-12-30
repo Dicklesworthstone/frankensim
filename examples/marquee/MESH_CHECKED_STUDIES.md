@@ -9,10 +9,16 @@ cargo run -p fs-cli --bin frankensim -- --json study \
   examples/marquee/bracket-mesh-checked-2d.fsim /tmp/mesh-checked.db
 ```
 
-The supplied numerical example may stop with `mesh-unresolved`; it is not a
-fixture whose tolerances are chosen to guarantee success. Inspect the actual
-retained grid differences. A finer optimization lattice is a separately funded
-new study, not a silently substituted geometry or a reset resume budget.
+Measured 2026-12-29 with a debug build: the example completes both steps. On its
+own 32 by 32 grid the compliance falls from 1.0089e-3 to 9.766e-4 J, 3.2 %, at
+the same area. In the second step the 64 by 64 grid confirms the gain: 1.0317e-3
+to 1.0149e-3 J, 1.6 %. The two grids differ by 3.6 %, inside the 5 % tolerance.
+
+With `:mesh-level 3` the same study stops at once with `mesh-unresolved`: the 8
+by 8 and 16 by 16 grids give 6.178e-4 and 8.848e-4 J, far outside the tolerance.
+Other shapes and loads can stop there too. Inspect the retained grid
+differences. A finer optimization lattice is a separately funded new study, not
+a silently substituted geometry or a reset resume budget.
 
 Add this optional block after `:cg-poll-iters`, before any `:design-regions`:
 

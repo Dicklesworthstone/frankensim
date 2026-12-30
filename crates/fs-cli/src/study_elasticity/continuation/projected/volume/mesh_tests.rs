@@ -7,9 +7,11 @@ const EXAMPLE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../examples/marquee/bracket-mesh-checked-2d.fsim"
 ));
+/// The example with a tolerance of zero, on a grid of 8 by 8 cells to keep the tests short.
 fn strict() -> ElasticitySpec {
     parse_study(
         &EXAMPLE
+            .replace(":mesh-level 5", ":mesh-level 3")
             .replace(
                 ":absolute-compliance-tolerance-j 0.000000001953125",
                 ":absolute-compliance-tolerance-j 0.00000000000000001953125",
@@ -57,6 +59,40 @@ fn mesh_checked_native_declaration_is_canonical_explicit_and_changes_identity() 
     let plain = parse_study(plain).unwrap();
     assert!(!plain.canonical.contains("mesh-check"));
     assert_ne!(plain.id, spec.id);
+}
+
+#[test]
+fn the_shipped_mesh_checked_example_takes_a_step_that_the_finer_grid_confirms() {
+    let one_step = EXAMPLE
+        .replace(":steps 2", ":steps 1")
+        .replace(":max-iterations 2", ":max-iterations 1");
+    let spec = parse_study(&one_step).unwrap();
+    let ledger = Ledger::open(":memory:").unwrap();
+    let out = drive(&spec, &ledger, None, &gate(), None).unwrap();
+    assert_eq!(out.status, "completed");
+    let limits = constraints(&out);
+    let compliance = |design: &str| {
+        let rungs = limits
+            .path(&["mesh_resolution", "last_check", design, "rungs"])
+            .and_then(JsonValue::as_array)
+            .unwrap()
+            .to_vec();
+        assert_eq!(rungs.len(), 2);
+        [0, 1].map(|grid: usize| {
+            rungs[grid]
+                .path(&["compliance_j"])
+                .and_then(JsonValue::as_f64)
+                .unwrap()
+        })
+    };
+    let (before, after) = (compliance("baseline"), compliance("accepted_candidate"));
+    // An independent bilinear model of the same plate and grid (written in Python, with the same
+    // ghost penalty) gives 1.00876e-3 J on 32 by 32 cells.
+    assert!((before[0] / 1.00876e-3 - 1.0).abs() < 0.005, "{before:?}");
+    assert!((before[1] / before[0] - 1.0).abs() < 0.05, "{before:?}");
+    for grid in [0, 1] {
+        assert!(after[grid] < before[grid], "{before:?} {after:?}");
+    }
 }
 
 #[test]

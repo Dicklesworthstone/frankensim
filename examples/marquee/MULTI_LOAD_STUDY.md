@@ -90,13 +90,18 @@ objective must also decrease at every matching grid; agreement of an aggregate
 cannot conceal an unresolved zero-weight constituent. Material area stays
 subject to the original target and the explicit mesh-comparison allowance.
 
+Measured 2026-12-29 with a debug build: the example completes both steps. On its
+own 32 by 32 grid the compliance of the weighted load falls from 1.0089e-3 to
+9.995e-4 J, 0.9 %, and the highest sampled stress over both loads from 12.71 to
+12.37 Pa. In the second step the 64 by 64 grid confirms the gain, 0.5 %.
+
 An unresolved baseline returns `mesh-unresolved` (exit 6) with its complete
-measurements and reason, before any geometry search. This is a valid possible
-outcome for the example, not a promise that its illustrative tolerances pass.
-Otherwise the existing bounded search contracts rejected proposals and retains
-only a candidate that passes the coarse and finer-grid gates. These are observed
-grid-sensitivity checks, not adaptive optimization-grid refinement, continuum
-error bounds, continuous stress certificates or calibrated engineering evidence.
+measurements and reason, before any geometry search. That is what this example
+does with `:mesh-level 3`. Otherwise the existing bounded search contracts
+rejected proposals and retains only a candidate that passes the coarse and
+finer-grid gates. These are observed grid-sensitivity checks, not adaptive
+optimization-grid refinement, continuum error bounds, continuous stress
+certificates or calibrated engineering evidence.
 
 All actual finer case starts, including interrupted or failed solves, consume
 the existing `:max-solves` allowance. Complete families must fit before work
@@ -161,9 +166,14 @@ cargo run --release -p fs-cli -- --json study \
   examples/marquee/bracket-stress-restoration-2d.fsim ./restoration.db --budget 1
 ```
 
-This example as shipped accepts no repair. It ends `no-feasible-descent` (exit 4)
-with the worst sampled stress still 0.586 Pa above its 1 Pa limit, and
-`--resume` returns the same result.
+Measured 2026-12-29 with a debug build, without `--budget 1`: the example
+completes all eight updates. The initial design has 3.178 Pa, above the 3 Pa
+limit. Five repair updates bring it to 2.995 Pa. Three more lower the compliance
+by 1.3 %, from 9.810e-4 to 9.686e-4 J, and end at 2.892 Pa. These are stresses
+sampled on a 32 by 32 grid; they still rise when the grid is refined.
+
+A 1 Pa limit is out of reach of this search: the best of its eight designs has
+2.892 Pa.
 
 The explicit opt-in is `:stress-restoration-reduction 0.01` immediately after
 `:max-recovery-solves` in the load family, before `:additional`. Its finite value
@@ -196,7 +206,7 @@ the candidate family returns `no-feasible-descent`. Both retain the actual field
 phase and measurements for reporting. Resume preserves the original first-feasible
 baseline and phase through the owner's versioned checkpoint. It cannot reset
 an exhausted allowance or reclassify an incomplete repair as success. The example's
-1 Pa stress limit and artificial material/load scales are not engineering data,
+3 Pa stress limit and artificial material/load scales are not engineering data,
 and its bounded search may stall or finish without a feasible design.
 
 ## Retained results and recovery budgets

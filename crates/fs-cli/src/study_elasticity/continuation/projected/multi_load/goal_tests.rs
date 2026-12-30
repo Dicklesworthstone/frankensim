@@ -8,6 +8,10 @@ const EXAMPLE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../examples/marquee/bracket-weighted-dwr-2d.fsim"
 ));
+/// The example on a grid of 8 by 8 cells, to keep the tests short.
+fn example() -> String {
+    EXAMPLE.replace(":mesh-level 5", ":mesh-level 3")
+}
 fn gate() -> CancelGate {
     CancelGate::new_clock_free()
 }
@@ -84,7 +88,7 @@ fn weighted_dwr_native_policy_is_explicit_and_single_load_stress_is_supported() 
 
 #[test]
 fn weighted_dwr_native_real_baseline_reports_each_case_and_exhausts_without_false_success() {
-    let spec = study_spec(&EXAMPLE.replace(":max-solves 512", ":max-solves 6")).unwrap();
+    let spec = study_spec(&example().replace(":max-solves 512", ":max-solves 6")).unwrap();
     let ledger = Ledger::open(":memory:").unwrap();
     let out = native(&spec, &ledger, None);
     assert_eq!(out.status, "budget-exhausted", "{}", out.receipt);
@@ -129,7 +133,8 @@ fn weighted_dwr_native_real_baseline_reports_each_case_and_exhausts_without_fals
 
 #[test]
 fn weighted_dwr_native_memory_admission_happens_before_geometry_and_ledger_work() {
-    let spec = study_spec(&EXAMPLE.replace(":memory 536870912 B", ":memory 134217728 B")).unwrap();
+    let spec =
+        study_spec(&example().replace(":memory 536870912 B", ":memory 134217728 B")).unwrap();
     let ledger = Ledger::open(":memory:").unwrap();
     let error = super::super::drive(&spec, &ledger, None, &gate(), None).unwrap_err();
     assert!(error.message.contains("256 MiB"));
@@ -138,7 +143,7 @@ fn weighted_dwr_native_memory_admission_happens_before_geometry_and_ledger_work(
 
 #[test]
 fn weighted_dwr_native_cancel_resume_keeps_geometry_and_retains_dwr_work_charges() {
-    let spec = study_spec(EXAMPLE).unwrap();
+    let spec = study_spec(&example()).unwrap();
     let ledger = Ledger::open(":memory:").unwrap();
     let stop = gate();
     let mut reached = false;
@@ -211,7 +216,7 @@ fn replace(value: &mut JsonValue, name: &str, new: JsonValue) {
 }
 #[test]
 fn weighted_dwr_native_recovery_checks_actual_case_bindings_and_residuals() {
-    let spec = study_spec(&EXAMPLE.replace(":max-solves 512", ":max-solves 6")).unwrap();
+    let spec = study_spec(&example().replace(":max-solves 512", ":max-solves 6")).unwrap();
     let ledger = Ledger::open(":memory:").unwrap();
     let out = native(&spec, &ledger, None);
     let evidence = recovered(&ledger, &out, &spec);

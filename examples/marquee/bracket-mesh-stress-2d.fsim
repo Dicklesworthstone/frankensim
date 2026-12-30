@@ -27,7 +27,7 @@
     ))
   (physics
     :type elasticity-2d
-    :mesh-level 3
+    :mesh-level 5
     :youngs-modulus-pa 1024.0
     :poissons-ratio 0.3)
   (scenario

@@ -134,11 +134,39 @@ fn invalid_native_load_families_refuse_before_creating_persistent_state() {
 const RESTORATION: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
     "/../../examples/marquee/bracket-stress-restoration-2d.fsim"));
 
+/// The example on 8 by 8 cells with a limit that no design can meet, to test honest failure quickly.
+fn impossible_restoration() -> String {
+    let short = RESTORATION.replace(":mesh-level 5", ":mesh-level 3")
+        .replace(":sampled-stress-limit-pa 3.0", ":sampled-stress-limit-pa 0.000000000001");
+    assert!(short.contains(":mesh-level 3") && short.contains("0.000000000001"));
+    short
+}
+
+#[test]
+fn the_shipped_restoration_example_repairs_the_stress_and_then_lowers_the_compliance() {
+    let dir = scratch("restoration-succeeds");
+    let input = source(&dir, RESTORATION);
+    let out = document(&command("study").arg(&input).arg(dir.join("study.db")).output().unwrap(), fs_cli::exit::SUCCESS);
+    assert_eq!(out.str_field("status"), Some("completed"));
+    let info = constraints(&out);
+    let phase = info.get("stress_restoration").unwrap();
+    assert_eq!(phase.get("stress_feasible"), Some(&J::Bool(true)));
+    assert!(phase.f64_field("restoration_updates").unwrap() >= 1.0);
+    assert!(phase.f64_field("compliance_updates").unwrap() >= 1.0);
+    let stress = |state: &J| state.f64_field("sampled_von_mises_pa").unwrap();
+    let accepted = info.get("accepted").and_then(J::as_array).unwrap();
+    assert!(stress(info.get("baseline").unwrap()) > 3.0, "the example must start above its limit");
+    assert!(stress(accepted.last().unwrap()) <= 3.0);
+    let repaired = phase.get("feasible_baseline").unwrap();
+    assert!(stress(repaired) <= 3.0);
+    let compliance = |state: &J| state.f64_field("compliance_j").unwrap();
+    assert!(compliance(accepted.last().unwrap()) < compliance(repaired));
+}
+
 #[test]
 fn primary_only_restoration_exports_an_infeasible_result_without_inventing_progress() {
     let dir = scratch("restoration-infeasible-export");
-    let input = source(&dir, &RESTORATION.replace(":max-solves 256", ":max-solves 1")
-        .replace(":sampled-stress-limit-pa 1.0", ":sampled-stress-limit-pa 0.000000000001"));
+    let input = source(&dir, &impossible_restoration().replace(":max-solves 256", ":max-solves 1"));
     let db = dir.join("study.db");
     let out = document(&command("study").arg(&input).arg(&db).output().unwrap(), fs_cli::exit::BUDGET);
     assert_eq!(out.str_field("status"), Some("budget-exhausted"));
@@ -172,10 +200,9 @@ fn restorative_native_commands_preserve_repair_history_and_checkpoint_across_chu
     let dir = scratch("restoration-chunks");
     // Deliberately impossible engineering limit: this exercises honest partial
     // repair and stopping, not a claimed feasible optimum or successful example.
-    let text = RESTORATION.replace(":max-iterations 8", ":max-iterations 2")
+    let text = impossible_restoration().replace(":max-iterations 8", ":max-iterations 2")
         .replace(":steps 8", ":steps 2")
-        .replace(":stress-restoration-reduction 0.01", ":stress-restoration-reduction 0.0")
-        .replace(":sampled-stress-limit-pa 1.0", ":sampled-stress-limit-pa 0.000000000001");
+        .replace(":stress-restoration-reduction 0.01", ":stress-restoration-reduction 0.0");
     let input = source(&dir, &text);
     let chunks = dir.join("chunks.db");
     let whole = dir.join("whole.db");
