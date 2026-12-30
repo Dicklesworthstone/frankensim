@@ -57,7 +57,8 @@ function instrument(kind) {
     board:card.readDoubleLE(8),spacing:card.readDoubleLE(16),slope:card.readDoubleLE(24)};
 }
 const wood=instrument("wood"), gold=instrument("gold");
-for(const key of ["nut","bridge","hair","posture","idle","board","spacing","slope"])
+if(!wood.hall)throw Error("The cards do not say in which hall they were heard");
+for(const key of ["nut","bridge","hair","posture","idle","board","spacing","slope","hall"])
   if(JSON.stringify(wood[key])!==JSON.stringify(gold[key]))throw Error("Need a separate mesh for "+key);
 // A heavier sleeve of the same volume fits the same mesh.
 for(const [i,{mass,...span}] of wood.wires.entries()){

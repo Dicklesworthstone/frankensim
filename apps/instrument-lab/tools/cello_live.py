@@ -115,7 +115,7 @@ def export(target, wires, body, receivers, metal=None):
     radii = p.gauges(metal)
     geometry = dict(tuning=p.GOLD_OPEN if metal else p.OPEN, nut=nut.tolist(),
                     bridge=bridge.tolist(), radii=radii, modes=len(body), samples=keep,
-                    scalePa=receiver["pascal_per_full_scale"], rate=p.RATE,
+                    scalePa=receiver["pascal_per_full_scale"], rate=p.RATE, hall=p.recital_card(),
                     omittedEnergyFraction=omitted, **performer(wires))
     if metal:
         # Same shielded substrate as in the full-length solver.

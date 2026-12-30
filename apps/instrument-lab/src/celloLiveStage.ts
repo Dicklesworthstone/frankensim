@@ -6,7 +6,8 @@ import type { Gesture } from "./celloPlayer";
 import { anatomy } from "./celloAnatomy";
 import { seatedHands, type Layer } from "./celloHands";
 import { liveHands } from "./celloLiveHands";
-import { cellist, STAND, UPRIGHT } from "./celloSeat";
+import { cellist, UPRIGHT } from "./celloSeat";
+import { hallStage, type Hall } from "./hallStage";
 
 export type Assembly = {
   tuning:number[]; rate:number; modes:number; samples:number; scalePa:number; hair:number;
@@ -15,6 +16,8 @@ export type Assembly = {
   posture:Omit<Gesture["card"],"duration"|"step"|"stride">; board:number; spacing:number;
   wires:{length:number;offset:number;tail:number;sleeve:number;mass:number}[];
   room:string; card:string; effusivity?:number; guides?:number[];
+  /** Where the two receivers of `room` heard the instrument. */
+  hall:Hall;
 };
 
 // The lab's mesh runs D, G, C, A. The solver and the score run from the bass up.
@@ -30,13 +33,16 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
     return [length+tail,radii[i]!,length/(length+tail)];
   });
   const spans=strung(body.radii);
+  const hall=hallStage(body.hall),floor=-body.hall.source[2];
+  scene.add(hall);
   const g=body.wires[1]!;
   const model=makeCello(cello,{
     rate:body.rate,spans,ribbon:true,nut:order.map(i=>body.nut[i]!),
     bowDistance:.059,bowStation:spans[0]![2]-.059/spans[0]![0],
-    weight:g.mass ? {string:1,distance:g.sleeve,mass:g.mass} : undefined,stand:STAND,
+    weight:g.mass ? {string:1,distance:g.sleeve,mass:g.mass} : undefined,stand:-floor,
   });
-  const camera=new T.PerspectiveCamera(34,1,.02,12);
+  // From anywhere in the hall its farthest corner stays in the picture.
+  const camera=new T.PerspectiveCamera(34,1,.02,Math.hypot(...body.hall.size));
   const orbit=new OrbitControls(camera,canvas);
   const focus=1.65;
   let fast:T.WebGLRenderer|undefined,native:Cinematic|undefined,renderer:T.WebGLRenderer|Cinematic;
@@ -48,7 +54,7 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   // from behind, the arms are drawn alone.
   const dressed=seatedHands(cello,undefined,{fullSleeve:true,softWeb:true,bentElbow:true},UPRIGHT),
     bare=seatedHands(cello,undefined,{softWeb:true});
-  const sitter=cellist(cello,-STAND);
+  const sitter=cellist(cello,floor);
   const idle=Float32Array.from(body.idle);
   let pending:Float32Array|undefined=idle, gesture=mount(idle), pose=anatomy(gesture);
   let layer:Layer="skin", thumb=false;
@@ -138,6 +144,7 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
     }
     if(!pass){
       const player=lens==="bridge" || lens==="open" ? undefined : pose;
+      hall.visible=lens!=="open" && camera.position.y>floor+.02;
       const mode=lens==="body" ? "skin" : layer;
       const clear=!thumb && (mode!=="skin" || camera.position.z>orbit.target.z-.4);
       dressed(clear ? player : undefined,mode);

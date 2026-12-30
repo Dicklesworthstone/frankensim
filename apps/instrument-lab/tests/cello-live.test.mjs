@@ -160,6 +160,16 @@ function instrument(kind){
     grip:Uint8Array.from(bytes(kind+".grip")).buffer}
   return kind==="gold" ? {...body,guides:carried("guides"),effusivity:carried("effusivity")[0]} : body
 }
+// The whole assembly as the page holds it, with the seated hand's measures.
+function assembly(kind){
+  const assets=dir+"/assets/"
+  const script=readdirSync(assets).filter(n=>n.startsWith("cello-live-")&&n.endsWith(".js"))
+    .map(n=>readFileSync(assets+n,"utf8")).find(s=>s.includes("{wood:{"))
+  const from=script.indexOf("{wood:{")
+  let depth=0,to=from
+  do{depth+=script[to]==="{" ? 1 : script[to]==="}" ? -1 : 0;to++}while(depth)
+  return JSON.parse(runInNewContext("JSON.stringify("+script.slice(from,to)+")",{}))[kind]
+}
 // Only supply the browser's block clock and message port. Exercise the
 // actual processor, card, moving hand, feedback loop and 8 force channels.
 function worklet(processorOptions){
@@ -565,6 +575,28 @@ test("G3 a controller disconnect cancels only its own pending tap",page,()=>{
   a.reset();deliver()
   unit.render(5)
   assert.equal(unit.v.landed(),0)
+})
+test("G2 the hall behind the player is the one in which both ears hear the cello",page,()=>{
+  const assets=dir+"/assets/"
+  for(const kind of ["wood","gold"]){
+    const {hall,samples,rate,room}=assembly(kind)
+    const bytes=readFileSync(assets+readdirSync(assets).find(n=>room.endsWith(n)))
+    const response=new Float32Array(Uint8Array.from(bytes).buffer)
+    assert.equal(response.length,2*8*samples)
+    for(let ear=0;ear<2;ear++){
+      // Force at the bridge, pressure at the ear. The plates and the corpus
+      // reach toward the listener, so sound leaves them a little nearer.
+      const heard=new Float64Array(2400)
+      for(let port=0;port<8;port++)for(let i=0;i<heard.length;i++)heard[i]+=Math.abs(response[(8*ear+port)*samples+i])
+      const first=343*heard.findIndex(x=>x>.02*Math.max(...heard))/rate
+      const straight=Math.hypot(...hall.pair[ear])
+      assert.ok(first>straight-.3&&first<straight+.05,`${kind}, ear ${ear}: ${first.toFixed(2)} of ${straight.toFixed(2)} m`)
+    }
+    // The player sits inside, on the platform, and the ears are in front.
+    const [x,z,y]=hall.source,[x0,x1,z0,z1]=hall.platform,[across,length,height]=hall.size
+    assert.ok(x0<x&&x<x1&&z0<z&&z<z1&&0<y&&y<height)
+    for(const [dx,dz,dy] of hall.pair)assert.ok(x+dx>0&&x+dx<across&&dz>0&&z+dz<length&&y+dy<height)
+  }
 })
 test("G3 a new note lifts the resting hand and sounds without a reset",page,()=>{
   for(const material of ["wood","gold"]){
