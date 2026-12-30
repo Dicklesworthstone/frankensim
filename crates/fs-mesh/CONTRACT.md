@@ -38,6 +38,25 @@ holes/refusals/budgets, G1 circle/ellipse area order and G3 rigid transforms.
 No native pass is implied by source presence; physical shell assembly belongs
 to fs-plate and is not a runtime dependency of this crate.
 
+`planar::mesh_regions` meshes several materials at once. An interface is a curve
+inside the domain that the mesh follows, closed or running between vertices of
+other curves; curves may touch at shared vertices only. The caller names every
+region by one point. A region with no point or with two, and a point on a curve
+or outside the domain, refuse, so a label is never guessed. Coordinates are
+rounded to a declared power-of-two grid, as in `solid_parts`, and the mesh
+records the largest rounding. `RegionMesh::refine` splits every triangle into
+four, keeps the labels and, given the curves, moves each new vertex of a curve
+onto it, so a ladder converges to the curved geometry. It makes no new claim
+about angles: the receipt reports the smallest one.
+
+`RegionMesh::extrude` turns the section into one layer of tetrahedra for a
+solver of solids. Side faces are split from the lower-numbered bottom vertex to
+the higher-numbered top vertex, so neighbouring prisms always agree.
+`ExtrudedLayer::face` says whether a face lies on an end or over which segment of
+which curve, from vertex numbers alone. A P1 solution with adiabatic ends still
+varies slightly through the thickness; the variation falls with the ratio of
+thickness to edge length and is no part of the section's own error.
+
 L2 (MORPH). Body-fitted tet meshing (plan §7.5) for when a mesh is
 WANTED — final verification, shells, export — remembering CutFEM-on-SDF
 exists precisely so meshing stays optional inside optimization loops.
@@ -694,6 +713,12 @@ aggregates in a green run. The exact identities are the one-row cases `tmesh-001
 `tmesh-015-{recovered,coplanar,audit,replay,honest-caps}`; and
 `tmesh-016-{recovered,tiles-L,audit,replay}`. Any reimplementation must pass
 the suite unchanged.
+
+`tests/planar_regions.rs` checks labels, areas and refusals of region meshes, the
+second-order approach to curved areas, and that the extruded layer is conforming
+with every outer face tagged; a prism split by its own corner order must fail the
+same audit. The solve on such a layer is `tests/cross_section.rs` in
+fs-conduction, against Kennelly's resistance of a buried cylinder.
 
 Input-seed attribution follows the fixture, not the executor. `tmesh-001`,
 `tmesh-002`, `tmesh-002b`, `tmesh-003`, `tmesh-004`, `tmesh-005`,
