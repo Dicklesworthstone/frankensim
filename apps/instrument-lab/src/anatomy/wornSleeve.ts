@@ -5,7 +5,7 @@
 import * as T from "three";
 
 type V=T.Vector3;
-const {sin,cos,sqrt,exp,max,min,PI}=Math,{smoothstep:step,lerp}=T.MathUtils;
+const {sin,cos,sqrt,exp,abs,max,min,PI}=Math,{smoothstep:step,lerp}=T.MathUtils;
 const AROUND=144,EVERY=2.3; // vertices round the sleeve, and the distance between two rings [mm]
 const HEM=43,TURN=62,HEAD=56; // from the wrist to the cloth, from the elbow to where its curve starts, and the round of the shoulder [mm]
 
@@ -35,6 +35,7 @@ export function wornSleeve(parent:T.Object3D,{wrist,elbow,shoulder,span,up,seed=
     return{p:elbow.clone().addScaledVector(fore,-TURN*(1-t)**2).addScaledVector(over,TURN*t*t),
       d:fore.clone().multiplyScalar(1-t).addScaledVector(over,t).normalize()};
   };
+  const halves=fore.clone().add(over).normalize(); // square to the plane that halves the bend
   const xyz:number[]=[],rgb:number[]=[],faces:number[]=[];
   const wool=new T.Color(0x192629),ink=new T.Color(),point=new T.Vector3();
   // The turned edge of the cuff (how far inside, its width and shade), the outside up to the shoulder, and the round over it.
@@ -46,6 +47,8 @@ export function wornSleeve(parent:T.Object3D,{wrist,elbow,shoulder,span,up,seed=
     const {p,d}=at(s),inside=side.clone().cross(d); // towards the crook of the arm
     if(inside.dot(over)<inside.dot(fore))inside.negate();
     const q=s-crook,base=width(min(s<crook?s/crook:1+q/(whole-crook),2));
+    // How far that plane is from the middle line, towards the crook. In the bend itself both lengths are 0 and this is their quotient.
+    const slope=abs(inside.dot(halves)),room=slope<1e-6?TURN*cos(bend/2)**2/sin(bend/2):abs(point.copy(p).sub(elbow).dot(halves))/slope;
     // The cuff is as flat as the wrist it goes round.
     const flat=1-step(s,20,150),lay=Math.atan2(span.dot(side),span.dot(inside));
     const hang=up.clone().negate().addScaledVector(d,up.dot(d)),under=Math.atan2(hang.dot(side),hang.dot(inside));
@@ -66,7 +69,9 @@ export function wornSleeve(parent:T.Object3D,{wrist,elbow,shoulder,span,up,seed=
       const low=max(0,cos(a-under));
       r+=slack*(5.5*low**2+1.1*(.45+low)*fold(2*a+2*PI*q/118+.8*wave+seed));
       r*=lerp(1,1/sqrt((cos(a-lay)/1.13)**2+(sin(a-lay)/.87)**2),flat)*cos(round)*(rim?rim[1]:1);
-      point.copy(p).addScaledVector(inside,r*cos(a)).addScaledVector(side,r*sin(a)).toArray(xyz,xyz.length);
+      // In a sharp bend the cloth of the forearm presses against that of the upper arm. Neither passes the plane between them.
+      const x=r*cos(a),free=room-x;
+      point.copy(p).addScaledVector(inside,free<30?x+free-3*Math.log1p(exp(free/3)):x).addScaledVector(side,r*sin(a)).toArray(xyz,xyz.length);
       ink.copy(wool).multiplyScalar(rim?rim[2]:.97+.05*deep*fold(phase)).toArray(rgb,rgb.length);
     }
   }

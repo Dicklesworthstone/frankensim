@@ -4,8 +4,9 @@
 // Frame: the trumpet's own, millimetres, +x to the bell, +y up, +z to the player's right.
 import * as T from "three";
 import adult from "../../../../data/anatomy/human/arm.json" with {type:"json"};
-import {closeOn,graspingHand,mirrored,opposing,pads,reachFor,reaching,suitSleeve,workingHand,type Solid} from "../anatomy/graspingArm";
+import {closeOn,graspingHand,mirrored,opposing,pads,reachFor,reaching,shirtCuff,workingHand,type Solid} from "../anatomy/graspingArm";
 import {seatedPlayer} from "../anatomy/seated";
+import {wornSleeve} from "../anatomy/wornSleeve";
 import type {Ray} from "../anatomy/handEnvelope";
 import {COLUMN} from "../anatomy/openHead";
 import {Surface} from "../celloHands";
@@ -82,9 +83,10 @@ export function player(horn:Trumpet):Player{
   // --- Sleeves, then the rest of the body in metres.
   const sleeves:T.Object3D[]=[];
   for(const [arm,s] of [[armR,RIGHT],[armL,LEFT]] as const){
-    const sleeve=new T.Group();root.add(sleeve);sleeves.push(sleeve);
-    const cloth=new Surface(sleeve,.86,false,true,0xffffff,5200);
-    cloth.begin();suitSleeve(cloth,arm.wrist,arm.elbow,arm.shoulder,v(1,0,0).applyQuaternion(s.turn));cloth.finish();
+    const sleeve=new T.Group(),span=v(1,0,0).applyQuaternion(s.turn);root.add(sleeve);sleeves.push(sleeve);
+    const cuff=new Surface(sleeve,.86,false,true,0xffffff,1000);
+    cuff.begin();shirtCuff(cuff,arm.wrist,arm.elbow,span);cuff.finish();
+    wornSleeve(sleeve,{...arm,span,up:v(0,1,0),seed:s===LEFT?2.1:.6});
   }
   const person=new T.Group();person.scale.setScalar(1000);root.add(person);
   const metres=(p:V)=>p.clone().multiplyScalar(.001),up=v(-.06,1,0).normalize();
@@ -94,7 +96,7 @@ export function player(horn:Trumpet):Player{
     // From the lips to the frame of the sculpted head: the neck's column ends under the opened head's own vertebrae.
     column:[-138.5-COLUMN[0],189.5+COLUMN[1]],
     knees:[knee.clone().add(v(.02,0,-.02)),knee.clone().add(v(0,0,.02))],shins:[shin,shin.clone()],
-    bearing:{point:metres(joint).add(v(0,0,2)),normal:v(1,0,0)},hem:-690});
+    bearing:{point:metres(joint).add(v(0,0,2)),normal:v(1,0,0)},hem:-690,worn:true});
   const shape={left:{shoulder:metres(armL.shoulder),elbow:metres(armL.elbow)},right:{shoulder:metres(armR.shoulder),elbow:metres(armR.elbow)}};
   body(shape);
   // The rim presses the lips back; inside the cup they bulge a little, and outside the skin folds round the brass.
