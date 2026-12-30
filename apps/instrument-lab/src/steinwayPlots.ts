@@ -71,7 +71,7 @@ export function choose(e:MouseEvent){
   }
   return winner;
 }
-export function score(rec:Recital,frame:Frame){
+export function score(rec:Recital,frame:Pick<Frame,"sample"|"note">){
   const {c,w,h}=surface("roll"),t=frame.sample;
   const span=past+future,start=t-past,px=w/span;
   const x=(s:number)=>(s-start)*px,y=(key:number)=>14+(108-key)*(h-29)/88;
@@ -348,7 +348,7 @@ export function panel(rec:Recital,f:Frame,p:Page,d:Display){
       const mode=d.mode===-1?f.vrms.indexOf(peak(f.vrms)):d.mode;
       bars("Modal speed · RMS","#"+(mode+1),f.vrms,mode);
       metrics(["Frequency",fmt(model.modes[2*mode]!,1)+" Hz"],["Damping",fmt(model.modes[2*mode+1]!*100)+"%"],
-        ["Nodes",String(model.nodes.length/2)],["Triangles",String(model.triangles.length/3)]);
+        ["Nodes",String(model.nodes.length/2||"…")],["Triangles",String(model.triangles.length/3||"…")]);
       break;
     }
     case "power":{

@@ -4,7 +4,9 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { build } from "vite";
+import { header, packet, splitModel } from "../tools/steinway-packets.mjs";
 
 const source = name => fileURLToPath(new URL("../src/" + name + ".ts", import.meta.url));
 const [{ output: [chunk] }] = await build({
@@ -249,4 +251,71 @@ test("after a jump back, a picture far ahead does not hold up the one that is ne
   assert.deepEqual(given, [15]);
   assert.ok(rec.pages.get(2) && rec.pages.get(3));
   rec.dispose();
+});
+
+test("while the scene is still on its way, the playing music asks for no further pictures", async () => {
+  connect(() => "ok");
+  const { rec } = recital();
+  rec.play();
+  await pass(9, () => assert.equal(rec.ahead(rec.position(), true), -1));
+  assert.ok(rec.playing && !rec.dry);
+  assert.ok(asked.every(a => a.url.startsWith("sound")));
+  assert.equal(rec.ahead(rec.position()), rec.index(rec.position()));
+  rec.dispose();
+});
+
+// One stroke on a board of three points with two shapes.
+function instrument() {
+  const f4 = a => [Buffer.from(Float32Array.from(a).buffer), a.length, "<f4"], none = n => new Array(n).fill(0);
+  const parts = {
+    nodes: f4([0, 0, 1, 0, 0, 1]), thickness: f4([.008, .007, .006]),
+    triangles: [Buffer.from(Uint16Array.of(0, 1, 2).buffer), 3, "<u2"], beams: f4([1, 2, 3]),
+    normal: f4([.5, 2]), modes: f4([50, .02, 90, .03]),
+    shape: [Buffer.from(Int8Array.of(127, 0, -127, 127, 0, -127).buffer), 6, "|i1"],
+    courses: f4(none(88 * 13)), sections: f4(none(176)),
+    ticks: [Buffer.from(Uint32Array.of(10, 20, 30, 40, 50).buffer), 5, "<u4"],
+    notes: f4([60, 1, 1, 0, 0, 2, 0, 0, 0, 0]), envelope: f4([1, 2]),
+  };
+  const meta = { kind: "grand", hz: RATE, page: PAGE, samples: PAGE, rank: 2 };
+  return packet(meta, Object.entries(parts).map(([name, part]) => [name, ...part]));
+}
+
+test("the score opens without the shapes of the soundboard, which are asked for again after a lost line", async () => {
+  const whole = instrument(), { score, board } = splitModel(whole);
+  const names = bytes => Object.keys(header(bytes).fields).sort();
+  assert.deepEqual([...names(score), ...names(board)].sort(), names(whole));
+  assert.ok(!names(score).includes("shape"));
+  assert.throws(() => splitModel(whole.subarray(0, whole.length - 8)), /Incomplete field/);
+  const files = { whole: { model: "whole", pages: ["p0"] }, parts: { model: "score", board: "board", pages: ["p0"] } };
+  const open = {};
+  let away = true, seen = [];
+  mock.timers.reset();
+  globalThis.fetch = async url => {
+    seen.push(url);
+    if (url === "board" && away) throw new TypeError("Failed to fetch");
+    return new Response(gzipSync({ whole, score, board }[url]));
+  };
+  for (const k of ["whole", "parts"]) {
+    const [{ output: [part] }] = await build({
+      configFile: false, logLevel: "error", define: { __STEINWAY__: JSON.stringify({ grand: files[k] }) },
+      build: { write: false, minify: false, lib: { entry: source("steinwayTrace"), formats: ["es"] } },
+    });
+    const { readModel } = await import("data:text/javascript;base64," + Buffer.from(part.code).toString("base64"));
+    open[k] = await readModel("grand");
+  }
+  const { whole: a, parts: b } = open;
+  assert.deepEqual(seen, ["whole", "score"]);
+  for (const k of ["notes", "ordered", "bars", "course", "sections", "modes", "envelope"]) assert.deepEqual(b[k], a[k]);
+  await a.form();
+  assert.deepEqual(a.shape, Float32Array.of(.5, 0, -.5, 2, 0, -2));
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const lost = assert.rejects(b.form(), /The picture did not arrive/);
+  for (let i = 0; i < 200; i++) { mock.timers.tick(50); await turn(); }
+  await lost;
+  mock.timers.reset();
+  assert.equal(b.shape.length, 0);
+  away = false;
+  await Promise.all([b.form(), b.form()]);
+  assert.equal(seen.filter(url => url === "board").length, 6);
+  for (const k of ["shape", "nodes", "triangles", "beams", "thickness"]) assert.deepEqual(b[k], a[k]);
 });

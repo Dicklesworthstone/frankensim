@@ -7,6 +7,7 @@ import {resolve,dirname,join} from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
 import {build} from "vite";
 import {shareTags} from "../cloudflare/studios.mjs";
+import {header,splitModel} from "./steinway-packets.mjs";
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const [target,...sources]=process.argv.slice(2);
@@ -28,10 +29,6 @@ function emit(name,data){
   writeFileSync(join(site,name),data,{flag:"wx"});
   bytes+=data.length;count++;return "./"+name;
 }
-function header(bytes){
-  if(bytes.toString("ascii",0,4)!=="D274")throw Error("Expected D274 header");
-  return JSON.parse(bytes.subarray(8,8+bytes.readUInt32LE(4)));
-}
 const editions={};
 let identity,strikes;
 for(const [i,dir] of sources.entries()){
@@ -51,7 +48,8 @@ for(const [i,dir] of sources.entries()){
     const payload=gzipSync(b,{level:6});
     return emit(kind+"/"+key+"-"+hash(payload)+".bin",payload);
   };
-  const entry={model:pack("model",data),pages:[]};
+  const {score,board}=splitModel(data);
+  const entry={model:pack("model",score),board:pack("board",board),pages:[]};
   const tracks=["direct","hall","bench","row"].filter(k=>k==="direct"||files.has(k+"0.flac"));
   for(const k of tracks)entry[k]=[];
   for(let j=0,lo=0;lo<meta.samples;j++,lo+=meta.page){

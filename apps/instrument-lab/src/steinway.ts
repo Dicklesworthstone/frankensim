@@ -1,6 +1,6 @@
 import "./steinway.css";
 import {Recital,output} from "./steinwayAudio";
-import {editions,readModel,clamp,keyName,nearest,RATE,type Edition,type Mic,type Frame,type Note,type Page} from "./steinwayTrace";
+import {editions,readModel,clamp,insist,keyName,nearest,LineError,RATE,type Edition,type Mic,type Frame,type Model,type Note,type Page} from "./steinwayTrace";
 import type {Stage,Lens,Display} from "./steinwayStage";
 import {initial,byId,write,score,choose,clock,panel,overlay,plotSample,waveform} from "./steinwayPlots";
 import {handName} from "./steinwayContacts";
@@ -60,6 +60,10 @@ let navigating=false,wasPlaying=false,eventsAt="",error="",lastVolume=.8;
 let bars:[number,number][]=[];
 let pendingModel=true;
 let wished:Lens|undefined,mouse=false,lost=false;
+// The last solved moment of the recital, its page, and the view it was
+// drawn in. The scene is built on the instrument that was opened first.
+let solved:Frame|undefined,leaf:Page|undefined,shown:Display|undefined,home:Model;
+let scene:"coming"|"late"|"here"="coming",since=0;
 const status=(s:string)=>write("loading",s);
 const onError=(e:unknown)=>{
   lost=false;
@@ -98,6 +102,53 @@ function listeningControls(){
   select("edition").disabled=busy||(!editions.dry&&!editions.gold);
   select("mic").disabled=busy||select("mic").options.length<2;
 }
+function take(f:Frame,p:Page){
+  if(!frame&&!loading)button("perform").disabled=false;
+  frame=solved=f;leaf=p;
+}
+// One solved moment to build the scene on: the one at the playhead when
+// it is asked for, also if the music has moved on when it arrives.
+async function instant(){
+  while(!solved){
+    const here=recital,s=here.position();
+    try{
+      const page=await here.pages.request(here.index(s));
+      if(!solved&&here===recital)take(page.at(s,pinned?.id,display.finger),page);
+    }catch(e){
+      // Given up for one that is needed more. Ask for that one.
+      if(!(e instanceof DOMException&&e.name==="AbortError"))throw e;
+    }
+  }
+}
+// The picture follows the music: its programs, the shapes of the
+// soundboard and one solved moment, then the scene.
+async function raise(){
+  scene="coming";since=performance.now();status("The picture is loading…");
+  if(lost){clearError();report();}
+  let stuck=false;
+  try{
+    // Many browsers remember that a program did not load and do not ask
+    // for it again. Then only a new start of the page helps.
+    const programs=insist("The picture",()=>import("./steinwayStage")).catch(e=>{stuck=true;throw e;});
+    const [{stage}]=await Promise.all([programs,home.form(),instant()]);
+    // The line is free again for the next pictures of the music.
+    scene="here";follow=-1;invalidate();
+    pendingModel=recital.model!==home;
+    const result=await stage(byId("stage"),home,solved!,status);
+    screen3d=result;shown=undefined;
+    write("renderer",result.canvas.dataset.renderer??"");
+    result.onPaint((d,f)=>{if(display.lens===d.lens)overlay(result,d,f,recital.mic);});
+    status("");invalidate();
+  }catch(e){
+    console.error(e);
+    scene=e instanceof LineError?"late":"here";
+    if(scene==="late"){
+      status("The picture did not arrive. The music plays without it.");
+      control("loading",stuck?"Reload the page":"Try again",()=>stuck?location.reload():void raise());
+    }else status("3D could not start. The recital and graphs are available.");
+    follow=-1;invalidate();
+  }
+}
 async function changeEdition(kind:Edition,mic:Mic){
   if(loading||live)return;
   ++request;
@@ -115,11 +166,15 @@ async function changeEdition(kind:Edition,mic:Mic){
     next.volume=old?.volume??Number(input("volume").value)/100;
     next.rate=old?.rate??1;
     next.loop=old?.loop;
-    const page=await next.ready(pos);
+    // The music opens before its first picture is here. Later changes wait
+    // for both, so that a picture that stands is never taken away.
+    if(old&&old.model!==model)await model.form();
+    if(!frame)await next.listen(pos);
+    const page=frame?await next.ready(pos):next.pages.get(next.index(pos));
     if(id!==version){next.dispose();return;}
     pendingModel||=old?.model!==model;
     old?.dispose();
-    recital=next;
+    recital=next;home??=model;
     if(pinned){
       // Editions may play different performances: follow the stroke of the
       // same key that starts nearest, not the one with the same number.
@@ -135,19 +190,10 @@ async function changeEdition(kind:Edition,mic:Mic){
     write("duration","/ "+clock(recital.end));
     write("provenance",model.notes.length.toLocaleString("en-US")+" strikes · "+model.meta.rank+" board coordinates · 48 kHz");
     follow=loadingIndex=-1;eventsAt="";
-    frame=page.at(pos,pinned?.id,display.finger);
+    if(page)take(page.at(pos,pinned?.id,display.finger),page);
     recital.seek(pos,continuePlaying);
     tools();
-    if(!old){
-      pendingModel=false;
-      const first=frame;
-      void import("./steinwayStage").then(({stage})=>stage(byId("stage"),model,first,status)).then(result=>{
-        screen3d=result;
-        write("renderer",result.canvas.dataset.renderer??"");
-        result.onPaint((d,f)=>{if(display.lens===d.lens)overlay(result,d,f,recital.mic);});
-        status("");invalidate();
-      }).catch(e=>{console.error(e);status("3D could not start. The recital and graphs are available.");});
-    }
+    if(!old)void raise();
   }catch(e){
     next?.dispose();onError(e);
     if(old){select("edition").value=old.model.meta.kind;select("mic").value=old.mic;if(continuePlaying)old.play();}
@@ -158,7 +204,7 @@ async function changeEdition(kind:Edition,mic:Mic){
   }finally{
     if(id===version){
       loading=false;listeningControls();
-      byId("recital").inert=byId("score").inert=button("perform").disabled=button("go").disabled=!recital;report();
+      byId("recital").inert=byId("score").inert=button("go").disabled=!recital;button("perform").disabled=!frame;report();
       const lens=wished;wished=undefined;
       if(lens)view(lens);
     }
@@ -259,7 +305,7 @@ function tools(){
   if(lens==="action"){
     add(display.jack?"Whole view":"Jack close-up",()=>shift({zoom:false,jack:!display.jack}),!!display.jack);
     add("Slow 1/400×",()=>{
-      select("speed").value=".0025";recital.rate=.0025;void impact(frame!.note,"launch",true);tools();
+      select("speed").value=".0025";recital.rate=.0025;void impact(current(),"launch",true);tools();
     },recital.rate===.0025);
     for(const [probe,label] of [["force","Force"],["felt","Felt loop"],["bridge","Bridge"]] as const)
       add(label,()=>shift({probe}),display.probe===probe);
@@ -355,13 +401,12 @@ function current(){
   return frame&&recital.index(frame.sample)===recital.index(s)?frame.note:ordered[nearest(ordered,s)]!;
 }
 function stepStroke(by:number){
-  if(!frame)return;
   const list=recital.model.fingers.get(display.finger??0),all=list??recital.model.ordered,note=current();
   const at=all.indexOf(note),i=at<0?nearest(all,note.launch):at;
   void impact(all[clamp(i+by,0,all.length-1)]!);
 }
 function step(by:number){
-  if(frame){pin(current());goTo(recital.position()+by,false,true);}
+  pin(current());goTo(recital.position()+by,false,true);
 }
 // Use one boundary for stepping, looping and the counter. The hands
 // overlap at bars 26–27, so the last strike can be from the prior bar.
@@ -393,7 +438,7 @@ function transport(s:number){
   waveform(recital,s);
 }
 function draw(f:Frame,p:Page){
-  frame=f;
+  take(f,p);shown=display;
   const n=f.note;
   const s=f.sample;
   write("strike",keyName(n.key));
@@ -421,7 +466,10 @@ function paint(){
   else{
     const here=recital;
     const s=recital.position(),i=recital.index(s);
-    const p=recital.pages.get(i),next=recital.ahead(s);
+    // Until the scene is here, the line is for the scene, but no longer
+    // than half a minute: a line that hangs must not stop the graphs.
+    const coming=scene==="coming"&&performance.now()-since<3e4;
+    const p=recital.pages.get(i),next=recital.ahead(s,coming);
     transport(s);
     // The music goes on when one picture is lost. So does the page.
     if(p&&lost&&recital.playing){clearError();report();}
@@ -435,7 +483,7 @@ function paint(){
       if(next>=0)void here.pages.request(next).then(()=>{if(recital===here)invalidate();},missed(next));
     }else if(i!==follow){
       follow=i;
-      for(const j of [i,i+1,i-1])if(j>=0&&j<recital.model.files.pages.length){
+      for(const j of coming?[i]:[i,i+1,i-1])if(j>=0&&j<recital.model.files.pages.length){
         void here.ready(j*here.size).then(()=>{if(recital===here)invalidate();},missed(j));
       }
     }
@@ -444,17 +492,21 @@ function paint(){
       draw(p.at(s,pinned?.id,display.finger),p);
     }else if(loadingIndex!==i){
       loadingIndex=i;
-      if(!error)write("state","Loading motion…");
+      if(!error&&frame)write("state","Loading motion…");
       // ready() above reports failures of either stream for the current
       // page. Motion can still paint before the audio decoder finishes.
       if(next===undefined)void here.pages.request(i).then(()=>{if(here===recital)invalidate();},()=>{});
     }
-    if(!p&&frame){
-      const note=current();
-      write("strike",keyName(note.key));score(recital,{...frame,sample:s,note});
-    }
     if(recital.playing)invalidate();
-    if(!p)return;
+    if(!p){
+      // The last picture stands until the next is here. A view that is
+      // chosen meanwhile shows that moment.
+      const turned=solved&&leaf&&display!==shown;
+      if(turned)draw(solved!,leaf!);
+      const note=current();
+      write("strike",keyName(note.key));score(recital,{sample:s,note});
+      if(!turned)return;
+    }
   }
   if(screen3d&&frame){
     screen3d.update(display,frame,!!live||recital.playing,pendingModel?recital.model:undefined);
@@ -586,6 +638,7 @@ window.addEventListener("keydown",e=>{
 });
 window.addEventListener("resize",invalidate);
 window.addEventListener("online",()=>{
+  if(scene==="late")void raise();
   if(!error)return;
   if(recital){clearError();report();}
   else void changeEdition("grand","hall");

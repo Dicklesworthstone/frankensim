@@ -10,7 +10,8 @@ type Meta = {
 };
 export type Edition = "grand" | "dry" | "gold";
 export type Mic = "hall" | "direct" | "bench" | "row";
-export type Files = {model:string; pages:string[]; direct:string[]; hall?:string[]; bench?:string[]; row?:string[]};
+// `board` has the shapes of the soundboard when they are a file of their own.
+export type Files = {model:string; board?:string; pages:string[]; direct:string[]; hall?:string[]; bench?:string[]; row?:string[]};
 declare const __STEINWAY__: Partial<Record<Edition, Files>>;
 export const editions = __STEINWAY__;
 export const RATE = 48000;
@@ -93,6 +94,15 @@ export type Note = {
   peak:number; kinetic:number; work:number; jacobian:number; start:number; launch:number;
   leave:number; off:number; end:number;
 };
+// What only the picture needs of a model.
+function soundboard({meta,field}:Awaited<ReturnType<typeof packet<unknown>>>,rank:number) {
+  const nodes=field("nodes"),board=field("shape",nodes.length/2*rank);
+  const normal=field("normal",rank);
+  const shape=new Float32Array(board.length),whole=board instanceof Int8Array?127:32767;
+  for(let i=0;i<shape.length;i++)shape[i]=board[i]!*normal[i%rank]!/whole;
+  return {nodes,triangles:field("triangles"),beams:field("beams"),shape,
+    thickness:meta.fields.thickness?field("thickness",nodes.length/2):undefined};
+}
 export type Model = Awaited<ReturnType<typeof readModel>>;
 export async function readModel(name:Edition) {
   const files=editions[name]!;
@@ -118,14 +128,17 @@ export async function readModel(name:Edition) {
   }
   const bars=new Map<number,number>();
   for(const n of ordered) if(!bars.has(n.bar))bars.set(n.bar,n.launch);
-  const nodes=field("nodes"), modes=field("modes",2*meta.rank);
-  const board=field("shape",nodes.length/2*meta.rank);
-  const normal=field("normal",meta.rank);
-  const shape=new Float32Array(board.length),whole=board instanceof Int8Array?127:32767;
-  for(let i=0;i<shape.length;i++)shape[i]=board[i]!*normal[i%meta.rank]!/whole;
-  return {files,meta,notes,ordered,fingers,bars,course:field("courses",88*course),sections:field("sections",88*2),nodes,
-    triangles:field("triangles"),beams:field("beams"),modes,shape,envelope:field("envelope"),
-    thickness:meta.fields.thickness?field("thickness",nodes.length/2):undefined};
+  // This is enough to play. The shapes of the soundboard are eight times
+  // as much to load. form() adds them for the picture.
+  const none=new Float32Array(),shapes:ReturnType<typeof soundboard>={nodes:none,triangles:none,beams:none,shape:none,thickness:undefined};
+  let formed:Promise<void>|undefined;
+  const model={files,meta,notes,ordered,fingers,bars,course:field("courses",88*course),sections:field("sections",88*2),
+    modes:field("modes",2*meta.rank),envelope:field("envelope"),...shapes,
+    form:():Promise<void>=>formed??=(async()=>{
+      const part=files.board?await insist("The picture",()=>packet<unknown>(files.board!)):{meta,field};
+      Object.assign(model,soundboard(part,meta.rank));
+    })().catch(e=>{formed=undefined;throw e;})};
+  return model;
 }
 
 function unpack(data:Field, magnitudes:ArrayLike<number>) {

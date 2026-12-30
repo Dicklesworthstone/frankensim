@@ -124,12 +124,14 @@ export class Recital {
     const [page]=await Promise.all([this.pages.request(i),this.sound.request(i)]);
     return page;
   }
+  listen(s:number){return this.sound.request(this.index(s));}
   // The next picture to load while the music plays, -1 for none now. On a
   // line slower than the pictures two at once would share it, and neither
   // would come in time. So one is loaded after the other, and always the
   // first that will still be needed when it is here.
-  ahead(s:number){
+  ahead(s:number,hold=false){
     if(!this.playing||this.slow||this.loop)return;
+    if(hold)return -1;
     const i=this.index(s);
     this.pages.overtaken(i,this.index(s+(this.pages.lag+3)*RATE)+1);
     // One that failed is asked for again only on the next page.
