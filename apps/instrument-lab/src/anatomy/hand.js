@@ -1395,6 +1395,16 @@ function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,c
       return LOOSE+ends*(least(corner,tip,14)-flat);
     };
     const spare=LOOSE*angle/(radius*angle+110);
+    // Above the bend the crook draws slanting folds round the inner side
+    // of the upper arm, and short ones run down from the armhole. They
+    // stay with the cloth: z is its own length, b goes round from the crook.
+    const crease=phase=>2.75*sqrt(square(sin(phase/2))+.035)-1.95;
+    const pull=(z,b)=>{
+      const w=z-315,wave=sin(w/31+2*sin(b))+.6*sin(w/17-1.4*cos(b));
+      return (1.9+1.9*min(1,angle/1.6))*smooth((w-14)/52)*(1-smooth((w-92)/62))*sqrt(.5+.5*cos(b))
+          *crease(2*PI*(w+31*b)/(42+.15*w)+.6*wave)
+        +2.7*smooth((w-122)/52)*(1-smooth((w-184)/30))*crease(5*b+.026*w+.7*sin(2*b)+.5*wave);
+    };
     const row=(at,z,r,h,a,u,s)=>{
       const xAxis=lateral.clone().applyAxisAngle(turn,a);
       const yAxis=outer.clone().applyAxisAngle(turn,a);
@@ -1411,7 +1421,8 @@ function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,c
         const i=max(-1,min(1,deep/LOOSE)),slack=max(0,(i+.35)/1.35);
         const phase=2*PI*s*(1+.3*i)/PLEAT+.8*sin(s/29+1.3)+.6*sin(side/22+.7);
         const crest=2*abs(sin(phase/2))-1;
-        const fold=.75*PLEAT/PI*sqrt(spare*slack)*Math.exp(-square(s/62))*crest;
+        const fold=.75*PLEAT/PI*sqrt(spare*slack)*Math.exp(-square(s/62))*crest
+          +(z>315?pull(z,Math.atan2(side,deep)):0);
         deep*=1+fold/LOOSE;side*=1+fold/LOOSE;
         let pressed=0;
         if(deep>0){
@@ -1437,9 +1448,9 @@ function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,c
       row(shift(center,inside.clone().applyAxisAngle(turn,a),-radius),205+110*t,47+t,46,a,0,(a-half)*radius);
     }
     const length=last.distanceTo(shoulder);
-    for(let j=1;j<=18;j++){
-      const t=.31*j/18,u=t*length;
-      row(lerp(last,shoulder,t),315+t*230,48+6*j/18,46+5*j/18,angle,u,half*radius+u);
+    for(let j=1;j<=48;j++){
+      const t=.93*j/48,u=t*length,low=min(1,t/.31),high=max(0,t-.31);
+      row(lerp(last,shoulder,t),315+t*230,48+6*low+15.6*high,46+5*low+11.3*high,angle,u,half*radius+u);
     }
   }
   // Turn the cuff back down the inside. The cutaway exposes this
@@ -1471,13 +1482,13 @@ function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,c
   }
   }
   // Like the cello study, fade the arm as it leaves the field of interest.
-  for(const [t,r,h] of bent?[[.43,56,52]]:[[.1,49,47],[.2,52,49],[.31,54,51],[.43,56,52]]){
+  if(!bent)for(const [t,r,h] of [[.1,49,47],[.2,52,49],[.31,54,51],[.43,56,52]]){
     section(lerp(last,shoulder,t),315+t*230,r,h,coat,angle);
   }
   if(full){
     // Continue over the deltoid. A round cap lets the arm swivel into
     // the coat even when the elbow comes up level with the shoulder.
-    for(const t of [.54,.65,.76,.85,.93]){
+    if(!bent)for(const t of [.54,.65,.76,.85,.93]){
       section(lerp(last,shoulder,t),315+t*230,47+18*t,44+15*t,coat,angle);
     }
     for(let j=0;j<=16;j++){

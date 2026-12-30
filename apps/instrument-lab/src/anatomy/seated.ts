@@ -66,8 +66,8 @@ function trousers(parent:T.Group,hip:Vec,direction:Vec,up:Vec,shin?:Vec){
   parent.add(cloth);
 }
 
-/** `shins` point from each knee to its ankle. Without them the shins hang straight down. `worn` lays the trousers in folds. */
-export function seatedPlayer(parent:T.Group,seat:Seat & {knees:[Vec,Vec];shins?:[Vec,Vec];worn?:boolean}){
+/** `shins` point from each knee to its ankle. Without them the shins hang straight down. `worn` lays the clothes in folds. */
+export function seatedPlayer(parent:T.Group,seat:Seat & {knees:[Vec,Vec];shins?:[Vec,Vec]}){
   const group=new T.Group();
   parent.add(group);
   const mid=seat.left.clone().lerp(seat.right,.5);

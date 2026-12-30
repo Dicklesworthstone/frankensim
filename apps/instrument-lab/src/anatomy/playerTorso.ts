@@ -3,11 +3,12 @@
 import * as T from "three";
 import {Surface} from "../celloHands";
 import {thinHair} from "./hairline";
+import {fold as ridge} from "./wornTrouser";
 import study from "../../../../data/anatomy/human/study-head.tsv?raw";
 
 const V=T.Vector3;
 type Vec=T.Vector3;
-const {sin,cos,PI,abs}=Math;
+const {sin,cos,exp,hypot,atan2,PI,abs}=Math;
 const {smoothstep:step,lerp}=T.MathUtils;
 
 export type Seat={
@@ -28,6 +29,8 @@ export type Seat={
   column?:[number,number];
   /** Let the hair begin flat and sparse on the skin. By default it ends in the thick lip of the sculpture. */
   hairline?:boolean;
+  /** Lay the coat in the folds of a player who sits with both arms forward. By default it hangs almost smooth. */
+  worn?:boolean;
 };
 type Shoulders={left:{shoulder:Vec;elbow:Vec};right:{shoulder:Vec;elbow:Vec}};
 
@@ -363,6 +366,21 @@ function tailor(root:T.Group,seat:Seat,origin:Vec,right:Vec,front:Vec,up:Vec){
     const drape=step(-z,150,560)*(2.6*sin(x*.071+.4)+1.3*sin(x*.127-z*.004));
     return waist-blades+drape*step(abs(x),6,40);
   }
+  // Folds of a seated player's coat, in mm along the outward normal; a runs from the front (0) to the spine (PI). Seated, the
+  // front of the trunk is shorter than the cloth, which gathers at the waist. Each arm draws folds from its armhole, the raised
+  // one longer ones. From the shoulder blades the cloth hangs down to the seat and breaks there. Drawn, not solved.
+  function gathers(side:number,a:number,z:number){
+    const s=150*a,wave=sin(.019*z+2.1*a+1.3*side)+.6*sin(.011*z-3.3*a+2*side);
+    let h=5.4*step(a,.3,.85)*(1-step(a,1.8,2.7))*exp(-(((z+392)/92)**2))*ridge(2*PI*(z+.3*s)/(46+14*a)+.8*wave+1.9*side);
+    for(const front of [true,false]){
+      const q=s-(front?176:296),d=z+95,r=hypot(q,d),reach=front?(side<0?260:180):220;
+      h+=(front?4.6:4.2)*step(r,18,62)*(1-step(r,.4*reach,reach))*step(-d,-30,25)*ridge(6.3*atan2(q,-d)+.5*wave+side);
+    }
+    h+=step(a,1.8,2.5)*step(-z,150,400)*3.4*ridge(2*PI*s/82+.006*z+.6*wave+side);
+    h+=step(a,1.4,2.2)*(4.6*exp(-(((z+546)/13)**2))-5*exp(-(((z+521+6*sin(5*a))/9)**2)));
+    // The seam down the spine is stiff, and the shoulders are padded.
+    return h*step(PI-a,.01,.22)*(1-step(z,-62,-14));
+  }
   function bib(z:number){return 57*step(z,-221,65)}
   function depth(x:number,z:number){
     return at(z,2)*Math.pow(Math.max(0,1-(abs(x)/at(z,1))**2.4),.47);
@@ -378,12 +396,18 @@ function tailor(root:T.Group,seat:Seat,origin:Vec,right:Vec,front:Vec,up:Vec){
     return Math.min(y,8+Math.sqrt(Math.max(0,r*r-(throat(z)+x-collar)**2)));
   }
   for(const side of [-1,1]){
-    panel(92,64,(u,v)=>{
-      const z=lerp(hem,127,1-(1-u)**1.6),w=at(z,1),s=edge(z);
+    panel(seat.worn?168:92,seat.worn?96:64,(u,v)=>{
+      const z=lerp(hem,127,1-(1-u)**(seat.worn?1.25:1.6)),w=at(z,1),s=edge(z);
       const a=lerp(Math.asin(s/w),PI,v);
       const x=side*w*sin(a),y=cos(a),behind=seat.collar?step(-y,-.25,.35):0;
       const f=lerp(fold(x,z),back(x,z)*step(-y,.1,.8),behind);
       const seam=1-.22*(1-step(abs(x),1,5));
+      if(seat.worn){
+        const h=gathers(side,a,z);
+        vertex(throat(z)+x+side*h*sin(a),Math.sign(y)*depth(x,z)+back(x,z)*step(-y,.1,.8)*behind+h*y,z,wool,
+          seam*(.94+.024*Math.max(-6,Math.min(h,5))-.1*step(z,-92,46)*step(abs(x),120,185)));
+        return;
+      }
       vertex(throat(z)+x,Math.sign(y)*depth(x,z)+f,z,wool,seam*(.94+.046*f-.1*step(z,-92,46)*step(abs(x),120,185)));
     },side<0);
     // A turned-over satin facing. Pull the notch towards the sleeve.
@@ -393,8 +417,8 @@ function tailor(root:T.Group,seat:Seat,origin:Vec,right:Vec,front:Vec,up:Vec){
       const w=(14+64*step(z,-258,6)-53*step(z,28,105))*notch*(seat.collar?1-.94*step(z,80,105):1);
       // Towards the neck it comes down onto the edge of the wool.
       const lay=seat.collar?1-.93*step(z,40,98):1;
-      const x=side*(edge(z)-4*lay+w*v);
-      vertex(throat(z)+x,depth(x,z)+(4+6*sin(v*PI))*lay+(1-.5*lay)*fold(x,z),z,satin,
+      const x=side*(edge(z)-4*lay+w*v),a=seat.worn?Math.asin(Math.min(1,abs(x)/at(z,1))):0,h=seat.worn?gathers(side,a,z):0;
+      vertex(throat(z)+x+side*h*sin(a),depth(x,z)+(4+6*sin(v*PI))*lay+(seat.worn?h*cos(a):(1-.5*lay)*fold(x,z)),z,satin,
         .7+.33*sin(PI*v)+.38*step(v,.94,1));
     },side>0);
   }

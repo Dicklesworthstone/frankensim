@@ -19,7 +19,7 @@ function cloth(t:number,k:1|2|3){
   return lerp(p[k],q[k],step(t,p[0],q[0]));
 }
 /** A fold: round on its crest and narrow in its valley, between about -1.4 and 0.8. */
-const fold=(phase:number)=>2.75*sqrt(sin(phase/2)**2+.035)-1.95;
+export const fold=(phase:number)=>2.75*sqrt(sin(phase/2)**2+.035)-1.95;
 
 /** `out` points away from the other leg, `up` is the vertical. Another `seed` lays the folds elsewhere.
  * On the inner side, from the thigh to just below the knee, the cloth lies flat: what the player holds between the knees rests there. */
