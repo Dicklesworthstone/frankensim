@@ -7,7 +7,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { Raycaster, Vector3 } from 'three';
 import { fluteModel, placement } from '../src/fluteModel.ts';
 import { buttonGrip } from '../src/anatomy/buttonGrip.js';
-import { unpackHands, unpackPart } from '../src/fluteTrace.ts';
+import { addPart, partFrames, traceFile, unpackHands, unpackPart } from '../src/fluteTrace.ts';
 import { lipPlate, plateMode, platePair } from '../src/fluteSection.ts';
 import { compatible, exposureAt, loadTrace, splitWave, studySlot, verify, unpack, pageSize, count } from '../src/fluteTrace.ts';
 
@@ -59,14 +59,43 @@ async function exportFor(gas){
   const dir=join(folder,gas);
   const read=name=>readFileSync(join(dir,name));
   const bytes=name=>new Uint8Array(read(name)).buffer;
-  const binding=JSON.parse(read('take.json'));
-  const data=new Uint8Array(binding.parts.reduce((a,b)=>a+b,0));
-  let at=0;
-  for(const [i,size] of binding.parts.entries()){
-    await unpackPart(new Response(read('air-'+i+'.bin')),data.subarray(at,at+=size));
+  const binding=JSON.parse(read('take.json')),facts=bytes('facts.json');
+  await verify(facts,binding.facts,'facts');
+  const data=traceFile(facts),{parts}=loadTrace(data,gas,binding);
+  assert.equal(parts.count,binding.parts.length);
+  for(const [i,sha] of binding.parts.entries()){
+    const packed=bytes('fields-'+i+'.bin');
+    await verify(packed,sha,'fields '+i);
+    await addPart(new Response(packed),data,parts.ranges(i));
   }
-  return {binding,data:data.buffer,audio:bytes('air.flac'),bytes};
+  return {binding,data,audio:bytes('air.flac'),bytes};
 }
+test('G0. Five seconds of fields can be read before the rest of the performance has arrived',{skip:!folder},async()=>{
+  for(const id of ['warm','study']){
+    const {binding,data,bytes}=await exportFor(id),full=loadTrace(data,id,binding);
+    const {frames,hz}=full.meta,{count:parts}=full.parts;
+    assert.deepEqual(full.peaks(),binding.peaks);
+    for(let i=0;i<parts;i++)full.admit(i);
+    assert.ok(full.breath.every(Number.isFinite));
+    for(const part of [0,1,parts-1]){
+      const some=traceFile(bytes('facts.json')),trace=loadTrace(some,id,binding);
+      await addPart(new Response(bytes('fields-'+part+'.bin')),some,trace.parts.ranges(part));
+      trace.admit(part);
+      const first=part*partFrames,last=part===parts-1?frames:first+partFrames;
+      for(const i of [first,first+1,first+hz,last-hz,last-2,last-1]){
+        assert.deepEqual(trace.frame(i/hz),full.frame(i/hz));
+        assert.deepEqual(trace.shell(i),full.shell(i));
+        assert.deepEqual(trace.timeline(i),full.timeline(i));
+        assert.deepEqual(trace.rays(i),full.rays(i));
+        assert.equal(trace.velocity(i,5),full.velocity(i,5));
+      }
+      trace.breath.forEach((v,k)=>assert.ok(Math.floor(k/5)<first||Math.floor(k/5)>=last?Number.isNaN(v):v===full.breath[k]));
+    }
+    const swapped=traceFile(bytes('facts.json')),packed=()=>new Response(bytes('fields-0.bin'));
+    await assert.rejects(addPart(packed(),swapped,full.parts.ranges(parts-1)),/Oversize|Incomplete/);
+    await assert.rejects(verify(bytes('fields-1.bin'),binding.parts[0],'fields'),/Wrong performance/);
+  }
+});
 test('G0. Parts of odd and even length unpack in the original order, and a wrong length fails',async()=>{
   const packed=bytes=>new Response(gzipSync(Buffer.from(bytes)));
   for(const [planes,expected] of [[[1,3,5,2,4],[1,2,3,4,5]],[[1,3,2,4],[1,2,3,4]]]){
@@ -177,6 +206,7 @@ test('G5. An Allemande exposure belongs to one performance and room',{skip:!fold
   const warm=await exportFor('warm'),cold=await exportFor('cold');
   const a=loadTrace(warm.data,'warm',warm.binding);
   const b=loadTrace(cold.data,'cold',cold.binding);
+  for(const t of [a,b])for(let i=0;i<t.parts.count;i++)t.admit(i);
   compatible(a.meta,b.meta);
   assert.equal(a.meta.jetLaw,'shear');
   assert.equal(a.meta.articulation.length,a.meta.notes.length);

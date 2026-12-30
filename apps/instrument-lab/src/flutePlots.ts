@@ -1,4 +1,5 @@
 import { count, rate, raySamples, studySlot, splitWave, type Event, type Exposure, type Lens, type LivePage, type Metadata, type Take } from './fluteTrace';
+import { known } from './arrivingSound';
 
 export const el=<E extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as E;
 const amber='#ffc482', mint='#72e2ca', blue='#99c4ff', fog='#abc4cf', grid='#bbdae523';
@@ -27,18 +28,23 @@ function canvas(id:string){
   };
   return {node,c,w,h,line,dot,label};
 }
-type Envelope={width:number;height:number;shape:Path2D;blocks:Float32Array};
+/** In place of a view whose fields for this moment are not there yet. */
+export function stillArriving(){
+  const {w,h,label}=canvas('physics');
+  label('This moment is still arriving',w/2,h/2,fog,'center');
+}
+type Envelope={width:number;height:number;ready:number;shape:Path2D;blocks:Float32Array};
 const envelopes=new WeakMap<AudioBuffer,Map<number,Envelope>>();
 const block=256,chunk=new Float32Array(16384),edge=chunk.subarray(0,block);
-// The recording is immutable. Keep exact extrema for complete blocks only.
+// Samples never change once they are here. Keep exact extrema for complete
+// blocks only, and add those that have arrived since the last drawing.
 // copyFromChannel avoids materialising a channel owned by a live source.
-function waveformBlocks(sound:AudioBuffer,ear:number){
-  const blocks=new Float32Array(2*Math.floor(sound.length/block));
-  let k=0;
-  for(let base=0;base<sound.length;base+=chunk.length){
+function addBlocks(sound:AudioBuffer,ear:number,blocks:Float32Array,first:number,end:number){
+  let k=2*first;
+  for(let base=first*block;base<end*block;base+=chunk.length){
     sound.copyFromChannel(chunk,ear,base);
-    const n=Math.min(chunk.length,sound.length-base);
-    for(let i=0;i+block<=n;i+=block){
+    const n=Math.min(chunk.length,end*block-base);
+    for(let i=0;i<n;i+=block){
       let hi=0,lo=0;
       for(let j=i;j<i+block;j++){
         const v=chunk[j]!;
@@ -47,21 +53,23 @@ function waveformBlocks(sound:AudioBuffer,ear:number){
       blocks[k++]=hi;blocks[k++]=lo;
     }
   }
-  return blocks;
 }
 export function waveform(sound:AudioBuffer,ear:number,scale:number){
   const {w,h,c}=canvas('wave');
   if(!w||!h)return;
   c.fillStyle='#95b4b9';
   const peaks=envelopes.get(sound)??new Map<number,Envelope>();
-  const old=peaks.get(ear);
-  if(old?.width===w&&old.height===h){c.fill(old.shape);return;}
-  const blocks=old?.blocks??waveformBlocks(sound,ear);
+  const old=peaks.get(ear),ready=known(sound);
+  if(old?.width===w&&old.height===h&&old.ready===ready){c.fill(old.shape);return;}
+  const blocks=old?.blocks??new Float32Array(2*Math.floor(sound.length/block));
+  addBlocks(sound,ear,blocks,old?Math.floor(old.ready/block):0,Math.floor(ready/block));
   let base=-block;
   const path=new Path2D();
   for(let j=0;j<w;j++){
     let hi=0,lo=0;
     const end=Math.ceil((j+1)*sound.length/w);
+    // Leave the rest of the line empty until it arrives.
+    if(end>ready)break;
     let i=Math.floor(j*sound.length/w);
     while(i<end){
       if(i%block===0&&i+block<=end){
@@ -81,7 +89,7 @@ export function waveform(sound:AudioBuffer,ear:number,scale:number){
     path.rect(j,h*(.5-hi*scale/2),1,Math.max(1,h*(hi-lo)*scale/2));
   }
   c.fill(path);
-  peaks.set(ear,{width:w,height:h,shape:path,blocks});
+  peaks.set(ear,{width:w,height:h,ready,shape:path,blocks});
   envelopes.set(sound,peaks);
 }
 
@@ -134,6 +142,7 @@ export function scope(id:string,v:ArrayLike<number>,index:number,cap:number){
   const n=v.length;
   for(let j=1;j<8;j++)line(w*j/8,0,w*j/8,h);
   for(let j=1;j<=3;j++)line(0,j*h/4,w,j*h/4);
+  if(!n)return; // samples that are still arriving
   // Only expand the plotting range on overflow. Preserve the data and
   // show the expanded scale when the usual one would hide the probe.
   let range=cap;
@@ -536,12 +545,17 @@ let cached: {source:WeakRef<AudioBuffer>;ear:number;base:number}|undefined;
 export function spectrum(sound:AudioBuffer,ear:number,s:number,hover:number){
   const {c,w,h,line,label}=canvas('physics');
   const base=Math.floor(s*120);
-  const delta=cached?.source.deref()===sound&&cached.ear===ear?base-cached.base:W;
+  // A column needs its whole window. Leave out those that have not arrived,
+  // and do not keep a picture that lacks some.
+  const ready=known(sound);
+  const valid=ready===sound.length?W:Math.max(0,Math.min(W,Math.floor((ready-N/2)/400)-base+181));
+  const delta=valid===W&&cached?.source.deref()===sound&&cached.ear===ear?base-cached.base:W;
   if(delta!==0){
     const retained=Math.max(0,W-Math.abs(delta));
     if(retained)ctx.drawImage(image,Math.max(0,delta),0,retained,H,Math.max(0,-delta),0,retained,H);
     const left=delta>0?retained:0;
-    for(let j=left;j<left+W-retained;j++){
+    if(valid<W)pixels.data.fill(0);
+    for(let j=left;j<Math.min(valid,left+W-retained);j++){
       const a=transform(sound,ear,(base+j-180)*400,plotBinCount);
       for(let y=0;y<H;y++){
         const k=bins[y]!,z=Math.floor(k);
@@ -562,9 +576,11 @@ export function spectrum(sound:AudioBuffer,ear:number,s:number,hover:number){
       }
     }
     ctx.putImageData(pixels,0,0,left,0,W-retained,H);
-    cached={source:new WeakRef(sound),ear,base};
+    cached=valid===W?{source:new WeakRef(sound),ear,base}:undefined;
   }
   c.drawImage(image,s*120-base,0,360,H,42,26,w-56,h-60);
+  // Clear of the line that marks now, which stands in the middle.
+  if(valid<W)label('Still arriving',42+(w-56)*Math.max(.75,(1+valid/W)/2),h/2,fog,'center');
   for(const f of [200,400,800,1600,3200,6400]){
     const y=26+(h-60)*(1-Math.log(f/160)/Math.log(40));
     line(42,y,w-14,y);label(String(f),4,y);
@@ -574,7 +590,9 @@ export function spectrum(sound:AudioBuffer,ear:number,s:number,hover:number){
   const a=transform(sound,ear,Math.round(s*48000));
   let peak=0;
   for(let i=1;i<a.length;i++)if(a[i]!>a[peak]!)peak=i;
-  label('Hz',8,11);label(a[peak]?'Peak '+Math.round(peak*48000/2048)+' Hz':'Silence',w-18,12,amber,'right');
+  label('Hz',8,11);
+  if(ready===sound.length||s*rate+N/2<ready)
+    label(a[peak]?'Peak '+Math.round(peak*48000/2048)+' Hz':'Silence',w-18,12,amber,'right');
   if(hover>=26&&hover<h-34){
     line(42,hover,w-14,hover,amber);
     label(Math.round(freq((hover-26)*H/(h-60)))+' Hz',52,hover-8,amber);
@@ -701,7 +719,7 @@ export function playerRoll(take:Take,s:number,lo:number,hi:number,n:number){
   const marks=m.articulation;
   const base=h*.385,top=marks?54:40,y=(midi:number)=>base-(midi-61)*(base-top)/33;
   const cx=Math.min(r,Math.max(l,x(s)));
-  const values=at(now,4)>.05?'Drawing '+at(now,4).toFixed(1)+' L/s':
+  const values=Number.isNaN(at(now,0))?'Still arriving':at(now,4)>.05?'Drawing '+at(now,4).toFixed(1)+' L/s':
     at(now,0)>0?'Blowing '+Math.round(at(now,3)*1000)+' mL/s':'Air off';
   const current=notes[n],stroke=current&&s*1000>=current[0]&&s*1000<current[1]?marks?.[n]:undefined;
   const touch=stroke==='-'?'LEGATO':stroke==='d'?'BRUSH':stroke==='s'?'LIFT':stroke==='t'?'TONGUE':'THE LINE';
@@ -737,20 +755,26 @@ export function playerRoll(take:Take,s:number,lo:number,hi:number,n:number){
   const curve=(field:number,peak:number,a:number,b:number,color:string)=>{
     const Y=(i:number)=>b-at(i,field)/peak*(b-a);
     c.beginPath();
-    for(let i=begin;i<end;i++)c.lineTo(x(i/120),Y(i));
+    // Lift the pen over a part that is still arriving.
+    let whole=true,down=false;
+    for(let i=begin;i<end;i++){
+      const v=Y(i),there=!Number.isNaN(v);
+      if(there){if(down)c.lineTo(x(i/120),v);else c.moveTo(x(i/120),v);}
+      down=there;whole&&=there;
+    }
     c.strokeStyle=color;c.lineWidth=1.7;c.stroke();
-    if(field===0||field===4){
+    if(whole&&(field===0||field===4)){
       c.lineTo(r,b);c.lineTo(l,b);c.closePath();c.fillStyle=color+'1b';c.fill();
     }
     if(now>=begin&&now<end)dot(cx,Y(now),2.6,color);
   };
   label('Mouth pressure',l,middle-10,amber);
-  label(Math.round(at(now,0))+' Pa',r,middle-10,amber,'right');
+  if(!Number.isNaN(at(now,0)))label(Math.round(at(now,0))+' Pa',r,middle-10,amber,'right');
   line(l,bottom,r,bottom);line(l,middle,r,middle);
   curve(0,1700,middle,bottom,amber);curve(4,16,middle,bottom,mint);
   const low=bottom+(wide?28:20);
   label('Lip reach',l,low-9,blue);
-  label(at(now,1).toFixed(2)+' mm',r,low-9,blue,'right');
+  if(!Number.isNaN(at(now,1)))label(at(now,1).toFixed(2)+' mm',r,low-9,blue,'right');
   line(l,foot,r,foot);line(l,low,r,low);
   curve(1,10,low,foot,blue);
   for(let k=0;k<=4;k++){

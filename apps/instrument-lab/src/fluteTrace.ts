@@ -1,7 +1,9 @@
 type Mic = {name:string;audio:string;pcm:string;angle:number;angles:number[]};
 type Page = {name:string;sha:string;count:number};
+// facts and parts are the digests of the hosted pieces of the solver's file.
+// peaks holds, per cover, the exposure with its largest bend.
 export type Binding = {audio:string; data:string; pcm:string; controls:string;mics:Mic[];pages:Page[];
-  card:string;sheet:string;motion:string;parts:number[];hand?:string};
+  card:string;sheet:string;motion:string;facts:string;parts:string[];peaks:(number|null)[];hand?:string};
 export type Gas = 'warm' | 'cold' | 'study';
 export type Edition = Gas | 'gold' | 'ice' | 'sweep';
 export const gasOf=(id:Edition):Gas=>id==='gold'?'warm':id==='ice'?'cold':id==='sweep'?'study':id;
@@ -13,7 +15,7 @@ export type Event = [number,number,number,number];
 export type FluteGeometry = Pick<Metadata,'length'|'stub'|'holes'|'bore'|'cells'|'gas'|'ventCover'> & {
   metal:Pick<Metadata['metal'],'card'|'gauge'>;
 };
-export type Metadata = Omit<Binding,'data'|'parts'|'card'> & {
+export type Metadata = Omit<Binding,'data'|'facts'|'parts'|'peaks'|'card'> & {
   notes:Event[]; articulation?:string; length:number; stub:number; holes:number[][]; bore:number[];
   cells:number; frames:number; samples:number; rate:number; hz:number; ventCover?:[number,number];
   gas:number[]; scale:number[]; playback:number[]; cold:boolean; room:string; study:boolean;
@@ -53,7 +55,7 @@ function decode(s:string):ArrayBuffer{
   for(let i=0;i<a.length;i++)a[i]=raw.charCodeAt(i);
   return a.buffer;
 }
-async function open(key:string):Promise<Response>{
+async function open(key:string,priority?:RequestPriority):Promise<Response>{
   const inline=document.getElementById(key);
   if(inline)return new Response(decode(inline.textContent!));
   if(location.protocol==='file:'){
@@ -71,7 +73,7 @@ async function open(key:string):Promise<Response>{
       document.head.append(script);
     });
   }
-  const response=await fetch('./'+key);
+  const response=await fetch('./'+key,{priority});
   if(!response.ok) throw Error('Missing '+key);
   return response;
 }
@@ -90,9 +92,16 @@ export async function unpackPart(packed:Response,dest:Uint8Array<ArrayBuffer>){
   }
   if(at!==dest.length)throw Error('Incomplete trace');
 }
-async function asset(id:Edition, filename:string, expected:string) {
+// Unpack one hosted part into its places in the solver's file.
+export async function addPart(packed:Response,data:ArrayBuffer,ranges:readonly (readonly [number,number])[]){
+  const bytes=new Uint8Array(ranges.reduce((sum,[,size])=>sum+size,0));
+  await unpackPart(packed,bytes);
+  let from=0;
+  for(const [to,size] of ranges)new Uint8Array(data,to,size).set(bytes.subarray(from,from+=size));
+}
+async function asset(id:Edition, filename:string, expected:string, priority?:RequestPriority) {
   const key=id+'/'+filename;
-  const bytes=await (await open(key)).arrayBuffer();
+  const bytes=await (await open(key,priority)).arrayBuffer();
   await verify(bytes,expected,key);
   return bytes;
 }
@@ -162,15 +171,40 @@ export async function unpackHands(bytes:ArrayBuffer,samples:number){
 export const raySamples=84;
 const liveWidth=5+33+2*33, rayWidth=18*raySamples;
 export type LivePage={start:number;power:Float32Array[];waves:Float32Array[]};
+// The solver's file holds one block after the other: the facts as JSON, every
+// 120 Hz row, every live row, then the scales and codes of the 30 Hz rays. A
+// hosted part holds five seconds of all four, so playback fetches what it needs.
+export const partFrames=600;
+function layout(facts:number,{frames,scale}:Metadata){
+  const start=8+facts,row=2*scale.length,live=2*liveWidth,images=Math.ceil(frames/4);
+  const liveStart=start+row*frames,raysStart=liveStart+live*frames;
+  // timeline() reads the last second from one part.
+  const count=Math.ceil((frames-120)/partFrames);
+  const ranges=(part:number)=>{
+    const a=part*partFrames,b=part===count-1?frames:a+partFrames;
+    const i=a/4,j=Math.ceil(b/4);
+    return [[start+row*a,row*(b-a)],[liveStart+live*a,live*(b-a)],
+      [raysStart+4*i,4*(j-i)],[raysStart+4*images+rayWidth*i,rayWidth*(j-i)]] as const;
+  };
+  return {start,liveStart,raysStart,images,count,ranges,size:raysStart+images*(4+rayWidth)};
+}
+// Room for the whole of a solver's file, with only its facts filled in.
+export function traceFile(facts:ArrayBuffer){
+  const meta=JSON.parse(new TextDecoder().decode(facts)) as Metadata;
+  const data=new ArrayBuffer(layout(facts.byteLength,meta).size),head=new DataView(data);
+  head.setUint32(0,0x4a455435);
+  head.setUint32(4,facts.byteLength,true);
+  new Uint8Array(data).set(new Uint8Array(facts),8);
+  return data;
+}
 export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
   const gas=gasOf(id), gold=id!==gas;
   const reader=new DataView(data);
-  const start=8+reader.getUint32(4,true);
-  const meta=JSON.parse(new TextDecoder().decode(data.slice(8,start))) as Metadata;
+  const facts=data.slice(8,8+reader.getUint32(4,true));
+  const meta=JSON.parse(new TextDecoder().decode(facts)) as Metadata;
   const width=meta.scale.length;
-  const liveStart=start+2*width*meta.frames;
-  const raysStart=liveStart+2*liveWidth*meta.frames;
-  const images=Math.ceil(meta.frames/4);
+  const parts=layout(facts.byteLength,meta);
+  const {start,liveStart,raysStart,images}=parts;
   if (reader.getUint32(0)!==0x4a455435 || meta.pcm!==binding.pcm || meta.controls!==binding.controls ||
       !meta.flight || meta.substeps!==4 ||
       !meta.axial || meta.jetLaw!=='shear' || (!meta.study&&(!meta.intake||!meta.suction)) ||
@@ -197,7 +231,7 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
       meta.pages.some((p,i)=>p.count!==Math.min(pageSize,meta.windows.length-i*pageSize)) ||
       meta.cells!==128 || meta.bore.length!==meta.cells+1 ||
       width!==21+2*meta.bore.length+1+18+240+49 || meta.playback?.length!==liveWidth ||
-      !meta.playback.every(x=>Number.isFinite(x)&&x>0) || data.byteLength!==raysStart+images*(4+rayWidth) ||
+      !meta.playback.every(x=>Number.isFinite(x)&&x>0) || data.byteLength!==parts.size ||
       meta.frames!==Math.floor(meta.samples/400))
     throw Error('Mismatched air column and sound');
   // Playback is random-access, including a loop wrap or a seek to the tail.
@@ -244,31 +278,36 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
     for(let j=0;j<values.length;j++)values[j]=reader.getInt16(start+2*(from+j),true)*meta.scale[width-49+j]!;
     return values;
   };
-  const peaks=new Map<number,number|null>();
-  function peak(vent:number){
-    if(peaks.has(vent))return peaks.get(vent)!;
+  // The largest bend of each cover, over the whole file. The builder asks once.
+  const peaks=()=>Array.from({length:16},(_,vent)=>{
     let largest=0,at=0;
     for(let i=0;i<meta.frames;i++){
       const value=Math.abs(reader.getInt16(start+2*((i+1)*width-16+vent),true));
       if(value>largest){largest=value;at=i;}
     }
-    const time=largest?at/meta.hz:null;
-    peaks.set(vent,time);
-    return time;
+    return largest?at:null;
+  });
+  function peak(vent:number){
+    const at=binding.peaks[vent]!;
+    return at===null?null:at/meta.hz;
   }
   // Only unpack the five channels needed by the performance roll once.
-  // Do not walk the 120 Hz file on every animation frame.
-  const breath=new Float32Array(meta.frames*5);
+  // Do not walk the 120 Hz file on every animation frame. A part that is
+  // still arriving stays NaN, and the roll leaves a gap there.
+  const breath=new Float32Array(meta.frames*5).fill(NaN);
   const rho=meta.gas[0]!;
   const inlet=21+2*meta.bore.length;
-  for(let i=0;i<meta.frames;i++){
-    const v=(k:number)=>meta.scale[k]!*reader.getInt16(start+2*(i*width+k),true);
-    const p=v(0),h=v(2),span=v(3);
-    breath[i*5]=p;
-    breath[i*5+1]=v(1)*1000;
-    breath[i*5+2]=h*span*1e6;
-    breath[i*5+3]=800*h*span*Math.sqrt(2*p/rho); // integral of sech², L/s
-    breath[i*5+4]=-1000*v(inlet); // positive inward
+  function admit(part:number){
+    const end=part===parts.count-1?meta.frames:(part+1)*partFrames;
+    for(let i=part*partFrames;i<end;i++){
+      const v=(k:number)=>meta.scale[k]!*reader.getInt16(start+2*(i*width+k),true);
+      const p=v(0),h=v(2),span=v(3);
+      breath[i*5]=p;
+      breath[i*5+1]=v(1)*1000;
+      breath[i*5+2]=h*span*1e6;
+      breath[i*5+3]=800*h*span*Math.sqrt(2*p/rho); // integral of sech², L/s
+      breath[i*5+4]=-1000*v(inlet); // positive inward
+    }
   }
   const frame=(seconds:number)=>{
     const index=Math.min(meta.frames-1,Math.max(0,exposureAt(seconds)));
@@ -282,7 +321,7 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
       intake:breath[index*5+4]!, velocity:null as number[]|null,
       q:v.slice(-160,-80),drive:v.slice(-80),jet:null as number[]|null,jetPeak:0};
   };
-  return {meta,frame,shell,peak,breath,timeline,velocity,rays};
+  return {meta,facts,parts,admit,frame,shell,peaks,peak,breath,timeline,velocity,rays};
 }
 export type Exposure=ReturnType<ReturnType<typeof loadTrace>['frame']>;
 export const rate=48000, count=1152, pageSize=32;
@@ -356,38 +395,63 @@ export function unpack(bytes:ArrayBuffer,page:Page,slot:number,startMs:number){
 
 // Bound whole-performance storage even after visiting all 24 recordings.
 // A request shares its in-flight promise, but a failed load is retryable.
-function cache<K,V>(limit:number,load:(key:K)=>Promise<V>){
+// load() can also drop its own entry later.
+export function cache<K,V>(limit:number,load:(key:K,drop:()=>void)=>Promise<V>){
   const map=new Map<K,Promise<V>>();
   return (key:K)=>{
     let task=map.get(key);
     if(task)map.delete(key);
     else{
-      task=load(key);
-      task.catch(()=>{if(map.get(key)===task)map.delete(key);});
+      const drop=()=>{if(map.get(key)===task)map.delete(key);};
+      task=load(key,drop);
+      task.catch(drop);
     }
     map.set(key,task);
     if(map.size>limit)map.delete(map.keys().next().value!);
     return task;
   };
 }
-const recording=cache(2,async(key:number)=>{
-  const id=editions[Math.floor(key/4)]!,mic=bindings![id].mics[key%4]!;
-  const bytes=await asset(id,mic.name,mic.audio);
-  const sound=await new OfflineAudioContext(1,1,48000).decodeAudioData(bytes);
-  if(sound.sampleRate!==48000||sound.numberOfChannels!==mic.angles.length)
-    throw Error('Incorrect decoded sound dimensions');
-  return sound;
-});
-const editions:Edition[]=['warm','cold','study','gold','ice','sweep'];
+// The player reads a recording while it arrives. Its file may come last.
+export async function recordingFile(id:Edition,m:number){
+  const mic=bindings![id].mics[m]!;
+  return {file:await open(id+'/'+mic.name,'low'),mic};
+}
 const prepared=cache(3,async(id:Edition)=>{
   const binding=bindings![id];
-  const data=new Uint8Array(binding.parts.reduce((a,b)=>a+b,0));
-  await Promise.all(binding.parts.map(async(size,i)=>{
-    const at=binding.parts.slice(0,i).reduce((a,b)=>a+b,0);
-    await unpackPart(await open(id+'/air-'+i+'.bin'),data.subarray(at,at+size));
-  }));
-  await verify(data.buffer,binding.data,id);
-  const trace=loadTrace(data.buffer,id,binding);
+  const data=traceFile(await asset(id,'facts.json',binding.facts));
+  const trace=loadTrace(data,id,binding);
+  const {parts}=trace,there=new Set<number>(),asked=new Set<number>();
+  if(parts.count!==binding.parts.length)throw Error('Mismatched parts');
+  let delay=1000;
+  const part=cache(parts.count,async(i:number)=>{
+    try{
+      // The page opens on the first part. The others share the line with the sound.
+      const packed=await asset(id,'fields-'+i+'.bin',binding.parts[i]!,i?'low':undefined);
+      await addPart(new Response(packed),data,parts.ranges(i));
+    }catch(e){
+      // The page asks at every frame. Leave a broken line some time.
+      delay=Math.min(64000,2*delay);
+      await new Promise(resolve=>setTimeout(resolve,delay));
+      throw e;
+    }
+    delay=1000;
+    trace.admit(i);
+    there.add(i);
+  });
+  const partAt=(seconds:number)=>Math.min(parts.count-1,Math.floor(exposureAt(Math.max(0,seconds))/partFrames));
+  // Whether the fields of this moment have arrived. Until then every reader
+  // of the trace finds zeros.
+  const has=(seconds:number)=>there.has(partAt(seconds));
+  const load=(seconds:number)=>part(partAt(seconds));
+  // Ask for a stretch of the performance. tell() hears once of each part that
+  // was missing, with the error if it failed.
+  function supply(from:number,to:number,tell:(error?:unknown)=>void){
+    for(let i=partAt(from);i<=partAt(to);i++){
+      if(there.has(i)||asked.has(i))continue;
+      asked.add(i);
+      void part(i).then(()=>undefined,(e:unknown)=>e).then(e=>{asked.delete(i);tell(e);});
+    }
+  }
   const pages=cache(2,async(p:number)=>{
     const page=binding.pages[p]!;
     const encoded=await asset(id,page.name,page.sha);
@@ -407,12 +471,7 @@ const prepared=cache(3,async(id:Edition)=>{
     const p=Math.floor(index/pageSize);
     return unpack(await pages(p),binding.pages[p]!,index%pageSize,trace.meta.windows[index]!);
   }
-  return {...trace,microscope,id,gas:gasOf(id),gold:id!==gasOf(id)};
+  return {...trace,microscope,has,load,supply,id,gas:gasOf(id),gold:id!==gasOf(id)};
 });
 export function performanceFor(id:Edition){return prepared(id);}
-export async function listen(id:Edition,m:number){
-  const [take,sound]=await Promise.all([prepared(id),recording(4*editions.indexOf(id)+m)]);
-  if(sound.length!==take.meta.samples)throw Error('Wrong duration');
-  return {take,sound};
-}
 export type Take=Awaited<ReturnType<typeof performanceFor>>;

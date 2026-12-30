@@ -6,7 +6,7 @@ import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { compatible, loadTrace } from '../src/fluteTrace.ts';
+import { addPart, compatible, loadTrace, traceFile } from '../src/fluteTrace.ts';
 import { buildKeyboard, shareCard, shareTags } from './build-flute-live.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
@@ -18,6 +18,7 @@ if(web&&options.includes('--portable'))throw Error('Build the portable player se
 const outDir=site?resolve(output,'flute'):resolve(output);
 const inputs={warm,cold,study,gold,ice,sweep}, bindings={};
 const metadata={};
+const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 let worn;
 const raw={};
 for(const [id,folder] of Object.entries(inputs)){
@@ -27,21 +28,29 @@ for(const [id,folder] of Object.entries(inputs)){
                                 ...binding.pages.map(p=>[p.sha,p.name])]){
     if(!/^(?:air\.bin|(?:head|foot|air|direct)\.flac|lens-\d+\.bin)$/.test(name))throw Error('Unexpected asset');
     const contents=readFileSync(resolve(folder,name));
-    if(createHash('sha256').update(contents).digest('hex')!==expected)throw Error('Wrong file '+name);
+    if(digest(contents)!==expected)throw Error('Wrong file '+name);
     if(name==='air.bin'){
-      metadata[id]=loadTrace(new Uint8Array(contents).buffer,id,binding).meta;
-      if(id!=='warm')compatible(metadata.warm,metadata[id]);
-      // Keep every hosted asset below 25 MiB. Verify the concatenated
-      // bytes against the original solver package on both load paths.
-      binding.parts=[];
-      for(let i=0;i<contents.length;i+=16*1024*1024){
-        const part=contents.subarray(i,i+16*1024*1024);
+      const {meta,parts,peaks}=loadTrace(new Uint8Array(contents).buffer,id,binding);
+      metadata[id]=meta;
+      if(id!=='warm')compatible(metadata.warm,meta);
+      // Host the facts, then five seconds of every field at a time, so that
+      // the page plays before the rest is there. Each piece has its digest,
+      // and together they must give back the solver's file.
+      const facts=contents.subarray(8,8+contents.readUInt32LE(4));
+      const restored=traceFile(new Uint8Array(facts).buffer);
+      raw[id+'/facts.json']=facts;
+      Object.assign(binding,{facts:digest(facts),peaks:peaks(),parts:[]});
+      for(let i=0;i<parts.count;i++){
+        const part=Buffer.concat(parts.ranges(i).map(([at,size])=>contents.subarray(at,at+size)));
         // Low bytes, then high bytes. unpackPart in fluteTrace.ts restores them.
         const planes=Buffer.alloc(part.length),low=(part.length+1)>>1;
         for(let k=0;k<part.length;k++)planes[(k&1)*low+(k>>1)]=part[k];
-        raw[id+'/air-'+binding.parts.length+'.bin']=gzipSync(planes);
-        binding.parts.push(part.length);
+        const packed=gzipSync(planes);
+        await addPart(new Response(packed),restored,parts.ranges(i));
+        raw[id+'/fields-'+i+'.bin']=packed;
+        binding.parts.push(digest(packed));
       }
+      if(digest(new Uint8Array(restored))!==expected)throw Error('Incomplete parts');
     }else raw[id+'/'+name]=contents;
   }
   bindings[id]=binding;
@@ -61,7 +70,7 @@ if(bindings.study.sheet!==bindings.warm.sheet||bindings.sweep.sheet!==bindings.g
 const hands=worn?readFileSync(resolve(warm,'hands.bin')):
   execFileSync('python3',[resolve(root,'tools/flute_live.py'),'--hands',bindings.warm.controls],
     {maxBuffer:24*1024*1024,timeout:180000});
-const posture=hands.length?createHash('sha256').update(hands).digest('hex'):'';
+const posture=hands.length?digest(hands):'';
 if(worn&&worn!==posture)throw Error('Wrong hands');
 if(posture){
   raw['assets/hands-'+posture.slice(0,16)+'.bin']=hands;

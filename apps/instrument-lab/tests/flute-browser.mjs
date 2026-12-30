@@ -16,19 +16,31 @@ try{
   await page.addInitScript(()=>{
     // Observe the real source. Even an immediate stop/start at the same
     // cursor must fail, as must disconnecting it without stopping it.
-    const proto=AudioBufferSourceNode.prototype;
+    // A recording still arriving plays in pieces. One that begins where the
+    // piece before it ends on the audio clock belongs to the same start.
+    const proto=AudioBufferSourceNode.prototype,ends=new WeakMap(),done=new WeakSet();
+    let joint;
     window.calls=[];
     for(const method of ['start','stop','disconnect']){
       const original=proto[method];
       proto[method]=function(...args){
-        calls.push(method);
-        if(method==='start')window.track=this;
+        if(method==='start'){
+          const [when,offset,length=this.buffer.duration-offset]=args;
+          if(when!==joint)calls.push(method);
+          ends.set(this,joint=when+length);
+          window.track=this;
+        }else if(calls.at(-1)!==method&&!done.has(this)&&this.context.currentTime<ends.get(this))
+          calls.push(method);
+        if(method==='disconnect')done.add(this);
         return original.apply(this,args);
       };
     }
   });
-  await page.goto(process.argv[2],{waitUntil:'domcontentloaded'});
-  await page.waitForSelector('#concert:enabled',{timeout:90000});
+  async function visit(){
+    await page.goto(process.argv[2],{waitUntil:'domcontentloaded'});
+    await page.waitForSelector('#concert:enabled',{timeout:90000});
+  }
+  await visit();
   const views=page.locator('#views button');
   assert.equal(await views.count(),10);
   await page.click('#play');
@@ -133,5 +145,49 @@ try{
   assert.equal(await position(),breath);
   assert.equal(await page.isVisible('#release'),false);
   assert.equal(await page.textContent('#scene-error'),'');
+  if(page.url().startsWith('http')){
+    const text=id=>page.textContent('#'+id);
+    const move=s=>page.locator('#seek').evaluate((seek,s)=>{
+      seek.value=s;seek.dispatchEvent(new Event('input'));
+    },s);
+    // Another performance's recording can begin. Its digest stops it, only
+    // Play asks for the right one, and the music goes on from its place.
+    const recordings=[];
+    page.on('request',r=>{if(r.url().endsWith('/warm/air.flac'))recordings.push(r.url());});
+    await page.route('**/warm/air.flac',route=>route.continue({url:route.request().url().replace('/warm/','/gold/')}));
+    // A narrow page asks before it loads the performance.
+    await page.setViewportSize({width:1440,height:970});
+    await visit();
+    await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('did not arrive whole'));
+    await move(40);
+    await page.waitForTimeout(500);
+    assert.match(await text('status'),/did not arrive whole/);
+    assert.equal(await page.getAttribute('#play','aria-label'),'Play');
+    assert.equal(recordings.length,1);
+    await page.unroute('**/warm/air.flac');
+    await page.click('#play');
+    await page.waitForFunction(()=>document.querySelector('#seek').valueAsNumber>40.3);
+    assert.ok(await position()<45);
+    assert.doesNotMatch(await text('status'),/arrive|Opening/);
+    assert.equal(recordings.length,2);
+    // Fields that fail to arrive leave the last picture up, the music
+    // running and the graphs marked, and are asked for again.
+    const part=/\/warm\/fields-30\.bin$/;
+    await page.route(part,route=>route.abort());
+    await visit();
+    await move(150.2);
+    await page.click('#play');
+    await views.nth(5).click();
+    await page.waitForFunction(()=>document.querySelector('#scene-error').textContent.includes('Trying again'));
+    assert.equal(await text('scale'),'This moment is still arriving');
+    const at=await position();
+    await page.waitForFunction(at=>document.querySelector('#seek').valueAsNumber>at+.3,at);
+    await page.click('#play');
+    const waiting=await picture();
+    await page.unroute(part);
+    await page.waitForFunction(()=>!document.querySelector('#scale').textContent.includes('arriving'));
+    assert.equal(await text('scene-error'),'');
+    assert.ok(await picture()!==waiting);
+  }
   assert.deepEqual(errors,[]);
 }finally{await browser.close();}

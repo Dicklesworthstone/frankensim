@@ -1,10 +1,11 @@
 import './flute.css';
 import { openPerformance, saveTransfer } from './openPerformance';
 import { handView } from './fluteControls';
-import { performanceFor, listen, editionFor, compatible, count, rate, exposureAt, studySlot, type Take, type Lens, type Gas } from './fluteTrace';
+import { performanceFor, recordingFile, cache, editionFor, compatible, count, rate, exposureAt, studySlot, partFrames, type Take, type Lens, type Gas, type Edition } from './fluteTrace';
 import { el, note, staff, staffIndex, scope, work, waveform, ladder, radiation, spectrum, feedback, position, walls } from './flutePlots';
 import { hasHands, handTrace } from './fluteTrace';
-import { travelling, wavePoint, playerRoll, soundField } from './flutePlots';
+import { travelling, wavePoint, playerRoll, soundField, stillArriving } from './flutePlots';
+import { arrived, arrivingFlac, here, known, soon, voice, whole, type Voice } from './arrivingSound';
 const button=(id:string)=>el<HTMLButtonElement>(id);
 const buttons=(s:string)=>Array.from(document.querySelectorAll<HTMLButtonElement>(s+' button'));
 const press=(b:HTMLElement,v:boolean)=>b.setAttribute('aria-pressed',String(v));
@@ -16,10 +17,28 @@ const seek=el<HTMLInputElement>('seek'),instant=el<HTMLInputElement>('instant');
 const probe=el<HTMLSelectElement>('probe');
 const err=(e:unknown)=>{el('scene-error').textContent=String(e);};
 const names=['D♯ trill','D trill','C♯ vent','C','B','B♭','A','G♯','G','F♯','F','E','D♯','D','C♯','C'];
+// Both can be used while they arrive. A recording that breaks off or fails
+// its digest leaves the cache, and the next press of Play fetches it again.
+const recording=cache(2,async(key:string,drop)=>{
+  const [id,m]=key.split(' ');
+  const {file,mic}=await recordingFile(id as Edition,Number(m));
+  const sound=await arrivingFlac(file,mic.audio);
+  whole(sound)?.catch(drop);
+  if(sound.sampleRate!==48000||sound.numberOfChannels!==mic.angles.length)
+    throw Error('Incorrect decoded sound dimensions');
+  return sound;
+});
+async function listen(id:Edition,m:number,seconds:number){
+  const [take,sound]=await Promise.all([
+    performanceFor(id).then(async take=>{await take.load(seconds);return take;}),
+    recording(id+' '+m)]);
+  if(sound.length!==take.meta.samples)throw Error('Wrong duration');
+  return {take,sound};
+}
 
 async function start(){
   await openPerformance('Flute · Allemande',
-    'Follow the jet of air across the lip plate and watch the player shape each phrase of Bach’s solo.', '51');
+    'Follow the jet of air across the lip plate and watch the player shape each phrase of Bach’s solo.', '48');
   const params=new URLSearchParams(location.search);
   const frame=params.has('embed')?window.frameElement as HTMLIFrameElement|null:null;
   function fitFrame(){
@@ -37,12 +56,15 @@ async function start(){
   const initial=params.has('gold')?'gold':'warm';
   const graphics=import('./fluteStage');
   const scene=Promise.all([graphics,performanceFor(initial)])
-    .then(([{stage},t])=>stage(el('stage'),t.meta,t.frame(1.36)))
+    .then(async([{stage},t])=>{await t.load(1.36);return stage(el('stage'),t.meta,t.frame(1.36));})
     .catch(e=>{
       console.warn('Flute view',e);
       err('3D unavailable. You can still play the recording and inspect the graphs.');
     });
-  let {take,sound}=await listen(initial,0);
+  let {take,sound}=await listen(initial,0,1.36);
+  // The last exposure whose fields were there. The page keeps it while the
+  // fields of another moment arrive.
+  let held=take.frame(1.36);
   const warm=take.meta;
   let mic=0;
   const material=button('material'),large=button('strongest');
@@ -55,7 +77,7 @@ async function start(){
     compatible(active.meta,pair.meta);
     other=pair;
     if(view===7)refresh();
-    if(preheat)await listen(id,angle);
+    if(preheat)await recording(id+' '+angle);
   }
   let draw:Awaited<typeof scene>|undefined,view=0,vent=6,automatic=true;
   let station=12;
@@ -95,8 +117,10 @@ async function start(){
   }
   let point:number|undefined;
   let cursor=1.36,pristine=true,epoch=0,capturing=-1,tick=0,last=0,prior=-1;
-  let context:AudioContext|undefined,source:AudioBufferSourceNode|undefined;
-  let anchor=0,looping=false,loopA=0,loopB=0,until=0,ear=0;
+  let context:AudioContext|undefined,source:Voice|undefined;
+  let anchor=0,begun=0,looping=false,loopA=0,loopB=0,until=0,ear=0;
+  // lost: the recording broke off. lacks: the picture waits for its sound.
+  let lost=false,lacks=false;
   let passage=1.36,edition:Gas='warm',profiles:number[][]|undefined;
   const events=warm.notes;
   const bars=events.map(([, , ,k],i)=>k!==events[i-1]?.[3]?i:-1).filter(i=>i>=0);
@@ -157,7 +181,7 @@ async function start(){
   }
   function time(at=context?.currentTime){
     if(!source||!context)return cursor;
-    let s=at!-anchor;
+    let s=Math.max(begun,at!-anchor);
     if(looping&&s>=loopB)s=loopA+(s-loopB)%(loopB-loopA);
     return Math.max(0,Math.min(s,until||sound.duration));
   }
@@ -204,10 +228,52 @@ async function start(){
     bar.replaceChildren(...(study?[new Option('Fixed A','0')]:options));
     bar.disabled=study;
     buttons('#angles').forEach(b=>press(b,Number(b.dataset.m)===mic));
-    status.textContent='Simulated · '+(mic===3?'direct stereo':m.room)+' · '+m.mics[mic]!.pcm.slice(0,10);
+    if(!lost)credit();
     button('channel').hidden=sound.numberOfChannels===1;
     button('channel').textContent=ear?'R':'L';
-    waveform(sound,sound.numberOfChannels===1?0:ear,m.fullScale);
+    line();
+  }
+  const credit=()=>{status.textContent='Simulated · '+(mic===3?'direct stereo':take.meta.room)+' · '+take.meta.mics[mic]!.pcm.slice(0,10);};
+  const line=()=>waveform(sound,sound.numberOfChannels===1?0:ear,take.meta.fullScale);
+  const opens='Opening recording…';
+  // The audio clock stands still while a jump or a loop waits for its part of
+  // the recording.
+  function awaitSound(){
+    if(source&&context!.state==='suspended')status.textContent=opens;
+    else if(status.textContent===opens)credit();
+  }
+  const broken='The recording did not arrive whole. Press Play to try again.';
+  function follow(track:AudioBuffer){
+    lost=false;
+    whole(track)?.catch(e=>{
+      if(sound!==track)return;
+      console.warn('Flute recording',e);
+      lost=true;
+      if(source)pause();
+      refresh();
+      status.textContent=broken;
+    });
+  }
+  async function reopen(stop:number){
+    status.textContent=opens;
+    if(await switchTo(take.gas,mic)){run(stop);refresh();}
+    else if(lost&&status.textContent===opens)status.textContent=broken;
+  }
+  // The line of the recording grows while it arrives, and a paused picture
+  // gets the sound it lacks.
+  let drawn=0;
+  setInterval(()=>{
+    const ready=known(sound);
+    if(ready===drawn)return;
+    drawn=ready;line();
+    if(lacks&&!source&&!slow)refresh();
+  },400);
+  const missing='Some of the fields did not arrive. Trying again…';
+  function told(e?:unknown){
+    const box=el('scene-error');
+    if(e){console.warn('Flute fields',e);box.textContent=missing;}
+    else if(box.textContent===missing)box.textContent='';
+    if(!source&&!slow)refresh();
   }
   const keys=names.map((name,i)=>{
     const b=document.createElement('button');
@@ -337,10 +403,18 @@ async function start(){
     const id=lens?probeIndex():exposureAt(s);
     if(prior===id||(!lens&&view===4&&!concert&&Math.floor(prior/4)===Math.floor(id/4)))return;
     prior=id;
-    let f=take.frame(s);
-    if(lens)f=lens.inspect(f,step,m,jetMode()?phase:3);
     const [from,end]=measure(s);
     const n=locate(s);
+    // Fetch the fields of this moment and of the next ones. The player's roll
+    // starts at the bar line. A loop comes back to its start.
+    const soonest=source&&looping?loopA:view===9?Math.min(s,events[from]![0]/1000):s;
+    take.supply(soonest,s+(source?12:5),told);
+    const pair=view===7?other:undefined;
+    pair?.supply(s,s+(source?12:0),told);
+    const there=take.has(s)&&(!pair||pair.has(s));
+    if(there)held=take.frame(s);
+    let f:typeof held=held;
+    if(lens)f=lens.inspect(f,step,m,jetMode()?phase:3);
     const [a,b,key,k]=events[n]!;
     if(!m.study){
       bar.value=String(from);
@@ -392,7 +466,8 @@ async function start(){
     draw?.(f,shot?.angle??view,vent,reset,scale,m.study?profiles:undefined,shot,m.metal.card,focus,airflow&&!hands,
       view===2?cutJet:cutBore,!!source||slow,relief?map:undefined,covers,hands);
     if(concert){
-      el('supply').textContent='Bar '+k+'  ·  '+Math.round(f.pressure)+' Pa  ·  '+f.speed.toFixed(1)+' m/s';
+      el('supply').textContent='Bar '+k+'  ·  '+(there?Math.round(f.pressure)+' Pa  ·  '+f.speed.toFixed(1)+' m/s':'still arriving');
+      lacks=false;
       return;
     }
     keys.forEach((button,j)=>{
@@ -402,12 +477,12 @@ async function start(){
     el('vent-info').textContent=names[vent]+' · '+Math.round(100*f.keys[vent]!)+'%';
     el('air-pressure').textContent=String(Math.round(f.pressure));
     el('jet-speed').textContent=f.speed.toFixed(1);
-    el('scale').textContent=jetMode()?'Jet 192 kHz  ·  tick '+(id+1)+' / '+count*4:
+    el('scale').textContent=!there?'This moment is still arriving':jetMode()?'Jet 192 kHz  ·  tick '+(id+1)+' / '+count*4:
       lens?'24 ms  ·  probe '+(step+1)+' / '+count:'Player & sound  ·  8.33 ms';
     const eta=lens?(jetMode()?lens.edge:lens.channels[45]!):f.eta;
     const first=lens?lens.startMs*48:Math.min(id*400,sound.length-400);
     const sample=lens?step:Math.min(399,Math.max(0,Math.floor(48000*s+1e-6)-first));
-    const j=lens?step:Math.min(79,Math.floor((first+sample-f.index*400)/5));
+    const j=lens?step:Math.max(0,Math.min(79,Math.floor((first+sample-f.index*400)/5)));
     if(view===0&&focus===0&&!hands)feedback(f,lens,j);
     const jetIndex=jetMode()?id:j;
     el('excursion').textContent=signed(1000*eta[jetIndex]!,jetMode()?3:2)+' mm';
@@ -426,14 +501,18 @@ async function start(){
       signed(track[ix]!*(pa?1:1e6),0)+(pa?' Pa':' mL/s');
     scope('response',track,ix,[.00055,225,900,.0004][choice]!);
     const audio=lens?closeAudio:liveAudio;
-    sound.copyFromChannel(audio,channel,first);
-    el('pressure').textContent=signed((audio[sample]??0)*1000*m.fullScale,0)+' mPa';
-    scope('sound',audio,sample,.4);
-    if(map&&!relief)radiation(map,m);
-    if(view===5)work(lens??take.timeline(f.index),lens?step:f.index);
+    const heard=here(sound,(first+audio.length)/rate);
+    if(heard)sound.copyFromChannel(audio,channel,first);
+    el('pressure').textContent=heard?signed((audio[sample]??0)*1000*m.fullScale,0)+' mPa':'arriving';
+    scope('sound',heard?audio:[],sample,.4);
+    // The spectrum shows a second and a half on both sides.
+    lacks=!here(sound,s+(view===6?1.6:.05));
     if(view===6)spectrum(sound,channel,s,hover);
-    if(view===7&&!covers)walls(take,other,f.index,vent);
-    if(view===8)travelling(m,f,lens??take,lens?step:f.index,station,take.gold);
+    else if(!there&&view!==9&&!el('physics').hidden)stillArriving();
+    else if(map&&!relief)radiation(map,m);
+    else if(view===5)work(lens??take.timeline(f.index),lens?step:f.index);
+    else if(view===7&&!covers)walls(take,other,f.index,vent);
+    else if(view===8)travelling(m,f,lens??take,lens?step:f.index,station,take.gold);
     if(view===9){
       playerRoll(take,s,from,end,n);
       button('repeat').disabled=k>18;
@@ -448,7 +527,7 @@ async function start(){
     return {w,h,label:(s:string,x:number,y:number)=>c.fillText(s,x,y,w)};
   }
   function ready(){
-    context??=new AudioContext({sampleRate:48000});
+    if(!context){context=new AudioContext({sampleRate:48000});context.onstatechange=awaitSound;}
     if(context.state!=='running')void context.resume().catch(err);
   }
   function finished(stop:number){
@@ -458,8 +537,9 @@ async function start(){
   function run(stop=0,replace=false){
     ready();
     if(!replace)frame?.dispatchEvent(new Event('studio-play'));
+    if(lost){void reopen(stop).catch(()=>{status.textContent=broken;});return;}
     const old=replace?source:undefined;
-    const when=context!.currentTime+(old?256/context!.sampleRate:0);
+    const when=soon(context!);
     if(old){
       // Schedule the outgoing and incoming nodes at one audio sample.
       // No crossfade, gain change or pause for waveform/layout work.
@@ -473,8 +553,7 @@ async function start(){
     }
     if(pristine){cursor=0;pristine=false;}
     if(!old&&cursor>=sound.duration-.002)cursor=0;
-    const node=context!.createBufferSource();
-    node.buffer=sound;
+    const node=voice(context!,sound);
     if(looping){
       const [lo,hi]=measure(cursor);
       loopA=take.meta.study?0:events[lo]![0]/1000;
@@ -485,6 +564,8 @@ async function start(){
     node.connect(context!.destination);
     node.onended=()=>{if(source===node){finished(stop);refresh();}};
     source=node;
+    // Until then the clock shows the place where the sound begins.
+    begun=cursor;
     anchor=when-cursor;
     until=stop;
     if(stop)node.start(when,cursor,stop-cursor);
@@ -516,6 +597,7 @@ async function start(){
     refresh();
     try{
       const packet=await take.microscope(captureIndex(z));
+      await take.load(packet.startMs/1000+count/2/rate);
       if(token!==epoch)return;
       el('scene-error').textContent='';
       lens=packet;zoom=z;step=count/2;phase=3;slow=animate;
@@ -525,12 +607,22 @@ async function start(){
   }
   async function switchTo(gas:Gas,m:number,gold=take.gold){
     const token=++epoch;
-    const loaded=await listen(editionFor(gas,gold),m).catch(e=>{if(token===epoch)throw e;});
+    const study=gas==='study',change=study!==take.meta.study;
+    const place=()=>!change?playhead():study?2.6:passage;
+    const loaded=await listen(editionFor(gas,gold),m,place()).catch(e=>{if(token===epoch)throw e;});
     if(!loaded||token!==epoch)return false;
     const {take:next,sound:track}=loaded;
     compatible(warm,next.meta);
     compatible(take.meta,next.meta);
-    const change=next.meta.study!==take.meta.study;
+    // The study compares its two holds.
+    if(study)await Promise.all([next.load(2.6),next.load(10.2)]);
+    // Keep the old edition playing until the new one is there up to this place.
+    for(;;){
+      if(token!==epoch)return false;
+      const s=place(),coming=source&&!change?arrived(track,looping?Infinity:s+3):undefined;
+      if(!coming&&next.has(s))break;
+      await Promise.all([coming,next.load(s)]);
+    }
     // Keep the old edition coherent until the new audio, fields AND
     // the current microscope window are ready. Commit on one clock tick.
     const packet=lens&&!change?await next.microscope(captureIndex(zoom)).catch(e=>{if(token===epoch&&lens)throw e;}):undefined;
@@ -547,7 +639,9 @@ async function start(){
     if(next.gas!==take.gas)other=undefined;
     else if(take.gold!==gold)other=take;
     sound=track;take=next;mic=m;
+    follow(track);
     if(packet&&lens){lens=packet;slow=animate;}
+    held=take.frame(place());
     if(previous.gold!==gold){
       if(gold)params.set('gold','1');else params.delete('gold');
       if(location.protocol!=='file:')history.replaceState(null,'',location.pathname+'?'+params+location.hash);
@@ -795,10 +889,17 @@ async function start(){
   play.disabled=false;
   button('experiment').disabled=false;
   button('concert').disabled=material.disabled=button('compare').disabled=false;
+  follow(sound);
   draw=await scene;
   refresh(true);
-  if(!saveTransfer)
-    requestAnimationFrame(()=>void companion(true).catch(()=>{}));
+  // Once its own recording is there, a desktop fetches the other metal's and
+  // the rest of the fields, so that a switch or a jump finds them.
+  if(!saveTransfer)void (async()=>{
+    const opened=take;
+    await whole(sound);
+    await companion(true);
+    for(let s=0;s<sound.duration&&take===opened;s+=partFrames/opened.meta.hz)await opened.load(s);
+  })().catch(()=>{});
 }
 el('about').onclick=()=>document.querySelector('dialog')!.showModal();
 start().catch(e=>{err(e);status.textContent=play.disabled?'Performance unavailable':'Scene unavailable';});
