@@ -258,10 +258,10 @@ Two held notes of the call have heavier lips than its quick ones. In the B♭s a
 breath, so that they stay as loud and are less bright. How much heavier these lips are was chosen by listening, among 1.3, 1.45 and 1.6
 times, when all lips of the call were still as heavy as the tune's. The held high F at 3.6 s has the call's light lips. They were called
 nearer to the recording than lips 1.3 times as heavy in 19 of 24 answers, each of them marked as a guess. All three notes are brighter than
-the brightest fortissimo that the University of Iowa recorded in a dead room, from 3 to 5 kHz by 0.4, 3.5 and 4.2 dB and from 5 to 8 kHz by
-0.7, 5.5 and 6.0 dB. With 11.7 Pa for each hertz the last two stand 1.2 dB over it at the most. The harder breath was kept by listening.
-Where the page opens, the B♭ at 0.9 s is 4.7 dB darker than the recorded one, the B♭ at 1.6 s is as bright, and the high F is 4.2 dB
-brighter (their harmonics from 5 to 10 kHz against those from 0.3 to 3 kHz).
+the brightest fortissimo that the University of Iowa recorded in a dead room, from 3 to 5 kHz by 0.1, 3.2 and 3.9 dB and from 5 to 8 kHz by
+0.6, 5.4 and 5.9 dB. With 11.7 Pa for each hertz the last two stand about 1 dB over it at the most. The harder breath was kept by listening.
+Where the page opens, the three notes are 1.6, 2.2 and 0.2 dB darker than the recorded ones (their harmonics from 5 to 10 kHz against
+those from 0.3 to 3 kHz, the mean of both microphones against the mean of the recording's two channels).
 
 The tune's four low Fs, at 15.7, 16.4, 17.2 and 53.1 s, are played with lips that rest twice as far apart as on the rule in the table
 below, and reach 30 % farther into the cup. The wider gap was looked for beside the trumpet in the dead room, because the low F was the
@@ -620,6 +620,7 @@ names these differences, the most audible first:
 Such a list has a limit, and it was measured. At 39 places where a fault had been named, the model marked that one fault without being
 told which sound was which: 0 for absent, 1 for a trace, 2 for plain. The recorded trumpeter was one of the sounds, reduced to the
 harmonics of the notes and laid over the same organ as this performance, which was reduced in the same way. The trumpeter got 0.96 on
-average and this performance 0.76, over 312 answers. So the model hears many of these faults in the real player too. The performance did
-worse in one kind, the ends of notes (1.00 against 0.71, over 24 answers). The evenness of the trill was asked more often. Over 40 answers
-it got 1.28 here and 1.20 in the real player's trills, which is no difference.
+average and this performance 0.76, over 312 answers. So the model hears many of these faults in the real player too. Two kinds looked
+worse here than in the real player and were asked again. The evenness of the trill then got 1.28 here and 1.20 there, over 40 answers, and
+the ends of notes 0.83 and 0.93, over 88. One place stays: from 40.9 to 42.8 s, in the left microphone, the notes end too much alike
+(1.38 against 0.25, over 8).
