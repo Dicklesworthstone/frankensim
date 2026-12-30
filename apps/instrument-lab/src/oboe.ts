@@ -644,14 +644,17 @@ function showAnatomy(page: Float32Array, field: number, probe: Float32Array) {
   const mm = (i: number) => (1000 * row[i]!).toFixed(2) + " mm";
   let load = 0;
   for (let i = 2; i < 45; i += 5) load += row[i]!;
+  // Before a deep breath the player lets old air out through the open mouth: the same reading with the other sign.
+  const breath = (row[61]! < 0 ? "Exhale " : "Inhale ") + Math.abs(row[61]! * 1000).toFixed(2) + " L/s";
   if (view === "whole") {
-    readout.textContent = (row[61]! > 0 ? "Inhale " + (row[61]! * 1000).toFixed(2) + " L/s" : "Lungs "
+    readout.textContent = (row[61] ? breath : "Lungs "
       + Math.round(1e6 * (row[55]! + row[56]!)) + " mL") + " · Tongue " + (row[45]! > 0 ? contactForce(row[45]!) : "clear")
       + "\nLips " + contactForce(row[49]!) + " / " + contactForce(row[50]!) + " · Keys " + contactForce(load);
-  } else if ((view === "chest" || view === "lips") && row[61]! > 0) {
-    readout.textContent = "Inhale " + (row[61]! * 1000).toFixed(2) + " L/s"
+  } else if ((view === "chest" || view === "lips") && row[61]) {
+    // Two corners of 12 mm by the solved height. Wider than 3 mm it is one open mouth.
+    readout.textContent = breath
       + (view === "chest" ? "\nLungs " + Math.round(1e6 * (row[55]! + row[56]!)) + " mL"
-        : "\nLip corners " + mm(62));
+        : row[62]! > 0.00301 ? "\nMouth open " + (240 * row[62]!).toFixed(2) + " cm²" : "\nLip corners " + mm(62));
   } else if (view === "chest" && count === 67 && section.getAttribute("aria-pressed") === "true") {
     readout.textContent = "Muscles " + (row[58]! / 1000).toFixed(2) + " · Recoil " + (row[65]! / 1000).toFixed(2)
       + " kPa\nFlow " + Math.round(row[64]! * 1e6) + " mL/s · Δp " + Math.round(row[66]!) + " Pa";

@@ -14,6 +14,7 @@ export type LipPose={
   upper:[number,number],lower:[number,number], // inward travel and compression
   jaw:number, // lower incisor elevation
   cheek:number, // lateral excursion of each cheek
+  fall?:number, // how far the lower lip has left the tube in the middle, with the jaw
 }
 type Surface=(x:number,z:number,gap:number)=>number
 
@@ -157,7 +158,7 @@ function margin(f:number[],n:number){
 /** Lips, cheeks and jaw that move, and the head they belong to. `rolled` is the share of the red lip that a player turns
  *  in over the teeth. `drawn` is how much narrower the ring of muscle pulls the mouth, corners towards the middle like a
  *  drawstring. `bow` is the angle between the tube and the way the face looks [rad]: the tube hangs below it. */
-export function lowerFace(seat:Surface,rolled=0,drawn=0,bow=0){
+export function lowerFace(seat:Surface,rolled=0,drawn=0,bow=0,half=21){
   const root=new T.Group(),whole=head(),count=whole.a.length/W
   const skin=new T.MeshPhysicalMaterial({...complexion(),normalScale:new T.Vector2(.55,.55),vertexColors:true,roughness:.5,
     ior:1.4,thickness:.016,attenuationDistance:.0023,attenuationColor:new T.Color(0xa84020)})
@@ -230,7 +231,7 @@ export function lowerFace(seat:Surface,rolled=0,drawn=0,bow=0){
   }
   plain.multiplyScalar(1/max(1,shades))
   function shape(drawn:number){
-    const base=new Float32Array(8*n)
+    const base=new Float32Array(9*n)
     for(let i=0;i<n;i++){
       const [x0,y0,z0]=place(fine,i),up=side[i]!
       // Height over the line where the closed lips of the study meet.
@@ -254,7 +255,9 @@ export function lowerFace(seat:Surface,rolled=0,drawn=0,bow=0){
       const clamp=lip*(1-smooth(h,2,14))
       // On the tube that line runs along it. Towards the corners it follows the face.
       const meet=bend(x,line)[1]
-      base.set([a,b-meet,z,swell,clamp,up<0?smooth(h,2,18)*hold:0,1.6*lip*bell((h-3)/3),meet*(1-lip*(1-smooth(r,wide,wide+10))*(1-smooth(h,3,16)))],8*i)
+      // An open mouth narrows to its corners. Below the lip the whole chin goes down with the jaw.
+      const lens=max(0,1-(z/half)**2),down=up<0?hold*(lens+(1-lens)*smooth(h,2,24)):0
+      base.set([a,b-meet,z,swell,clamp,up<0?smooth(h,2,18)*hold:0,1.6*lip*bell((h-3)/3),meet*(1-lip*(1-smooth(r,wide,wide+10))*(1-smooth(h,3,16))),down],9*i)
       tone.toArray(colours,3*i)
     }
     return base
@@ -348,16 +351,17 @@ export function lowerFace(seat:Surface,rolled=0,drawn=0,bow=0){
       soften()
     },
     pose(l:LipPose,gap:number){
-    const ease=drawn?smooth(gap,0,1):0
+    const fall=l.fall??0,ease=drawn?smooth(gap+fall,0,1):0
     if(ease!==eased){
       eased=ease
       for(let i=0;i<base.length;i++)base[i]=tight[i]!+ease*(loose[i]!-tight[i]!)
     }
     for(let i=0;i<n;i++){
-      const o=8*i,w=base[o+4]!,up=side[i]!,[travel,squeeze]=up>0?l.upper:l.lower
-      const x=base[o]!+base[o+6]!*squeeze
+      const o=9*i,w=base[o+4]!,up=side[i]!,[travel,squeeze]=up>0?l.upper:l.lower
+      // The jaw hangs from its joint near the ear: what goes down goes back a little.
+      const x=base[o]!+base[o+6]!*squeeze-.25*fall*base[o+8]!
       const z=base[o+2]!+l.cheek*base[o+3]!
-      let y=base[o+1]!+l.jaw*base[o+5]!
+      let y=base[o+1]!+l.jaw*base[o+5]!-fall*base[o+8]!
       if(w>0){
         const cover=seat(x,z,gap)
         // At the seal, distribute compression through the roll. A

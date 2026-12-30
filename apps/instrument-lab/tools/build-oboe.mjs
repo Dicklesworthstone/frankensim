@@ -355,7 +355,8 @@ function player(dir, take, seconds) {
   const words = Buffer.alloc(rows.length * 32);
   let frames = 0;
   rows.forEach((line, i) => {
-    const row = line.split(" ").map(Number);
+    // What follows "mouth" is an open mouth. The page shows it on the solved body.
+    const row = line.split(" mouth")[0].split(" ").map(Number);
     assert(row.length === 6 || row.length === 8);
     assert(row[0] > 0 && (row.length === 6 || (row[6] >= 0 && row[6] < 23)));
     cue?.(frames, row[1], row[4], row[6]);

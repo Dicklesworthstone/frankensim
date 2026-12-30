@@ -145,8 +145,9 @@ export function standingPlayer(parent:T.Group,stance:Stance,wrists:readonly[V,V]
       return true;
     },
     /** `air` holds the two lungs [ml] and the travel of the diaphragm [mm]. `inside` takes the clothes and the skin off and
-     *  opens the head. `oral` is the clearance of the tongue from the tube [mm] and the turn of the jaw [rad], closing positive. */
-    pose(air:readonly[number,number,number],inside:boolean,oral:readonly[number,number]){
+     *  opens the head. `oral` is the clearance of the tongue from the tube [mm], the turn of the jaw [rad], closing positive,
+     *  and how far the corners of the mouth are open for a breath [mm]. */
+    pose(air:readonly[number,number,number],inside:boolean,oral:readonly[number,number,number]){
       sleeves.visible=!inside;
       dress(pose,undefined,inside?"bones":"skin");
       if(inside&&!lungs)open();

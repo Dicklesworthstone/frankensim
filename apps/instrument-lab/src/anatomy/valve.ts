@@ -2,7 +2,8 @@
 // rolled lips. Millimetres. The supplied function samples the moving
 // outside wall. The motion is a reconstruction from contact coordinates.
 import * as T from "three";
-import { Part, chest, dentition } from "../windAnatomy";
+import { MOUTH, Part, chest, dentition, parted } from "../windAnatomy";
+import { softNormals } from "./softNormals";
 import type { lowerFace } from "./embouchure";
 import adult from "../../../../data/anatomy/human/airway.json" with {type:"json"};
 
@@ -55,11 +56,12 @@ function mobile(part: Part, root: T.Group, map: T.DataTexture) {
   mesh.material.map=map;
   mesh.material.roughness=.37;
   v.setUsage(T.DynamicDrawUsage);
-  return (warp: (x: number, y: number, z: number) => number) => {
+  const shade = softNormals(geometry);
+  return (warp: (x: number, y: number, z: number) => number, back = (x: number) => x) => {
     for (let i = 0; i < v.count; i++)
-      v.setY(i, warp(rest[3*i]!, rest[3*i+1]!, rest[3*i+2]!));
+      v.setXY(i, back(rest[3*i]!), warp(rest[3*i]!, rest[3*i+1]!, rest[3*i+2]!));
     v.needsUpdate = true;
-    geometry.computeVertexNormals();
+    shade();
     geometry.computeBoundingSphere();
   };
 }
@@ -71,7 +73,7 @@ function cushion(root: T.Group, sign: number, wall: Surface, map: T.DataTexture)
   const part = new Part();
   part.section([[-.4,3.2],[.5,1.6],[2.8,.22],[6,.16],[9,.65],[13,2.7],
     [13.7,5.5],[11.9,8.8],[10,15],[5.1,17],[3.9,9],[3.3,5],[1.4,3.9]],
-    0xd67b65,-.56,13,.18,14);
+    0xd67b65,-.56,sign<0 ? MOUTH-1 : 13,.18,14,sign<0 ? 8 : 1);
   part.section([[1,2.9],[3.4,1.1],[8,1.4],[11.8,3.2],[11.0,6.8],
     [8.1,10.6],[5.1,8.7],[4.4,5.2]],0xa23c43,-.28,5,.10,12);
   // Cross sections of the circumoral muscle bundles. The fibres run
@@ -90,16 +92,21 @@ function cushion(root: T.Group, sign: number, wall: Surface, map: T.DataTexture)
     [4.5,11.3,-.15],[4.84,12,-1.2]],.21,0xefab92,30);
   for (const piece of part.pieces) {
     const p = piece.getAttribute("position");
-    for (let i=0; i<p.count; i++)
-      p.setX(i, p.getX(i) + arch(sign)*smoothstep(p.getY(i),1,6));
+    // The longer lower lip thins from its outside towards the corner.
+    for (let i=0; i<p.count; i++) {
+      const x=p.getX(i), thin=.035*Math.max(0,-p.getZ(i)-9)**2;
+      p.setX(i, x + arch(sign)*smoothstep(p.getY(i),1,6) - (sign<0 ? thin*smoothstep(x,2,13) : 0));
+    }
   }
   const warp = mobile(part,root,map);
-  return (compression: number, jaw: number) => {
+  return (compression: number, jaw: number, fall = 0) => {
     warp((x,y,z) => {
       const fixed = smoothstep(y,1,8);
       const flat = wall(x,z);
       const contact = Math.max(flat, y + flat - .18 - compression);
-      return sign*(contact*(1-fixed)+y*fixed) + jaw*fixed;
+      // An open mouth closes again at its far corner.
+      const open = fixed + (1-fixed)*Math.max(0,1-(z/MOUTH)**2);
+      return sign*(contact*(1-fixed)+y*fixed) + jaw*fixed - fall*open;
     });
   };
 }
@@ -147,7 +154,7 @@ function tip(root: T.Group, wall: Surface, map: T.DataTexture) {
     }
   }
   const warp=mobile(blade,root,map);
-  return (clearance:number, lift:number, jaw:number) => {
+  return (clearance:number, lift:number, jaw:number, fall:number) => {
     // The ridge of the tongue lifts to the lower surface at the edge.
     // Its visible footprint spreads with indentation. Keep the root on
     // the floor of the mouth as the tip comes in from below.
@@ -161,7 +168,8 @@ function tip(root: T.Group, wall: Surface, map: T.DataTexture) {
       if(x<=-5)return lifted;
       const edge=-wall(x,z)-clearance-.065*Math.min(4,x*x)-.03*z*z;
       return lifted-Math.max(0,lifted-edge)*smoothstep(x,-5,-1);
-    });
+    // In an open mouth the tip keeps its solved clearance and draws back from the lip that has come down.
+    }, x=>x-1.2*fall*smoothstep(x,-50,-2));
   };
 }
 
@@ -213,14 +221,15 @@ function oral(root:T.Group, surface:Surface) {
   const top=cushion(root,1,surface,tissue), base=cushion(root,-1,surface,tissue);
   const tongue=tip(root,surface,tissue);
   return (row:Float32Array)=>{
-    const angle=row[3]!, jaw=lever*Math.sin(angle);
-    hinge.rotation.z=angle;
+    // With the mouth open the lower jaw hangs by as much as the lip has left the tube.
+    const {fall}=parted(1000*(row[17]??0)), jaw=lever*Math.sin(row[3]!);
+    hinge.rotation.z=row[3]!-Math.asin(fall/lever);
     // The section shows the far wall. Both patches of the paired
     // reservoir move outwards by the same distance.
     liningMesh.position.z=-1000*(row[18]??0);
     top(row[6]!*1000,0);
-    base(row[7]!*1000,jaw);
-    tongue(row[1]!*1000,row[2]!*1000,jaw);
+    base(row[7]!*1000,jaw,fall);
+    tongue(row[1]!*1000,row[2]!*1000,jaw-fall,fall);
   };
 }
 
@@ -246,7 +255,7 @@ export function oralValve(parent:T.Group, surface:Surface) {
           const r=Math.abs(z)-15;
           const part=Math.abs(r)<width/2 ? opening*2/Math.PI*Math.sqrt(1-(2*r/width)**2) : 0;
           return Math.max(surface(x+offset,z),part);
-        },.55,.5,person.bow); // both lips are drawn in over the teeth to cushion the blades
+        },.55,.5,person.bow,MOUTH); // both lips are drawn in over the teeth to cushion the blades
         // The recess behind the lips, seen through either open corner.
         const behind=[-24,-18,-12,-6,0,6,12,18,24].map(z=>face!.line(z).add(new T.Vector3(-7,0,0)).multiply(new T.Vector3(1,.5,1)));
         const lining=new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(behind),48,4,16).scale(1,2,1),
@@ -258,9 +267,8 @@ export function oralValve(parent:T.Group, surface:Surface) {
       }
       // Compression is displacement relative to the blade surface, in m.
       // Earlier takes have a fixed cheek wall.
-      const top=1000*row[6]!, base=1000*row[7]!;
-      face.pose({upper:[top,top],lower:[base,base],jaw:lever*Math.sin(row[3]!),cheek:1000*(row[18]??0)},
-        1000*(row[17]??0));
+      const top=1000*row[6]!, base=1000*row[7]!, {corners,fall}=parted(1000*(row[17]??0));
+      face.pose({upper:[top,top],lower:[base,base],jaw:lever*Math.sin(row[3]!),cheek:1000*(row[18]??0),fall},corners);
       person.head.visible=false;
     }
     if (face) face.root.visible=view==="lips" && !!row;

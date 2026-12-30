@@ -1009,7 +1009,7 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
     if(dressed) {
       dressed.root.visible=person;
       const air=contacts?.subarray(oralAt);
-      if(person && air) dressed.pose([air[10]!*1e6,air[11]!*1e6,air[12]!*1000],whole && anatomy,[1000*air[1]!,air[3]!]);
+      if(person && air) dressed.pose([air[10]!*1e6,air[11]!*1e6,air[12]!*1000],whole && anatomy,[1000*air[1]!,air[3]!,1000*(air[17]??0)]);
     }
     showPlayer?.(view,view==="lips" ? contacts?.subarray(oralAt) : contacts,anatomy,face);
     if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i])))

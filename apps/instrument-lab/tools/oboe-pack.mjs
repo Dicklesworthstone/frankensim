@@ -97,7 +97,8 @@ async function pack(gas, commands, seconds, study = false) {
   let t = 0;
   const changes = [];
   for (const row of commands.toString().trim().split("\n")) {
-    const [frames, mask, , , , , shade, stroke] = row.split(" ").map(Number);
+    // A row for an open mouth ends in "mouth" and three more numbers.
+    const [frames, mask, , , , , shade, stroke] = row.split(" mouth")[0].split(" ").map(Number);
     const prev = changes.at(-1);
     if (prev?.mask !== mask || prev.shade !== shade || prev.stroke !== stroke)
       changes.push({ t, mask, shade, stroke });
@@ -220,11 +221,13 @@ async function pack(gas, commands, seconds, study = false) {
           if (intake) {
             // Stop at an actual incoming flow on the ordinary 60 Hz
             // animation clock. A rest alone need not refill the lungs.
+            // Old air that leaves through an open mouth counts as negative.
+            // The solver opens five times the two corners at the most.
             const q = sensor(61), gap = sensor(62);
-            assert(q >= 0 && gap >= 0 && gap <= Math.fround(0.003));
+            assert(gap >= 0 && gap <= Math.fround(0.015), "Impossible mouth at " + frame);
             assert(q === 0 || (gap > 0 && field(118) === 0), "Intake against breath at " + frame);
             if (i % 800 === 0) {
-              if (q === 0) peakInflow = 0;
+              if (q <= 0) peakInflow = 0;
               else if (q > peakInflow) {
                 if (!peakInflow) breaths.push(frame);
                 else breaths[breaths.length - 1] = frame;

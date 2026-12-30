@@ -45,10 +45,11 @@ class Part {
     const path=new T.CatmullRomCurve3(points.map(p=>new V(...p)));
     this.add(new T.TubeGeometry(path,steps,r,10,false),colour);
   }
-  section(pts:XY[],colour:number,z=0,depth=12,edge=.45,steps=5){
+  /** `cuts` divides the depth, for a wall that will bend along it. */
+  section(pts:XY[],colour:number,z=0,depth=12,edge=.45,steps=5,cuts=1){
     const curve=new T.CatmullRomCurve3(pts.map(([x,y])=>new V(x,y,0)),true);
     const shape=new T.Shape(curve.getSpacedPoints(pts.length*steps*this.fine).map(v=>new T.Vector2(v.x,v.y)));
-    const g=new T.ExtrudeGeometry(shape,{depth,bevelSize:edge,bevelThickness:edge,bevelSegments:3});
+    const g=new T.ExtrudeGeometry(shape,{depth,steps:cuts,bevelSize:edge,bevelThickness:edge,bevelSegments:3});
     this.add(g.translate(0,0,z-depth-edge),colour);
   }
   oval(x:number,y:number,z:number,a:number,b:number,c:number,colour:number,angle=0){
@@ -250,6 +251,17 @@ function tongue(root:T.Group,fine=1){
       a.setXYZ(i,x,Math.min(cap,y+rise*weights[2*i]!-drop*weights[2*i+1]!),z);
     });
   };
+}
+
+/** Half the width of a mouth open for a breath, mm. */
+export const MOUTH=21;
+/** The solver opens an area for a breath, told as a height at the two corners of the mouth, mm. Up to 3 mm the picture shows
+ *  just that. No mouth can open its corners further and keep its lips on the tube: the rest of the area is a gap between
+ *  the lips, a parabola from corner to corner, and the jaw takes the lower lip down with it. The area is the solver's, the
+ *  shape is drawn. */
+export function parted(height:number){
+  const corners=height<=3?height:Math.max(0,6-height);
+  return{corners,fall:1500*adult.corner_width_m/MOUTH*(height-corners)};
 }
 
 // Two smooth ramps and the flat region between them integrate to the

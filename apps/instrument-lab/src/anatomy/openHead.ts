@@ -4,7 +4,7 @@
 // Drawn, not solved: the section is laid out by eye from common anatomy inside this head's own outline, and no specimen was
 // measured. Two readings of the solver move it: how far the tongue stands off the tube and how far the jaw has turned.
 import * as T from "three";
-import {Part,dentition} from "../windAnatomy";
+import {Part,dentition,parted} from "../windAnatomy";
 import adult from "../../../../data/anatomy/human/airway.json" with {type:"json"};
 
 type V=T.Vector3;
@@ -410,8 +410,10 @@ export function openHead(parent:T.Group,skin:T.Mesh,{mouth,look,crown,right,tip,
   const inFrame=(d:V)=>[d.dot(look),d.dot(crown)] as XY,end=inFrame(local(tip)),way=inFrame(down),still=tongue[0]!;
   const free=(x:number,y:number)=>step(x,-32,-5)*step(y,-17,-4),carried=(x:number)=>step(x,-82,-34);
   let lastGap=NaN,lastAngle=NaN;
-  /** `gap` is the clearance of the tongue from the tube [mm], `angle` the turn of the jaw [rad], positive closing. */
-  return{root,pose(gap:number,angle:number){
+  /** `gap` is the clearance of the tongue from the tube [mm], `bite` the turn of the jaw [rad], positive closing, and `height`
+   *  how far the corners of the mouth are open for a breath [mm]: past what they can give, the jaw hangs. */
+  return{root,pose(gap:number,bite:number,height=0){
+    const angle=bite-Math.asin(parted(height).fall/lever);
     const turn=!(abs(angle-lastAngle)<4e-4);
     if(turn){jaw.rotation.z=angle;for(const f of follow)f(angle);}
     if(turn||!(abs(gap-lastGap)<.02)||gap===0!==(lastGap===0)){
