@@ -57,6 +57,7 @@ fn quoted(value: &str) -> String {
     push_json_string(&mut text, value);
     text
 }
+const UNKNOWN_RUN: &str = "cli-study-unknown-run";
 fn failure_output(command: &'static str, mode: OutputMode, e: Failure) -> CommandOutput {
     refusal(
         mode,
@@ -65,7 +66,11 @@ fn failure_output(command: &'static str, mode: OutputMode, e: Failure) -> Comman
             command,
             e.code,
             e.message,
-            "inspect the named declaration or ledger failure; use examples/marquee/thermal-2d.fsim for the supported study",
+            if e.code == UNKNOWN_RUN {
+                "pass the study's id together with the ledger file that it was run in"
+            } else {
+                "inspect the named declaration or ledger failure; use examples/marquee/thermal-2d.fsim for the supported study"
+            },
         ),
         None,
     )
@@ -1052,6 +1057,13 @@ fn load(ledger: &Ledger, pointer: &str) -> Result<Loaded> {
                 "expected study- followed by a 64-digit receipt hash",
             )
         })?;
+    // A study that no other kind claims comes here, also one that this ledger never held.
+    if ledger.artifact_info(&hash)?.is_none() {
+        return Err(fail(
+            UNKNOWN_RUN,
+            format!("no study `{pointer}` is in this ledger"),
+        ));
+    }
     let bytes = artifact(ledger, hash, RECEIPT_KIND)?;
     let text = std::str::from_utf8(&bytes).map_err(|e| fail("cli-study-receipt", e.to_string()))?;
     let value = JsonValue::parse(text).map_err(|e| fail("cli-study-receipt", e.to_string()))?;
@@ -1616,6 +1628,30 @@ mod tests {
             bad.to_str().unwrap(),
         ]);
         assert_ne!(refused.exit_code, exit::SUCCESS);
+    }
+
+    #[test]
+    fn a_study_that_was_run_in_another_ledger_is_said_to_be_missing_from_this_one() {
+        let ledger = scratch().join("other.db");
+        let ledger = ledger.to_str().unwrap();
+        drop(Ledger::open(ledger).unwrap());
+        let run = format!("study-{}", "0".repeat(64));
+        for words in [
+            vec!["report", &run, ledger],
+            vec!["package", &run, ledger],
+            vec!["study", "--resume", &run, ledger],
+        ] {
+            let out = cli(&words);
+            assert_eq!(out.exit_code, exit::REFUSED, "{words:?}");
+            assert!(
+                out.stderr.contains("cli-study-unknown-run"),
+                "{}",
+                out.stderr
+            );
+            assert!(out.stderr.contains(&run), "{}", out.stderr);
+            assert!(out.stderr.contains("the ledger file"), "{}", out.stderr);
+            assert!(!out.stderr.contains("thermal-2d"), "{}", out.stderr);
+        }
     }
 
     #[test]
