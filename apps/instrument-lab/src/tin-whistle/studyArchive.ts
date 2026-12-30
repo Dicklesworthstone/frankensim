@@ -2,6 +2,7 @@ import {type Note} from "./jig.ts";
 import {verify} from "./archive.ts";
 import {crossing} from "./microscope.ts";
 import {reply,type Gesture,type Trial} from "./rehearsal.ts";
+import {insistOn} from "../insist.ts";
 
 type FileRef={sha:string;path:string;length:number};
 export type Body="concert"|"clare"|"cool"|"sweep";
@@ -42,16 +43,10 @@ export async function readBound(file:FileRef,digest:string,raw:ArrayBuffer){
   return raw.slice(68);
 }
 async function load(file:FileRef,digest:string){
-  if(file.path.endsWith(".bin")){
-    // Bound both the headers and the streamed body. Otherwise a stalled
-    // request can keep every instrument control disabled indefinitely.
-    const signal=AbortSignal.timeout(90000);
-    let response=await fetch(__AIR_ROOT__+file.path,{signal});
-    if(!response.ok)response=await fetch(__AIR_ROOT__+file.path,{signal,cache:"reload"});
-    if(!response.ok||!response.body)throw Error("Missing pressure data "+response.status);
-    const body=response.body.pipeThrough(new DecompressionStream("gzip"));
+  if(file.path.endsWith(".bin"))return insistOn(__AIR_ROOT__+file.path,async packed=>{
+    const body=new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
     return readBound(file,digest,await new Response(body).arrayBuffer());
-  }
+  });
   const script=document.createElement("script") as HTMLScriptElement & {payload?:string};
   script.src=__AIR_ROOT__+file.path;
   const encoded=await new Promise<string>((ok,no)=>{
@@ -70,7 +65,7 @@ export function loadHead(b:Manifest){
     const data=meshBytes(bytes,true);
     await verify({bytes:data.byteLength,url:b.head.path,sha256:b.meshTag},data);
     return data;
-  }));
+  }).catch(e=>{models.delete(b.meshTag);throw e;}));
   return models.get(b.meshTag)!;
 }
 
@@ -111,7 +106,8 @@ export async function tryRoll(b:Recording,roll:Stroke){
 let observer:Promise<WebAssembly.Module>|undefined;
 function sensorFor(b:Manifest){
   if(b.observer.sha===b.wasm.sha)return solver(b);
-  return observer??=load(b.observer,b.source.solver).then(bytes=>WebAssembly.compile(bytes));
+  return observer??=load(b.observer,b.source.solver).then(bytes=>WebAssembly.compile(bytes))
+    .catch(e=>{observer=undefined;throw e;});
 }
 export async function tryBreath(b:Recording,gesture:Gesture,second:boolean){
   if(!engine)throw Error("Instrument unavailable");

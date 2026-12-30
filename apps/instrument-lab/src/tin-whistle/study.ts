@@ -13,6 +13,8 @@ import {listen,capsule} from "./listening.ts";
 import {instruction,cameraFor,type Lens} from "./lessons.ts";
 import {scoreView} from "./scoreView.ts";
 import {playAsMusic} from "../live/liveAudio.ts";
+import {onLine,program} from "../insist.ts";
+import {timelineKeys} from "../handling.ts";
 useWorker(new FieldWorker());
 import {clamp} from "./observatory.ts";
 
@@ -43,8 +45,14 @@ const inspection=inspector(controls,schedule,i=>scene?.frameAt(i),(index,play)=>
 },ear=>{receiver.value=String(ear);receiver.dispatchEvent(new Event("change"));},()=>scene?.adjust(0));
 let ctx:AudioContext|undefined,source:ReturnType<typeof listen>|undefined;
 const context=()=>{
-  if(!ctx)playAsMusic();
-  return ctx??=new AudioContext({sampleRate:48000});
+  if(ctx)return ctx;
+  playAsMusic();
+  const made=ctx=new AudioContext({sampleRate:48000});
+  // A call or an alarm takes the speaker away. The live whistle says so itself.
+  made.onstatechange=()=>{
+    if(made.state!=="running"&&source)silent("The sound was interrupted. Press Play to go on.");
+  };
+  return made;
 };
 const lab=workshop(context);
 const breath=breathLab(context,schedule);
@@ -52,11 +60,17 @@ const live=playable(context,()=>{
   if(a)schedule();
   else void choose("concert",query.has("gold"));
 });
+// The instrument needs its solver and its mesh. It does not wait for the
+// recital, and it still plays when the recital cannot be had.
 btn("play-live").onclick=()=>{
-  if(!a||loading||bad)return;
   pausePlayback();
-  void live.open(a,prepareScene(gold));
+  const metal=a?gold:query.has("gold"),b=a??book("concert",metal);
+  void live.open(b,prepareScene(metal).then(s=>{
+    if(!a)s?.resizeBody(Float32Array.from(b.geometry));
+    return s;
+  }));
 };
+btn("play-live").disabled=false;
 btn("breathe").onclick=()=>{
   if(!a||!scene||loading||bad)return;
   pausePlayback();breath.open(a,scene);
@@ -83,16 +97,48 @@ function stop(){
   btn("play").classList.remove("active");
   write("play","Play");btn("play").setAttribute("aria-label","Play");toggle("crawl",false);
 }
+// The dialogs look after their own controls, and the live whistle's door
+// stays open.
+const desk=()=>Array.from(document.querySelectorAll<HTMLButtonElement>("main :is(button,select,input)"))
+  .filter(b=>b.id!=="play-live");
+const why=(reason:unknown)=>reason instanceof Error?reason.message:String(reason);
+/** There is no performance to show. */
 function error(reason:unknown){
-  bad=true;intent++;stop();lab.close();breath.close();live.close();
-  for(const b of document.querySelectorAll("button,select,input"))b.setAttribute("disabled","");
-  btn("retry").hidden=false;btn("retry").disabled=false;
-  write("status","Playback stopped. "+(reason instanceof Error?reason.message:String(reason)));
+  bad=true;intent++;stop();
+  for(const b of desk())b.disabled=true;
+  write("retry","Reload studio");btn("retry").hidden=btn("retry").disabled=false;
+  write("status","The performance could not be opened. "+why(reason));
   document.body.dataset.ready="error";
   el("stage").setAttribute("aria-busy","false");write("loadingText","Load failed");
   write("context","Check the message below the studio.");
 }
-btn("retry").onclick=()=>location.reload();
+// One file that cannot be had costs its own second of the performance and
+// not the studio. Ask for it again on request, and reload the page if that
+// did not help.
+let offline=false,asked=false,missing="";
+function miss(reason:unknown,key=""){
+  if(!a){error(reason);return;}
+  // Redrawing the same instant does not ask again by itself.
+  missing=key;
+  stop();
+  write("retry",asked?"Reload studio":"Try again");btn("retry").hidden=false;
+  write("status","This part could not be loaded. "+why(reason));
+}
+function calm(){
+  missing="";btn("retry").hidden=true;
+  if(!offline)write("status","");
+}
+function silent(message:string){stop();schedule();write("status",message);}
+btn("retry").onclick=()=>{
+  if(bad||asked){location.reload();return;}
+  asked=true;calm();waiting=microJob="";schedule();
+};
+onLine(lost=>{
+  offline=lost;
+  const opening=live.active()&&el("live").dataset.status==="loading";
+  write(opening?"live-help":"status",lost?"The connection was lost. Loading goes on as soon as it is back.":
+    opening?"Starting the 48 kHz air column…":loading?"Checking the performance and its field recordings…":"");
+});
 function schedule(){
   if(requestId)return;
   requestId=requestAnimationFrame(()=>{requestId=0;render();});
@@ -119,26 +165,29 @@ function render(){
   const available=a.hasPage(second)&&a.hasAudio(second,side())&&(lens!=="space"||a.hasRays(second));
   const detail=fine&&a.hasDetail(second)?a.instant(index):undefined;
   const rawKey=a.digest+":"+second;
-  if(fine&&!detail&&microJob!==rawKey){
+  if(missing&&missing!==key)calm();
+  if(fine&&!detail&&microJob!==rawKey&&!missing){
     const current=a;
     microJob=rawKey;
     void a.microscope(second).then(()=>{
       if(microJob===rawKey)microJob="";
       if(a===current)schedule();
     }).catch(e=>{
-      if(microJob===rawKey){microJob="";if(a===current&&jetView()&&!source)error(e);}
+      if(microJob===rawKey){microJob="";if(a===current&&jetView()&&!source)miss(e,key);}
     });
   }
-  if(waiting!==key||(!available&&!a.inFlight(second,side(),lens==="space"))){
+  if(!missing&&(waiting!==key||(!available&&!a.inFlight(second,side(),lens==="space")))){
     waiting=key;
     const current=a,ear=side(),space=lens==="space";
     for(const i of [second,...left?[second-1]:[],...right?[second+1]:[]]){
       void prepare(current,i,ear,space).then(()=>{
-        if(a===current)schedule();
+        if(a!==current)return;
+        if(waiting===key&&i===second)asked=false;
+        schedule();
       }).catch(e=>{
         // Abandoned seeks and speculative lookahead cannot invalidate
         // verified audio. Retry a failed neighbour when it becomes current.
-        if(a===current&&waiting===key&&i===second)error(e);
+        if(a===current&&waiting===key&&i===second)miss(e,key);
       });
     }
   }
@@ -187,16 +236,16 @@ function start(){
   if(time>=a.duration)time=0;
   try{
     ctx=context();
-    if(ctx.sampleRate!==48000)return error("This audio device did not accept 48 kHz.");
-    void ctx.resume().catch(e=>{if(source===session)error(e);});
-  }catch(e){error(e);return;}
-  cue=false;
+    if(ctx.sampleRate!==48000)return silent("This audio device did not accept 48 kHz.");
+    void ctx.resume().catch(()=>{if(source===session)silent("The browser held the sound back. Press Play again.");});
+  }catch(e){silent("The sound could not start. "+why(e));return;}
+  cue=false;calm();
   if(loop&&(time>=loopEnd||time<loopStart))time=loopStart;
   window.frameElement?.dispatchEvent(new Event("studio-play"));
   btn("play").setAttribute("aria-label","Pause");
   const session=listen(ctx,a,side(),time,loop?[loopStart,loopEnd]:null,()=>{
     stop();time=a?.duration??0;schedule();
-  },error,starved=>{if(!loading)write("status",starved?"Waiting for verified audio…":"");});
+  },miss,starved=>{if(!loading&&!offline)write("status",starved?"Waiting for verified audio…":"");});
   source=session;
   btn("play").classList.add("active");write("play","Pause");schedule();
 }
@@ -213,7 +262,7 @@ function jump(t:number){
   if(!a||loading||bad)return;
   const resume=!!source;
   stop();cue=false;waiting="";
-  unloop();
+  calm();unloop();
   time=clamp(t,0,a.duration);
   if(resume)start();
   schedule();
@@ -311,20 +360,41 @@ let savedBody:Body="concert",savedSide="0";
 let drawing:Promise<typeof scene>|undefined;
 function prepareScene(aurum:boolean){
   const original=book("clare");
-  return drawing??=Promise.all([import("./recitalStage.ts"),loadHead(original)]).then(async ([{stage},data])=>{
-    const next=await stage(el("stage"),el("renderer"),Float32Array.from(original.geometry),data,inset,aurum);
-    // The recording or even a material change may finish before the mesh.
-    if(a){
-      next.resizeBody(a.g);
-      next.metal(gold);
-      btn("breathe").disabled=loading||bad;
-      schedule();
+  return drawing??=(async()=>{
+    let parts;
+    try{parts=await Promise.all([program(()=>import("./recitalStage.ts")),loadHead(original)]);}
+    catch{
+      // The download failed and not the graphics. The next change of
+      // whistle, or opening the live one, asks again.
+      drawing=undefined;
+      write("renderer","The 3D view did not arrive · traces active");
+      return undefined;
     }
-    return scene=next;
-  }).catch(()=>{
-    write("renderer","3D unavailable · traces active");
-    return undefined;
-  });
+    try{
+      const next=await parts[0].stage(el("stage"),el("renderer"),Float32Array.from(original.geometry),parts[1],inset,aurum);
+      // The recording or even a material change may finish before the mesh.
+      if(a){
+        next.resizeBody(a.g);
+        next.metal(gold);
+        btn("breathe").disabled=loading||bad;
+        schedule();
+      }
+      return scene=next;
+    }catch{
+      write("renderer","3D unavailable · traces active");
+      return undefined;
+    }
+  })();
+}
+// Everything on the desk that this take has a use for.
+function unlock(){
+  const sweep=a?.id==="sweep";
+  for(const b of desk())b.disabled=false;
+  btn("breathe").disabled=!scene;
+  for(const b of [driver,receiver,bar,btn("before"),btn("after"),...views.filter(v=>v.dataset.view==="space")])b.disabled=sweep;
+  loading=false;
+  document.body.dataset.ready="yes";
+  el("stage").setAttribute("aria-busy","false");
 }
 async function choose(id:Body,aurum=gold){
   if(loading||bad)return;
@@ -344,8 +414,15 @@ async function choose(id:Body,aurum=gold){
   }
   const ear=sweep?-1:Number(leaving?savedSide:receiver.value);
   document.body.dataset.ready="loading";
-  write("status","Checking the performance and its field recordings…");
-  for(const b of document.querySelectorAll("button,select,input"))b.setAttribute("disabled","");
+  calm();
+  if(!offline)write("status","Checking the performance and its field recordings…");
+  // A disabled control drops the keyboard's place. Give it back afterwards.
+  const place=document.activeElement;
+  const settle=()=>{
+    unlock();
+    if(document.activeElement===document.body&&place instanceof HTMLElement)place.focus({preventScroll:true});
+  };
+  for(const b of desk())b.disabled=true;
   // The current take remains audible while loading. Pause must still work.
   btn("play").disabled=!source;
   try{
@@ -382,16 +459,12 @@ async function choose(id:Body,aurum=gold){
     records.delete(m.digest);records.set(m.digest,loaded);
     while(records.size>2)records.delete(records.keys().next().value!);
     progress.value=100;
-    el("stage").setAttribute("aria-busy","false");
     score=scoreView(a,el("wave") as HTMLCanvasElement,roll);
     bar.replaceChildren(...score.bars.map(n=>new Option(n.bar?"Bar "+n.bar:sweep?"Sweep":"Call",String(n.bar))));
     teacher=instruction(a,jump,schedule,teacher?.focus());
     seek.max=String(a.n*16-1);
     show(sweep&&entering?"sweep":lens==="sweep"&&!sweep?"whistle":lens);
     write("sweep",sweep?"Return to the jig":"One breath, two octaves ↗");
-    for(const b of document.querySelectorAll("button,select,input"))b.removeAttribute("disabled");
-    btn("breathe").disabled=!scene;
-    for(const b of [driver,receiver,bar,btn("before"),btn("after"),...views.filter(v=>v.dataset.view==="space")])b.disabled=sweep;
     for(const id of ["turn","height","call","shape","rest"])el(id).hidden=sweep;
     if(sweep){
       receiver.value="-1";driver.value="concert";
@@ -402,13 +475,19 @@ async function choose(id:Body,aurum=gold){
       else if(id==="clare")hint("The tube and windway are longer. Listen to the same run one semitone lower.");
     }
     describe(r);metalInfo(r);
-    write("status","");loading=false;
-    document.body.dataset.ready="yes";
     document.body.dataset.body=id;
+    settle();calm();
     render();
     if(resume&&token===intent)start();
     else if(wasSlow&&token===intent){from=time;stamp=performance.now();slow=true;toggle("crawl",true);schedule();}
-  }catch(e){loading=false;error(e);}
+  }catch(e){
+    if(!a){loading=false;error(e);return;}
+    // The take that was playing is still whole. Go back to it.
+    settle();
+    driver.value=a.id==="sweep"?"concert":a.id;
+    write("status","That performance could not be loaded, so this one stays. "+why(e));
+    schedule();
+  }
 }
 // Start the counterfactual only on explicit interest. A speculative
 // network failure must never stop a verified take already playing.
@@ -471,6 +550,7 @@ seek.oninput=()=>{
   scrubTimer=window.setTimeout(commitDrag,90);
 };
 seek.onchange=commitDrag;
+timelineKeys(seek,6000,()=>{commitDrag();play();});
 roll.onclick=e=>jump(locate((e.clientX-roll.getBoundingClientRect().left)/roll.clientWidth));
 for(const b of views)b.onclick=()=>{
   const next=b.dataset.view as Lens;

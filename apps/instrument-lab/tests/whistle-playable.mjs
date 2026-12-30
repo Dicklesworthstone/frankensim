@@ -413,4 +413,30 @@ try{
   await page.waitForSelector(".bench #stage canvas");
   assert.deepEqual(errors,[]);
   console.log("PASS return to score, E flat and exit during held note");
+  if(!remote){
+    // The instrument opens and sounds while the recital is still on its
+    // way, and also when the recital cannot be had.
+    const recital="**/air/concert/overview-*.bin",gate=Promise.withResolvers();
+    await page.route(recital,async r=>{await gate.promise;await r.fulfill({status:404});});
+    await page.goto(url);
+    await page.click("#play-live");await ready();
+    await page.keyboard.down("f");await check("A♭5",775,900);
+    gate.resolve();
+    await page.waitForSelector("body[data-ready=error]");
+    await check("A♭5",775,900);
+    await page.keyboard.up("f");await off();
+    await page.waitForSelector("#live-scene #stage canvas[data-camera=holes]");
+    await page.click("#live-exit");
+    assert.match(await page.textContent("#status"),/could not be opened/);
+    assert.equal(await page.isEnabled("#play-live"),true);
+    // A phone on its side reaches every key without scrolling.
+    await page.setViewportSize({width:844,height:390});
+    await page.click("#play-live");await ready();
+    const below=await page.evaluate(()=>[...document.querySelectorAll("#live-keys button")]
+      .filter(b=>b.offsetParent&&b.getBoundingClientRect().bottom>innerHeight).length);
+    await page.screenshot({path:prefix+"-landscape.png"});
+    assert.equal(below,0,"Keys below the screen");
+    assert.equal(await page.evaluate(()=>document.querySelector("#live").scrollWidth>document.querySelector("#live").clientWidth+1),false);
+    console.log("PASS live whistle without the recital, and on its side");
+  }
 }finally{await browser?.close();server.close()}

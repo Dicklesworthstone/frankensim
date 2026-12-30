@@ -1,5 +1,6 @@
 import * as T from "three";
 import {recitalChoice} from "../recitalRenderer";
+import {pinch} from "../handling.ts";
 import {model,type History,type View} from "./model.ts";
 import {anatomy,anatomyLabels,type Gesture} from "../windAnatomy.ts";
 
@@ -497,8 +498,11 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   observer.observe(host);
   window.addEventListener("resize",request);
   let drag:{x:number;y:number;id:number}|undefined;
+  // The finger that stays after a pinch does not turn the whistle.
+  const pinching=pinch(host,factor=>{adjust(factor);drag=undefined;});
   host.onpointerdown=e=>{
     host.setPointerCapture(e.pointerId);
+    if(pinching())return;
     drag={x:e.clientX,y:e.clientY,id:e.pointerId};
   };
   host.onpointermove=e=>{

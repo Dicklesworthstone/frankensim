@@ -14,6 +14,7 @@ import {midiPermission} from "../live/midiInput.ts";
 import type {Held} from "../live/monophonicMidi.ts";
 import {controller,fingering,gesture,midiName} from "./controller.ts";
 import {liveArticulation} from "./liveArticulation.ts";
+import {insistOn} from "../insist.ts";
 import "./playable.css";
 
 type Scene=Awaited<ReturnType<typeof stage>>;
@@ -38,10 +39,8 @@ const transposed:Record<string,string>={D:"E♭","E♭":"E",E:"F",F:"F♯","F♯
 // solved on an earlier device without them, so don't take the recital's.
 let compiled:Promise<WebAssembly.Module>|undefined;
 function solver(){
-  return compiled??=fetch(liveDevice).then(async r=>{
-    if(!r.ok)throw Error("Cannot load the live air column.");
-    return WebAssembly.compile(await r.arrayBuffer());
-  }).catch(e=>{compiled=undefined;throw e;});
+  return compiled??=insistOn(liveDevice,bytes=>WebAssembly.compile(bytes))
+    .catch(e=>{compiled=undefined;throw e;});
 }
 
 export function playable(context:()=>AudioContext,restore:()=>void){
@@ -52,6 +51,8 @@ export function playable(context:()=>AudioContext,restore:()=>void){
   let pulsate=false;
   const keyboard=get("live-keys"),scope=get("live-wave") as HTMLCanvasElement;
   const help=get("live-help"),reading=get("live-reading");
+  // Messages are read out. The readings that follow every breath are not.
+  const tell=(message:string)=>{help.ariaLive="polite";help.textContent=message;};
   const labels=get("live-labels");
   const lens=get("live-strokes") as HTMLCanvasElement,follow=get("live-follow") as HTMLButtonElement;
   const strokes=liveArticulation(lens,follow);
@@ -124,7 +125,8 @@ export function playable(context:()=>AudioContext,restore:()=>void){
     const pulse=grip?.vibrato?"Vibrato · "+(grip.pad<0?"breath":rig?
       digitName(digitAt[5-grip.pad]!,rig):"hole "+(6-grip.pad)):"";
     const text=[input,breath,pulse].filter(Boolean).join(" · ")||hint;
-    if(help.textContent!==text)help.textContent=text;
+    if(help.textContent===text)return;
+    help.ariaLive="off";help.textContent=text;
   }
   function draw(){
     raf=0;
@@ -258,7 +260,7 @@ export function playable(context:()=>AudioContext,restore:()=>void){
   }
   function problem(message:string){
     disconnect();
-    help.textContent=message;
+    tell(message);
     dialog.dataset.status="error";
     reading.textContent="Audio paused";
   }
@@ -286,7 +288,12 @@ export function playable(context:()=>AudioContext,restore:()=>void){
   keyboard.onpointermove=e=>{
     if(keyboard.hasPointerCapture(e.pointerId))hold(String(e.pointerId),keyAt(e)??undefined);
   };
-  keyboard.onpointerup=keyboard.onpointercancel=keyboard.onlostpointercapture=e=>hold(String(e.pointerId));
+  keyboard.onpointercancel=keyboard.onlostpointercapture=e=>hold(String(e.pointerId));
+  keyboard.onpointerup=e=>{
+    hold(String(e.pointerId));
+    // A finger's touch counts as a tap only once it lifts.
+    if(active()&&node)resume();
+  };
   window.addEventListener("keydown",e=>{
     if(!active()||e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey)return;
     // Keep native selection and keyboard focus. A wheel assignment
@@ -400,7 +407,7 @@ export function playable(context:()=>AudioContext,restore:()=>void){
       const attach=controller(held,eb,{
         available:valid,white,
         outside:(name,note)=>{
-          help.textContent=name+" · "+midiName(note)+(white()?" · Use a white key":" · Outside this scale.");
+          tell(name+" · "+midiName(note)+(white()?" · Use a white key":" · Outside this scale."));
         },
         change:(pressed,release)=>{
           const k=selected();
@@ -420,7 +427,7 @@ export function playable(context:()=>AudioContext,restore:()=>void){
           accept(message,time){
             if(!valid()||document.hidden)return;
             if(ctx.state!=="running"&&message.kind==="noteon"){
-              help.textContent="Choose Enable sound, then play your note again.";
+              tell("Choose Enable sound, then play your note again.");
               return;
             }
             midiTime=Number.isFinite(time)?time:undefined;
@@ -458,7 +465,7 @@ export function playable(context:()=>AudioContext,restore:()=>void){
     const current=++epoch,eb=b.body!=="clare";
     get("live-card").textContent=(eb?"E♭":"D")+" · "+(b.source.wall.aurum?"14K gold":"Brass")+" · Near mic";
     reading.textContent="Preparing…";get("live-pitch").textContent="— Hz";
-    help.textContent="Starting the 48 kHz air column…";
+    tell("Starting the 48 kHz air column…");
     devices.textContent="Preparing…";
     connect.disabled=true;layout.hidden=audio.hidden=true;
     get("live-range").textContent="";
@@ -536,7 +543,7 @@ export function playable(context:()=>AudioContext,restore:()=>void){
       showView(view);
       pressure.dispatchEvent(new Event("input"));
       dialog.dataset.status="ready";
-      help.textContent=hint;
+      tell(hint);
       schedule();
     }catch(e){
       if(epoch===current)problem(e instanceof Error?e.message:"Could not start live audio.");

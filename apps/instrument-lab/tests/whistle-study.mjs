@@ -54,6 +54,7 @@ try{
       return connect.call(this,target,...args);
     };
     AudioBufferSourceNode.prototype.start=function(...args){
+      window.speaker=this.context;
       const b=this.buffer;
       const entry={rate:b.sampleRate,channels:b.numberOfChannels,n:b.length,
         direct:this.direct,pitch:this.playbackRate.value,offset:args[1]??0,start:args[0],
@@ -483,6 +484,55 @@ try{
     await click("retry");await ready("concert");
     assert.equal(await page.locator("#play").isEnabled(),true);
     assert.deepEqual(errors,[]);
+  }
+  if(!remote){
+    // What goes wrong on a train: the line drops, one file is missing, a
+    // call takes the speaker. Each costs its own moment and not the studio.
+    await page.goto(url,{waitUntil:"domcontentloaded"});await ready("concert");
+    const says=text=>page.waitForFunction(t=>document.getElementById("status").textContent.includes(t),text);
+    const second=n=>"**/concert/part"+n+"-*.bin";
+    await page.route(second(20),r=>r.abort());
+    await seekTo(20*6000+900);await says("connection was lost");
+    assert.equal(await page.isEnabled("#play"),true);
+    await page.unroute(second(20));
+    await waitAt(20*6000+900);
+    assert.equal(await page.innerText("#status"),"");
+    let requests=0;
+    await page.route(second(30),r=>{requests++;return r.fulfill({status:404});});
+    await seekTo(30*6000+900);await says("could not be loaded");
+    const asked=requests;
+    await page.evaluate(()=>dispatchEvent(new Event("resize")));
+    await page.waitForTimeout(500);
+    assert.equal(requests,asked,"A missing file must not be asked for again on every redraw");
+    assert.equal(await page.getAttribute("body","data-ready"),"yes");
+    await seekTo(10*6000+900);await waitAt(10*6000+900);
+    assert.equal(await page.innerText("#status"),"");
+    assert.equal(await page.isVisible("#retry"),false);
+    await seekTo(30*6000+900);await says("could not be loaded");
+    await page.unroute(second(30));
+    await click("retry");await waitAt(30*6000+900);
+    // The performance that plays survives one that cannot be had.
+    await page.route("**/gold-concert/overview-*.bin",r=>r.fulfill({status:404}));
+    await page.focus("#material");await page.keyboard.press("Enter");
+    await says("this one stays");
+    assert.equal(await page.getAttribute("#material","aria-pressed"),"false");
+    assert.equal(await page.evaluate(()=>document.activeElement.id),"material");
+    await page.unroute("**/gold-concert/overview-*.bin");
+    await page.focus("#seek");await page.keyboard.press("ArrowRight");await waitAt(31*6000+900);
+    assert.equal(await page.getAttribute("#seek","aria-valuetext"),"0:31");
+    await page.keyboard.press("PageDown");await waitAt(21*6000+900);
+    await page.keyboard.press("Space");
+    await page.waitForFunction(()=>+document.body.dataset.frame>21*6000+1500);
+    await page.evaluate(()=>window.speaker.suspend());await says("interrupted");
+    assert.equal(await page.getAttribute("#play","aria-label"),"Play");
+    const rest=await at();
+    await page.keyboard.press("Space");
+    await page.waitForFunction(j=>+document.body.dataset.frame>j+600,rest);
+    assert.equal(await page.innerText("#status"),"");
+    await page.keyboard.press("Space");
+    assert.equal(await page.getAttribute("#play","aria-label"),"Play");
+    assert.deepEqual(errors,[]);
+    console.log("PASS lost line, missing files, keys and an interruption");
   }
   // Replay the short, independently checked near-mic solves on the same
   // canvas. Hash what is actually submitted, including every ring-down.
