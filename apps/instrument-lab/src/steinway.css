@@ -11,7 +11,7 @@
 body,h1,h2,h3,p,dl,dd{margin:0}
 [hidden]{display:none!important}
 html{scrollbar-gutter:stable}
-body{background:radial-gradient(80% 65% at 29% -20%,#28242090,transparent)}
+body{--side:17px;padding:0 env(safe-area-inset-right) 0 env(safe-area-inset-left);background:radial-gradient(80% 65% at 29% -20%,#28242090,transparent)}
 main{width:min(95%,1584px);margin:auto;padding:0 0 26px}
 button,select,input{font:inherit;color:inherit;accent-color:var(--brass);cursor:pointer}
 button,select{border:1px solid transparent;border-radius:6px;background:none;min-height:34px;padding:4px 10px;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:7px}
@@ -139,11 +139,15 @@ dialog button{font-size:24px}
 dialog h2{font-size:30px;margin:12px 0}
 dialog h4{font:22px var(--serif);margin:14px 0 6px;color:var(--brass)}
 dialog p{margin-bottom:10px;color:#c8d1d1;line-height:1.65}
-body.wide{overflow:hidden;--tray:70px}
+body.wide{overflow:hidden;--tray:calc(70px + env(safe-area-inset-bottom))}
 .wide .scene{position:fixed;inset:0 0 var(--tray);height:auto;z-index:5;min-height:0}
 .wide .deck,.wide .keyTray{position:fixed;bottom:0;left:0;right:0;z-index:6;background:#101516;height:var(--tray)}
+.wide .deck{padding:11px max(var(--side),env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) max(var(--side),env(safe-area-inset-left))}
+.wide .tools{margin-right:env(safe-area-inset-right)}
+.wide #legend{margin-left:env(safe-area-inset-left)}
+.wide .caption{padding-inline:calc(16px + env(safe-area-inset-left)) calc(16px + env(safe-area-inset-right))}
 .wide #recital[hidden]+.instrument{--tray:clamp(136px,28vh,184px)}
-.wide .keyTray{display:flex;flex-direction:column;padding-bottom:env(safe-area-inset-bottom)}
+.wide .keyTray{display:flex;flex-direction:column;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 .wide .pianoScroll{flex:1}
 .wide .keys{height:100%}
 @media(max-width:1110px){
@@ -156,6 +160,7 @@ body.wide{overflow:hidden;--tray:70px}
   .scene{min-height:395px}
 }
 @media(max-width:940px){
+  body{--side:8px}
   #workspace{grid-template-columns:minmax(0,1fr)}
   #keyboard{display:flex;flex-direction:column;padding:9px}
   .keyTray{order:-1;margin-bottom:10px}
@@ -221,7 +226,7 @@ body.wide{overflow:hidden;--tray:70px}
   .readout button:not(.icon){padding:3px 7px;font-size:12px}
   #strike{min-width:36px}
   .fine{margin:0 0 5px auto}
-  .wide .deck{padding-bottom:max(env(safe-area-inset-bottom),8px)}
+  .wide .deck{padding-block:8px max(env(safe-area-inset-bottom),8px)}
   body.wide{--tray:calc(86px + max(env(safe-area-inset-bottom),8px))}
   footer{align-items:start}
   footer a{min-width:33%;text-align:right}

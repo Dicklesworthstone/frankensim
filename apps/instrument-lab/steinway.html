@@ -37,7 +37,7 @@
       <div class="run">
         <button id="restart" class="icon" title="Return to the beginning" aria-label="Return to the beginning"><svg><use href="#again"/></svg></button>
         <button id="go" class="icon main" title="Play or pause (Space)" aria-label="Play" disabled><svg><use href="#play"/></svg></button>
-        <div class="time"><output id="time">0:00</output> <span id="duration"></span></div>
+        <div class="time"><output id="time" aria-live="off">0:00</output> <span id="duration"></span></div>
       </div>
       <div id="timeline"><canvas id="wave" aria-hidden="true"></canvas><input type="range" id="seek" aria-label="Position in the movement" min="0" max="1" value="0"></div>
       <div class="tempo">
@@ -82,7 +82,7 @@
         <div id="section"></div>
         <h3 id="probe"></h3>
         <div id="switches"></div>
-        <div id="plotHeader"><span id="plotName"></span><output id="plotValue"></output></div>
+        <div id="plotHeader"><span id="plotName"></span><output id="plotValue" aria-live="off"></output></div>
         <canvas id="plot"></canvas>
         <dl id="metrics"></dl>
         <p id="lesson"></p>
@@ -93,11 +93,11 @@
       <div class="readout">
         <span class="small">Strike</span>
         <button class="icon" id="prev" aria-label="Previous strike" title="Previous strike"><svg><use href="#back"/></svg></button>
-        <output id="strike"></output>
+        <output id="strike" aria-live="off"></output>
         <button class="icon flip" id="next" aria-label="Next strike" title="Next strike"><svg><use href="#back"/></svg></button>
         <button id="inspect">Inspect impact</button><button id="lead">Hear lead-in</button>
         <button id="pin" aria-pressed="false" title="Follow just this stroke">Pin</button>
-        <div class="fine"><button id="less" title="One sample back (left arrow)">−1</button><output id="sample" title="Audio sample number">0</output><button id="more" title="One sample forward (right arrow)">+1</button></div>
+        <div class="fine"><button id="less" title="One sample back (left arrow)">−1</button><output id="sample" aria-live="off" title="Audio sample number">0</output><button id="more" title="One sample forward (right arrow)">+1</button></div>
       </div>
       <canvas id="roll" aria-label="Piano roll. Select a note to see its peak hammer force."></canvas>
       <div class="key"><span>Left hand</span><span>Right hand</span><span>Sustain</span><small>Choose a note to stop at impact</small></div>

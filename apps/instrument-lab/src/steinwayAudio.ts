@@ -1,11 +1,26 @@
 // The recital is a single continuous solve. Its four-second files are
 // transport boundaries, never attack triggers. Only Web Audio measures
 // audible time. GPU latency, seeking a plot and prefetching do not advance it.
-import {RATE,clamp,readAsset,readPage,type Mic,type Model,type Page} from "./steinwayTrace";
+import {RATE,clamp,insist,readAsset,readPage,type Mic,type Model,type Page} from "./steinwayTrace";
 
+type Item<T>={pending:Promise<T>;data?:T;stop:AbortController;asked:number};
 class Cache<T> {
-  private items=new Map<number,{pending:Promise<T>;data?:T}>();
-  constructor(private load:(index:number)=>Promise<T>,private capacity=5){}
+  private items=new Map<number,Item<T>>();
+  // How long the last one took to come, in seconds.
+  lag=0;
+  constructor(private name:string,private load:(index:number,signal:AbortSignal)=>Promise<T>,private capacity=5){}
+  private drop(index:number,item:Item<T>){
+    if(this.items.get(index)===item)this.items.delete(index);
+    if(item.data!==undefined)return;
+    this.lag=Math.max(this.lag,(performance.now()-item.asked)/1000);
+    item.stop.abort();
+  }
+  get waiting(){return [...this.items.values()].some(item=>item.data===undefined);}
+  // On a line slower than the motion, the music overtakes its pictures.
+  // Those would only take the line from the sound that comes next.
+  overtaken(index:number){
+    for(const [i,item] of this.items)if(i<index&&item.data===undefined)this.drop(i,item);
+  }
   get(index:number){return this.items.get(index)?.data;}
   request(index:number){
     const prev=this.items.get(index);
@@ -14,13 +29,16 @@ class Cache<T> {
       this.items.set(index,prev);
       return prev.pending;
     }
-    const pending=this.load(index);
-    const item:{pending:Promise<T>;data?:T}={pending};
+    const stop=new AbortController(),pending=insist(this.name,()=>this.load(index,stop.signal),stop.signal);
+    const item:Item<T>={pending,stop,asked:performance.now()};
     this.items.set(index,item);
-    pending.then(data=>{item.data=data;},()=>{
+    pending.then(data=>{item.data=data;this.lag=(performance.now()-item.asked)/1000;},()=>{
       if(this.items.get(index)===item)this.items.delete(index);
     });
-    while(this.items.size>this.capacity)this.items.delete(this.items.keys().next().value!);
+    while(this.items.size>this.capacity){
+      const [oldest,gone]=this.items.entries().next().value!;
+      this.drop(oldest,gone);
+    }
     return pending;
   }
 }
@@ -29,6 +47,10 @@ export type Loop={from:number;to:number};
 type Segment={node:AudioBufferSourceNode;start:number;stop:number;from:number;to:number};
 let context:AudioContext|undefined;
 export function output(){
+  // With its ring switch off an iPhone silences what a page computes, and
+  // still plays music. The recital and the keyboard are music.
+  const {audioSession}=navigator as Navigator&{audioSession?:{type:string}};
+  try{if(audioSession?.type==="auto")audioSession.type="playback";}catch{/* The browser keeps its own choice. */}
   return context??=new AudioContext({sampleRate:RATE,latencyHint:"interactive"});
 }
 
@@ -43,18 +65,24 @@ export class Recital {
   private slow=false;
   private extending=false;
   private draining=false;
+  private asked=-1;
+  private heard=-1;
   private destination?:GainNode;
   private level=.8;
   playing=false;
   buffering=false;
+  // The scheduled sound has run out before the next page of it arrived.
+  dry=false;
+  // A call or a locked phone has stopped the device's clock.
+  halted=false;
   rate=1;
   loop?:Loop;
   constructor(readonly model:Model,readonly mic:Mic,private change:()=>void,private fail:(e:unknown)=>void,previous?:Recital){
-    this.pages=previous?.model===model?previous.pages:new Cache(i=>readPage(model,i));
+    this.pages=previous?.model===model?previous.pages:new Cache("The picture",(i,signal)=>readPage(model,i,signal));
     const files=model.files[mic];
     if(!files || files.length!==model.files.pages.length)throw new Error("Listening position unavailable");
-    this.sound=new Cache(async i=>{
-      const data=await (await readAsset(files[i]!)).arrayBuffer();
+    this.sound=new Cache("The sound",async(i,signal)=>{
+      const data=await (await readAsset(files[i]!,"high",signal)).arrayBuffer();
       const buffer=await output().decodeAudioData(data);
       const count=Math.min(this.size,this.end-i*this.size);
       if(buffer.sampleRate!==RATE || buffer.length!==count || buffer.numberOfChannels!==(mic==="direct"?1:2))
@@ -95,6 +123,22 @@ export class Recital {
     const [page]=await Promise.all([this.pages.request(i),this.sound.request(i)]);
     return page;
   }
+  // The next picture to load while the music plays, -1 for none now. On a
+  // line slower than the pictures two at once would share it, and neither
+  // would come in time. So one is loaded after the other, and always the
+  // first that will still be needed when it is here.
+  ahead(s:number){
+    if(!this.playing||this.slow||this.loop)return;
+    const i=this.index(s);
+    this.pages.overtaken(i);
+    // One that failed is asked for again only on the next page.
+    if(i!==this.heard){this.heard=i;this.asked=-1;}
+    if(this.pages.waiting)return -1;
+    const here=s+this.pages.lag*RATE,late=this.pages.get(i)||this.index(here+.5*RATE)!==i;
+    const next=late?Math.max(i+1,this.index(here+3*RATE)):i;
+    if(next===this.asked||next*this.size>=this.end)return -1;
+    return this.asked=next;
+  }
   // Includes the preceding page in an analysis window at a seam. A
   // missing packet is unknown, unlike silence outside the movement.
   pressure(start:number,length:number,channel=0){
@@ -114,7 +158,7 @@ export class Recital {
   private stop(){
     ++this.epoch;
     clearInterval(this.timer);
-    this.playing=this.slow=this.extending=this.buffering=this.draining=false;
+    this.playing=this.slow=this.extending=this.buffering=this.draining=this.dry=this.halted=false;
     for(const part of this.chain){part.node.stop();part.node.disconnect();}
     this.chain=[];
     this.destination?.disconnect();
@@ -126,6 +170,7 @@ export class Recital {
   dispose(){this.stop();}
   seek(s:number,play=this.playing){
     this.stop();
+    this.asked=-1;
     this.paused=clamp(Math.round(s),0,this.end-1);
     if(this.loop && (this.paused<this.loop.from||this.paused>=this.loop.to))this.loop=undefined;
     if(play)this.play();
@@ -152,6 +197,11 @@ export class Recital {
       }else if(this.draining){
         if(this.position()===this.end-1)this.pause();
       }else if(!this.extending && this.destination && output().state==="running")void this.extend(id);
+      if(this.playing && !this.slow){
+        const {state,currentTime}=output(),halted=!this.buffering&&state!=="running";
+        const dry=!this.draining && !!this.chain.length && this.chain.at(-1)!.stop<=currentTime;
+        if(halted!==this.halted||dry!==this.dry){this.halted=halted;this.dry=dry;this.change();}
+      }
     },90);
     this.change();
   }

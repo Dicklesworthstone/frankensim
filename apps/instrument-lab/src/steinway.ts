@@ -1,6 +1,6 @@
 import "./steinway.css";
 import {Recital,output} from "./steinwayAudio";
-import {editions,readModel,clamp,keyName,RATE,type Edition,type Mic,type Frame,type Note,type Page} from "./steinwayTrace";
+import {editions,readModel,clamp,keyName,nearest,RATE,type Edition,type Mic,type Frame,type Note,type Page} from "./steinwayTrace";
 import type {Stage,Lens,Display} from "./steinwayStage";
 import {initial,byId,write,score,choose,clock,panel,overlay,plotSample,waveform} from "./steinwayPlots";
 import {handName} from "./steinwayContacts";
@@ -59,8 +59,10 @@ let version=0,request=0,scheduled=0,follow=-1,loadingIndex=-1;
 let navigating=false,wasPlaying=false,eventsAt="",error="",lastVolume=.8;
 let bars:[number,number][]=[];
 let pendingModel=true;
+let wished:Lens|undefined,mouse=false,lost=false;
 const status=(s:string)=>write("loading",s);
 const onError=(e:unknown)=>{
+  lost=false;
   error=e instanceof Error?e.message:String(e);
   byId("state").classList.add("error");write("state",error);
   console.error(e);
@@ -72,17 +74,20 @@ function clearError(){
   // The cache drops failed requests. A retry on the same four-second
   // page must also drop the markers that suppress duplicate requests.
   if(error)follow=loadingIndex=-1;
-  error="";byId("state").classList.remove("error");
+  error="";lost=false;byId("state").classList.remove("error");
 }
+// What a screen reader says for the playhead.
+function tell(){if(recital)input("seek").setAttribute("aria-valuetext",clock(recital.position()));}
 function report(){
   if(!recital)return;
-  const running=recital.playing;
+  const running=recital.playing&&!recital.halted;
   button("go").querySelector("use")!.setAttribute("href",running?"#pause":"#play");
   button("go").setAttribute("aria-label",running?"Pause":"Play");
   pressed(button("loop"),!!recital.loop);
   pressed(button("pin"),!!pinned);
   pressed(button("mute"),!recital.volume);
-  if(!error)write("state",loading?"Changing performance…":recital.buffering?"Buffering…":recital.rate!==1?"Silent slow motion":recital.loop?"Looping bar":running?"Playing":"Ready");
+  tell();
+  if(!error)write("state",loading?"Changing performance…":recital.halted?"Paused by this device · press Play":recital.buffering||recital.dry?"Buffering…":recital.rate!==1?"Silent slow motion":recital.loop?"Looping bar":running?"Playing":"Ready");
   invalidate();
 }
 function pin(n?:Note){
@@ -150,6 +155,8 @@ async function changeEdition(kind:Edition,mic:Mic){
     if(id===version){
       loading=false;listeningControls();
       byId("recital").inert=byId("score").inert=button("perform").disabled=button("go").disabled=!recital;report();
+      const lens=wished;wished=undefined;
+      if(lens)view(lens);
     }
   }
 }
@@ -161,7 +168,11 @@ function liveLens(k:Lens){
   return k==="grand"||k==="touch"||k==="action"||k==="strings"||k==="pedal";
 }
 function view(lens:Lens){
-  if(!recital||loading)return;
+  if(!recital||loading){
+    wished=lens;
+    for(const [k,b] of viewButtons)pressed(b,k===lens);
+    return;
+  }
   ++request;
   if(lens!=="live" && live){
     live.dispose();live=undefined;
@@ -198,6 +209,7 @@ function tools(){
     "The 14K gold wire needs a lower tension to stay below its proof stress. Listen one octave lower with a new plate, struts, bridges, hammer shanks and wire. The same player plays the same piece.":
     soft&&lens==="pedal"?lesson+" The left pedal slides the whole action sideways. Each hammer then misses one string of its pair or trio.":lesson);
   const switches=byId("switches");
+  const held=mouse?-1:Array.from(switches.children).indexOf(document.activeElement!);
   switches.replaceChildren();
   const add=(name:string,fn:()=>void,on?:boolean)=>control("switches",name,fn,on);
   const spectrum=lens==="spectrum";
@@ -296,6 +308,7 @@ function tools(){
     if(inspect==="pedal")write("lesson","From left to right, una corda shifts the strike, sostenuto catches held dampers and sustain lifts all dampers. The two switches show estimated travel.");
     live?.draw();
   }
+  if(held>=0)(switches.children[held] as HTMLElement|undefined)?.focus();
 }
 function events(f:Frame){
   const b=f.blow;
@@ -312,7 +325,8 @@ function events(f:Frame){
 function goTo(sample:number,play=false,keep=false){
   ++request;clearError();
   if(!keep)pin();
-  recital.seek(sample,play);
+  // Play at the end begins again. Going there does not.
+  recital.seek(sample,play&&sample<recital.end-1);
 }
 async function impact(n:Note,what:"peak"|"launch"|"lead"="peak",play=false){
   if(live||loading)return;
@@ -331,14 +345,19 @@ async function impact(n:Note,what:"peak"|"launch"|"lead"="peak",play=false){
     else goTo(what==="launch"?b.t:b.peak,play,true);
   }catch(e){if(request===id)onError(e);}
 }
+// The note at the playhead, also while the picture of it still loads.
+function current(){
+  const s=recital.position(),{ordered}=recital.model;
+  return frame&&recital.index(frame.sample)===recital.index(s)?frame.note:ordered[nearest(ordered,s)]!;
+}
 function stepStroke(by:number){
   if(!frame)return;
-  const all=recital.model.fingers.get(display.finger??0)??recital.model.ordered;
-  const i=all.indexOf(frame.note);
+  const list=recital.model.fingers.get(display.finger??0),all=list??recital.model.ordered,note=current();
+  const at=all.indexOf(note),i=at<0?nearest(all,note.launch):at;
   void impact(all[clamp(i+by,0,all.length-1)]!);
 }
 function step(by:number){
-  if(frame){pin(frame.note);goTo(recital.position()+by,false,true);}
+  if(frame){pin(current());goTo(recital.position()+by,false,true);}
 }
 // Use one boundary for stepping, looping and the counter. The hands
 // overlap at bars 26–27, so the last strike can be from the prior bar.
@@ -357,22 +376,28 @@ function goBar(i:number){
   const ix=clamp(i,0,bars.length-1);
   goTo(barStart(ix),recital.playing);
 }
+// The clock follows the sound, also while the picture of it still loads.
+function transport(s:number){
+  // A hand on the playhead shows its own time.
+  if(navigating)return;
+  input("seek").value=String(s);
+  if(byId("time").textContent!==clock(s)&&document.activeElement!==input("seek"))tell();
+  write("time",clock(s));
+  write("sample",String(s));
+  const bar=barAt(s);
+  if(select("bar").selectedIndex!==bar)select("bar").selectedIndex=bar;
+  waveform(recital,s);
+}
 function draw(f:Frame,p:Page){
   frame=f;
   const n=f.note;
   const s=f.sample;
-  if(!navigating)input("seek").value=String(s);
-  write("time",clock(s));
   write("strike",keyName(n.key));
-  write("sample",String(s));
-  const bar=barAt(s);
-  if(select("bar").selectedIndex!==bar)select("bar").selectedIndex=bar;
   if(display.lens==="hands"||display.lens==="touch"){
     const free=display.finger!==undefined&&!pinned&&!f.contacting.has(n.digit);
     write("legend",handName(n.digit)+" · "+(free?"Lifted":keyName(n.key)));
   }
   if(display.lens==="action")write("legend",keyName(n.key)+" · "+((s-n.launch)/48).toFixed(2)+" ms");
-  waveform(recital,s);
   score(recital,f);
   panel(recital,f,p,display);events(f);
 }
@@ -392,13 +417,22 @@ function paint(){
   else{
     const here=recital;
     const s=recital.position(),i=recital.index(s);
-    const p=recital.pages.get(i);
-    if(i!==follow){
+    const p=recital.pages.get(i),next=recital.ahead(s);
+    transport(s);
+    // The music goes on when one picture is lost. So does the page.
+    if(p&&lost&&recital.playing){clearError();report();}
+    const missed=(j:number)=>(e:unknown)=>{
+      // A picture given up on the way is no error.
+      if(recital!==here||here.index(here.position())!==j||e instanceof DOMException&&e.name==="AbortError")return;
+      onError(e);lost=!here.pages.get(j);
+    };
+    if(next!==undefined){
+      follow=-1;
+      if(next>=0)void here.pages.request(next).then(()=>{if(recital===here)invalidate();},missed(next));
+    }else if(i!==follow){
       follow=i;
       for(const j of [i,i+1,i-1])if(j>=0&&j<recital.model.files.pages.length){
-        void here.ready(j*here.size).then(()=>{if(recital===here)invalidate();},e=>{
-          if(recital===here&&recital.index(recital.position())===j)onError(e);
-        });
+        void here.ready(j*here.size).then(()=>{if(recital===here)invalidate();},missed(j));
       }
     }
     if(p){
@@ -409,7 +443,11 @@ function paint(){
       if(!error)write("state","Loading motion…");
       // ready() above reports failures of either stream for the current
       // page. Motion can still paint before the audio decoder finishes.
-      void here.pages.request(i).then(()=>{if(here===recital)invalidate();},()=>{});
+      if(next===undefined)void here.pages.request(i).then(()=>{if(here===recital)invalidate();},()=>{});
+    }
+    if(!p&&frame){
+      const note=current();
+      write("strike",keyName(note.key));score(recital,{...frame,sample:s,note});
     }
     if(recital.playing)invalidate();
     if(!p)return;
@@ -423,14 +461,14 @@ function paint(){
 function toggle(){
   if(!recital||loading||live)return;
   ++request;clearError();
-  if(recital.playing)recital.pause();
+  if(recital.halted)void output().resume().catch(onError);
+  else if(recital.playing)recital.pause();
   else{
     if(recital.rate===1)pin();
     recital.play();
   }
 }
 function volume(value:number){
-  if(value>0)lastVolume=value;
   input("volume").value=String(Math.round(value*100));recital.volume=value;report();
 }
 function enlarge(){
@@ -452,7 +490,10 @@ click("guide",()=>byId<HTMLDialogElement>("method").showModal());
 click("perform",()=>view(live?"grand":"live"));
 click("go",toggle);
 click("restart",()=>goTo(0,recital.playing));
-click("mute",()=>volume(recital.volume?0:lastVolume));
+// Mute returns to the level that was chosen, not to one passed on the way to zero.
+const chosen=()=>{if(recital?.volume)lastVolume=recital.volume;};
+input("volume").onpointerdown=input("volume").onfocus=chosen;
+click("mute",()=>{chosen();volume(recital.volume?0:lastVolume);});
 input("volume").oninput=()=>volume(Number(input("volume").value)/100);
 select("edition").onchange=()=>void changeEdition(select("edition").value as Edition,recital.mic);
 select("mic").onchange=()=>void changeEdition(recital.model.meta.kind,select("mic").value as Mic);
@@ -467,24 +508,39 @@ click("loop",()=>{
   recital.loop={from:a,to:b};goTo(a,recital.playing);
 });
 select("bar").onchange=()=>goBar(select("bar").selectedIndex);
-click("nextBar",()=>goBar(select("bar").selectedIndex+1));
-click("prevBar",()=>goBar(select("bar").selectedIndex-1));
+click("nextBar",()=>goBar(barAt(recital.position())+1));
+click("prevBar",()=>goBar(barAt(recital.position())-1));
 click("prev",()=>stepStroke(-1));click("next",()=>stepStroke(1));
 click("less",()=>step(-1));click("more",()=>step(1));
-click("inspect",()=>{view("action");void impact(frame!.note);});
-click("pin",()=>{++request;pin(pinned?undefined:frame!.note);invalidate();});
-click("lead",()=>void impact(frame!.note,"lead",true));
+click("inspect",()=>{const n=current();view("action");void impact(n);});
+click("pin",()=>{++request;pin(pinned?undefined:current());invalidate();});
+click("lead",()=>void impact(current(),"lead",true));
 click("home",()=>screen3d?.reset());
 click("minus",()=>screen3d?.zoom(1.23));click("plus",()=>screen3d?.zoom(.813));
 click("wide",enlarge);
 const seek=input("seek");
+let moved=false;
 seek.oninput=()=>{
+  moved=true;
   if(!navigating){++request;wasPlaying=recital.playing;recital.pause();navigating=true;}
   waveform(recital,Number(seek.value));write("time",clock(Number(seek.value)));
 };
 seek.onchange=()=>{
   const s=Number(seek.value);
   navigating=false;goTo(s,wasPlaying);wasPlaying=false;
+};
+seek.onfocus=tell;
+// Some phones move a slider only by its thumb, which is not drawn here.
+seek.onpointerdown=()=>{moved=false;};
+seek.onclick=e=>{
+  if(moved||!e.detail||!recital)return;
+  const box=seek.getBoundingClientRect();
+  goTo(clamp((e.clientX-box.left)/box.width,0,1)*(recital.end-1),recital.playing);
+};
+seek.onkeydown=e=>{
+  const by=({ArrowRight:1,ArrowUp:1,ArrowLeft:-1,ArrowDown:-1,PageUp:10,PageDown:-10} as Record<string,number>)[e.key];
+  if(!by||!recital||e.metaKey||e.ctrlKey||e.altKey)return;
+  e.preventDefault();goTo(clamp(recital.position()+by*RATE,0,recital.end-1),recital.playing);
 };
 byId("roll").onclick=e=>{
   const n=choose(e);
@@ -499,12 +555,25 @@ byId("plot").onclick=e=>{
   }
   const s=plotSample(e.offsetX,e.offsetY);if(s!==undefined){pin(frame.note);goTo(s,false,true);}
 };
+// A control keeps the keyboard after a mouse click in most browsers. Space
+// would press it again and the arrows would move it, not the music.
+window.addEventListener("pointerdown",()=>{mouse=true;},true);
+window.addEventListener("keydown",()=>{mouse=false;},true);
+for(const kind of ["click","change"])byId("studio").addEventListener(kind,e=>{
+  const at=document.activeElement;
+  // A list that loses the keyboard closes. It gives it up after the choice.
+  if(at instanceof HTMLSelectElement&&kind==="click")return;
+  if(mouse&&at instanceof HTMLElement&&at!==document.body&&at.contains(e.target as Node))at.blur();
+});
+// A closed dialog gives the keyboard back to the button that opened it.
+byId("method").addEventListener("close",()=>{if(mouse&&document.activeElement instanceof HTMLElement)document.activeElement.blur();});
 window.addEventListener("keydown",e=>{
   if(e.key==="Escape"&&document.body.classList.contains("wide")){enlarge();return;}
   if(!recital||loading||live||e.metaKey||e.ctrlKey||e.altKey||byId<HTMLDialogElement>("method").open)return;
-  if(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)return;
+  if(e.target instanceof HTMLSelectElement||e.target instanceof HTMLInputElement&&e.code!=="Space")return;
   if(e.code==="Space"){
-    if(e.target instanceof HTMLButtonElement&&e.target.id!=="go")return;
+    // A focused button is pressed by the browser, Play included.
+    if(e.target instanceof HTMLButtonElement)return;
     e.preventDefault();if(!e.repeat)toggle();
   }
   if(e.key==="ArrowLeft"||e.key==="ArrowRight"){
@@ -512,6 +581,10 @@ window.addEventListener("keydown",e=>{
   }
 });
 window.addEventListener("resize",invalidate);
+window.addEventListener("online",()=>{if(error&&recital){clearError();report();}});
+document.addEventListener("visibilitychange",()=>{
+  if(!document.hidden&&recital?.playing&&recital.rate===1&&output().state!=="running")void output().resume().catch(()=>{});
+});
 window.addEventListener("pagehide",e=>{
   if(e.persisted){recital?.pause();if(live)view("grand");}
   else{live?.dispose();midi.dispose();recital?.dispose();screen3d?.dispose();}

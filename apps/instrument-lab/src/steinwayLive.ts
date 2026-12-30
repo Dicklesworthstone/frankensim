@@ -30,7 +30,7 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
   const host=byId("keyboard");
   const events=new AbortController(),{signal}=events;
   host.innerHTML=`<div class="choices">
-    <label>Touch <input aria-label="Touch strength" id="hammer" type="range" min="20" max="112" step="1" value="65"><output id="speedMS">1.36 m/s</output></label>
+    <label>Touch <input aria-label="Touch strength" id="hammer" type="range" min="20" max="112" step="1" value="65"><output id="speedMS" aria-live="off">1.36 m/s</output></label>
     <label hidden>Finger <select id="digit"><option value="0" selected>Auto</option><option value="1">Thumb</option><option value="2">Index</option><option value="3">Middle</option><option value="4">Ring</option><option value="5">Little</option></select></label>
     <label hidden>Articulation <select id="articulation"><option value="natural">Natural</option><option value="legato">Legato</option><option value="detached">Detached</option></select></label>
     <button id="silent" aria-pressed="false">Silent key</button>
@@ -164,7 +164,8 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
   function down(id:string,note:number,silent=false,v=touch(),repeat=false,legato=false){
     if(!keys.has(note))return;
     if(pressed.get(id)!==note)up(id);
-    if(ctx.state==="suspended")void ctx.resume().catch(error);
+    // Safari calls the state after a phone call "interrupted".
+    if(ctx.state!=="running")void ctx.resume().catch(error);
     const overlap=[...pressed.values()].includes(note);
     pressed.set(id,note);
     if(!overlap||repeat&&!silent){
@@ -265,12 +266,23 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
     if(pressed.get(id)===key)return;
     up(id);if(b&&keyboard.contains(b))down(id,key,e.shiftKey||silent());
   }
-  keyboard.onpointerdown=e=>{e.preventDefault();keyboard.setPointerCapture(e.pointerId);point(e);};
+  keyboard.oncontextmenu=e=>e.preventDefault();
+  // A screen reader presses a key without any pointer.
+  let lift=0;
+  keyboard.onclick=e=>{
+    const key=Number((e.target as HTMLElement).dataset.key);
+    if(e.detail||!key)return;
+    clearTimeout(lift);up("reader");down("reader",key,silent());
+    lift=window.setTimeout(()=>up("reader"),600);
+  };
+  keyboard.onpointerdown=e=>{e.preventDefault();if(e.button||e.ctrlKey)return;keyboard.setPointerCapture(e.pointerId);point(e);};
   keyboard.onpointermove=e=>{if(keyboard.hasPointerCapture(e.pointerId))point(e);};
   keyboard.onlostpointercapture=keyboard.onpointercancel=keyboard.onpointerup=e=>up("p"+e.pointerId);
   function input(e:KeyboardEvent){
     const id=e.code,hold=e.type==="keydown";
     if(!hold){
+      // A Mac never reports a letter released while Command is down.
+      if(e.key==="Meta")off("Key");
       up(id);if(pedalMap.delete(id))pedals();
       return;
     }
@@ -291,7 +303,9 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
     }
   }
   window.addEventListener("keydown",input,{signal});window.addEventListener("keyup",input,{signal});
-  window.addEventListener("blur",()=>off(),{signal});
+  // Another window takes the computer's keyboard and mouse. MIDI keys and
+  // pedals still arrive, and a held one must not count as released.
+  window.addEventListener("blur",()=>{for(const id of ["Key","Space","Enter","NumpadEnter","p"])off(id);},{signal});
   document.addEventListener("visibilitychange",()=>{if(document.hidden)off();},{signal});
   const connect=byId<HTMLButtonElement>("midi");
   connect.hidden=!midi.available;

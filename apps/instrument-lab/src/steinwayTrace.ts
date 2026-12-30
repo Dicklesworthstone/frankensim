@@ -25,13 +25,48 @@ export const clamp = (x:number, lo:number, hi:number)=>Math.max(lo,Math.min(hi,x
 export const softPedal=(f:Frame)=>f.left?.[2]??(f.controls?.soft?.018:0);
 export const slide=(f:Frame)=>.00324*clamp(softPedal(f)/.015,0,1);
 
-export async function readAsset(name:string) {
-  const r = await fetch(name);
-  if(!r.ok) throw new Error(`Missing recital data (${r.status})`);
-  return r;
+// A line can hang without an error. When nothing has come for this long,
+// a new request has a chance that the old one no longer has. Sound is
+// asked for six seconds before it is due, so it cannot wait as long.
+const SILENCE={high:4000,auto:12000,low:12000};
+export class LineError extends Error {}
+export async function readAsset(name:string,priority:"high"|"low"|"auto"="auto",signal?:AbortSignal) {
+  const watch=new AbortController();
+  const give=()=>watch.abort(signal!.reason);
+  if(signal?.aborted)give();else signal?.addEventListener("abort",give,{once:true});
+  let timer=0;
+  const heard=()=>{
+    clearTimeout(timer);
+    timer=window.setTimeout(()=>watch.abort(new LineError("The connection stalled")),SILENCE[priority]);
+  };
+  const done=()=>{clearTimeout(timer);signal?.removeEventListener("abort",give);};
+  heard();
+  try{
+    const r = await fetch(name,{priority,signal:watch.signal});
+    if(r.status===429||r.status>=500)throw new LineError(`The server is busy (${r.status})`);
+    if(!r.ok) throw new Error(`Missing recital data (${r.status})`);
+    if(!r.body){done();return r;}
+    return new Response(r.body.pipeThrough(new TransformStream<Uint8Array<ArrayBuffer>,Uint8Array<ArrayBuffer>>({
+      transform(part,out){heard();out.enqueue(part);},flush:done})));
+  }catch(e){done();throw e;}
 }
-async function packet<T>(url:string) {
-  const r=await readAsset(url);
+// A phone that changes from one network to another drops what it was
+// loading. Six seconds of sound are scheduled ahead: time to ask again.
+export async function insist<T>(name:string,load:()=>Promise<T>,signal?:AbortSignal) {
+  for(let wait=400;;wait*=2){
+    try{return await load();}
+    catch(e){
+      // Browsers report a lost line as a TypeError, some of them the end
+      // of the silence above as an AbortError.
+      const line=e instanceof TypeError||e instanceof LineError||e instanceof DOMException&&e.name==="AbortError";
+      if(signal?.aborted||!line)throw e;
+      if(wait>3200)throw new LineError(name+" did not arrive. Check the connection and try again.",{cause:e});
+      await new Promise(next=>setTimeout(next,wait));
+    }
+  }
+}
+async function packet<T>(url:string,priority:"low"|"auto"="auto",signal?:AbortSignal) {
+  const r=await readAsset(url,priority,signal);
   if(!r.body) throw new Error("Missing performance stream");
   const bytes=await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
   const header=new DataView(bytes);
@@ -61,7 +96,7 @@ export type Note = {
 export type Model = Awaited<ReturnType<typeof readModel>>;
 export async function readModel(name:Edition) {
   const files=editions[name]!;
-  const {meta,field}=await packet<Meta>(files.model);
+  const {meta,field}=await insist("The score",()=>packet<Meta>(files.model));
   const times=field("ticks"), info=field("notes");
   if(meta.kind!==name || meta.hz!==RATE || !meta.page || times.length%5 || info.length!==times.length*2
     ||files.pages.length!==Math.ceil(meta.samples/meta.page)||!times.length)throw new Error("Inconsistent recital clock");
@@ -140,9 +175,9 @@ export type Blow = {
   point:(sample:number)=>Float32Array;
 };
 export type Press = {note:Note; point:(sample:number)=>Float32Array};
-export async function readPage(model:Model,index:number) {
+export async function readPage(model:Model,index:number,signal?:AbortSignal) {
   const {meta:m,files,notes}=model;
-  const {meta:span,field}=await packet<Span>(files.pages[index]!);
+  const {meta:span,field}=await packet<Span>(files.pages[index]!,"low",signal);
   const {first,end,start,stop}=span, n=end-first;
   if(start>index*m.page||stop<Math.min((index+1)*m.page,m.samples)||n<1)
     throw new Error("Lost a page of the score");
