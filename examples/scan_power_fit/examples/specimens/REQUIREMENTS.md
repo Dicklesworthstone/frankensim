@@ -123,5 +123,4 @@ The first checks lowering, exact clocks, identity, budgets and refusal. The
 second exercises the real physical fit under binding energy, melt-fraction and
 shutdown-rate limits; insertion of requirement times alongside exposure/sensor
 readings; exact fixed-heater export; and unsuccessful input handling. These tests
-were authored but not executed in the delivery environment: DSR, RCH, Cargo,
-rustc and rustfmt could not start because their executables were absent.
+pass (30 December 2026).

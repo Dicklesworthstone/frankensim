@@ -58,14 +58,13 @@ material, geometric or numerical model error. Optional-stopping validity applies
 only to the MC compliance bounds explicitly requested below, not these descriptive
 statistics or the QMC standard errors.
 
-Native checks to execute in the project's Rust/constellation environment:
+Native checks:
 
 ```sh
 rch exec -- cargo test -p fs-cli --bin equilibrium_uq --test equilibrium_uq
 ```
 
-These Rust checks have not been run in the authoring environment; it lacks `rch`,
-`cargo`, and `rustc`.
+They pass (30 December 2026).
 
 ## Replicated randomized QMC
 

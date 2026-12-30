@@ -89,8 +89,7 @@ cargo test -p fs-cli --bin equilibrium_sensitivity \
   --test equilibrium_sensitivity --test equilibrium_experiment_selection
 ```
 
-The local authoring environment lacks Cargo/Rust; these commands were not run
-successfully there. Independent NumPy/SVD comparisons validate reference
-mathematics, not execution of the Rust implementation. The existing uncertainty
+These tests pass (30 December 2026). Independent NumPy/SVD comparisons validate
+reference mathematics, not execution of the Rust implementation. The existing uncertainty
 workflow includes these focused tests without changing bootstrap or compiler
 admission.

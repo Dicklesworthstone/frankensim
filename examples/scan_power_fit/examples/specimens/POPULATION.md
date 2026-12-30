@@ -61,8 +61,8 @@ and latent heat 100 J/kg, needs 30 W then 20 W to reach fractions 0.1 and 0.3
 at 1 and 2 seconds. At the solidus itself it needs 10 W then 20 W. With a
 20 J total-energy cap on the latter fixture, final fraction cannot exceed 0.2:
 matching the second target is impossible, even though a feasible fit exists.
-The focused Rust regressions exercise these cases through the actual model;
-native execution of the new tests has not been verified in this session.
+The focused Rust regressions exercise these cases through the actual model and
+pass (30 December 2026).
 
 ## Parallel candidate evaluations
 
@@ -83,8 +83,8 @@ use the original logical ordering and frozen parent population, not completion
 order. Target checks occur between batches; a parallel run can finish extra
 already-launched evaluations after the target first becomes attainable and can
 therefore return a different best result than an early-stopped serial run.
-Fixed-budget equivalence is covered by focused native regressions, which remain
-unexecuted here. No native parity or speedup result is claimed.
+Fixed-budget equivalence is covered by focused native regressions, which pass.
+No speedup is claimed.
 
 The 64 MiB executor lease covers dispatch bookkeeping, **not** the aggregate
 memory used by simultaneous physical solves. Size the worker count for those

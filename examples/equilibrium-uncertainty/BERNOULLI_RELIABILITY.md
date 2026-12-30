@@ -105,6 +105,5 @@ rch exec -- cargo test -p fs-uq --test bernoulli_compliance
 rch exec -- cargo test -p fs-cli --bin equilibrium_uq --test equilibrium_bernoulli
 ```
 
-The tests are authored but not executed in the implementation environment,
-which has no rch, cargo or rustc. Independent SciPy beta-function/root checks
+They pass (30 December 2026). Independent SciPy beta-function/root checks
 and finite-horizon crossing calculations do not execute Rust or fs-math.

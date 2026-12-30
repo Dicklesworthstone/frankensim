@@ -122,9 +122,7 @@ cargo test -p fs-topopt --test multi_load_oc
 cargo test -p fs-topopt --example elastic_topology
 ```
 
-The editing environment did not have Rust/DSR/RCH, so these Rust tests and the
-executable were **not run there**. Independent Python calculations checked the
+These tests pass (30 December 2026). Independent Python calculations checked the
 P1 sensitivities and feasible improvement in the preceding implementation;
 168 additional recurrence checks compared batched/uninterrupted arithmetic
-and iteration ceilings. These are numerical cross-checks, not execution of the
-Rust path or a claim that its build/tests pass.
+and iteration ceilings.

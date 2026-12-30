@@ -78,10 +78,9 @@ mode retains its v2 output and explicit unassessed-constraint count.
 Focused native checks:
 
 ```sh
-rch exec -- cargo test -p fs-couple --test equilibrium_forward_responses
+rch exec -- cargo test -p fs-couple --test fluids_radiation_render equilibrium_forward_responses
 rch exec -- cargo test -p fs-cli --bin equilibrium_uq --test equilibrium_joint_reliability --test equilibrium_uq
 ```
 
-These tests were authored but not executed in the implementation environment,
-which had no `rch`, `cargo` or `rustc`. Independent numerical reference checks
-are not execution of Rust, its deterministic math, Philox or Owen scrambling.
+They pass (30 December 2026). The independent numerical reference checks do not
+execute the Rust code, its deterministic math, Philox or Owen scrambling.

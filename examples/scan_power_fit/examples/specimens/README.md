@@ -185,11 +185,9 @@ cargo test --manifest-path examples/scan_power_fit/Cargo.toml --example spatial_
 Three loader regressions and four executable regressions were authored for this
 increment. They cover input admission, exact shutdown, different geometry/counts,
 mass/clock recovery, Robin-loss recovery, temporal readouts and legacy defaults.
-Native compilation/execution was unavailable in the authoring environment; no
-native test pass or measured performance is claimed.
+They pass (30 December 2026). No measured performance is claimed.
 
 The multi-heater extension adds four loader tests and three executable tests
 for asynchronous clocks, fixed/background power, full exports, input caps,
 three-control inverse fitting, event/window alignment and option admission.
-These tests were authored but could not be compiled or executed in the
-authoring environment; DSR, RCH, Cargo and rustc were unavailable.
+They pass too.

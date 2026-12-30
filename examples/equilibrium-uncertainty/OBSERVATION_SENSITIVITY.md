@@ -32,7 +32,8 @@ to observe two independently supported masses instead. The two stiffnesses then
 have separate observations: the analytical Jacobian has full rank two and
 condition number two at this point. The objective and its gradient are zero in
 both examples. An objective gradient alone cannot distinguish these situations.
-These are analytical fixture properties; native Rust execution remains unverified.
+The program gives the same ranks and the same condition number
+(`tests/equilibrium_sensitivity.rs` in fs-cli).
 
 ## Output and numerical meaning
 
@@ -82,11 +83,10 @@ The 32-column dense eigensolve polls before/after, not within its existing sweep
 Focused native checks:
 
 ```sh
-rch exec -- cargo test -p fs-couple --test equilibrium_observations
+rch exec -- cargo test -p fs-couple --test fluids_radiation_render equilibrium_observations
 rch exec -- cargo test -p fs-couple --lib observations::information
 rch exec -- cargo test -p fs-cli --bin equilibrium_sensitivity --test equilibrium_sensitivity
 ```
 
-The implementation environment lacks `rch`, `cargo`, and `rustc`. These native
-checks, compilation, rustfmt and Clippy have not passed here. Independent
-physical-coordinate and NumPy matrix controls do not execute repository Rust.
+They pass (30 December 2026). The independent physical-coordinate and NumPy
+matrix controls are separate calculations and do not execute this Rust code.
