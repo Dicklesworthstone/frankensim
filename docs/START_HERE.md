@@ -90,6 +90,14 @@ them no licence is known: those numbers were taken as facts, with their citation
 
 If you write only `inconel`, the program lists the cards that have the word in their name.
 
+Many cards have their number for one temperature only, and a run needs it from the room up to your limit. The program then
+does not take the name alone. It prints the line to write instead, with the number of the card, and you say how far off that
+may be:
+
+```text
+  material    aluminum-6063-t6-mil-hdbk-694a, 200.5 W/(m K), 10 %
+```
+
 If you know what the material has to do and not what it is called, ask for it by its values:
 
 ```sh
