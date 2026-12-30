@@ -1505,6 +1505,20 @@ currents (fs-acnet-thermal's `solve_electrothermal`;
   conductor_diameter_m, conductor_conductivity_w_m_k, layers [{name,
   thickness_m, conductivity_w_m_k}], resistance_ohm_per_m [[K, ohm/m]],
   added_w_per_m}`; a conductivity is a number or `[[K, value]]` points.
+- An installation with `insulation` holds cables in a layer of it, solved as one
+  cross-section (`src/acnet_command/thermal/insulation.rs`; FE B-W1-THERM-01C):
+  `{id, insulation {depth_m, conductivity_w_m_k, margin_m, lower, upper},
+  flat_cables?, parts?, conductors, mesh {chords, refinements, max_vertices},
+  uncertainty {conductivity_rel, film_rel, resistance_rel}}`. `lower` and `upper`
+  are `{ambient_k, coefficient_w_m2_k}`; the request states the films. A flat
+  cable is `{id, centre_m, turned_rad, width_m, height_m, jacket_m,
+  conductor_diameter_m, insulation_m, bare_diameter_m, separator_m, clearance_m,
+  conductivity_w_m_k {conductor, insulation, separator, jacket, filler}}` and
+  names its conductors `<id>:conductor-1` and `-2`. A part is `{name,
+  conductivity_w_m_k}` with `round {centre_m, diameter_m}` or `flat {centre_m,
+  width_m, height_m, turned_rad}`. A conductor is `{part, element, conductor,
+  length_m, resistance_ohm_per_m, added_w_per_m}`. A request with no other
+  installations may leave `air_properties` out.
 - A named conductor's resistance is the sum over its cables, so its element, an
   `impedance` or a conductor of a `series`, states none.
 - Every other field, faults included, is of the network at the estimate. The
@@ -1513,14 +1527,41 @@ currents (fs-acnet-thermal's `solve_electrothermal`;
   temperature_k, current_a, resistance_ohm}], installations [{id,
   outer_surface_k, heat_w_per_m, heat_balance_w_per_m, interior_air_k,
   inner_wall_k}], iterations, remaining_change_k}`. `iteration_gain` describes
-  the iteration and nothing physical.
+  the iteration and nothing physical. An installation in insulation is `{id,
+  sections [{parts [{name, hottest_k, mean_k, mesh_change_k, heat_w_per_m}],
+  lower_w_per_m, upper_w_per_m, heat_balance_w_per_m, mesh_vertices}]}`: one
+  section in the estimate, and one for each end of the uncertain inputs in the
+  upper state, where a conductor has the highest of their temperatures and the
+  size of its `mesh_change_k` added.
 - An `uncertainty` row that the installation needs and leaves out is
   `acnet.missing_input` with `missing_input {installation, input}`. An iteration
   that does not settle is `acnet.numerical_nonconvergence`, never a statement
   about the cables. A temperature outside a stated table is
   `acnet.thermal_table_range`, a value out of range or a resistance stated twice
   `acnet.bad_thermal_request`; the film's and the layers' own refusals are
-  `acnet.thermal_film_refused` and `acnet.thermal_conduction_refused`.
+  `acnet.thermal_film_refused` and `acnet.thermal_conduction_refused`, and a
+  cross-section that cannot be meshed is `acnet.thermal_mesh_refused`.
+- `thermal.stability {temperature_tolerance_k, newton_max_iterations,
+  least_current_step, largest_jump_k, transient_tolerance_k, end_time_s,
+  max_time_steps, conductors [{installation, cable, limit_k,
+  heat_capacity_j_per_m_k, start_k?}]}` asks what the conductors do at the full
+  current (`fs_acnet_thermal::stability::classify`;
+  `src/acnet_command/thermal/stability.rs`; FE B-W1-THERM-01S). It names every
+  conductor of the block once, by its cable or part, and states `start_k` for all
+  or none. The answer is `thermal.stability {outcome, ..}`:
+  - `equilibrium_within_limit` and `equilibrium_above_limit` come in the receipt
+    with `conductors [{installation, cable, temperature_k, heat_w_per_m,
+    limit_k}]`, `largest_real_part_per_s`, `negative_definite` and `stable`, the
+    second also with the conductors `above` their limits.
+  - `unstable_equilibrium`, `card_domain_exhausted` and `runaway_demonstrated`
+    leave no steady state to report the network at: the refusal
+    `acnet.thermal_no_operating_point` carries them, with the `trajectory
+    [[s, [K ..]]]` and, for a runaway, the conductor that `crossed`,
+    `rising_since_s` and `least_rate_k_per_s`.
+  - An iteration that does not settle is still `acnet.numerical_nonconvergence`,
+    and so is one that settles at another equilibrium; the refusal then carries
+    the answer. A transient that is still moving at `end_time_s` is
+    `acnet.thermal_undecided`.
 - Beside `regulation`, `shaft_loads`, `voltage_hold`, `load_share`, `continuation`,
   `steady_states`, `stall`, `islands`, `harmonics` or a `subtransient_source` it
   is `acnet.unsupported`. Without the block the receipt is unchanged byte for
