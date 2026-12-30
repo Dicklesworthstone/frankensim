@@ -47,7 +47,7 @@ struct Requirement {
     /// The stored distance to the limit, `spare` included.
     margin: f64,
     outcome: String,
-    /// How large the unmeasured errors may be together before the requirement fails.
+    /// What the measured errors leave of the distance to the limit, as `RequirementReportItem` stores it.
     headroom: Option<f64>,
     /// Retained half-width of the cooling report, including only measured terms.
     known_width: Option<f64>,
@@ -932,14 +932,20 @@ impl Requirement {
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
-                if let Some(headroom) = self.headroom.filter(|h| *h > 0.0) {
+                let turns = |headroom| fs_report::unmeasured_to_overturn(left, headroom);
+                if let Some(room) = self.headroom.and_then(turns) {
+                    // Beyond the limit the errors would have to help.
+                    let nominal = if left < 0.0 { "no" } else { "yes" };
                     let which = if self.unmeasured.len() == 1 {
                         "that error is"
                     } else {
                         "those errors are together"
                     };
-                    let room = apart(headroom);
-                    let _ = write!(words, "; the answer is yes unless {which} more than {room}");
+                    let room = apart(room);
+                    let _ = write!(
+                        words,
+                        "; the answer is {nominal} unless {which} more than {room}"
+                    );
                 }
                 words
             }
@@ -1315,6 +1321,11 @@ mod tests {
             last(&requirement(0.5, "indeterminate", "null", ""))
                 .ends_with("not decided, the known errors reach across the limit")
         );
+        // 126.5 Pa of 100 Pa is a no until the errors are shown to be large enough to undo it.
+        assert!(
+            last(&requirement(-26.5, "indeterminate", "26.25", "\"model-form\""))
+                .ends_with("126.5 Pa, at most 100 Pa: not decided, nobody measured the error of the physical model; the answer is no unless that error is more than 26.25 Pa")
+        );
     }
 
     /// The rows of the shipped `examples/heatsink-fan`, with its verdict and with two others.
@@ -1342,6 +1353,13 @@ mod tests {
                 "fan-power: 0.6125 W",
                 "metal: temperature-max 297.00 K, at most 348.15 K with 5 K to spare: not decided, nobody measured the error of the mesh and the time steps; the answer is yes unless that error is more than 24.78 K. The hottest point is 23.85 °C and the limit is 75.00 °C",
             ]
+        );
+        // 18.53 K beyond the limit with 9.06 K of measured errors; the stored rest of the margin is negative.
+        let hot = report(-18.53, "indeterminate", "-32.59", "\"boundary-conditions\"");
+        assert!(
+            hot[1].contains("the answer is no unless that error is more than 14.47 K"),
+            "{}",
+            hot[1]
         );
         let last = |margin: f64, outcome: &str| report(margin, outcome, "null", "")[1].clone();
         assert!(last(51.154488, "satisfied").contains(": yes, 46.15 K are left"));

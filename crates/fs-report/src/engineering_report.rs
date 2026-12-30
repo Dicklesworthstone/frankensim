@@ -274,12 +274,28 @@ pub struct RequirementReportItem {
     pub outcome: String,
     /// Budget terms with no measured magnitude (`no-data`), in budget order.
     pub unmeasured_terms: Vec<String>,
-    /// For an indeterminate outcome: how large the unmeasured terms may be,
-    /// combined, before the requirement fails. The budget total is a
-    /// conservative linear sum, so this is nominal margin minus required
-    /// margin minus the measured half-widths. `None` when nothing is
-    /// unmeasured.
+    /// For an indeterminate outcome: what the measured half-widths (a
+    /// conservative linear sum) leave of the distance to the limit. `None`
+    /// when nothing is unmeasured. Cooling runs store nominal margin minus
+    /// required margin minus the half-widths, which is negative for a value
+    /// beyond its limit; assembly runs store the size of the distance minus
+    /// the half-widths, at least zero. [`unmeasured_to_overturn`] reads both.
     pub decision_headroom: Option<f64>,
+}
+
+/// How large the unmeasured terms must be, combined, to turn the nominal
+/// answer over. `left` is nominal margin minus required margin: at or above
+/// zero the nominal answer is that the requirement holds, below zero that it
+/// is broken. `None` when the measured terms alone reach across the limit.
+#[must_use]
+pub fn unmeasured_to_overturn(left: f64, decision_headroom: f64) -> Option<f64> {
+    let room = if left < 0.0 && decision_headroom < 0.0 {
+        // Signed: `left - known`. The distance to the limit is `-left`.
+        decision_headroom - 2.0 * left
+    } else {
+        decision_headroom
+    };
+    (room > 0.0).then_some(room)
 }
 
 /// One term of the engineering uncertainty budget.
@@ -779,14 +795,26 @@ impl EngineeringReport {
                 let Some(headroom) = r.decision_headroom else {
                     continue;
                 };
-                let _ = write!(
-                    html,
-                    "<p><strong>What would decide {}:</strong> the unmeasured terms ({}) would have to exceed {} {} combined to make this requirement fail; below that it passes. Nothing in this run measured them.</p>\n",
-                    escape_html(&r.qoi),
-                    escape_html(&r.unmeasured_terms.join(", ")),
-                    html_num(headroom),
-                    escape_html(&r.unit)
-                );
+                let left = r.nominal_margin - r.required_margin;
+                let (turns, stays) = if left < 0.0 {
+                    ("pass", "fails")
+                } else {
+                    ("fail", "passes")
+                };
+                let what = escape_html(&r.qoi);
+                let missing = escape_html(&r.unmeasured_terms.join(", "));
+                let _ = match unmeasured_to_overturn(left, headroom) {
+                    Some(room) => write!(
+                        html,
+                        "<p><strong>What would decide {what}:</strong> the unmeasured terms ({missing}) would have to exceed {} {} combined to make this requirement {turns}; below that it {stays}. Nothing in this run measured them.</p>\n",
+                        html_num(room),
+                        escape_html(&r.unit)
+                    ),
+                    None => write!(
+                        html,
+                        "<p><strong>What would decide {what}:</strong> the measured terms alone reach across the limit, so they have to become smaller. The unmeasured terms ({missing}) come on top.</p>\n"
+                    ),
+                };
             }
         }
 

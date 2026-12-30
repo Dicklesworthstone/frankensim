@@ -66,7 +66,7 @@ pub use evidence_scalar::{
 pub use engineering_report::{
     BudgetAttributionItem, BudgetTermItem, DefaultAppliedItem, EngineeringReport, LineageItem,
     MaterialReportItem, NextActionItem, NoClaimItem, QoiReportItem, ReportProvenance,
-    RequirementReportItem, StageReceiptItem,
+    RequirementReportItem, StageReceiptItem, unmeasured_to_overturn,
 };
 
 /// Estimator identity used by package declarations that retain demotion receipts.

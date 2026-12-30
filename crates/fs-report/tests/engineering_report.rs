@@ -453,6 +453,8 @@ fn g0_evidence_scalar_no_naked_scalars_and_no_plus_minus_no_data() {
     assert!(!html.contains("±NO-DATA"), "HTML must never render ±NO-DATA: {html}");
     assert!(html.contains("<code>INDETERMINATE</code>"), "HTML QoI table must include verdict");
     assert!(html.contains("NO-DATA (1 unmeasured)"), "HTML total budget must surface unmeasured count");
+    let decides = "would have to exceed 12.9000 K combined to make this requirement fail; below that it passes";
+    assert!(html.contains(decides), "{html}");
 
     let json = report.render_json();
     assert!(json.contains("\"verdict\": \"INDETERMINATE\""), "{json}");
@@ -663,6 +665,35 @@ fn g0_requirement_outcomes_satisfied_violated_and_unrecognized_verdicts() {
         unmeasured_terms: Vec::new(),
         decision_headroom: None,
     };
+
+    // 0. A nominal value 18.53 K beyond the limit, 5 K to spare and 9.06 K of measured errors: the answer
+    // stays "fails" until the unmeasured errors reach 14.47 K. Cooling stores the rest of the margin with
+    // its sign, an assembly run the size of the distance. Both read the same.
+    let open = |margin: f64, spare: f64, headroom: f64| {
+        let mut item = req("req-temp", "indeterminate");
+        (item.nominal_margin, item.required_margin) = (margin, spare);
+        item.unmeasured_terms = vec!["boundary-conditions".into()];
+        item.decision_headroom = Some(headroom);
+        let report = EngineeringReport::new("run", "Block").with_qoi(qoi());
+        report.with_requirement(item).render_html()
+    };
+    let no = "would have to exceed 14.4700 K combined to make this requirement pass; below that it fails";
+    for html in [open(-18.53, 5.0, -32.59), open(-23.53, 0.0, 14.47)] {
+        assert!(html.contains(no), "{html}");
+        assert!(!html.contains("below that it passes"), "{html}");
+    }
+    // The measured errors alone are larger than what is left: no amount is named.
+    for html in [
+        open(6.0, 5.0, -8.06),
+        open(3.0, 5.0, -11.06),
+        open(-1.0, 0.0, 0.0),
+    ] {
+        assert!(
+            html.contains("the measured terms alone reach across the limit"),
+            "{html}"
+        );
+        assert!(!html.contains("would have to exceed"), "{html}");
+    }
 
     // 1. Cooling-solver `satisfied` maps to PASS in HTML results table and JSON.
     let kept = EngineeringReport::new("run_3w", "Heatsink 3W")
