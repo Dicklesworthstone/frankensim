@@ -1522,7 +1522,8 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       target.copy(focusHand);
       // Look past the heel of the bow or round the back of the neck.
       // The usual knuckle views hide both opposing pads.
-      if(followThumb && playerView==="grip"){span=.165; elevation=-.99; azimuth=-2.17;}
+      // The cello's edge stands before the bow's thumb from farther round.
+      if(followThumb && playerView==="grip"){span=.165; elevation=-.99; azimuth=-1.64;}
       else if(followThumb){span=.156; elevation=.1; azimuth=-3.24;}
       else if(playerView==="fingers"){span=.205; elevation=.18; azimuth=-1.28;}
       else if(playerView==="grip"){span=.226; elevation=.35; azimuth=1.18;}
