@@ -1,0 +1,86 @@
+solid bar_4.70mm
+facet normal 0 0 -1
+outer loop
+vertex 0 0 0
+vertex 0 25.4 0
+vertex 152.4 25.4 0
+endloop
+endfacet
+facet normal 0 0 -1
+outer loop
+vertex 0 0 0
+vertex 152.4 25.4 0
+vertex 152.4 0 0
+endloop
+endfacet
+facet normal 0 0 1
+outer loop
+vertex 0 0 4.70
+vertex 152.4 0 4.70
+vertex 152.4 25.4 4.70
+endloop
+endfacet
+facet normal 0 0 1
+outer loop
+vertex 0 0 4.70
+vertex 152.4 25.4 4.70
+vertex 0 25.4 4.70
+endloop
+endfacet
+facet normal 0 -1 0
+outer loop
+vertex 0 0 0
+vertex 152.4 0 0
+vertex 152.4 0 4.70
+endloop
+endfacet
+facet normal 0 -1 0
+outer loop
+vertex 0 0 0
+vertex 152.4 0 4.70
+vertex 0 0 4.70
+endloop
+endfacet
+facet normal 0 1 0
+outer loop
+vertex 0 25.4 0
+vertex 0 25.4 4.70
+vertex 152.4 25.4 4.70
+endloop
+endfacet
+facet normal 0 1 0
+outer loop
+vertex 0 25.4 0
+vertex 152.4 25.4 4.70
+vertex 152.4 25.4 0
+endloop
+endfacet
+facet normal -1 0 0
+outer loop
+vertex 0 0 0
+vertex 0 0 4.70
+vertex 0 25.4 4.70
+endloop
+endfacet
+facet normal -1 0 0
+outer loop
+vertex 0 0 0
+vertex 0 25.4 4.70
+vertex 0 25.4 0
+endloop
+endfacet
+facet normal 1 0 0
+outer loop
+vertex 152.4 0 0
+vertex 152.4 25.4 0
+vertex 152.4 25.4 4.70
+endloop
+endfacet
+facet normal 1 0 0
+outer loop
+vertex 152.4 0 0
+vertex 152.4 25.4 4.70
+vertex 152.4 0 4.70
+endloop
+endfacet
+endsolid bar_4.70mm

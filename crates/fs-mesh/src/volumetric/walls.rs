@@ -191,14 +191,30 @@ const FLAT: f64 = 5e-13;
 /// it may use a few times more.
 const POINTS: f64 = 10_000.0;
 
-/// `plc` with its flat stretches whole and with points added `finer` times the
-/// wall thickness apart; `None` when that would take too many points.
+/// How far apart points are added.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Apart {
+    /// This times the thickness of the wall, or this times the least spacing
+    /// that takes no more than [`POINTS`].
+    Thicknesses(f64),
+    /// This far, in the length unit of the body.
+    Length(f64),
+}
+
+/// More points than one mesh may get.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TooMany {
+    pub(super) points: usize,
+    pub(super) most: usize,
+}
+
+/// `plc` with its flat stretches whole and with points added.
 pub(super) fn filled(
     plc: &AdmittedPlc,
     patches: &[BTreeSet<[u32; 3]>],
-    finer: f64,
+    apart: Apart,
     cx: &Cx<'_>,
-) -> Result<Option<AdmittedPlc>, MeshError> {
+) -> Result<Result<AdmittedPlc, TooMany>, MeshError> {
     let facets = &plc.unique_facets;
     let noise = rounding(&plc.vertices);
     let mut walls = flat_walls(&plc.vertices, &plc.regions, facets, patches, noise);
@@ -226,10 +242,10 @@ pub(super) fn filled(
         walls,
         ..plc.clone()
     };
-    let Some(added) = Filling::new(&plc, finer, cx)?.map(|filling| filling.points(cx)) else {
-        return Ok(None);
+    let added = match Filling::new(&plc, apart, cx)? {
+        Ok(filling) => filling.points(cx)?,
+        Err(too_many) => return Ok(Err(too_many)),
     };
-    let added = added?;
     let count = |n: usize| u32::try_from(n).expect("counts fit u32");
     plc.whole = Some(WholeWalls {
         walls: count(
@@ -243,7 +259,7 @@ pub(super) fn filled(
     });
     plc.vertices.extend(added);
     plc.unique_segments = segments(&plc.walls);
-    Ok(Some(plc))
+    Ok(Ok(plc))
 }
 
 /// How far off its place a vertex written in single precision may lie.
@@ -470,7 +486,11 @@ struct Filling<'a> {
 }
 
 impl<'a> Filling<'a> {
-    fn new(plc: &'a AdmittedPlc, finer: f64, cx: &Cx<'_>) -> Result<Option<Self>, MeshError> {
+    fn new(
+        plc: &'a AdmittedPlc,
+        apart: Apart,
+        cx: &Cx<'_>,
+    ) -> Result<Result<Self, TooMany>, MeshError> {
         let mut regions: Vec<_> = (0..plc.regions.len())
             .map(|index| {
                 let soup = region_soup(&plc.vertices, &plc.regions[index]);
@@ -505,32 +525,42 @@ impl<'a> Filling<'a> {
             matches!(plc.regions[index].kind, RegionKind::Solid) && volume[index] > 0.0
         };
         let thickness = |index: usize| 2.0 * volume[index] / area[index];
+        let distance = |s: f64, index: usize| match apart {
+            Apart::Thicknesses(_) => s * thickness(index),
+            Apart::Length(length) => length,
+        };
         // Points at `s` thicknesses apart: a triangular grid on the surface,
         // a body-centred one inside.
         let count = |s: f64| -> f64 {
             let one = |index: usize| {
-                let h = s * thickness(index);
+                let h = distance(s, index);
                 area[index] / (HEX_ROW * h * h) + 1.3 * volume[index] / (h * h * h)
             };
             (0..regions.len()).filter(|&i| solid(i)).map(one).sum()
         };
         let mut base = 1.0;
-        while count(base) > POINTS {
-            base *= 1.1;
+        if let Apart::Thicknesses(finer) = apart {
+            while count(base) > POINTS {
+                base *= 1.1;
+            }
+            base *= finer;
         }
-        let wanted = count(base * finer);
-        if !wanted.is_finite() || wanted > 4.0 * POINTS || 7.0 * wanted > plc.policy.max_tets as f64
-        {
-            return Ok(None);
+        let wanted = count(base);
+        let most = (4.0 * POINTS).min(plc.policy.max_tets as f64 / 7.0);
+        if !wanted.is_finite() || wanted > most {
+            return Ok(Err(TooMany {
+                points: wanted as usize,
+                most: most as usize,
+            }));
         }
         let spacing = (0..regions.len())
             .map(|index| match (solid(index), around[index]) {
-                (true, _) => base * finer * thickness(index),
-                (false, Some(next)) if solid(next) => base * finer * thickness(next),
+                (true, _) => distance(base, index),
+                (false, Some(next)) if solid(next) => distance(base, next),
                 _ => f64::INFINITY,
             })
             .collect();
-        Ok(Some(Self {
+        Ok(Ok(Self {
             plc,
             regions,
             spacing,
@@ -913,7 +943,7 @@ mod tests {
                 let plc = UnverifiedPlc::new(body.vertices, regions)
                     .admit(VolumetricPolicy::fixture_default("m"), cx)
                     .unwrap_or_else(|error| panic!("{name}: {error}"));
-                let plc = filled(&plc, &[], 1.0, cx).expect("not cancelled");
+                let plc = filled(&plc, &[], Apart::Thicknesses(1.0), cx).expect("not cancelled");
                 let recovered = plc
                     .expect("few enough points")
                     .recover(cx)

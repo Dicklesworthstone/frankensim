@@ -944,6 +944,60 @@ fn round_parts_volumetricize_at_any_angle() {
     }
 }
 
+/// A strip 100 x 10 x 2 mm comes out of a CAD program as twelve triangles. With
+/// points as far apart as the caller asks, no edge of the mesh is much longer,
+/// no point is added closer, and the solid is the same one.
+#[test]
+fn points_lie_as_far_apart_as_asked() {
+    let corners = [[0.0, 0.0], [0.1, 0.0], [0.1, 0.01], [0.0, 0.01]];
+    let strip = prism(&corners, None, 0.002);
+    let policy = VolumetricPolicy {
+        length_unit: "m".to_string(),
+        recovery: RecoveryOptions::default(),
+        max_vertices: strip.verts.len(),
+        max_tets: 4_000_000,
+        refinement: None,
+    };
+    let mesh = |spacing: f64| {
+        let regions = solid(strip.tris.clone(), [0.031, 0.0043, 0.0011]);
+        let plc = UnverifiedPlc::new(strip.verts.clone(), regions).with_points_apart(spacing);
+        with_cx(|cx| volumetricize(plc, policy.clone(), cx))
+    };
+    let mut counts = Vec::new();
+    for spacing in [0.005, 0.0025] {
+        let audited = mesh(spacing).unwrap_or_else(|error| panic!("{spacing}: {error}"));
+        let labeled = audited.labeled();
+        let census = labeled.quality();
+        assert!(
+            census.flat_tets == 0 && census.min_dihedral_deg >= 1.0,
+            "{spacing}: {}",
+            census.to_json()
+        );
+        assert!((region_volume(&audited) / 2e-6 - 1.0).abs() < 1e-9);
+        let at = labeled.positions();
+        let longest = labeled
+            .tets()
+            .iter()
+            .flat_map(|t| [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]].map(|e| e.map(|k| t[k])))
+            .map(|[a, b]| sub(at[a as usize], at[b as usize]))
+            .map(|side| dot(side, side).sqrt())
+            .fold(0.0, f64::max);
+        assert!(
+            longest > spacing && longest < 2.5 * spacing,
+            "{spacing}: {longest}"
+        );
+        counts.push(census.vertices);
+    }
+    // 2,440 mm^2 of surface at one point per 0.866 spacings squared.
+    assert!(
+        (60..=250).contains(&counts[0]) && counts[1] > 2 * counts[0],
+        "{counts:?}"
+    );
+    for wrong in [0.0, -0.001, f64::NAN, 1e-7] {
+        assert!(mesh(wrong).is_err(), "{wrong}");
+    }
+}
+
 /// A surface the caller addresses keeps its exact area when the flat face it
 /// is part of is recovered whole.
 #[test]

@@ -10451,6 +10451,80 @@ JSON is `frankensim.part-result.v1`. Lengths are in the unit of the file;
 part, a part in two units and a hollow one (G3), three supplier parts as STEP
 files against their makers' STL files (G2), and the refusals.
 
+### What it does when it is held (`--hold …`, `3gc12.29.137`)
+
+`--frequencies <1 to 20>` asks for the lowest natural frequencies, `--load`
+for the movement and the stress under a load, and
+`--hold` says what does not move: every flat face in the planes it names
+(`z=min`, `x=max`, `x=12`, several with commas; a bare number is in the unit
+of the file), or `nothing`. There is no default for it. A plane without a
+flat face in it is refused (`cli-part-hold`), with the places of the largest
+faces across that axis. Density, Young's modulus and Poisson ratio come from
+the card, or from `--density`, `--young` and `--poisson`. A card that lacks
+one, and several cards that disagree, are refused (`cli-part-material`).
+
+`src/part_command/solid.rs` meshes the solid between the facets with
+`fs-mesh` at a chosen distance between points, raises it to ten-node
+tetrahedra and assembles stiffness and consistent mass with `fs-solid`.
+Both questions use the same two meshes. For the frequencies
+(`vibration.rs`) `fs_modal::slice_window` finds the modes and compares their number with the
+count from the signs of a factorization, so none is passed over; a search that
+finds fewer is refused, not shown. A part that nothing holds has to have
+exactly six motions without bending below its first frequency.
+
+- Every answer is computed on two meshes of the same solid, the second with
+  points 1.5 times closer. On both, the frequencies lie above those of the
+  solid between the facets, up to rounding. The answer states how far the
+  finer mesh lowered them, and by how much it changed the farthest movement.
+  That is a measure of the error of the mesh, not a bound. Above 3 % the
+  answer calls its numbers rough. If the facets are
+  so small that the two meshes hardly differ, it says that the error is not
+  known (`mesh_error_measured` in the JSON).
+- Each mode gives the point that moves most, the direction, and the share of
+  the mass that shaking the held faces along x, y and z sets in motion.
+- The range of the frequencies follows from the ranges that the card states
+  for modulus and density, by the square root of their quotient.
+- No claim: damping, large motions, preload, a material that differs by
+  direction, a clamp that gives, or anything fastened to the part. Facets
+  replace round faces, as in the rest of this command.
+- Several bodies, flat pieces of surface, and parts whose mesh would need more
+  than 2e11 multiplications in one factorization are refused
+  (`cli-part-solid`).
+
+`--load "200 N along -z on x=max"` spreads a force evenly over the flat faces
+in a plane, along an axis of the file; `weight along -z` is the weight of the
+part itself. Several stand together with `;` and act at the same time. A load
+on a face that is held, or in a plane without a flat face, is refused
+(`cli-part-load`), and so is `--hold nothing` with a load. `load.rs` solves
+one linear system on each mesh and checks its residual.
+
+- The answer gives the farthest movement with its place and direction, and
+  the largest von Mises stress. The stress is that of the elements at their
+  corners, averaged over the elements around each corner by volume.
+- A held face is an ideal clamp, and at its rim, as at any sharp inner edge,
+  the stress of an elastic solid has no upper limit. So the largest stress
+  farther from the held nodes than one point distance of the coarser mesh is
+  given apart from the largest one nearer to them. A stress that the finer
+  mesh changed by more than 10 % is called not settled.
+- With a card, the lowest yield strength that it states at room temperature
+  is divided by the largest stress found: at so many times this load the part
+  yields. If that stress is not settled, the number is an upper limit and the
+  answer says `or less`. It names the property and the card. Shear and
+  bearing yield are left out. Without a yield strength it says that this
+  load is not told.
+- A movement above 5 % of the size of the part is called too far for this
+  calculation.
+- No claim: buckling, creep, fatigue, contact, or a load that is not even.
+
+The tests compare a bar without sideways strain with its exact waves (c / 4 L
+with one end held, where 8 / pi^2 of the mass moves, and c / 2 L free), a
+slender bar with beam theory, a pulled bar and a bar that hangs under its own
+weight with their closed forms, a bar bent at its end with beam theory and
+with a solution by polynomials, and a held box through the whole command (G1),
+the slowest bending of five free aluminium bars with the frequencies that NASA
+measured (G2, `examples/measured-bars/`),
+a bar with a thousand times larger one (G3), and check the refusals.
+
 ## Whether a finished part fits (`as-built <points.csv>`, `3gc12.29.107`)
 
 `frankensim run <points.csv>` recognizes the design and measurement header

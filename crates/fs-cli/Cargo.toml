@@ -63,6 +63,7 @@ fs-math = { path = "../fs-math" }
 fs-mbd = { path = "../fs-mbd" }
 fs-mbd-material = { path = "../fs-mbd-material" }
 fs-mesh = { path = "../fs-mesh" }
+fs-modal = { path = "../fs-modal" }
 fs-modalid = { path = "../fs-modalid" }
 fs-multiphase = { path = "../fs-multiphase" }
 fs-nlmodal = { path = "../fs-nlmodal" }
@@ -85,6 +86,7 @@ fs-scenario = { path = "../fs-scenario" }
 fs-session = { path = "../fs-session" }
 fs-solid = { path = "../fs-solid", features = ["component"] }
 fs-solver = { path = "../fs-solver" }
+fs-sparse = { path = "../fs-sparse" }
 fs-surrogate = { path = "../fs-surrogate", features = ["quantized-pack"] }
 fs-symmetry = { path = "../fs-symmetry" }
 fs-system = { path = "../fs-system", features = ["aero-slices", "cht-slices", "conduction-slices", "constitutive", "machine-slices", "mechanism-systems", "nuclear-slices", "phs", "plate-slices", "solid-slices"] }

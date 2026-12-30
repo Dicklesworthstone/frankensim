@@ -106,6 +106,30 @@ where it balances and how thin its thinnest wall is:
 frankensim part my-part.step --material "aluminum 6061-T6"
 ```
 
+Add where it is held, and you get the frequencies at which it rings, so that you can keep a motor or a fan away from
+them:
+
+```sh
+frankensim part my-part.step --material "aluminum 6061-T6" --hold z=min --frequencies 5
+```
+
+`z=min` is the face it stands on. `x=12` takes the flat faces at that place, `"x=0, x=80"` holds both ends, and
+`--hold nothing` lets it hang free. The held faces do not move at all here; a real clamp gives a little, so the real part
+rings somewhat lower.
+
+[Three real bars](../examples/measured-bars/README.md) show how close such a number comes to a measurement.
+
+Say what pushes on it, and you get how far it bends, where the stress is largest, and at how many times this load the
+material yields:
+
+```sh
+frankensim part my-part.step --material "aluminum 6061-T6" --hold x=min --load "200 N along -z on x=max"
+```
+
+The force is spread over the flat faces at that place. `weight along -z` is the weight of the part itself, and
+`;` stands between several loads that act together. A sharp inner edge has no largest stress, and the answer says when
+that is the case: give such an edge the radius it has in the real part.
+
 Save one part from the CAD program, not a whole assembly: parts that an assembly puts in place are not read yet, nor are
 most free-form (spline) faces. An STL file works too. It does not say its unit, so you have to: add `--unit mm`. The same
 file can take the place of the sizes in a heatsink file: write `shape my-part.step` instead of `base` and `fins`.

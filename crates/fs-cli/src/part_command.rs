@@ -1,9 +1,14 @@
 //! `frankensim part <file>`: the first questions about a CAD part. How large is it, is it closed, what does it weigh in this
-//! material, where does it balance, and how thin is its thinnest wall?
+//! material, where does it balance, how thin is its thinnest wall, and at which frequencies does it ring?
 //!
 //! The answers belong to facets: those of an STL file, or those laid on the faces of a STEP file until the volume is right
 //! within [`WANTED`]. [`MeshMoments`] integrates over them, and [`Bvh`] looks for the wall behind the middle of each. An STL
 //! file carries no unit, so the reader has to name one. An open surface encloses nothing: it gets no volume and no weight.
+//! The frequencies come from [`vibration`].
+
+mod load;
+mod solid;
+mod vibration;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -11,22 +16,41 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use fs_geom::{Point3, Vec3};
+use fs_matdb::PropertySample;
+use fs_matdb_store::CatalogPack;
+use fs_qty::{Dimensionless, Force, Stress};
 use fs_query::{MeshMoments, MeshMomentsError};
 use fs_rep_mesh::{Bvh, Soup};
 
 use crate::as_built_command::{LENGTHS, Unit, length};
 use crate::cli_output::figure;
+use crate::kitchen_appliance::with_cx;
 use crate::material_command::find;
 use crate::step_part::{self, Laid};
 use crate::{CommandOutput, Diagnostic, OutputMode, discover, exit, push_json_string, refusal};
+use load::{Bends, Peak, Push};
+use solid::{Body, Material, Meshes, Shell, Side, Why};
+use vibration::Mode;
 
-pub(crate) const USAGE: &str = "frankensim part <file.step> [--material <card> | --density <value>] [--wall <length>], or with an \
-                                STL file and its `--unit <um|mm|cm|m|inch>`";
+pub(crate) const USAGE: &str = "frankensim part <file.step> [--material <card> | --density <value>] [--wall <length>] [--hold \
+                                <z=min | \"x=0, x=80\" | nothing> [--frequencies <1 to 20>] [--load <\"200 N along -z on x=max\">] \
+                                [--young <value> --poisson <ratio>]], or with an STL file and its `--unit <um|mm|cm|m|inch>`";
 const NO_CLAIM: &str = "These numbers belong to the facets in the file. A curved face is only as exact as its facets, a surface \
                         that cuts through itself is not noticed, and a wall may be thinner between the places looked at";
 const NO_CLAIM_STEP: &str = "These numbers belong to facets laid on the faces of the solids in the file. Loose surfaces are left \
                              out, a surface that cuts through itself is not noticed, and a wall may be thinner between the places \
                              looked at";
+const NO_CLAIM_HELD: &str = "The material is taken as even and alike in every direction. The held faces do not move at all; a real \
+                             clamp gives a little";
+const NO_CLAIM_RINGS: &str = "The frequencies are those of small vibrations without damping. A clamp that gives lowers them, and \
+                              so does everything fastened to the part";
+const NO_CLAIM_LOAD: &str = "The load is steady and spread evenly, the material springs back, and the movement is small. \
+                             Buckling, creep, and loads that come again and again are not looked at";
+const MOST_FREQUENCIES: usize = 20;
+/// A frequency or a movement that the finer mesh changes by more than this share is called rough.
+const ROUGH: f64 = 0.03;
+/// A movement above this share of the size of the part is no small one.
+const LARGE: f64 = 0.05;
 /// The share of the volume of a STEP part that may lie between its round faces and their facets.
 const WANTED: f64 = 1e-3;
 /// About five million facets.
@@ -62,6 +86,8 @@ impl Refused {
 
 /// Lengths are in the unit of the file.
 struct Part {
+    /// The facets, turned around if they faced inward.
+    soup: Soup,
     size: [f64; 3],
     facets: usize,
     bodies: usize,
@@ -98,6 +124,62 @@ struct Request<'a> {
     material: Option<&'a str>,
     density: Option<f64>,
     wall: Option<&'a str>,
+    hold: Option<&'a str>,
+    /// How many frequencies are asked for.
+    frequencies: Option<usize>,
+    load: Option<&'a str>,
+    /// Young's modulus [Pa] and the Poisson ratio.
+    elastic: Option<(f64, f64)>,
+}
+
+/// How stiff the material is.
+struct Elastic {
+    modulus: f64,
+    /// The lowest and the highest modulus the source allows for.
+    range: Option<(f64, f64)>,
+    poisson: f64,
+    card: Option<String>,
+}
+
+/// A plane: the axis, and the coordinate in the unit of the file.
+type Plane = (usize, f64);
+
+/// One part of the load.
+struct Loaded {
+    /// None: the weight of the part.
+    newtons: Option<f64>,
+    way: [f64; 3],
+    /// The faces it acts on, and their area [m^2].
+    on: Option<(Plane, f64)>,
+}
+
+struct Loads {
+    /// With the force of each [N].
+    parts: Vec<(f64, Loaded)>,
+    bends: Bends,
+    yields: Option<Yields>,
+}
+
+/// The lowest yield strength that a card states.
+struct Yields {
+    pascal: f64,
+    property: String,
+    card: String,
+}
+
+/// What the part does when it is held, or hangs free.
+struct Held {
+    planes: Vec<Plane>,
+    /// Of its surface [m^2].
+    area: f64,
+    elastic: Elastic,
+    modes: Vec<Mode>,
+    loads: Option<Loads>,
+    /// The nodes of the coarser and the finer mesh, and the distances between their points [m].
+    nodes: [usize; 2],
+    apart: [f64; 2],
+    /// The two meshes hardly differ and say nothing about the error.
+    alike: bool,
 }
 
 struct Answer {
@@ -108,10 +190,13 @@ struct Answer {
     density: Option<Density>,
     /// The smallest wall asked for, in the unit of the file.
     limit: Option<f64>,
+    held: Option<Held>,
 }
 
 fn parse(args: &[OsString]) -> Result<Request<'_>, String> {
     let (mut file, mut unit, mut material, mut density, mut wall) = (None, None, None, None, None);
+    let (mut hold, mut frequencies, mut load) = (None, None, None);
+    let (mut young, mut poisson) = (None, None);
     let mut rest = args.iter();
     while let Some(word) = rest.next() {
         let end = match word.to_str() {
@@ -119,6 +204,11 @@ fn parse(args: &[OsString]) -> Result<Request<'_>, String> {
             Some("--material") => &mut material,
             Some("--density") => &mut density,
             Some("--wall") => &mut wall,
+            Some("--hold") => &mut hold,
+            Some("--frequencies") => &mut frequencies,
+            Some("--load") => &mut load,
+            Some("--young") => &mut young,
+            Some("--poisson") => &mut poisson,
             Some(option) if option.starts_with('-') => {
                 return Err(format!("it does not know `{option}`"));
             }
@@ -151,12 +241,73 @@ fn parse(args: &[OsString]) -> Result<Request<'_>, String> {
             Err(why) => Err(why),
         })
         .transpose()?;
+    let elastic = match (young, poisson) {
+        (None, None) => None,
+        (Some(young), Some(poisson)) => {
+            let modulus = find::si(young, Stress::DIMS)?;
+            if !(modulus > 0.0 && modulus.is_finite()) {
+                return Err(format!("`{young}` is no stiffness; write it as `70 GPa`"));
+            }
+            let ratio = poisson.parse::<f64>().ok();
+            let ratio = ratio.filter(|ratio| (0.0..0.5).contains(ratio));
+            let ratio = ratio.ok_or_else(|| {
+                format!("`{poisson}` is no Poisson ratio of a solid; most lie between 0.2 and 0.45")
+            })?;
+            Some((modulus, ratio))
+        }
+        _ => return Err("`--young` and `--poisson` go together".into()),
+    };
+    let frequencies = frequencies
+        .map(|text| {
+            let wanted = text.parse::<usize>().ok();
+            let wanted = wanted.filter(|wanted| (1..=MOST_FREQUENCIES).contains(wanted));
+            wanted.ok_or_else(|| {
+                format!("`--frequencies` takes a number from 1 to {MOST_FREQUENCIES}")
+            })
+        })
+        .transpose()?;
+    let asks = frequencies.is_some() || load.is_some();
+    match hold.map(str::trim) {
+        None if asks => {
+            return Err(
+                "the answer depends on where the part is held: add `--hold z=min` for the face it stands on, or, for \
+                 frequencies, `--hold nothing`"
+                    .into(),
+            );
+        }
+        Some(_) if !asks => {
+            return Err(
+                "`--hold` needs a question: `--frequencies 5`, or `--load \"200 N along -z on x=max\"`"
+                    .into(),
+            );
+        }
+        Some("nothing") if load.is_some() => {
+            return Err(
+                "a part that nothing holds flies away under a load: name the faces that hold it, such as `--hold z=min`"
+                    .into(),
+            );
+        }
+        _ => {}
+    }
+    if elastic.is_some() && !asks {
+        return Err("`--young` and `--poisson` are for `--frequencies` and `--load`".into());
+    }
+    if asks && material.is_none() && (density.is_none() || elastic.is_none()) {
+        return Err(
+            "the answer depends on the material: add `--material <card>`, or `--density`, `--young` and `--poisson`"
+                .into(),
+        );
+    }
     Ok(Request {
         file: file.ok_or("it needs a STEP or an STL file")?,
         unit,
         material,
         density,
         wall,
+        hold,
+        frequencies,
+        load,
+        elastic,
     })
 }
 
@@ -288,44 +439,60 @@ fn alone(soup: &Soup, facets: &[usize]) -> Soup {
     }
 }
 
-/// The wall behind the middle of every facet, straight through the body it belongs to.
-fn wall(body: &Soup, size: [f64; 3], grain: f64, limit: Option<f64>) -> Option<Wall> {
+/// Twice the area vector of a facet.
+fn across([a, b, c]: [Point3; 3]) -> Vec3 {
+    let (u, v) = (b.delta_from(a), c.delta_from(a));
+    Vec3::new(
+        u.y * v.z - u.z * v.y,
+        u.z * v.x - u.x * v.z,
+        u.x * v.y - u.y * v.x,
+    )
+}
+
+/// From the middle of every facet straight through the body to the next face: how far, the middle of that way, and the
+/// area of the facet.
+fn ways_through(
+    body: &Soup,
+    size: [f64; 3],
+    grain: f64,
+) -> impl Iterator<Item = (f64, [f64; 3], f64)> + '_ {
     let tree = Bvh::build(body);
     let far = 2.0 * size.iter().sum::<f64>();
-    let mut thinnest: Option<(f64, [f64; 3])> = None;
-    let (mut seen, mut thinner, mut thinner_area) = (0, 0, 0.0);
-    for facet in 0..body.triangles.len() {
-        let [a, b, c] = body.tri(facet);
-        let (u, v) = (b.delta_from(a), c.delta_from(a));
-        let across = Vec3::new(
-            u.y * v.z - u.z * v.y,
-            u.z * v.x - u.x * v.z,
-            u.x * v.y - u.y * v.x,
-        );
+    (0..body.triangles.len()).filter_map(move |facet| {
+        let corners = body.tri(facet);
+        let across = across(corners);
         let twice = across.norm();
         if !(twice > 0.0 && twice.is_finite()) {
-            continue;
+            return None;
         }
         let inward = across.scale(-1.0 / twice);
+        let [a, b, c] = corners;
         let middle = Point3::new(
             (a.x + b.x + c.x) / 3.0,
             (a.y + b.y + c.y) / 3.0,
             (a.z + b.z + c.z) / 3.0,
         );
         // The ray leaves the part through a facet that faces its way. The facet it starts on lies within `grain`.
-        let Some(hit) = tree
+        let hit = tree
             .raycast_exact_classified(body, middle, inward, grain, far)
-            .filter(|hit| hit.orientation_sign > 0)
-        else {
-            continue;
-        };
+            .filter(|hit| hit.orientation_sign > 0)?;
+        let half_way = array(middle.offset(inward.scale(hit.t / 2.0)));
+        Some((hit.t, half_way, twice / 2.0))
+    })
+}
+
+/// The wall behind the middle of every facet, straight through the body it belongs to.
+fn wall(body: &Soup, size: [f64; 3], grain: f64, limit: Option<f64>) -> Option<Wall> {
+    let mut thinnest: Option<(f64, [f64; 3])> = None;
+    let (mut seen, mut thinner, mut thinner_area) = (0, 0, 0.0);
+    for (through, half_way, area) in ways_through(body, size, grain) {
         seen += 1;
-        if limit.is_some_and(|limit| hit.t < limit - grain) {
+        if limit.is_some_and(|limit| through < limit - grain) {
             thinner += 1;
-            thinner_area += twice / 2.0;
+            thinner_area += area;
         }
-        if thinnest.is_none_or(|(least, _)| hit.t < least) {
-            thinnest = Some((hit.t, array(middle.offset(inward.scale(hit.t / 2.0)))));
+        if thinnest.is_none_or(|(least, _)| through < least) {
+            thinnest = Some((through, half_way));
         }
     }
     let (thinnest, at) = thinnest?;
@@ -447,32 +614,457 @@ fn look(mut soup: Soup, unit: &str, limit: Option<f64>) -> Result<Part, Refused>
         turned,
         moments,
         wall,
+        soup,
+    })
+}
+
+fn material_refused(what: String, fix: String) -> Refused {
+    Refused::new(exit::INPUT, "cli-part-material", what, fix)
+}
+
+/// The cards a name means. `own` says how to do without one.
+fn cards_of(name: &str, file: &Path, own: &str) -> Result<Vec<(String, CatalogPack)>, Refused> {
+    let unread = |(_, _, why): (u8, &str, String)| material_refused(why, own.to_owned());
+    let path = Path::new(name);
+    if path.is_file() {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let pack = discover::read_pack(path).map_err(unread)?;
+        return Ok(vec![(stem.into_owned(), pack)]);
+    }
+    let called = crate::short_form::cards_called(name, file)
+        .map_err(|(what, fix)| material_refused(what, format!("{fix}. Or {own}")))?;
+    let mut cards = Vec::with_capacity(called.len());
+    for (card, bytes) in called {
+        let pack = discover::decode_pack(Path::new(&card), &bytes).map_err(unread)?;
+        cards.push((card.trim_end_matches(".fsmcdpk").to_owned(), pack));
+    }
+    Ok(cards)
+}
+
+/// How stiff a card says its material is at room temperature. Cards that disagree leave the choice to the reader.
+fn elastic_of(name: &str, file: &Path) -> Result<Elastic, Refused> {
+    let own = "give the stiffness itself, such as `--young \"70 GPa\" --poisson 0.33`";
+    let (mut found, mut lacks) = (Vec::<Elastic>::new(), Vec::new());
+    for (card, pack) in cards_of(name, file, own)? {
+        let Some(claims) = pack.claims_pack() else {
+            continue;
+        };
+        let given = |name, dims| -> Vec<PropertySample> {
+            let stated = find::in_a_room(claims.claims(), name, dims);
+            stated.into_iter().map(|(sample, _)| sample).collect()
+        };
+        let young = given("young-modulus", Stress::DIMS);
+        let poisson = given("poisson-ratio", Dimensionless::DIMS);
+        let (young, poisson) = match (young.as_slice(), poisson.as_slice()) {
+            ([young], [poisson]) => (young, poisson),
+            (young, poisson) => {
+                let (n, of) = if young.len() == 1 {
+                    (poisson.len(), "Poisson ratio")
+                } else {
+                    (young.len(), "Young's modulus for every direction")
+                };
+                let n = if n == 0 { "no" } else { "more than one" };
+                lacks.push(format!("`{card}` states {n} {of} at room temperature"));
+                continue;
+            }
+        };
+        let same = |known: &Elastic| {
+            known.modulus.to_bits() == young.value.to_bits()
+                && known.poisson.to_bits() == poisson.value.to_bits()
+        };
+        if !found.iter().any(same) {
+            found.push(Elastic {
+                modulus: young.value,
+                range: find::stated_range(young),
+                poisson: poisson.value,
+                card: Some(card),
+            });
+        }
+    }
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(material_refused(lacks.join("; "), own.to_owned())),
+        _ => {
+            let words = found.iter().map(|one| {
+                let card = one.card.as_deref().unwrap_or_default();
+                format!("{} GPa ({card})", figure(1e-9 * one.modulus))
+            });
+            Err(material_refused(
+                format!(
+                    "`{name}` has more than one stiffness: {}",
+                    words.collect::<Vec<_>>().join(", ")
+                ),
+                format!("write the whole name of one card, or {own}"),
+            ))
+        }
+    }
+}
+
+/// The lowest yield strength that the cards of a material state at room temperature. That of a rivet hole or of shear is
+/// another matter.
+fn yields_of(name: &str, file: &Path) -> Result<Option<Yields>, Refused> {
+    let mut lowest: Option<Yields> = None;
+    for (card, pack) in cards_of(name, file, "leave out `--load`")? {
+        let Some(claims) = pack.claims_pack() else {
+            continue;
+        };
+        let claims = claims.claims();
+        let mut names = BTreeSet::new();
+        for (_, claim) in claims.claims_ordered() {
+            let published = claim.key.name().replace('_', "-");
+            let has = |word: &str| published.split('-').any(|known| known == word);
+            if has("yield") && !has("shear") && !has("bearing") {
+                names.insert(published);
+            }
+        }
+        for property in names {
+            for (sample, _) in find::in_a_room(claims, &property, Stress::DIMS) {
+                let pascal = sample.value;
+                if pascal > 0.0 && lowest.as_ref().is_none_or(|known| pascal < known.pascal) {
+                    lowest = Some(Yields {
+                        pascal,
+                        property: property.clone(),
+                        card: card.clone(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(lowest)
+}
+
+fn axis_of(name: &str) -> Option<usize> {
+    ["x", "y", "z"].iter().position(|axis| *axis == name.trim())
+}
+
+/// `z=min`, `x=max` or `x=12`.
+fn plane(text: &str, unit: Unit, soup: &Soup) -> Option<Plane> {
+    let (axis, at) = text.split_once('=')?;
+    let axis = axis_of(axis)?;
+    let (low, size) = low_and_size(soup);
+    let at = match at.trim() {
+        "min" => low[axis],
+        "max" => low[axis] + size[axis],
+        at => match at.strip_prefix('-') {
+            Some(below) => -length(below, Some(unit))? / unit.1,
+            None => length(at, Some(unit))? / unit.1,
+        },
+    };
+    Some((axis, at))
+}
+
+/// The planes that `--hold` names. None for `nothing`.
+fn planes_in(text: &str, unit: Unit, soup: &Soup) -> Result<Vec<Plane>, String> {
+    if text.trim() == "nothing" {
+        return Ok(Vec::new());
+    }
+    let least = 1e-6 * low_and_size(soup).1.iter().sum::<f64>();
+    let mut planes: Vec<Plane> = Vec::new();
+    for one in text.split(',') {
+        let (axis, at) = plane(one, unit, soup).ok_or_else(|| {
+            format!(
+                "`{}` names no place to hold it; write `z=min` or `z=max` for the lowest or the highest face, `x=12` for the \
+                 faces in that plane, several with commas, or `nothing`",
+                one.trim()
+            )
+        })?;
+        if !planes
+            .iter()
+            .any(|known| same_plane(*known, (axis, at), least))
+        {
+            planes.push((axis, at));
+        }
+    }
+    Ok(planes)
+}
+
+fn same_plane(one: Plane, two: Plane, least: f64) -> bool {
+    one.0 == two.0 && (one.1 - two.1).abs() <= least
+}
+
+/// What `--load` names. The areas are not known yet.
+fn loads_in(text: &str, unit: Unit, soup: &Soup) -> Result<Vec<Loaded>, String> {
+    let load = |one: &str| {
+        let one = one.trim();
+        let wrong = || {
+            format!(
+                "`{one}` names no load; write `200 N along -z on x=max`, or `weight along -z` for the weight of the part itself, \
+                 several with `;` between them"
+            )
+        };
+        let (force, rest) = one.split_once(" along ").ok_or_else(wrong)?;
+        let (way, on) = match rest.split_once(" on ") {
+            Some((way, on)) => (way.trim(), Some(on)),
+            None => (rest.trim(), None),
+        };
+        let (sign, axis) = match way.strip_prefix('-') {
+            Some(axis) => (-1.0, axis),
+            None => (1.0, way.strip_prefix('+').unwrap_or(way)),
+        };
+        let mut way = [0.0; 3];
+        way[axis_of(axis).ok_or_else(wrong)?] = sign;
+        let force = force.trim();
+        if force == "weight" {
+            return match on {
+                Some(_) => {
+                    Err("the weight acts on the whole part: write `weight along -z`".to_owned())
+                }
+                None => Ok(Loaded {
+                    newtons: None,
+                    way,
+                    on: None,
+                }),
+            };
+        }
+        let newtons = find::si(force, Force::DIMS)
+            .map_err(|why| format!("{why}; a mass of 1 kg presses with 9.81 N"))?;
+        if !(newtons > 0.0 && newtons.is_finite()) {
+            return Err(format!(
+                "`{force}` is no force; write it as `200 N`, and its way as `along -z`"
+            ));
+        }
+        let on = on.ok_or_else(|| {
+            format!("`{one}` does not say where the force acts; add the face, such as `on x=max`")
+        })?;
+        let on = plane(on, unit, soup).ok_or_else(wrong)?;
+        Ok(Loaded {
+            newtons: Some(newtons),
+            way,
+            on: Some((on, 0.0)),
+        })
+    };
+    text.split(';').map(load).collect()
+}
+
+/// The largest flat faces across an axis, by their coordinate.
+fn faces_across(soup: &Soup, axis: usize) -> Vec<f64> {
+    let (low, size) = low_and_size(soup);
+    let step = 1e-5 * size.iter().sum::<f64>();
+    let mut faces: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
+    for facet in 0..soup.triangles.len() {
+        let corners = soup.tri(facet);
+        let across = across(corners);
+        let twice = across.norm();
+        if twice > 0.0
+            && array(Point3::new(across.x, across.y, across.z))[axis].abs() > 0.999_999 * twice
+        {
+            let at = array(corners[0])[axis];
+            let face = faces.entry(((at - low[axis]) / step).round() as i64);
+            face.or_insert((0.0, at)).0 += twice / 2.0;
+        }
+    }
+    let mut faces: Vec<(f64, f64)> = faces.into_values().collect();
+    faces.sort_by(|a, b| b.0.total_cmp(&a.0));
+    faces.truncate(4);
+    let mut at: Vec<f64> = faces.into_iter().map(|(_, at)| at).collect();
+    at.sort_by(f64::total_cmp);
+    at
+}
+
+/// The one solid body of the file, in metres, for a mesh.
+fn body(part: &Part, unit: Unit) -> Result<Body, Refused> {
+    let refused =
+        |what: String, fix: &str| Refused::new(exit::REFUSED, "cli-part-solid", what, fix);
+    if part.bodies != 1 || part.flat > 0 {
+        return Err(refused(
+            if part.flat > 0 {
+                "the file holds flat pieces of surface beside the solid, which have no stiffness"
+                    .to_owned()
+            } else {
+                format!(
+                    "the file holds {} bodies, and nothing says how they are joined",
+                    part.bodies
+                )
+            },
+            "unite the bodies in the CAD program, or save one of them by itself",
+        ));
+    }
+    let soup = &part.soup;
+    let (low, size) = low_and_size(soup);
+    let far = (0..3).fold(0.0, |far: f64, axis| {
+        far.max(low[axis].abs()).max((low[axis] + size[axis]).abs())
+    });
+    // Half way along the longest straight way through: far from every face.
+    let inside = |solid: &Soup| {
+        let ways = ways_through(solid, size, GRAIN * far);
+        let deepest = ways.max_by(|a, b| a.0.total_cmp(&b.0));
+        deepest
+            .map(|(_, at, _)| at.map(|x| x * unit.1))
+            .ok_or_else(|| {
+                refused(
+                    "no point inside it was found".to_owned(),
+                    "export the part as a solid body, not as a surface",
+                )
+            })
+    };
+    let (mut outer, mut cavities) = (Vec::new(), Vec::new());
+    for facets in pieces(soup) {
+        let corners: Vec<_> = facets
+            .iter()
+            .map(|&facet| soup.tri(facet).map(array))
+            .collect();
+        let volume =
+            MeshMoments::signed_volume_and_area(&corners).map_or(0.0, |(volume, _)| volume);
+        let own: Vec<[u32; 3]> = facets.iter().map(|&facet| soup.triangles[facet]).collect();
+        if volume > 0.0 {
+            outer = own;
+        } else {
+            // What the hollow encloses, seen from inside it.
+            let facets: Vec<[u32; 3]> = own.into_iter().map(|[a, b, c]| [a, c, b]).collect();
+            let hollow = Soup {
+                positions: soup.positions.clone(),
+                triangles: facets.clone(),
+            };
+            cavities.push(Shell {
+                inside: inside(&hollow)?,
+                facets,
+            });
+        }
+    }
+    Ok(Body {
+        corners: soup
+            .positions
+            .iter()
+            .map(|p| array(*p).map(|x| x * unit.1))
+            .collect(),
+        outer: Shell {
+            facets: outer,
+            inside: inside(soup)?,
+        },
+        cavities,
+        volume: part.moments.volume * unit.1.powi(3),
+        area: part.moments.surface_area * unit.1.powi(2),
+    })
+}
+
+/// The flat faces of the part in a plane, and their area [m^2]. `code`: what is refused when there are none.
+fn face(
+    part: &Part,
+    body: &Body,
+    unit: Unit,
+    (axis, at): Plane,
+    code: &'static str,
+) -> Result<(Side, f64), Refused> {
+    let side = Side {
+        axis,
+        at: at * unit.1,
+    };
+    let area = body.on(side);
+    if area > 0.0 {
+        return Ok((side, area));
+    }
+    let (name, faces) = (["x", "y", "z"][axis], faces_across(&part.soup, axis));
+    let faces: Vec<String> = faces.into_iter().map(figure).collect();
+    let what = format!(
+        "no flat face of the part lies in the plane {name} = {} {}",
+        figure(at),
+        unit.0
+    );
+    let fix = match faces.as_slice() {
+        [] => format!("the part has no flat face across {name}; name one across another axis"),
+        faces => format!(
+            "its largest flat faces across {name} lie at {} {}",
+            faces.join(", "),
+            unit.0
+        ),
+    };
+    Err(Refused::new(exit::REFUSED, code, what, fix))
+}
+
+/// What a reader asks about the part when it is held.
+struct Asks {
+    planes: Vec<Plane>,
+    frequencies: Option<usize>,
+    loads: Vec<Loaded>,
+    yields: Option<Yields>,
+}
+
+fn held(
+    part: &Part,
+    unit: Unit,
+    asks: Asks,
+    density: &Density,
+    elastic: Elastic,
+    points: f64,
+) -> Result<Held, Refused> {
+    let body = body(part, unit)?;
+    let (mut sides, mut area) = (Vec::new(), 0.0);
+    for plane in &asks.planes {
+        let (side, on) = face(part, &body, unit, *plane, "cli-part-hold")?;
+        sides.push(side);
+        area += on;
+    }
+    let least = 1e-6 * part.size.iter().sum::<f64>();
+    let (mut parts, mut pushes) = (Vec::new(), Vec::new());
+    for mut load in asks.loads {
+        let weight = load::GRAVITY * density.si * body.volume;
+        let newtons = load.newtons.unwrap_or(weight);
+        let mut force = None;
+        if let Some((plane, area)) = &mut load.on {
+            if asks
+                .planes
+                .iter()
+                .any(|held| same_plane(*held, *plane, least))
+            {
+                return Err(Refused::new(
+                    exit::REFUSED,
+                    "cli-part-load",
+                    "the load acts on a face that is held, so it moves nothing",
+                    "put the load on another face than those of `--hold`",
+                ));
+            }
+            let (side, on) = face(part, &body, unit, *plane, "cli-part-load")?;
+            *area = on;
+            force = Some((newtons, side));
+        }
+        pushes.push(Push {
+            force,
+            way: load.way,
+        });
+        parts.push((newtons, load));
+    }
+    let material = Material {
+        density: density.si,
+        modulus: elastic.modulus,
+        poisson: elastic.poisson,
+    };
+    let refused = |code| move |why: Why| Refused::new(exit::REFUSED, code, why.what, why.fix);
+    let meshes = with_cx(2_810, |cx| {
+        Meshes::new(&body, &material, &sides, points, cx)
+    });
+    let meshes = meshes.map_err(refused("cli-part-solid"))?;
+    let modes = match asks.frequencies {
+        Some(wanted) => vibration::rings(&body, &material, sides.is_empty(), &meshes, wanted)
+            .map_err(refused("cli-part-rings"))?,
+        None => Vec::new(),
+    };
+    let loads = if pushes.is_empty() {
+        None
+    } else {
+        let bends = load::bends(&meshes, &material, &pushes);
+        Some(Loads {
+            parts,
+            bends: bends.map_err(refused("cli-part-load"))?,
+            yields: asks.yields,
+        })
+    };
+    Ok(Held {
+        planes: asks.planes,
+        area,
+        elastic,
+        modes,
+        loads,
+        nodes: [meshes.coarse.nodes.len(), meshes.fine.nodes.len()],
+        apart: meshes.apart,
+        alike: meshes.alike(),
     })
 }
 
 /// The density a card gives at room temperature. Two cards or two conditions that disagree leave the choice to the reader.
 fn density_of(name: &str, file: &Path) -> Result<Density, Refused> {
-    let refused =
-        |what: String, fix: String| Refused::new(exit::INPUT, "cli-part-material", what, fix);
+    let refused = material_refused;
     let own = "give the density itself, such as `--density \"2700 kg/m^3\"`";
-    let unread = |(_, _, why): (u8, &str, String)| refused(why, own.to_owned());
-    let path = Path::new(name);
-    let cards = if path.is_file() {
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        vec![(
-            stem.into_owned(),
-            discover::read_pack(path).map_err(unread)?,
-        )]
-    } else {
-        let called = crate::short_form::cards_called(name, file);
-        let called = called.map_err(|(what, fix)| refused(what, format!("{fix}. Or {own}")))?;
-        let mut cards = Vec::with_capacity(called.len());
-        for (card, bytes) in called {
-            let pack = discover::decode_pack(Path::new(&card), &bytes).map_err(unread)?;
-            cards.push((card.trim_end_matches(".fsmcdpk").to_owned(), pack));
-        }
-        cards
-    };
+    let cards = cards_of(name, file, own)?;
     let mut found: Vec<(Density, String)> = Vec::new();
     for (card, pack) in &cards {
         let Some(claims) = pack.claims_pack() else {
@@ -523,7 +1115,8 @@ fn density_of(name: &str, file: &Path) -> Result<Density, Refused> {
     }
 }
 
-fn answer(args: &[OsString]) -> Result<Answer, Refused> {
+/// `points` is about the number of corners of the coarser of the two meshes of a held part.
+fn answer(args: &[OsString], points: f64) -> Result<Answer, Refused> {
     let usage = |what: String| Refused::new(exit::USAGE, "cli-part-usage", what, USAGE);
     let request = parse(args).map_err(usage)?;
     let (soup, laid) = read(request.file)?;
@@ -565,13 +1158,440 @@ fn answer(args: &[OsString]) -> Result<Answer, Refused> {
         }),
         (None, None) => None,
     };
+    let part = look(soup, unit.0, limit)?;
+    let held = match (request.hold, &density) {
+        (Some(hold), Some(density)) => {
+            let loads = request.load.map(|text| loads_in(text, unit, &part.soup));
+            let elastic = match (request.elastic, request.material) {
+                (Some((modulus, poisson)), _) => Elastic {
+                    modulus,
+                    range: None,
+                    poisson,
+                    card: None,
+                },
+                (None, Some(name)) => elastic_of(name, request.file)?,
+                (None, None) => return Err(usage("it needs a stiffness".to_owned())),
+            };
+            let asks = Asks {
+                planes: planes_in(hold, unit, &part.soup).map_err(usage)?,
+                frequencies: request.frequencies,
+                loads: loads.transpose().map_err(usage)?.unwrap_or_default(),
+                yields: match (request.load, request.material) {
+                    (Some(_), Some(name)) => yields_of(name, request.file)?,
+                    _ => None,
+                },
+            };
+            Some(held(&part, unit, asks, density, elastic, points)?)
+        }
+        _ => None,
+    };
     Ok(Answer {
         unit,
         laid,
-        part: look(soup, unit.0, limit)?,
+        part,
         density,
         limit,
+        held,
     })
+}
+
+/// The axes along which most of a motion goes.
+fn along(way: [f64; 3]) -> String {
+    let main = ["x", "y", "z"].iter().zip(way);
+    let main: Vec<&str> = main
+        .filter(|(_, x)| x.abs() > 0.35)
+        .map(|(name, _)| *name)
+        .collect();
+    main.join(" and ")
+}
+
+/// `z = 12`, for a reader.
+fn plane_text((axis, at): Plane, size: [f64; 3]) -> String {
+    let mut whole = [0.0; 3];
+    whole[axis] = at;
+    let whole = place(whole, size);
+    let at = whole.split(", ").nth(axis).unwrap_or_default();
+    format!("{} = {at}", ["x", "y", "z"][axis])
+}
+
+/// `-z`, for a load along an axis.
+fn way_text(way: [f64; 3]) -> String {
+    let axis = way.iter().position(|x| *x != 0.0).unwrap_or(0);
+    let sign = if way[axis] < 0.0 { "-" } else { "" };
+    format!("{sign}{}", ["x", "y", "z"][axis])
+}
+
+fn megapascal(pascal: f64) -> String {
+    format!("{} MPa", figure(1e-6 * pascal))
+}
+
+impl Loads {
+    /// The largest stress found, near the held faces or not.
+    fn largest(&self) -> Option<Peak> {
+        let peaks = [self.bends.away, self.bends.near].into_iter().flatten();
+        peaks.max_by(|a, b| a.pascal.total_cmp(&b.pascal))
+    }
+
+    /// By what share the finer mesh changed the farthest movement.
+    fn change(&self) -> f64 {
+        (self.bends.far / self.bends.coarser - 1.0).abs()
+    }
+
+    fn text(&self, out: &mut String, part: &Part, unit: Unit, elastic: &Elastic) {
+        for (index, (newtons, load)) in self.parts.iter().enumerate() {
+            let head = if index == 0 { "load" } else { "" };
+            let _ = write!(
+                out,
+                "  {head:<14} {} N along {}",
+                figure(*newtons),
+                way_text(load.way)
+            );
+            let _ = match load.on {
+                None => writeln!(out, ", the weight of the part"),
+                Some((plane, area)) => writeln!(
+                    out,
+                    ", spread over {} at {} {}",
+                    power(area, 2, unit),
+                    plane_text(plane, part.size),
+                    unit.0
+                ),
+            };
+        }
+        let bends = &self.bends;
+        let far = bends.far / unit.1;
+        let _ = writeln!(
+            out,
+            "  moves by up to {} {} at {} {} along {}",
+            figure(far),
+            unit.0,
+            place(bends.at.map(|x| x / unit.1), part.size),
+            unit.0,
+            along(bends.moves.map(|x| x / bends.far.max(f64::MIN_POSITIVE)))
+        );
+        if let Some((soft, stiff)) = elastic.range {
+            let of = |modulus: f64| figure(far * elastic.modulus / modulus);
+            let _ = writeln!(
+                out,
+                "                 between {} and {} {} over the range of stiffness its source states",
+                of(stiff),
+                of(soft),
+                unit.0
+            );
+        }
+        let share = far / part.size.iter().copied().fold(0.0, f64::max);
+        if share > LARGE {
+            let _ = writeln!(
+                out,
+                "                 That is {} % of its size, too far for a calculation of small movements: take it as rough",
+                figure(100.0 * share)
+            );
+        }
+        let clear = figure(bends.clear / unit.1);
+        let places = [
+            (
+                bends.away,
+                format!(
+                    "the largest farther than {clear} {} from the held faces",
+                    unit.0
+                ),
+            ),
+            (bends.near, "the largest nearer to them".to_owned()),
+        ];
+        let mut head = "stress";
+        for (peak, where_to) in places {
+            let Some(peak) = peak else {
+                continue;
+            };
+            let _ = writeln!(
+                out,
+                "  {head:<14} {} at {} {}, {where_to}",
+                megapascal(peak.pascal),
+                place(peak.at.map(|x| x / unit.1), part.size),
+                unit.0
+            );
+            head = "";
+            if !peak.settled() {
+                let change = 100.0 * peak.change();
+                let _ = writeln!(
+                    out,
+                    "                 not settled: the finer mesh {} it by {} %. At a sharp inner edge or the rim of a clamp it grows \
+                     without end",
+                    if change > 0.0 { "raised" } else { "lowered" },
+                    figure(change.abs())
+                );
+            }
+        }
+        out.push_str("  yields         ");
+        let _ = match (&self.yields, self.largest()) {
+            (Some(yields), Some(peak)) => {
+                let times = yields.pascal / peak.pascal;
+                let (about, or_less) = match (times < 1.0, peak.settled()) {
+                    (true, _) => ("already at", ""),
+                    (false, true) => ("at about", ""),
+                    (false, false) => ("at", " or less"),
+                };
+                let _ = write!(
+                    out,
+                    "{about} {} times this load{or_less}, by the {} that {} states as {}",
+                    figure(times),
+                    megapascal(yields.pascal),
+                    yields.card,
+                    yields.property
+                );
+                if times < 1.0 {
+                    out.push_str(". The part stays bent");
+                }
+                if peak.settled() {
+                    writeln!(out)
+                } else {
+                    writeln!(
+                        out,
+                        ". The largest stress is not settled: give sharp inner edges the radius that they have in the real part"
+                    )
+                }
+            }
+            _ => writeln!(
+                out,
+                "not told: no yield strength is known here. Compare the stress with that of your material"
+            ),
+        };
+    }
+
+    fn json(&self, unit: Unit) -> String {
+        let parts = self.parts.iter().map(|(newtons, load)| {
+            let on = load.on.map_or("null".to_owned(), |((axis, at), area)| {
+                let axis = ["x", "y", "z"][axis];
+                format!("{{\"axis\":\"{axis}\",\"at\":{at:?},\"area_m2\":{area:?}}}")
+            });
+            format!(
+                "{{\"newtons\":{newtons:?},\"along\":{:?},\"on\":{on}}}",
+                load.way
+            )
+        });
+        let peak = |peak: Option<Peak>| {
+            peak.map_or("null".to_owned(), |peak| {
+                format!(
+                    "{{\"pascal\":{:?},\"pascal_on_the_coarser_mesh\":{:?},\"at\":{:?},\"settled\":{}}}",
+                    peak.pascal,
+                    peak.coarser,
+                    peak.at.map(|x| x / unit.1),
+                    peak.settled()
+                )
+            })
+        };
+        let bends = &self.bends;
+        let mut out = format!(
+            "{{\"parts\":[{}],\"moves_m\":{:?},\"moves_m_on_the_coarser_mesh\":{:?},\"moves_most_at\":{:?},\"movement_m\":{:?},\
+             \"stress\":{},\"stress_near_the_held_faces\":{},\"near_m\":{:?},\"yield\":",
+            parts.collect::<Vec<_>>().join(","),
+            bends.far,
+            bends.coarser,
+            bends.at.map(|x| x / unit.1),
+            bends.moves,
+            peak(bends.away),
+            peak(bends.near),
+            bends.clear
+        );
+        match &self.yields {
+            None => out.push_str("null"),
+            Some(yields) => {
+                let _ = write!(out, "{{\"pascal\":{:?},\"property\":", yields.pascal);
+                push_json_string(&mut out, &yields.property);
+                out.push_str(",\"card\":");
+                push_json_string(&mut out, &yields.card);
+                let times = self.largest().map_or("null".to_owned(), |peak| {
+                    format!("{:?}", yields.pascal / peak.pascal)
+                });
+                let at_most = self.largest().is_some_and(|peak| !peak.settled());
+                let _ = write!(out, ",\"times_this_load\":{times},\"at_most\":{at_most}}}");
+            }
+        }
+        out.push('}');
+        out
+    }
+}
+
+impl Held {
+    /// The lowest and the highest share of the frequencies shown that the sources allow for, by the square root of
+    /// stiffness over density.
+    fn spread(&self, density: &Density) -> Option<(f64, f64)> {
+        if self.modes.is_empty() || self.elastic.range.is_none() && density.range.is_none() {
+            return None;
+        }
+        let ends = |range: Option<(f64, f64)>, value: f64| {
+            range.map_or((1.0, 1.0), |(low, high)| (low / value, high / value))
+        };
+        let (soft, stiff) = ends(self.elastic.range, self.elastic.modulus);
+        let (light, heavy) = ends(density.range, density.si);
+        let spread = ((soft / heavy).sqrt(), (stiff / light).sqrt());
+        (spread.0.is_finite() && spread.1.is_finite()).then_some(spread)
+    }
+
+    /// By what share the finer mesh lowered the frequencies, at most.
+    fn fall(&self) -> f64 {
+        let falls = self
+            .modes
+            .iter()
+            .map(|mode| mode.coarser / mode.hertz - 1.0);
+        falls.fold(0.0, f64::max)
+    }
+
+    fn text(&self, out: &mut String, part: &Part, unit: Unit, density: &Density) {
+        let places: Vec<String> = self
+            .planes
+            .iter()
+            .map(|plane| format!("{} {}", plane_text(*plane, part.size), unit.0))
+            .collect();
+        let _ = if places.is_empty() {
+            writeln!(out, "\n  held           nowhere, it hangs free")
+        } else {
+            writeln!(
+                out,
+                "\n  held           at {}, on {} of its surface",
+                places.join(" and "),
+                power(self.area, 2, unit)
+            )
+        };
+        if let Some(loads) = &self.loads {
+            loads.text(out, part, unit, &self.elastic);
+        }
+        self.modes_text(out, part, unit);
+        let elastic = &self.elastic;
+        let _ = write!(
+            out,
+            "  stiffness      {} GPa, Poisson ratio {}",
+            figure(1e-9 * elastic.modulus),
+            figure(elastic.poisson)
+        );
+        let _ = match &elastic.card {
+            Some(card) => writeln!(out, " from {card}"),
+            None => writeln!(out),
+        };
+        if let Some((low, high)) = self.spread(density) {
+            let _ = writeln!(
+                out,
+                "                 between {} and {} % of these frequencies over the ranges its source states",
+                figure(100.0 * low),
+                figure(100.0 * high)
+            );
+        }
+        self.mesh_text(out, unit);
+    }
+
+    fn modes_text(&self, out: &mut String, part: &Part, unit: Unit) {
+        for (index, mode) in self.modes.iter().enumerate() {
+            let head = if index == 0 { "rings at" } else { "" };
+            let _ = write!(
+                out,
+                "  {head:<14} {} Hz, moving most at {} {} along {}",
+                figure(mode.hertz),
+                place(mode.at.map(|x| x / unit.1), part.size),
+                unit.0,
+                along(mode.way)
+            );
+            let shares = ["x", "y", "z"].iter().zip(mode.shares);
+            let shares: Vec<String> = shares
+                .filter(|(_, share)| *share >= 0.01)
+                .enumerate()
+                .map(|(index, (name, share))| {
+                    let of = if index == 0 { " of the mass" } else { "" };
+                    format!("{} %{of} along {name}", (100.0 * share).round())
+                })
+                .collect();
+            let _ = if shares.is_empty() || self.planes.is_empty() {
+                writeln!(out)
+            } else {
+                writeln!(out, "; carries {}", shares.join(" and "))
+            };
+        }
+        if !self.modes.is_empty() && !self.planes.is_empty() {
+            out.push_str(
+                "                 The more of the mass a frequency carries along an axis, the more shaking the held faces that \
+                 way excites it.\n",
+            );
+        }
+    }
+
+    fn mesh_text(&self, out: &mut String, unit: Unit) {
+        let _ = write!(out, "  mesh           {} nodes. ", self.nodes[1]);
+        if self.alike {
+            out.push_str(
+                "The facets are so small that a second mesh hardly differs, so the error of the mesh is not known\n",
+            );
+            return;
+        }
+        let [coarse, fine] = self.apart.map(|metres| figure(metres / unit.1));
+        let (mut changed, mut most) = (Vec::new(), 0.0_f64);
+        if let Some(loads) = &self.loads {
+            let change = loads.change();
+            most = most.max(change);
+            changed.push(format!(
+                "the farthest movement changed by {} %",
+                figure(100.0 * change)
+            ));
+        }
+        if !self.modes.is_empty() {
+            let fall = self.fall();
+            most = most.max(fall);
+            changed.push(format!(
+                "the frequencies fell by up to {} %",
+                figure(100.0 * fall)
+            ));
+        }
+        let _ = writeln!(
+            out,
+            "With points {fine} {} apart instead of {coarse} {}. About as much may still be missing{}",
+            unit.0,
+            changed.join(" and "),
+            if most > ROUGH {
+                ", so these numbers are rough"
+            } else {
+                ""
+            }
+        );
+    }
+
+    fn json(&self, out: &mut String, unit: Unit, density: &Density) {
+        let planes: Vec<String> = self
+            .planes
+            .iter()
+            .map(|(axis, at)| format!("{{\"axis\":\"{}\",\"at\":{at:?}}}", ["x", "y", "z"][*axis]))
+            .collect();
+        let modes: Vec<String> = self
+            .modes
+            .iter()
+            .map(|mode| {
+                format!(
+                    "{{\"hz\":{:?},\"hz_on_the_coarser_mesh\":{:?},\"moves_most_at\":{:?},\"moves_along\":{:?},\
+                     \"mass_share\":{:?}}}",
+                    mode.hertz,
+                    mode.coarser,
+                    mode.at.map(|x| x / unit.1),
+                    mode.way,
+                    mode.shares
+                )
+            })
+            .collect();
+        let _ = write!(
+            out,
+            ",\"held\":{{\"planes\":[{}],\"area_m2\":{:?},\"young_modulus_pa\":{:?},\"poisson_ratio\":{:?},\"modes\":[{}],\
+             \"frequency_range\":{},\"load\":{},\"mesh_nodes\":{:?},\"mesh_error_measured\":{}}}",
+            planes.join(","),
+            self.area,
+            self.elastic.modulus,
+            self.elastic.poisson,
+            modes.join(","),
+            self.spread(density)
+                .map_or("null".to_owned(), |(low, high)| {
+                    format!("{:?}", [low, high])
+                }),
+            self.loads
+                .as_ref()
+                .map_or("null".to_owned(), |loads| loads.json(unit)),
+            self.nodes,
+            !self.alike
+        );
+    }
 }
 
 /// An area or a volume in m, cm or mm to that power, or in inches for a part in inches.
@@ -618,8 +1638,19 @@ impl Answer {
         self.part.moments.surface_area * self.unit.1.powi(2)
     }
 
-    fn no_claim(&self) -> &'static str {
-        self.laid.map_or(NO_CLAIM, |_| NO_CLAIM_STEP)
+    fn no_claim(&self) -> String {
+        let part = self.laid.map_or(NO_CLAIM, |_| NO_CLAIM_STEP);
+        let Some(held) = &self.held else {
+            return part.to_owned();
+        };
+        let mut words = vec![part, NO_CLAIM_HELD];
+        if !held.modes.is_empty() {
+            words.push(NO_CLAIM_RINGS);
+        }
+        if held.loads.is_some() {
+            words.push(NO_CLAIM_LOAD);
+        }
+        words.join(". ")
     }
 
     /// About the balance point, along the axes of the file [kg m^2].
@@ -674,6 +1705,9 @@ impl Answer {
         match &part.wall {
             Some(wall) => self.walls(&mut out, wall),
             None => out.push_str("  thinnest wall  none found behind the middle of any facet\n"),
+        }
+        if let (Some(held), Some(density)) = (&self.held, &self.density) {
+            held.text(&mut out, part, self.unit, density);
         }
         let _ = writeln!(out, "\n{}.", self.no_claim());
         out
@@ -808,15 +1842,18 @@ impl Answer {
                 );
             }
         }
+        if let (Some(held), Some(density)) = (&self.held, &self.density) {
+            held.json(&mut out, self.unit, density);
+        }
         out.push_str(",\"no_claim\":");
-        push_json_string(&mut out, self.no_claim());
+        push_json_string(&mut out, &self.no_claim());
         out.push_str("}\n");
         out
     }
 }
 
 pub(crate) fn run(args: &[OsString], mode: OutputMode) -> CommandOutput {
-    match answer(args) {
+    match answer(args, solid::POINTS) {
         Ok(answer) => CommandOutput {
             exit_code: exit::SUCCESS,
             stdout: match mode {
@@ -853,8 +1890,13 @@ mod tests {
     }
 
     fn asked(words: &[&str]) -> Result<Answer, Refused> {
+        // A tenth of the points a reader's question gets.
+        asked_on(50.0, words)
+    }
+
+    fn asked_on(points: f64, words: &[&str]) -> Result<Answer, Refused> {
         let words: Vec<OsString> = words.iter().map(OsString::from).collect();
-        answer(&words)
+        answer(&words, points)
     }
 
     fn close(value: f64, wanted: f64) {
@@ -1096,6 +2138,258 @@ mod tests {
         assert_eq!(why.code, "cli-part-read");
         assert!(why.what.contains("face #"), "{}", why.what);
         assert!(why.fix.contains("STL"), "{}", why.fix);
+    }
+
+    /// 12 x 10 x 6 mm, held at one end of the 12 mm. Without sideways strain its lengthwise wave is exact: c / 4 L, moving
+    /// 8 / pi^2 of the mass. By polynomials three modes lie below it, at 29,754, 42,077 and 63,308 Hz.
+    #[test]
+    fn a_held_box_rings_as_theory_says_and_says_where() {
+        let file = example("heatsink-fan/film/box.stl");
+        let own = [
+            "--unit",
+            "mm",
+            "--density",
+            "7800 kg/m^3",
+            "--young",
+            "200 GPa",
+            "--poisson",
+            "0",
+        ];
+        let ask = |more: &[&str]| asked(&[&[file.as_str()], &own[..], more].concat());
+        // With 50 points the third mode, a twist, came out 1.30 % high.
+        let held = ["--hold", "x=min", "--frequencies", "4"];
+        let found = asked_on(150.0, &[&[file.as_str()], &own[..], &held].concat()).unwrap();
+        let held = found.held.as_ref().unwrap();
+        let exact = (200e9_f64 / 7800.0).sqrt() / (4.0 * 0.012);
+        let lengthwise = &held.modes[3];
+        let off = lengthwise.hertz / exact - 1.0;
+        assert!((-1e-9..2e-3).contains(&off), "{off}");
+        assert!(
+            (lengthwise.shares[0] - 0.8106).abs() < 2e-3,
+            "{lengthwise:?}"
+        );
+        for (mode, polynomials) in held.modes.iter().zip([29_754.3, 42_076.5, 63_308.3]) {
+            let off = mode.hertz / polynomials - 1.0;
+            assert!((-2e-3..1e-2).contains(&off), "{off}: {:?}", held.modes);
+        }
+        close(held.area, 60e-6);
+        let page = found.text();
+        for said in [
+            "held           at x = 0 mm, on 0.6 cm^2 of its surface",
+            "rings at",
+            "along x; carries 81 % of the mass along x",
+            "stiffness      200 GPa, Poisson ratio 0",
+            "the frequencies fell by up to",
+            "a real clamp gives a little",
+        ] {
+            assert!(page.contains(said), "{said}: {page}");
+        }
+        let json = JsonValue::parse(&found.json()).unwrap();
+        let held = json.get("held").unwrap();
+        close(held.f64_field("area_m2").unwrap(), 60e-6);
+
+        let nowhere = ask(&["--hold", "z=3", "--frequencies", "1"]).err().unwrap();
+        assert_eq!(nowhere.code, "cli-part-hold");
+        assert!(
+            nowhere.fix.contains("across z lie at 0, 6 mm"),
+            "{}",
+            nowhere.fix
+        );
+        for (more, said) in [
+            (vec!["--hold", "z=min"], "needs a question"),
+            (vec!["--frequencies", "3"], "where the part is held"),
+            (
+                vec!["--hold", "w=1", "--frequencies", "3"],
+                "names no place",
+            ),
+            (
+                vec!["--hold", "z=min", "--frequencies", "21"],
+                "from 1 to 20",
+            ),
+            (vec![], "are for `--frequencies`"),
+        ] {
+            let why = ask(&more).err().unwrap();
+            assert_eq!(why.code, "cli-part-usage", "{more:?}: {}", why.what);
+            assert!(why.what.contains(said), "{more:?}: {}", why.what);
+        }
+    }
+
+    /// The box is 12 x 10 x 6 mm. Pulled along x with 600 N over 60 mm^2 it carries 10 MPa everywhere and grows by
+    /// 10 MPa x 12 mm / 200 GPa = 0.6 um, exactly, because the material does not get thinner.
+    #[test]
+    fn a_pulled_box_says_how_far_it_moves_and_when_it_yields() {
+        let file = example("heatsink-fan/film/box.stl");
+        let ask = |more: &[&str]| {
+            asked(&[&[file.as_str(), "--unit", "mm", "--hold", "x=min"], more].concat())
+        };
+        let steel = [
+            "--density",
+            "7800 kg/m^3",
+            "--young",
+            "200 GPa",
+            "--poisson",
+            "0",
+            "--load",
+        ];
+        let pulled = ask(&[
+            &steel[..],
+            &["400 N along x on x=max; 200 N along +x on x=12"],
+        ]
+        .concat());
+        let pulled = pulled.unwrap();
+        let loads = pulled.held.as_ref().unwrap().loads.as_ref().unwrap();
+        assert!(
+            (loads.bends.far / 0.6e-6 - 1.0).abs() < 1e-7,
+            "{:?}",
+            loads.bends
+        );
+        assert!((loads.largest().unwrap().pascal / 1e7 - 1.0).abs() < 1e-6);
+        let page = pulled.text();
+        for said in [
+            "load           400 N along x, spread over 0.6 cm^2 at x = 12 mm",
+            "moves by up to 0.0006 mm at 12, ",
+            "stress         10 MPa at ",
+            "yields         not told: no yield strength is known here",
+            "Buckling, creep",
+        ] {
+            assert!(page.contains(said), "{said}: {page}");
+        }
+        assert!(!page.contains("rings at"), "{page}");
+
+        // A card brings its yield strength. The pull that reaches it is the area times that strength.
+        let card = [
+            "--material",
+            "aluminum 6061-T6",
+            "--load",
+            "600 N along x on x=max",
+        ];
+        let aluminum = ask(&card).unwrap();
+        let loads = aluminum.held.as_ref().unwrap().loads.as_ref().unwrap();
+        let yields = loads.yields.as_ref().unwrap();
+        assert!((230e6..260e6).contains(&yields.pascal), "{}", yields.pascal);
+        assert!(yields.property.contains("yield"), "{}", yields.property);
+        assert!(
+            aluminum.text().contains(" times this load"),
+            "{}",
+            aluminum.text()
+        );
+        let json = JsonValue::parse(&aluminum.json()).unwrap();
+        let load = json.get("held").unwrap().get("load").unwrap();
+        close(load.f64_field("moves_m").unwrap(), loads.bends.far);
+
+        for (load, code, said) in [
+            ("600 N along x", "cli-part-usage", "where the force acts"),
+            ("6 kg along x on x=max", "cli-part-usage", "9.81 N"),
+            ("-6 N along x on x=max", "cli-part-usage", "no force"),
+            ("600 N on x=max", "cli-part-usage", "names no load"),
+            ("weight along z on x=max", "cli-part-usage", "whole part"),
+            ("600 N along x on x=0", "cli-part-load", "is held"),
+            ("600 N along x on x=5", "cli-part-load", "no flat face"),
+        ] {
+            let why = ask(&[&steel[..], &[load]].concat()).err().unwrap();
+            assert_eq!(why.code, code, "{load}: {}", why.what);
+            assert!(why.what.contains(said), "{load}: {}", why.what);
+        }
+        let nothing = [
+            &[file.as_str(), "--unit", "mm", "--hold", "nothing"],
+            &steel[..],
+        ];
+        let free = asked(&[&nothing.concat()[..], &["1 N along x on x=max"]].concat());
+        assert!(free.err().unwrap().what.contains("flies away"));
+    }
+
+    /// Bars that NASA struck in 1974 (examples/measured-bars/README.md): the frequencies were not an input, and nothing was
+    /// fitted to them.
+    #[test]
+    fn measured_bars_ring_where_the_command_says() {
+        for (bar, low, high) in [
+            ("1.62mm", 369.0, 369.0),
+            ("3.14mm", 713.0, 719.0),
+            ("4.70mm", 1063.0, 1063.0),
+        ] {
+            let file = example(&format!("measured-bars/bar-{bar}.stl"));
+            let words = [
+                file.as_str(),
+                "--unit",
+                "mm",
+                "--material",
+                "aluminum-2024-t3-sheet-mil-hdbk-5j",
+                "--hold",
+                "nothing",
+                "--frequencies",
+                "1",
+            ];
+            // With 50 points the thinnest bar rang at 376 Hz; a reader's question, with 500, finds 367.
+            let found = asked_on(150.0, &words);
+            let found = found.unwrap_or_else(|why| panic!("{bar}: {} {}", why.code, why.what));
+            let first = &found.held.as_ref().unwrap().modes[0];
+            assert!(
+                (0.985 * low..1.015 * high).contains(&first.hertz),
+                "{bar}: {first:?}"
+            );
+        }
+    }
+
+    /// A card brings density, stiffness and Poisson ratio together, and a card without a stiffness is named.
+    #[test]
+    fn a_card_gives_the_stiffness_or_is_refused() {
+        let file = example("heatsink-fan/film/box.stl");
+        let ask = |card| {
+            let words = [
+                "--unit",
+                "mm",
+                "--material",
+                card,
+                "--hold",
+                "z=min",
+                "--frequencies",
+                "1",
+            ];
+            asked(&[&[file.as_str()], &words[..]].concat())
+        };
+        let aluminum = ask("aluminum 6061-T6").unwrap();
+        let held = aluminum.held.as_ref().unwrap();
+        assert!((66e9..72e9).contains(&held.elastic.modulus));
+        assert!((0.32..0.34).contains(&held.elastic.poisson));
+        assert!(
+            aluminum.text().contains("aluminum-6061-t6"),
+            "{}",
+            aluminum.text()
+        );
+        let steel = asked(&[
+            &file,
+            "--unit",
+            "mm",
+            "--density",
+            "7800 kg/m^3",
+            "--hold",
+            "z=min",
+            "--frequencies",
+            "1",
+        ]);
+        let why = steel.err().unwrap();
+        assert!(why.what.contains("depends on the material"), "{}", why.what);
+    }
+
+    #[test]
+    fn two_bodies_are_not_joined_by_guess() {
+        let file = supplier("4056-usbc-microb-cable-step.step");
+        let words = [
+            &file,
+            "--density",
+            "1200 kg/m^3",
+            "--young",
+            "2 GPa",
+            "--poisson",
+            "0.4",
+            "--hold",
+            "nothing",
+            "--frequencies",
+            "1",
+        ];
+        let why = asked(&words).err().unwrap();
+        assert_eq!(why.code, "cli-part-solid");
+        assert!(why.what.contains("2 bodies"), "{}", why.what);
     }
 
     #[test]

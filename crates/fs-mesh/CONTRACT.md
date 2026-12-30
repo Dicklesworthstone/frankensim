@@ -606,6 +606,14 @@ half-edge round-trips, closed-manifold audits).
     that were refused give 16,000 to 18,000 tets at 1.0° to 2.6°. No claim is
     made for solids that touch, for a file that holds several bodies, or for
     curved faces: a cylinder stays the prism its file describes.
+    A caller that needs elements of a certain size, not only a mesh, names the
+    distance between points (`UnverifiedPlc::with_points_apart`). The body
+    then goes through (a) to (d) at once, with that distance in place of its
+    thickness and up to 40,000 points; more are refused with their number. No
+    point is added between corners that lie closer already, so facets smaller
+    than the distance stay as they are. If every distance down to 0.35 of the
+    named one leaves slivers, the last mesh is returned, and
+    `LabeledTetComplex::quality` counts them.
 28. Exact triangulation of a polygon with holes. Whether a diagonal and a
     triangle lie inside was read from a rounded midpoint and a rounded
     centroid. On rim corners nearly in a row (a straight side, turned) both

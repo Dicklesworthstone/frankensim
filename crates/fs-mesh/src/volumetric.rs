@@ -384,6 +384,8 @@ pub struct UnverifiedPlc {
     regions: Vec<RegionSpec>,
     /// `Some`: flat faces may be recovered whole, keeping these patches apart.
     patches: Option<Vec<BTreeSet<[u32; 3]>>>,
+    /// `Some`: how far apart the mesh gets its points.
+    apart: Option<f64>,
 }
 
 /// Closed-manifold, finite, uniquely labeled PLC.
@@ -566,6 +568,7 @@ impl UnverifiedPlc {
             vertices,
             regions,
             patches: None,
+            apart: None,
         }
     }
 
@@ -582,6 +585,19 @@ impl UnverifiedPlc {
     pub fn allowing_whole_walls(mut self, patches: Vec<Vec<[u32; 3]>>) -> Self {
         let sorted = |patch: Vec<[u32; 3]>| patch.into_iter().map(sorted3).collect();
         self.patches = Some(patches.into_iter().map(sorted).collect());
+        self
+    }
+
+    /// Asks [`volumetricize`] for points about `spacing` apart, in the length
+    /// unit of the body, on its edges, on its faces and inside it.
+    ///
+    /// Its flat faces are recovered whole, as [`Self::allowing_whole_walls`]
+    /// describes, with the patches given there. The body's own corners stay,
+    /// however close they lie. A spacing that leaves slivers is tried again
+    /// up to about three times finer.
+    #[must_use]
+    pub fn with_points_apart(mut self, spacing: f64) -> Self {
+        self.apart = Some(spacing);
         self
     }
 
@@ -2844,18 +2860,25 @@ impl AuditedLabeledTetComplex {
 /// The body's own triangles are recovered first. If that fails, or leaves
 /// slivers, and the caller allowed it ([`UnverifiedPlc::allowing_whole_walls`]),
 /// its flat faces are recovered whole, with points about one wall thickness
-/// apart and closer on each further attempt.
+/// apart and closer on each further attempt. A caller who chose the distance
+/// between points ([`UnverifiedPlc::with_points_apart`]) gets the second way
+/// at once.
 ///
 /// # Errors
 /// Any admission, recovery, carving, or audit refusal. A body that neither
-/// way can mesh keeps the refusal of the first.
+/// way can mesh keeps the refusal of the first. A spacing that is no length,
+/// or that takes more points than one mesh may have, is refused.
 pub fn volumetricize(
     mut plc: UnverifiedPlc,
     policy: VolumetricPolicy,
     cx: &Cx<'_>,
 ) -> Result<AuditedLabeledTetComplex, VolumetricError> {
     let patches = plc.patches.take();
+    let apart = plc.apart.take();
     let admitted = plc.admit(policy, cx)?;
+    if let Some(spacing) = apart {
+        return spaced(&admitted, &patches.unwrap_or_default(), spacing, cx);
+    }
     let Some(patches) = patches else {
         return mesh(admitted, cx)?.audit(cx);
     };
@@ -2875,30 +2898,92 @@ pub fn volumetricize(
         Err(error) => return Err(error),
     }
     for finer in WHOLE_WALL_SPACINGS {
-        let Some(mut filled) = walls::filled(&admitted, &patches, finer, cx)? else {
+        let apart = walls::Apart::Thicknesses(finer);
+        let Ok(filled) = walls::filled(&admitted, &patches, apart, cx)? else {
             break;
         };
-        // Once recovery has added as many points as the body was given, the
-        // next spacing costs less than going on.
-        let given = u32::try_from(filled.vertices.len()).unwrap_or(u32::MAX);
-        let enough = given.max(RecoveryOptions::default().max_steiner);
-        filled.policy.recovery.max_steiner = full.max_steiner.min(enough);
-        let why = match mesh(filled, cx) {
-            Ok(mut meshed) if meshed.labeled.flat_repair.unrepaired == 0 => {
-                meshed.labeled.recovery.options = full;
-                return meshed.audit(cx);
-            }
+        match with_whole_walls(filled, finer, cx) {
+            Ok(meshed) if meshed.labeled.flat_repair.unrepaired == 0 => return meshed.audit(cx),
             Err(VolumetricError::Mesh(MeshError::Cancelled)) => {
                 return Err(VolumetricError::Mesh(MeshError::Cancelled));
             }
-            Ok(meshed) => format!("{} slivers left", meshed.labeled.flat_repair.unrepaired),
-            Err(error) => error.to_string(),
-        };
-        if std::env::var_os("FS_MESH_TRACE_RECOVERY").is_some() {
-            eprintln!("TRACE whole walls: spacing {finer}: {why}");
+            _ => {}
         }
     }
     mesh(admitted, cx)?.audit(cx)
+}
+
+/// [`mesh`] of a body whose flat faces are whole and whose points are laid.
+fn with_whole_walls(
+    mut filled: AdmittedPlc,
+    finer: f64,
+    cx: &Cx<'_>,
+) -> Result<Meshed, VolumetricError> {
+    let full = filled.policy.recovery;
+    // Once recovery has added as many points as the body was given, the
+    // next spacing costs less than going on.
+    let given = u32::try_from(filled.vertices.len()).unwrap_or(u32::MAX);
+    let enough = given.max(RecoveryOptions::default().max_steiner);
+    filled.policy.recovery.max_steiner = full.max_steiner.min(enough);
+    let mut meshed = mesh(filled, cx);
+    if std::env::var_os("FS_MESH_TRACE_RECOVERY").is_some() {
+        match &meshed {
+            Ok(meshed) => {
+                let left = meshed.labeled.flat_repair.unrepaired;
+                eprintln!("TRACE whole walls: spacing {finer}: {left} slivers left");
+            }
+            Err(error) => eprintln!("TRACE whole walls: spacing {finer}: {error}"),
+        }
+    }
+    if let Ok(meshed) = &mut meshed {
+        meshed.labeled.recovery.options = full;
+    }
+    meshed
+}
+
+/// A mesh with points about `spacing` apart. A mesh with slivers is the answer
+/// only where no finer spacing gives one without.
+fn spaced(
+    admitted: &AdmittedPlc,
+    patches: &[BTreeSet<[u32; 3]>],
+    spacing: f64,
+    cx: &Cx<'_>,
+) -> Result<AuditedLabeledTetComplex, VolumetricError> {
+    if !(spacing > 0.0 && spacing.is_finite()) {
+        return Err(VolumetricError::NonFinite {
+            what: "distance between points",
+        });
+    }
+    let mut with_slivers = None;
+    let mut refused = None;
+    for finer in WHOLE_WALL_SPACINGS {
+        let apart = walls::Apart::Length(finer * spacing);
+        let filled = match walls::filled(admitted, patches, apart, cx)? {
+            Ok(filled) => filled,
+            Err(walls::TooMany { points, most }) => {
+                refused.get_or_insert(VolumetricError::Budget {
+                    what: "points at this distance",
+                    requested: points,
+                    maximum: most,
+                });
+                break;
+            }
+        };
+        match with_whole_walls(filled, finer, cx) {
+            Ok(meshed) if meshed.labeled.flat_repair.unrepaired == 0 => return meshed.audit(cx),
+            Ok(meshed) => with_slivers = Some(meshed),
+            Err(VolumetricError::Mesh(MeshError::Cancelled)) => {
+                return Err(VolumetricError::Mesh(MeshError::Cancelled));
+            }
+            Err(error) => {
+                refused.get_or_insert(error);
+            }
+        }
+    }
+    match with_slivers {
+        Some(meshed) => meshed.audit(cx),
+        None => Err(refused.expect("a spacing without a mesh has left its refusal")),
+    }
 }
 
 /// Points per input facet that recovering a body's own triangles may add
