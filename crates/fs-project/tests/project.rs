@@ -775,6 +775,70 @@ fn a_file_laid_out_by_hand_is_the_same_project_and_a_changed_word_is_named() {
     );
 }
 
+/// The shipped examples are kept in the version they were written in. Editing one by hand must not turn its version into the fault.
+#[test]
+fn a_shipped_project_of_an_older_version_may_be_laid_out_by_hand() {
+    let heatsink = include_str!("../../../examples/heatsink-fan/heatsink-fan.fsim");
+    for (version, shipped) in [
+        (
+            2,
+            include_str!("../../../examples/heated-plate/heated-plate.fsim"),
+        ),
+        (9, heatsink),
+        (
+            15,
+            include_str!("../../../data/reference-project/cooling-enthalpy.fsim"),
+        ),
+    ] {
+        assert!(shipped.starts_with(&format!("(fsim-project :version {version} ")));
+        let as_shipped = parse_file(shipped, false).expect("the shipped text");
+        for by_hand in [
+            format!("{shipped}\n; my copy\n"),
+            format!("; my copy\n{}", shipped.replace(") (", ")\n    (")),
+            shipped.replacen(":version ", ":version\n  ", 1),
+            shipped.replacen(":schema ", ":schema  ", 1),
+        ] {
+            assert_ne!(by_hand, shipped);
+            let read = parse_file(&by_hand, false).expect("layout is free");
+            assert!(read.recognition.is_empty(), "{:?}", read.recognition);
+            assert_eq!(read.spec, as_shipped.spec);
+            assert_eq!(read.canonical, as_shipped.canonical);
+            assert!(read.canonicalization.is_some());
+        }
+    }
+
+    // A unit of one's own, and a misspelt name.
+    let celsius = heatsink.replace(":inlet-temperature 293.15K", ":inlet-temperature 20degC");
+    assert_ne!(celsius, heatsink);
+    let read = parse_file(&celsius, false).expect("units are free");
+    assert_eq!(read.spec, parse_file(heatsink, false).unwrap().spec);
+    let misspelt = heatsink.replacen(":solve-time", ":solve-tme", 1);
+    let refused = parse_file(&misspelt, false).expect_err("a number under an unknown name");
+    assert!(
+        refused.detail.contains("unknown field `solve-tme`"),
+        "{refused:?}"
+    );
+
+    // Free layout opens no way around the version: what a version did not have, two versions in one file and an unknown one.
+    let transient = include_str!("../../../data/reference-project/cooling-enthalpy.fsim");
+    let relabelled =
+        transient
+            .replacen(":version 15", ":version 9", 1)
+            .replacen(":schema 15", ":schema 9", 1);
+    let two_versions = heatsink.replacen(":schema 9", ":schema 8", 1);
+    let unknown = heatsink.replacen(":version 9", ":version 999", 1);
+    for (text, code) in [
+        (relabelled, "fsim-migration-payload"),
+        (two_versions, "fsim-migration-shape"),
+        (unknown, "fsim-migration-unknown-version"),
+    ] {
+        for text in [format!("{text}\n; my copy\n"), text] {
+            let refusal = parse_file(&text, false).expect_err(code);
+            assert_eq!(refusal.code, code, "{refusal}");
+        }
+    }
+}
+
 #[test]
 fn noncanonical_whitespace_is_refused_strictly_and_receipted_leniently() {
     let rendered = print_sexpr(&reference_project()).expect("renders");

@@ -277,7 +277,10 @@ bindings; it runs no solves and admits no scenarios itself.
   and units are free (with a `CanonicalizationReceipt`), everything else must
   say what the canonical text says. A place where it does not is refused with
   its line and column, and an unknown name is a finding that lists the names
-  its clause takes. Retained bytes are read back with the strict parsers.
+  its clause takes. An older version may be laid out freely too: its two
+  version numbers are raised in the parsed tree, and the refusals of
+  `migrate_envelope` for later features apply to it. Retained bytes are read
+  back with the strict parsers.
   The canonical `assignments` section spells named-group, half-space, box,
   cylinder, nearest-datum, and explicit-face-set selectors without depending
   on imported face ordinals except where the explicitly fragile

@@ -1382,6 +1382,7 @@ pub fn parse_sexpr_lenient(src: &str) -> Result<DecodedProject, ProjectError> {
 /// Read a project file as a person keeps it. Line breaks, spaces, comments and the units a quantity is written in are free, as they are in a
 /// study; names, values and their order are not, so nothing is dropped or filled in. Unknown names are recognition findings of the
 /// result. The canonical text, which a run hashes and keeps, is in `canonical`, and a receipt says when the file differs from it.
+/// All of this holds for a file of an older version too, whose canonical text is of the current one.
 ///
 /// # Errors
 /// Those of the strict readers. `fsim-non-canonical` then names the first place where the file says something else than its canonical
@@ -1393,16 +1394,22 @@ pub fn parse_file(src: &str, json: bool) -> Result<DecodedProject, ProjectError>
         crate::migration::parse_sexpr_migrating(src).map(|read| read.decoded)
     };
     match strict {
-        Err(error) if error.code == "fsim-non-canonical" => {}
+        // The migration of an older version knows its canonical text only.
+        Err(error) if matches!(error.code, "fsim-non-canonical" | "fsim-migration-shape") => {}
         other => return other,
     }
     let syntax = |e: fs_ir::IrError| ProjectError::syntax(&e);
-    let node = if json {
-        fs_ir::json::parse(src).map_err(syntax)?
+    let (node, older) = if json {
+        (fs_ir::json::parse(src).map_err(syntax)?, None)
     } else {
-        fs_ir::sexpr::parse(src).map_err(syntax)?
+        let mut node = fs_ir::sexpr::parse(src).map_err(syntax)?;
+        let older = crate::migration::raise_version(&mut node)?;
+        (node, older)
     };
     let mut decoded = recognize(&node)?;
+    if let Some(version) = older {
+        crate::migration::refuse_later_payload(version, &decoded)?;
+    }
     if decoded.recognition.is_empty() {
         let canonical = fs_ir::sexpr::parse(&decoded.canonical).map_err(syntax)?;
         if let Some(detail) = first_difference((src, &node), (&decoded.canonical, &canonical)) {

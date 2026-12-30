@@ -12,6 +12,7 @@
 //! added subsections are optional; no physical input is invented.
 
 use fs_blake3::ContentHash;
+use fs_ir::{Node, NodeKind};
 
 use crate::wire::{DecodedProject, ProjectError, canonical_hash, parse_sexpr};
 use crate::{FSIM_VERSION, spec::TransientInitialTemperature};
@@ -329,19 +330,83 @@ pub fn migrate_envelope(
             let old_schema = format!("(versions :schema {declared_version}");
             let new_schema = format!("(versions :schema {FSIM_VERSION}");
             if !envelope_rewritten.contains(old_schema.as_str()) {
-                return Err(ProjectError {
-                    code: "fsim-migration-shape",
-                    detail: format!(
-                        "the document lacks `(versions :schema {declared_version}` as its schema declaration"
-                    ),
-                    hint: "migrate exactly the bytes that were persisted; do not hand-edit the document"
-                        .to_string(),
-                });
+                return Err(lacks_schema(declared_version));
             }
             envelope_rewritten.replacen(&old_schema, &new_schema, 1)
         }
     };
     let decoded = parse_sexpr(&migrated)?;
+    refuse_later_payload(declared_version, &decoded)?;
+    let receipt = ProjectMigrationReceipt {
+        source_version: declared_version,
+        target_version: FSIM_VERSION,
+        old_hash: canonical_hash(source.as_bytes()),
+        new_hash: canonical_hash(decoded.canonical.as_bytes()),
+        rule,
+    };
+    Ok(MigratedProject { decoded, receipt })
+}
+
+fn lacks_schema(declared_version: u32) -> ProjectError {
+    ProjectError {
+        code: "fsim-migration-shape",
+        detail: format!(
+            "the document lacks `(versions :schema {declared_version}` as its schema declaration"
+        ),
+        hint: "a project states its version twice, after `:version` and after `:schema`: give both the same number"
+            .to_string(),
+    }
+}
+
+/// Raise the two version numbers of an older project that was read as a tree, as [`migrate_envelope`] does in the canonical
+/// text, and return the version it declared. `None` when it is of the current version or of an unknown one: the tree stays as
+/// it is, and recognizing it says so.
+pub(crate) fn raise_version(document: &mut Node) -> Result<Option<u32>, ProjectError> {
+    let NodeKind::List(items) = &mut document.kind else {
+        return Ok(None);
+    };
+    let named = |node: Option<&Node>, name: &str| {
+        matches!(node.map(|node| &node.kind),
+            Some(NodeKind::Symbol(text) | NodeKind::Keyword(text)) if text == name)
+    };
+    if !named(items.first(), "fsim-project") || !named(items.get(1), "version") {
+        return Ok(None);
+    }
+    let Some(NodeKind::Int(version)) = items.get_mut(2).map(|node| &mut node.kind) else {
+        return Ok(None);
+    };
+    let Some(declared) = u32::try_from(*version)
+        .ok()
+        .filter(|declared| *declared < FSIM_VERSION)
+    else {
+        return Ok(None);
+    };
+    *version = i64::from(FSIM_VERSION);
+    // Version 0 is the synthetic envelope, whose payload is the current one.
+    if declared > 0 {
+        let schema = items.iter_mut().find_map(|item| match &mut item.kind {
+            NodeKind::List(row)
+                if named(row.first(), "versions") && named(row.get(1), "schema") =>
+            {
+                row.get_mut(2)
+            }
+            _ => None,
+        });
+        match schema.map(|node| &mut node.kind) {
+            Some(NodeKind::Int(schema)) if *schema == i64::from(declared) => {
+                *schema = i64::from(FSIM_VERSION);
+            }
+            _ => return Err(lacks_schema(declared)),
+        }
+    }
+    Ok(Some(declared))
+}
+
+/// Refuse a project that uses something its declared version did not have yet.
+pub(crate) fn refuse_later_payload(
+    declared_version: u32,
+    decoded: &DecodedProject,
+) -> Result<(), ProjectError> {
     if (1..19).contains(&declared_version)
         && decoded
             .spec
@@ -671,12 +736,5 @@ pub fn migrate_envelope(
             hint: "declare new radiation inputs explicitly in a current-version project; migration only preserves historical physical intent".to_string(),
         });
     }
-    let receipt = ProjectMigrationReceipt {
-        source_version: declared_version,
-        target_version: FSIM_VERSION,
-        old_hash: canonical_hash(source.as_bytes()),
-        new_hash: canonical_hash(decoded.canonical.as_bytes()),
-        rule,
-    };
-    Ok(MigratedProject { decoded, receipt })
+    Ok(())
 }
