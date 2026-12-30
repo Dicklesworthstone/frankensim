@@ -219,6 +219,22 @@ class Orders(unittest.TestCase):
         self.assertTrue(np.allclose(lighter[far], self.courses[far], rtol=1e-9))
         self.assertEqual(strokes, self.strokes)
 
+    def test_lips_let_more_of_themselves_swing_inside_one_note(self):
+        again = [{k: v for k, v in n.items() if k != "loose"} for n in self.notes]
+        k = next(i for i, n in enumerate(again) if n["how"] == "T" and n["stop"] - n["on"] > 1)
+        _, still, _ = player.play(again, SECONDS)
+        again[k]["loose"] = [(0.1, 0.8), (0.5, 1.2)]
+        _, moved, strokes = player.play(again, SECONDS)
+        note, part = self.timed[k], moved[:, 4] / still[:, 4]
+        for s, expected in ((0.05, 0.8), (0.1, 0.8), (0.3, 1.0), (0.5, 1.2), (0.8, 1.2)):
+            self.assertAlmostEqual(np.interp(note["on"] + s, self.t, part), expected, 6)
+        # The pitch of the lips stays, and so does every other note.
+        self.assertTrue(np.allclose(moved[:, 5] / moved[:, 4], still[:, 5] / still[:, 4], rtol=1e-9))
+        self.assertTrue(np.allclose(np.delete(moved, (4, 5), 1), np.delete(still, (4, 5), 1), rtol=1e-9))
+        far = (self.t < note["on"] - 0.05) | (self.t > note["stop"] + 0.05)
+        self.assertTrue(np.allclose(moved[far], still[far], rtol=1e-9))
+        self.assertEqual(strokes, self.strokes)
+
     def test_an_unknown_word_in_the_list_is_refused(self):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:

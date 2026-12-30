@@ -266,7 +266,7 @@ def read(path):
         note["opens"] = float(cells[6]) if cells[6] else None
         for word in cells[7].split():
             key, value = word.split("=")
-            if key == "vib":
+            if key in ("vib", "loose"):
                 note[key] = [tuple(map(float, q.split(":"))) for q in value.split(";")]
             elif key in ("puff", "early", "near", "aim", "back", "hold", "mass", "reach"):
                 note[key] = float(value)
@@ -470,7 +470,8 @@ def lips(t, notes):
     """Frequency, half gap, moving mass and reach that the lips are set to:
     where the next note will be, reached as the tongue lets go. One note can be
     played by lips of another pitch, mass or reach than its name's: `hold`,
-    `mass` and `reach` in the list are parts of those."""
+    `mass` and `reach` in the list are parts of those. `loose` moves the mass
+    while the note lasts, as parts of it at seconds after the onset."""
     moves = []                               # from, to, and what they go to
     for n in notes:
         f = hz(n["name"])
@@ -502,6 +503,13 @@ def lips(t, notes):
         move = ease(t, a, b)
         for course, x in zip(courses, place):
             course += (x - course) * move
+    for n in notes:
+        if "loose" in n:
+            x, v = np.array(n["loose"]).T
+            x = n["on"] + x
+            part = PchipInterpolator([x[0] - 9, *x, x[-1] + 9], [v[0], *v, v[-1]])(np.clip(t, x[0], x[-1]))
+            inside = ease(t, n["on"] - 0.045, n["on"] - 0.005) * (1 - ease(t, n["stop"], n["stop"] + 0.04))
+            courses[2] *= 1 + inside * (part - 1)
     return courses
 
 
