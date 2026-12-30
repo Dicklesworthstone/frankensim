@@ -1,3 +1,5 @@
+/* @ts-self-types="./fs_kitchen_engine.d.ts" */
+
 /**
  * Top-level unified FrankenSim Commercial Kitchen Digital Twin exported to native Rust & WASM.
  */
