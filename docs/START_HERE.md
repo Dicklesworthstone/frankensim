@@ -43,8 +43,8 @@ the heatsink a few more times to find out what its own assumptions are worth. Th
 
 ```text
 answer
-  the hottest point is 35.9 C, and it has to stay below 75.0 C: yes, 39.1 C are left and the known errors add up to 2.7 C
-  the figures behind it: frankensim explain 464cd513885ef7c8ab26f6fd8f65e85f342e312f40853636fed37e7b8afce421
+  the hottest point is 32.7 C, and it has to stay below 75.0 C: yes, 42.3 C are left and the known errors add up to 3.0 C
+  the figures behind it: frankensim explain 1338532b71514de039812404e60af84dc8e02e6367e48a09550125d752275894
 ```
 
 Above them stands everything that the file did not say and the program had to assume: where each assumption comes from,
@@ -70,7 +70,7 @@ Open `my-heatsink.txt` in any editor, change `3 W` to `12 W`, save it, and run i
 frankensim run my-heatsink.txt
 ```
 
-Now the hottest point is at 83.6 C. That is 8.6 C over the limit, but the known errors add up to 10.8 C, so the answer is
+Now the hottest point is at 70.9 C. That is 4.1 C under the limit, but the known errors add up to 12.1 C, so the answer is
 `not decided`.
 
 The program knows fifty-four materials by name; the comments in `frankensim new slab my-slab.txt` list them. For any other, look

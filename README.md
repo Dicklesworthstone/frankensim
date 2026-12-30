@@ -329,7 +329,7 @@ The run ends with the answer in words:
 
 ```text
 answer
-  the hottest point is 35.9 C, and it has to stay below 75.0 C: yes, 39.1 C are left and the known errors add up to 2.7 C
+  the hottest point is 32.7 C, and it has to stay below 75.0 C: yes, 42.3 C are left and the known errors add up to 3.0 C
 ```
 
 Above it stands everything that the file did not say: the value the program
