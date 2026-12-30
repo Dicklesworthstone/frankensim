@@ -3,8 +3,10 @@ import {openPerformance} from './openPerformance'
 import type {stage,Probe} from './dudukStage'
 import {el,get,time,label,rate,panel,overlay,strip,Pages,views,jointsWidth,breathPanel,spectrumView,type Take} from './dudukProbes'
 import {Spectrum,orderAt,timeOffset,windowSize} from './dudukSpectrum'
-import {performer,type Instant} from './dudukLive'
+import {listening,performer,type Instant} from './dudukLive'
 import {digitName,contactDiagram,jointAngles} from './windContacts'
+import {LineError,onLine,program} from './insist'
+import {byTouch,timelineKeys} from './handling'
 
 const btn=(id:string)=>el<HTMLButtonElement>(id)
 const select=(id:string)=>el<HTMLSelectElement>(id)
@@ -40,7 +42,13 @@ let previous=-1,lastPaint=0,slowFrom=0,slowTime=0,waitPage=-1
 let trackRequest:AbortController|undefined,lastLive:Instant|undefined,lastPage=-1
 let resumeAfterLoad=false
 let divisor=400,slowUntil=Infinity
+let offline=false,dry=0
+if(byTouch())views.portrait![1]='Drag to rotate · two fingers to zoom and pan'
 function repaint(){previous=-1}
+onLine(lost=>{
+  offline=lost
+  say(lost?'The connection was lost. Loading goes on as soon as it is back.':ready||live?'':'Opening the performance…')
+})
 
 function phraseStart(){
   // Into the distance follows its neighbour by only 110 ms. A fixed
@@ -238,9 +246,29 @@ async function switchTo(resume=false){
     if(tracks.get(key)===source){tracks.delete(key);URL.revokeObjectURL(source)}
     fail(reason)
   }
+  // The recording arrives as it plays. Safari does not go back to a
+  // stream it has lost, so ask for it again after eight silent seconds.
+  audio.onplaying=()=>clearTimeout(dry)
+  audio.onwaiting=()=>{
+    clearTimeout(dry)
+    dry=window.setTimeout(()=>{
+      if(stamp!==edition||recovering||!ready||live||audio.paused)return
+      say('The sound stopped arriving. Loading it again…')
+      resumeAfterLoad=true;ready=false;play.disabled=true;audio.pause()
+      audio.src=source
+    },8000)
+  }
+  // Nor may an opening wait for ever on a stream that never answers.
+  const patience=()=>{
+    if(ready||recovering)return
+    clearTimeout(dry)
+    dry=window.setTimeout(()=>{if(!ready)recover('The sound did not arrive')},8000)
+  }
+  audio.onprogress=patience
   audio.onerror=()=>recover(audio.error?.message??'Audio could not be decoded')
   audio.onloadedmetadata=()=>{
     if(stamp!==edition||recovering)return
+    clearTimeout(dry)
     if(!Number.isFinite(audio.duration)||Math.abs(audio.duration-data.seconds)>.01){
       recover('Unexpected recording duration');return
     }
@@ -249,6 +277,7 @@ async function switchTo(resume=false){
     say('');if(resumeAfterLoad)start()
     resumeAfterLoad=false
   }
+  patience()
   audio.src=url
   }catch(e){if(stamp===edition)fail(e)}
 }
@@ -356,12 +385,12 @@ function handPanel(probe:Probe,t:Take){
     (thumb?'':' · '+Number((p[98+2*i]!*180/Math.PI).toFixed(1))+'° spread')
   contactDiagram(el<HTMLCanvasElement>(scene?'touch':'ink'),v(1),v(2),v(3),i===9,Math.round(p[99+i*2]!))
 }
-function setLive(on:boolean){
+function setLive(on:boolean,sound?:AudioContext){
   if(on&&live?.failed){live.close();live=undefined}
   if(!!live===on)return
   if(on){
     say('');btn('retry').hidden=true
-    try{live=performer(low,say)}catch(e){fail(e);return}
+    try{live=performer(low,say,sound)}catch(e){fail(e);return}
     // No performance request should report into the keyboard. Revisit
     // this page on return, even if a failed request left the cursor here.
     pages.focus(-3);waitPage=-1
@@ -394,6 +423,16 @@ function setLive(on:boolean){
   showTouches()
   changeView('portrait')
 }
+function bounds(){
+  if(lead>=0&&cursor>=lead+rate*.28)seekTo(lead,true)
+  if(loop&&cursor>=take.score[focus]!.end*rate&&(slow||!audio.paused))seekTo(phraseStart())
+}
+// The drawing loop rests in a hidden tab. The music does not.
+audio.ontimeupdate=()=>{
+  if(!document.hidden||!ready||live||audio.paused||audio.seeking)return
+  cursor=Math.round(audio.currentTime*rate)
+  bounds()
+}
 function animate(ms:number){
   requestAnimationFrame(animate)
   if(!pages||ms-lastPaint<1000/60-1)return
@@ -411,8 +450,7 @@ function animate(ms:number){
       if(cursor>=take.seconds*rate-1||cursor>=slowUntil)setSlow(false)
       exact=true
     }else if(ready&&!audio.paused&&!audio.seeking)cursor=Math.round(audio.currentTime*rate)
-    if(lead>=0&&cursor>=lead+rate*.28)seekTo(lead,true)
-    if(loop&&cursor>=take.score[focus]!.end*rate&&(slow||!audio.paused))seekTo(phraseStart())
+    bounds()
     cursor=Math.min(take.seconds*rate-1,cursor)
     if(previous===cursor&&!redraw&&lastPage===pages.revision)return
     if(cursor!==previous)progress()
@@ -420,14 +458,15 @@ function animate(ms:number){
     if(i!==waitPage){
       waitPage=i
       pages.focus(i)
-      for(const j of [i,i+1,i-1])void pages.load(j).catch(fail)
+      // A neighbour that is missing matters once the music gets there.
+      for(const j of [i,i+1,i-1])void pages.load(j).catch(e=>{if(j===waitPage)fail(e)})
     }
     p=pages.probe(cursor)
     if(!p){
       // Do not skip the landing while fetching a distant hand pose.
       if(slow){slowFrom=cursor;slowTime=ms}
       if(shell.ariaBusy!=='true')shell.ariaBusy='true'
-      if(ready&&btn('retry').hidden)say('Loading the matching pressure samples…')
+      if(ready&&!offline&&btn('retry').hidden)say('Loading the matching pressure samples…')
       return
     }
     if(el('notice').textContent?.startsWith('Loading the matching'))say('')
@@ -456,8 +495,9 @@ function animate(ms:number){
 }
 async function prepareScene(){
   el('touch').hidden=true
+  let why='Requires WebGL 2 or WebGPU'
   try{
-    const {stage}=await import('./dudukStage')
+    const {stage}=await program(()=>import('./dudukStage'))
     const next=await stage(el<HTMLCanvasElement>('space'),el('renderStatus'),chooseDigit)
     if(next){
       // The listener may already have changed body, view or playing mode.
@@ -468,11 +508,17 @@ async function prepareScene(){
       if(current)changeView(requestedView)
       return
     }
-  }catch(error){console.warn('Duduk view',error)}
+  }catch(error){
+    console.warn('Duduk view',error)
+    if(error instanceof LineError){
+      why='The 3D view did not arrive'
+      el('flat').textContent=why+'. Reload the page to try again · 2D views active'
+    }
+  }
   el('flat').hidden=false
   for(const name of ['portrait','reed','bore']){
     const tab=document.querySelector<HTMLButtonElement>(`[data-view=${name}]`)!
-    tab.disabled=true;tab.title='Requires WebGL 2 or WebGPU'
+    tab.disabled=true;tab.title=why
   }
 }
 async function main(){
@@ -481,16 +527,27 @@ async function main(){
   const modal=el<HTMLDialogElement>('method')
   btn('about').onclick=()=>{live?.stop();modal.showModal()}
   btn('close').onclick=()=>modal.close()
-  const keyboard=await openPerformance('Duduk · Only I Will Remain',
-    'Watch the double reed and follow 31 phrases. Choose Play it above to play the instrument without loading the solo.',
-    '31',document.querySelector<HTMLButtonElement>('[data-mode=live]')!)
+  const instrument=document.querySelector<HTMLButtonElement>('[data-mode=live]')!
+  let keyboard=await openPerformance('Duduk · Only I Will Remain',
+    'Watch the double reed and follow 31 phrases. Playing uses about 33 MB a minute. Choose Play it above to play the instrument without loading the solo.',
+    '5',instrument)
+  let sound:AudioContext|undefined
+  const tapped=()=>{
+    keyboard=true
+    try{sound??=listening()}catch{/* performer() says what is missing */}
+    say('Opening the instrument…')
+  }
+  if(keyboard)tapped()
+  // These work before the performance has arrived.
+  instrument.onclick=tapped
+  for(const b of document.querySelectorAll<HTMLButtonElement>('[data-view]'))b.onclick=()=>changeView(b.dataset.view!)
   for(let i=0;i<10;i++)el('fingers').append(document.createElement('i'))
   void prepareScene()
   low=await manifest('low')
   for(const line of low.score)cue.add(new Option(time(line.notes[0]![0])+' · '+line.title))
   if(keyboard){
     useTake(low)
-    setLive(true)
+    setLive(true,sound)
     // A device unable to open the keyboard has not requested the solo.
     if(!live)return
   }
@@ -518,7 +575,6 @@ async function main(){
     const dt=timeOffset(e.clientX-box.left,e.clientY-box.top,box.width,box.height)
     if(dt!==undefined)seekTo(cursor+dt,true)
   }
-  for(const b of document.querySelectorAll<HTMLButtonElement>('[data-view]'))b.onclick=()=>changeView(b.dataset.view!)
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-mode]'))b.onclick=()=>setLive(b.dataset.mode==='live')
   material.onchange=seat.onchange=()=>{void switchTo(!audio.paused).catch(fail)}
   frame.onchange=()=>scene?.reset(frame.value)
@@ -554,6 +610,7 @@ async function main(){
   audio.onpause=audio.onplay=updatePlay
   audio.onended=()=>seekTo(0,true)
   seek.oninput=()=>{pressed(btn('loop'),loop=false);seekTo(seek.valueAsNumber)}
+  timelineKeys(seek,rate,()=>play.click())
   cue.onchange=()=>{
     focus=cue.selectedIndex;seekTo(phraseStart())
   }
@@ -582,6 +639,8 @@ async function main(){
   }
   window.addEventListener('keydown',e=>{
     if(live||modal.open||e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)return
+    // The browser's own shortcuts, going back among them.
+    if(e.ctrlKey||e.metaKey||e.altKey)return
     if(e.code==='Space'&&!(e.target instanceof HTMLButtonElement)){e.preventDefault();play.click()}
     if(e.key==='ArrowRight'||e.key==='ArrowLeft'){
       e.preventDefault();seekTo(cursor+(e.key==='ArrowRight'?1:-1)*(e.shiftKey?rate:1),true)

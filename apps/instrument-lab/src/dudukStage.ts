@@ -1,5 +1,6 @@
 import * as T from 'three'
 import {recitalRenderer} from './recitalRenderer'
+import {pinch} from './handling'
 import {restingTip} from './dudukHands'
 import {ventGrip} from './anatomy/ventGrip'
 import type {lowerFace} from './anatomy/embouchure'
@@ -600,7 +601,34 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     zoom=1;face=1;cutRoll=slope=pan=0;dirty=true
   }
   let tap:{x:number,y:number}|undefined
+  const enlarge=(factor:number)=>{zoom=T.MathUtils.clamp(zoom*factor,.58,6);dirty=true}
+  const pinching=pinch(canvas,(scale,x,y)=>{
+    enlarge(scale);pan-=x*.45;slope-=y*.003
+    // The finger that stays does not turn the picture.
+    drag=undefined;tap=undefined
+  })
+  canvas.onkeydown=e=>{
+    if(e.ctrlKey||e.metaKey||e.altKey)return
+    const x=Number(e.key==='ArrowRight')-Number(e.key==='ArrowLeft')
+    const y=Number(e.key==='ArrowDown')-Number(e.key==='ArrowUp')
+    if(e.key==='+'||e.key==='=')enlarge(1.2)
+    else if(e.key==='-')enlarge(1/1.2)
+    else if(x||y){
+      if(wasCut)cutRoll=T.MathUtils.clamp(cutRoll-y*.12,-1,1)
+      else roll-=y*.12
+      yaw-=x*.1;hold()
+    }else return
+    e.preventDefault();e.stopPropagation();dirty=true
+  }
+  // Keep the eye outside the barrel on either side of the seal.
+  function hold(){
+    if(focus==='lips'){
+      yaw=face===1?T.MathUtils.clamp(yaw,-1.24,.08):T.MathUtils.clamp(yaw,-Math.PI-.08,1.24-Math.PI)
+      roll=T.MathUtils.clamp(roll,-.33,.33)
+    }else if(focus!=='chest'&&focus!=='oral')yaw=T.MathUtils.clamp(yaw,-1.5,1.5)
+  }
   canvas.onpointerdown=e=>{
+    if(pinching()){canvas.setPointerCapture(e.pointerId);tap=undefined;return}
     if(drag!==undefined)return
     canvas.setPointerCapture(e.pointerId);drag=e.pointerId;dx=e.clientX;dy=e.clientY
     tap=player?.group.visible&&e.isPrimary&&e.button===0&&!e.shiftKey?{x:dx,y:dy}:undefined
@@ -613,12 +641,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     else{
       if(wasCut)cutRoll=T.MathUtils.clamp(cutRoll+(dy-e.clientY)*.012,-1,1)
       else roll+=(dy-e.clientY)*.012
-      yaw+=(dx-e.clientX)*.008
-      if(focus==='lips'){
-        // Keep the eye outside the barrel on either side of the seal.
-        yaw=face===1?T.MathUtils.clamp(yaw,-1.24,.08):T.MathUtils.clamp(yaw,-Math.PI-.08,1.24-Math.PI)
-        roll=T.MathUtils.clamp(roll,-.33,.33)
-      }else if(focus!=='chest'&&focus!=='oral')yaw=T.MathUtils.clamp(yaw,-1.5,1.5)
+      yaw+=(dx-e.clientX)*.008;hold()
     }
     dx=e.clientX;dy=e.clientY;dirty=true
   }
@@ -638,7 +661,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   }
   canvas.onlostpointercapture=e=>{if(drag===e.pointerId){drag=undefined;tap=undefined}}
   canvas.onwheel=e=>{
-    e.preventDefault();zoom=T.MathUtils.clamp(zoom*Math.exp(-e.deltaY*.001),.58,6);dirty=true
+    e.preventDefault();enlarge(Math.exp(-e.deltaY*.001))
   }
   let wasCut=false,lastGap=NaN,lastLift=-1
   // Fit the two ends and rims in camera space. A fixed camera distance

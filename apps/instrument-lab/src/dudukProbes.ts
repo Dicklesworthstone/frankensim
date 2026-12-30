@@ -4,6 +4,7 @@ import {breathView,lipSection} from './dudukBreath'
 import {Spectrum,windowSize,strongestBand,pressureBands,pressureBars,projectColumn} from './dudukSpectrum'
 import Unpacker from './dudukPageWorker.ts?worker&inline'
 import {asking} from './askWorker'
+import {insistOn,sha256} from './insist'
 export const rate=48000
 // Corresponds to profile::player::OBSERVATIONS in fs-wind-live.
 export const jointsWidth=140
@@ -15,26 +16,18 @@ export const time=(t:number)=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padS
 export const label=(n:number)=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','B♭','B'][n%12]+String(Math.floor(n/12)-1)
 const gold='#ffcd88',mint='#87ddce',thin='#bdd6cf28'
 type C=CanvasRenderingContext2D
-export async function get(url:string,sha?:string,signal?:AbortSignal){
-  const res=await fetch(url,{signal})
-  if(!res.ok)throw Error('Missing '+url)
-  const bytes=await res.arrayBuffer()
-  if(sha)await verify(bytes,sha,url)
+async function verify(bytes:ArrayBuffer,sha:string|undefined,url:string){
+  if(sha&&await sha256(bytes)!==sha)throw Error('Digest mismatch · '+url)
   return bytes
 }
-async function verify(bytes:ArrayBuffer,sha:string,url:string){
-  const actual=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('')
-  if(actual!==sha)throw Error('Digest mismatch · '+url)
-}
+export const get=(url:string,sha?:string,signal?:AbortSignal)=>
+  insistOn(url,file=>verify(file,sha,url),signal)
 let unpack:((file:ArrayBuffer,handOver:Transferable[])=>Promise<ArrayBuffer>)|undefined
 /** A page of the solve's own numbers. Its digest is checked once it is unpacked. */
-async function getPage(url:string,sha:string,signal:AbortSignal){
-  const file=await get(url,undefined,signal)
+const getPage=(url:string,sha:string,signal:AbortSignal)=>insistOn(url,async file=>{
   unpack??=asking<ArrayBuffer,ArrayBuffer>(new Unpacker())
-  const page=await unpack(file,[file])
-  await verify(page,sha,url)
-  return page
-}
+  return verify(await unpack(file,[file]),sha,url)
+},signal)
 
 export class Pages{
   cache=new Map<number,ArrayBuffer>()

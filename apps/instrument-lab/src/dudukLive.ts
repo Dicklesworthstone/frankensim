@@ -10,9 +10,15 @@ import {playAsMusic} from './live/liveAudio'
 import outputURL from './dudukAudio.worklet.js?worker&url'
 
 export type Instant={probe:Probe,inlet:Float32Array,gaps:Float32Array,spectrum:Spectrum}
-export function performer(take:Take,report:(message:string)=>void){
+/** The audio clock. Phones start it only inside the tap that asks for it, and
+ * the instrument may still have to arrive after that. */
+export function listening(){
   playAsMusic()
   const context=new AudioContext({latencyHint:'interactive',sampleRate:rate})
+  void context.resume().catch(()=>{/* performer() asks again */})
+  return context
+}
+export function performer(take:Take,report:(message:string)=>void,context=listening()){
   const worker=new Worker(new URL('./dudukWind.ts',import.meta.url),{type:'module'})
   const notes=Object.keys(take.chart).map(Number)
   const list=el('keys')
@@ -97,10 +103,13 @@ export function performer(take:Take,report:(message:string)=>void){
     if(id)owner=id
     send(key,repeat||pressed&&key?.note===shape.key,release,time)
   }
+  function wake(){
+    if(context.state!=='running')void context.resume().then(()=>gesture()).catch(fail)
+  }
   function press(id:string,key:number,time?:number){
     if(key<0||key>=notes.length||done||failed||held.get(id)?.note===notes[key])return
     held.delete(id);held.set(id,{note:notes[key]!})
-    if(context.state!=='running')void context.resume().then(()=>gesture()).catch(fail)
+    wake()
     gesture(false,undefined,undefined,time,true)
   }
   function release(id:string,time?:number){
@@ -245,7 +254,11 @@ export function performer(take:Take,report:(message:string)=>void){
       const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('button')
       if(target?.parentElement===list)press(id,Array.from(list.children).indexOf(target),e.timeStamp)
     }
-    button.onpointerup=e=>release('p'+e.pointerId,e.timeStamp)
+    button.onpointerup=e=>{
+      release('p'+e.pointerId,e.timeStamp)
+      // A finger's touch counts as a tap only once it lifts.
+      if(!done&&!failed)wake()
+    }
     button.onpointercancel=button.onlostpointercapture=e=>{
       const id='p'+e.pointerId
       if(held.has(id)){pending=undefined;release(id)}
