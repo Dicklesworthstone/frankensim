@@ -6,7 +6,10 @@
 ;; ambient lid/wall convective loss.
 ;;
 ;; Reference: FSTC Report 501324020.02-R0 (`data/kitchens/references/astm-f1521/f1521-gas-open-top-28k.json`).
-;; No heat-up time, efficiency, or final temperature is prescribed.
+;; The efficiency is put in: 3850 W is 44.8 % of the measured 29.296 kBtu/h (8,586 W), and the report measured 44.2, 44.6
+;; and 44.8 %. The temperatures are computed from it, so they check the heat balance and not the burner. The measured
+;; efficiency already leaves out what the pot loses to the room. That loss is taken off a second time here, so the water
+;; ends at 363.9 K after 765 s, below the 366.5 to 366.7 K that were measured after 760 to 770 s.
 (assembly "f1521_gas_open_top_28k"
   (version 1) (units "SI") (seed 0xF15216)
   (versions (constellation "2026-07") (workspace "kitchen-v1"))
@@ -53,7 +56,7 @@
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 0.25m^2 :normal-pressure 1000000Pa)
 
-  ;; Open-top burner heat flux delivered to pot base (measured 29.296 kBtu/h HHV x open-top transfer).
+  ;; Heat that reaches the pot: the measured input of 29.296 kBtu/h (HHV) times the measured efficiency of 44.8 %.
   (source "burner_plume_heat" :part "aluminum_pot" :port "thermal" :history (constant 3850W))
 
   (probe "water_temp" :kind thermocouple :target "water_load" :sample-rate 0.2Hz)

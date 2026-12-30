@@ -1825,7 +1825,8 @@ transport and bounded numerical responses, not experimental qualification.
 isobaric heat capacity, specific enthalpy, conductivity, dynamic viscosity,
 volumetric thermal expansion, sound speed, isothermal and isentropic
 compressibility, adiabatic bulk modulus and isochoric heat capacity. Each has
-15 knots from 283.15 to 353.15 K at exactly 100000 Pa. The source is
+19 knots from 283.15 to 372.65 K at exactly 100000 Pa, just below the boiling
+point of about 372.76 K that the source gives for that pressure. The source is
 [IAPWS SR6-08(2011)](https://iapws.org/documents/release/LiquidWater.download),
 which permits republication with attribution. The enthalpy convention is
 inherited from its Gibbs-energy equation, with an explicit query flag; liquid

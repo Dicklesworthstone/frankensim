@@ -201,10 +201,10 @@ pub struct CoolingWaterCurves {
 impl CoolingWaterCurves {
     fn build() -> Self {
         Self {
-            rho: db::WATER_LIQ.require_curve("density-283.15-353.15k"),
-            cp: db::WATER_LIQ.require_curve("specific-heat-capacity-283.15-353.15k"),
-            k: db::WATER_LIQ.require_curve("thermal-conductivity-283.15-353.15k"),
-            mu: db::WATER_LIQ.require_curve("dynamic-viscosity-283.15-353.15k"),
+            rho: db::WATER_LIQ.require_curve("density-283.15-372.65k"),
+            cp: db::WATER_LIQ.require_curve("specific-heat-capacity-283.15-372.65k"),
+            k: db::WATER_LIQ.require_curve("thermal-conductivity-283.15-372.65k"),
+            mu: db::WATER_LIQ.require_curve("dynamic-viscosity-283.15-372.65k"),
         }
     }
 

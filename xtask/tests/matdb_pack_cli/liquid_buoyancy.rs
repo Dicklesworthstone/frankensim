@@ -164,7 +164,7 @@ fn g1_g3_iapws_liquid_expansion_reaches_native_thermal_flow() {
     for (axis, unsupported) in [
         ("pressure", 100_001.0),
         ("phase-liquid", 0.0),
-        ("temperature", 353.16),
+        ("temperature", 372.66),
     ] {
         let outside = reference.clone().with(axis, unsupported).unwrap();
         assert!(

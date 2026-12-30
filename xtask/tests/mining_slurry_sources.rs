@@ -260,7 +260,7 @@ fn g3_range_endpoints_and_liquid_conditions_never_become_silent_defaults() {
     ));
     for wrong in [
         QueryPoint::new(),
-        water_point(370.0),
+        water_point(380.0),
         water_point(298.15).with("pressure", 101_325.0).unwrap(),
         water_point(298.15).with("phase-liquid", 0.0).unwrap(),
     ] {

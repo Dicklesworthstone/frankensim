@@ -3446,7 +3446,7 @@ mod common_material_acquisition {
         let PropertyValue::Curve { knots: h_knots, .. } = &h.value else {
             panic!("source enthalpy curve required")
         };
-        assert_eq!(h_knots.len(), 15);
+        assert_eq!(h_knots.len(), 19);
         let mut phase_knots = Vec::new();
         let mut minimum_k = f64::INFINITY;
         let mut receipts = Vec::new();
@@ -3475,7 +3475,7 @@ mod common_material_acquisition {
             });
             minimum_k = minimum_k.min(values[2]);
         }
-        assert_eq!(receipts.len(), 45);
+        assert_eq!(receipts.len(), 57);
         assert!(
             EquilibriumEnthalpyPhaseCurve::try_new(card.content_hash(), phase_knots.clone())
                 .is_err()
@@ -3539,12 +3539,12 @@ mod common_material_acquisition {
             let outside = LumpedEnthalpyMarchConfig { internal_power_w: 1000.0, ..config };
             assert!(solve_lumped_enthalpy(&cx, &body, BiotGate::corpus_default(), outside).is_err());
             assert_eq!(march, solve_lumped_enthalpy(&cx, &body, BiotGate::corpus_default(), config).unwrap());
-            eprintln!("water isobaric=100000Pa mass={mass}kg samples={} initial=293.15K final={}K heat={}J energy_residual={}J receipts=45 source_span=283.15..353.15K no_phase_transition_or_spatial_flow_claim=1", march.samples().len(), last.temperature_k(), mass*(last.specific_enthalpy_j_kg()-initial_h), march.cumulative_absolute_energy_residual_j());
+            eprintln!("water isobaric=100000Pa mass={mass}kg samples={} initial=293.15K final={}K heat={}J energy_residual={}J receipts=45 source_span=283.15..372.65K no_phase_transition_or_spatial_flow_claim=1", march.samples().len(), last.temperature_k(), mass*(last.specific_enthalpy_j_kg()-initial_h), march.cumulative_absolute_energy_residual_j());
         });
         for (axis, wrong) in [
             ("pressure", 100001.0),
             ("phase-liquid", 0.0),
-            ("temperature", 353.16),
+            ("temperature", 372.66),
             ("enthalpy-reference-iapws-sr6-08-eq1", 0.0),
         ] {
             assert!(
@@ -3632,12 +3632,12 @@ mod common_material_acquisition {
                 panic!("source water curve required for {name}")
             };
             assert_eq!(*actual_dims, dims);
-            assert_eq!(knots.len(), 15);
+            assert_eq!(knots.len(), 19);
             assert_eq!(knots.first().unwrap().0, 283.15);
-            assert_eq!(knots.last().unwrap().0, 353.15);
+            assert_eq!(knots.last().unwrap().0, 372.65);
             let actual = sample(&pack, name, &[("temperature", 298.15)]);
             assert!((actual / expected - 1.0).abs() < 2e-8, "{name}: {actual} versus Table 8 {expected}");
-            for (axis, outside) in [("temperature", 283.14), ("temperature", 353.16),
+            for (axis, outside) in [("temperature", 283.14), ("temperature", 372.66),
                 ("pressure", 100001.0), ("phase-liquid", 0.0)]
             {
                 assert!(pack.claims().query_typed(&claim.key,
@@ -3647,8 +3647,7 @@ mod common_material_acquisition {
         }
         // Identities apply at common source knots. Independent piecewise-linear
         // interpolation of each property is not an exact thermodynamic EOS.
-        for i in 0..15 {
-            let temperature = 283.15 + 5.0 * f64::from(i);
+        for temperature in (0..18).map(|i| 283.15 + 5.0 * f64::from(i)).chain([372.65]) {
             let value = |name| sample(&pack, name, &[("temperature", temperature)]);
             let rho = value("density");
             let c = value("sound_speed");
@@ -4138,12 +4137,12 @@ mod common_material_acquisition {
                 claim.key.dims(),
                 fs_qty::parse::parse_qty(&format!("1 {unit}")).unwrap().dims
             );
-            assert_eq!(claim.validity.bound("temperature"), Some((283.15, 353.15)));
+            assert_eq!(claim.validity.bound("temperature"), Some((283.15, 372.65)));
             assert_eq!(claim.validity.bound("pressure"), Some((100000.0, 100000.0)));
             let PropertyValue::Curve { knots, .. } = &claim.value else {
                 panic!("missing {name} curve")
             };
-            assert_eq!(knots.len(), 15);
+            assert_eq!(knots.len(), 19);
             // Table 8 rounds printed values; h uses its separately rounded g,s.
             assert!((sample(&pack, name, &[("temperature", 298.15)]) / table8 - 1.0).abs() < 2e-8);
             for &(t, value) in knots {
@@ -4166,7 +4165,7 @@ mod common_material_acquisition {
             assert!(maximum <= interpolation_limit, "{name}: {maximum}");
             for override_value in [
                 ("temperature", 283.14),
-                ("temperature", 353.16),
+                ("temperature", 372.66),
                 ("pressure", 101325.0),
                 ("phase-liquid", 0.0),
             ] {

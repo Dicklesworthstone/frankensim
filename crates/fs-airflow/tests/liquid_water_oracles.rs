@@ -4,7 +4,7 @@
 //! Property source: IAPWS SR6-08(2011), *Revised Supplementary Release on Properties of
 //! Liquid Water at 0.1 MPa*, checked into FrankenSim at
 //! `data/matdb/seed-v1/water-liquid-iapws-sr6-08/{manifest.tsv,properties.tsv}`
-//! (pack `water-liquid-iapws-sr6-08-0.1mpa`, 283.15–353.15 K at 100,000 Pa).
+//! (pack `water-liquid-iapws-sr6-08-0.1mpa`, 283.15–372.65 K at 100,000 Pa).
 //!
 //! All oracle reference formulas and tolerances below are independently derived and
 //! declared before running the binding. A failing oracle is reported plainly rather
@@ -57,7 +57,7 @@ use fs_qty::Density;
 use fs_thermal::enthalpy::advection::MassBoundary;
 
 // ---------------------------------------------------------------------------
-// Liquid-water property source: IAPWS SR6-08(2011) at 0.1 MPa (283.15-353.15 K)
+// Liquid-water property source: IAPWS SR6-08(2011) at 0.1 MPa (283.15-372.65 K)
 // ---------------------------------------------------------------------------
 
 const IAPWS_MANIFEST: &str =
@@ -67,7 +67,7 @@ const IAPWS_PROPERTIES: &str =
 
 const PRESSURE_PA: f64 = 100_000.0;
 const T_MIN_K: f64 = 283.15;
-const T_MAX_K: f64 = 353.15;
+const T_MAX_K: f64 = 372.65;
 const T_COLD_K: f64 = 293.15; // 20 C
 const T_REF_K: f64 = 313.15; // 40 C (midpoint of 20 C and 60 C)
 const T_HOT_K: f64 = 333.15; // 60 C
