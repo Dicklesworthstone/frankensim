@@ -298,6 +298,23 @@ def sticking(hits, right_drum):
     return min(paths.values())[1]
 
 
+# What a timpanist does by ear: a drum that comes out weak in the room is struck harder. The room is a drum studio, and at the
+# front pair it weakens the 110 Hz of the drum in A and strengthens the 147 Hz of the drum in D. Each line was read in the
+# solved piece: level in front over the first 120 ms, 70 Hz to 4 kHz, as (height [dB re 1 Pa], slope for ten times the speed).
+MALLET_LINES = {"D": (-10.7, 19.5), "A": (-16.7, 22.0)}
+
+
+def mallet_speed(voice, loudness):
+    """The drum in D sets how loud a loudness is. The other one is struck at the speed that makes it as loud there."""
+    struck = speed("mallet", loudness)
+    if voice == "D":
+        return struck
+    height, slope = MALLET_LINES["D"]
+    level = height + slope * math.log10(struck)
+    height, slope = MALLET_LINES[voice]
+    return min(10 ** ((level - height) / slope), FASTEST_STICK)
+
+
 def timpani(rows, score):
     """Two mallets on the player's side, 8 cm apart (estimate), the hands planned ahead as a timpanist does. The drums ring on through the rests: in the
     bars where the timpani play alone no hand is heard to stop them."""
@@ -327,7 +344,7 @@ def timpani(rows, score):
                 at = t + index / 12.8 + score.scatter.gauss(0, ROLL_LATE_S)
     for (t, voice, loudness, stray), hand in zip(hits, sticking(hits, "D")):
         (x, y), side = near[voice], 1 if hand == "R" else -1
-        score.strike(t, drum[voice], out[voice] * x - 0.04 * side * y, out[voice] * y + 0.04 * side * x, speed("mallet", loudness),
+        score.strike(t, drum[voice], out[voice] * x - 0.04 * side * y, out[voice] * y + 0.04 * side * x, mallet_speed(voice, loudness),
                      "right" if side > 0 else "left", stray=(stray[0], stray[0]), unsteady=stray[1])
 
 

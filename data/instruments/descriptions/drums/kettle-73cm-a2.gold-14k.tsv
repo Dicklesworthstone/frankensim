@@ -1,5 +1,8 @@
 frankensim.struck-vessel.v1
 # kettle-73cm-a2.tsv with its film in 14-karat gold of the same thickness; vessel, air, stick and hand are the same.
+# The performance on the page was solved with this card and four rows more or otherwise: probe.mass 0.011 kg (what the stick weighs at its head in a blow too short for the hand to answer, by its outline on the maker's photographs),
+# numerics.dent waves (the waves that leave the dent under the stick are under way), film.stretch local (the film stretches where it is pushed, not as one mean) and film.sound waves (the loss to the open air at every frequency).
+# The drums played live are solved with the rows below as they stand: at their slower clock the stick would chatter on the dent's waves.
 # key	value	unit	provenance	source
 vessel.radius	0.357	m	measured	bearing edge of Kolberg Pauke Nr. 2 with kettle B, Fleischer, Heft 1/08 (2008), Abb. 23
 vessel.depth	0.53	m	measured	kettle B of the same drum, Fleischer, Heft 1/08 (2008), Abb. 23
