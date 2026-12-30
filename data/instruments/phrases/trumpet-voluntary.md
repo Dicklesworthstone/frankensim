@@ -600,12 +600,18 @@ litres. Then the lips stop, and the player breathes in when the key is let go.
 An AI model that can hear compared this performance with the recording, eight seconds at a time. No person has judged it yet. The model
 names these differences, the most audible first:
 
-- Held notes have a hard core that hardly changes. The trumpeter's open after the tongue, change colour as they swell and relax, and
-  lose their edge towards the end.
-- The trill is too regular, like a motor. The trumpeter lets some of its notes barely speak, and changes speed a little on the way.
+- The trill is too regular, like a motor, and every note in it weighs the same. The trumpeter's runs lighter and more fluid.
+- Held notes have a hard core that hardly changes, and they stop at nearly full strength. The trumpeter's open after the tongue, change
+  colour as they swell and relax, and lose their edge towards the end.
 - Quick tongued notes come out too much alike. The trumpeter leans on some and only touches others, most of all between 56 and 60
   seconds.
+- Some low notes after a rest start fuzzy, or reach their pitch from below.
 - The tone is narrower and more nasal than the recorded trumpet's, and some low notes sound hollow. In the tune the highest harmonics
-  are too weak: from 5 to 10 kHz, against its own middle, a held note stands 1.5 dB under the recorded one and a quick note 2.9 dB. A
+  are too weak: from 5 to 10 kHz, against its own middle, a held note stands 1.4 dB under the recorded one and a quick note 2.9 dB. A
   harder breath brings them up and still moves the tune away from the recording (21 Pa for each hertz, in the table above).
-- The sound stays close and sharply outlined, where the trumpeter's softens into the church.
+
+Such a list has a limit, and it was measured. At 39 places where a fault had been named, the model marked that one fault without being
+told which sound was which: 0 for absent, 1 for a trace, 2 for plain. The recorded trumpeter was one of the sounds, reduced to the
+harmonics of the notes and laid over the same organ as this performance, which was reduced in the same way. The trumpeter got 0.96 on
+average and this performance 0.76, over 312 answers. So the model hears many of these faults in the real player too. The performance did
+worse in two kinds: the evenness of the trill (1.56 against 1.00, over 16 answers) and the ends of notes (1.00 against 0.71, over 24).
