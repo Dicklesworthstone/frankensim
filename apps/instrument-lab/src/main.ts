@@ -38,13 +38,29 @@ const seriesP = (): Promise<SeriesData> => (seriesCache ??= json<SeriesData>(ass
 const pianoP = json<PianoModel>(asset("data/piano-model.json")).catch(() => null);
 
 // ------------------------------------------------------------------- navigation
+/** Sections build themselves as they come near the screen, so those above a link's target grow after the
+ * jump has begun. Stay with the target until the page has settled or the visitor takes over. */
+function keepTarget(hash: string): void {
+  const target = document.getElementById(hash.slice(1));
+  if (!target) return;
+  const takeovers = ["wheel", "touchstart", "pointerdown", "keydown"];
+  const growth = new ResizeObserver(() => target.scrollIntoView());
+  const leave = (): void => {
+    growth.disconnect();
+    clearTimeout(settled);
+    for (const type of takeovers) removeEventListener(type, leave);
+  };
+  const settled = setTimeout(leave, 15_000);
+  for (const type of takeovers) addEventListener(type, leave, { passive: true });
+  growth.observe(document.body);
+}
+
 function initNav(): void {
-  if (import.meta.env.VITE_HAS_HARPSICHORD) {
-    const link = document.createElement("a");
-    link.href = "./harpsichord.html";
-    link.textContent = "Explore the harpsichord";
-    document.querySelector('.topnav a[href="./cello.html"]')?.after(link);
-  }
+  document.addEventListener("click", (event) => {
+    const link = (event.target as Element).closest<HTMLAnchorElement>('a[href^="#"]');
+    if (link) keepTarget(link.hash);
+  });
+  keepTarget(location.hash);
   const links = $$<HTMLAnchorElement>(".topnav a");
   const byId = new Map(links.map((a) => [a.getAttribute("href")!.slice(1), a]));
   const io = new IntersectionObserver((entries) => {
@@ -420,7 +436,7 @@ function initLive(): void {
 // ---------------------------------------------------------------------- method
 const REFUSALS: [string, string][] = [
   ["grand_piano: audio sample 713760 after 32 frames in block: sample 713760, event 83: hammer/key has not returned for another strike",
-    "A mistake in our own score: Satie's melody holds F♯4 while the left-hand chord also asks for F♯4. One physical key cannot be struck again while it is held, so the performance was refused before the 41-minute render. The chord now leaves out the held key."],
+    "A mistake in this page's own score: Satie's melody holds F♯4 while the left-hand chord also asks for F♯4. One physical key cannot be struck again while it is held, so the performance was refused before the 41-minute render. The chord now leaves out the held key."],
   ["grand_piano: adaptive bridge response work estimate 9667910336 exceeds 8000000000; use fewer source modes, retained modes or admitted bridge ports",
     "An adaptive soundboard reduction to 3.2 kHz was refused against its declared work budget before it started. The renders here use an explicit 128-mode Ritz reduction of the 0–2.4 kHz board instead."],];
 

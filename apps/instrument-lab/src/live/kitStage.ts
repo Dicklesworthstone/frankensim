@@ -389,10 +389,18 @@ export function mountLiveKit(root: HTMLElement): void {
   root.replaceChildren(el("div", { class: "panel kit-live" }, stage, el("div", { class: "kit-bar" }, controls, buttons), midiPanel, atmosphere, materialsPanel, hud, evidence));
   root.style.minHeight = "0";
 
+  // Inspect only the JS interface at the same versioned URL as the
+  // workers. No WebAssembly, file imports or worker startup for this check.
+  async function hasOnlyPresets(): Promise<boolean> {
+    const binding = new URL(`${LIVE_BASE_URL}/kit/engine.js`, document.baseURI);
+    const { KitPiece } = await import(/* @vite-ignore */ binding.href);
+    return typeof KitPiece.withGas !== "function" && typeof KitPiece.prototype.prepareHiHatPedal !== "function";
+  }
+
   // The original engine has a closed pair, with no pedal or selectable air.
   // Keep the decision with the player. No refused physical input is retried
   // with a different constructor, even if the controls look like the defaults.
-  function offerPresets(): void {
+  function offerPresets(pressed: boolean): void {
     presetOnly = true;
     stop();
     setup.textContent = "This engine has a closed hi-hat and built-in air and materials. Custom settings won’t apply.";
@@ -401,7 +409,7 @@ export function mountLiveKit(root: HTMLElement): void {
     atmosphere.hidden = materialsPanel.hidden = true;
     midiPanel.querySelector("[data-pedal]")!.textContent = "Note 42 strikes the closed hi-hat. This kit ignores open and foot notes (46 and 44) and pedal messages (CC4).";
     evidence.querySelector("[data-pedal]")!.textContent = "Press H or touch the hi-hat to strike the closed pair. This engine has no moving pedal.";
-    start.focus({ preventScroll: true });
+    if (pressed) start.focus({ preventScroll: true });
   }
 
   const g = canvas.getContext("2d")!;
@@ -788,13 +796,10 @@ export function mountLiveKit(root: HTMLElement): void {
       await ctx.resume();
       if (my !== session) return;
       if (!presetOnly) {
-        // Inspect only the JS interface at the same versioned URL as the
-        // workers. No WebAssembly, file imports or worker startup for this check.
-        const binding = new URL(`${LIVE_BASE_URL}/kit/engine.js`, document.baseURI);
-        const { KitPiece } = await import(/* @vite-ignore */ binding.href);
+        const fixed = await hasOnlyPresets();
         if (my !== session) return;
-        if (typeof KitPiece.withGas !== "function" && typeof KitPiece.prototype.prepareHiHatPedal !== "function") {
-          offerPresets();
+        if (fixed) {
+          offerPresets(true);
           return;
         }
       }
@@ -932,6 +937,9 @@ export function mountLiveKit(root: HTMLElement): void {
     }
   }
   start.addEventListener("click", () => void begin(presetOnly));
+  // Say what this engine offers before the first press. A press that comes
+  // sooner, or a file that does not load, is dealt with in begin().
+  void hasOnlyPresets().then(fixed => { if (fixed && !presetOnly && !running && !start.disabled) offerPresets(false); }, () => {});
   atmosphereForm.addEventListener("submit", e => {
     e.preventDefault();
     try {

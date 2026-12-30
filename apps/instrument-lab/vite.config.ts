@@ -161,7 +161,6 @@ export default defineConfig({
   resolve: {
     alias: ductModule ? [{ find: /^\.\/aeroacoustic\.wasm(?=\?url$|$)/, replacement: ductModule }] : [],
   },
-  define: { "import.meta.env.VITE_HAS_HARPSICHORD": JSON.stringify(hasHarpsichord) },
   build: {
     target: "es2022",
     sourcemap: false,

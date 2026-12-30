@@ -8,12 +8,12 @@
 .lp-instrument { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--ink-1); }
 .lp-stage { height: clamp(320px, 44vh, 470px); border: 0; border-radius: 0; border-bottom: 1px solid var(--line); }
 .lp-stage canvas { position: absolute; inset: 0; }
-.lp-stage .stage-top { z-index: 2; align-items: center; }
+.lp-stage .stage-top { z-index: 4; align-items: center; }
 .lp-stage .stage-hud { z-index: 2; }
 .lp-stage .stage-hud b { color: var(--verdigris); }
 .lp-stage .lp-up { color: var(--verdigris); }
 .lp-stage .lp-down { color: var(--ember); }
-.lp-stage .stage-note { z-index: 3; }
+.lp-stage .stage-note { z-index: 3; padding-top: 56px; }
 @media (max-width: 760px) { .lp-stage { height: auto; aspect-ratio: 4 / 3; } }
 @media (max-width: 440px) { .lp-stage { aspect-ratio: 1; } }
 

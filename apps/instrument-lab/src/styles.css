@@ -77,8 +77,13 @@ code, kbd, samp, pre { font-family: var(--font-mono); font-size: 0.86em; }
 }
 .brand { display: flex; align-items: baseline; gap: 10px; text-decoration: none; color: var(--ivory); white-space: nowrap; }
 .brand b { font: 600 19px/1 var(--font-display); letter-spacing: -0.01em; font-variation-settings: "opsz" 40, "SOFT" 60; }
-.brand span { font: 500 11px/1 var(--font-mono); color: var(--ivory-3); letter-spacing: 0.08em; text-transform: uppercase; }
-.topnav { display: flex; gap: 2px; margin-left: auto; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.home { font: 500 11px/1 var(--font-mono); color: var(--ivory-2); letter-spacing: 0.08em; text-transform: uppercase; white-space: nowrap; text-underline-offset: 4px; padding-block: 8px; }
+.home:hover { color: var(--ivory); }
+/* The menu scrolls sideways: its last word fades out instead of being cut. */
+.topnav {
+  display: flex; gap: 2px; margin-left: auto; padding-right: 30px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 34px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 34px), transparent);
+}
 .topnav::-webkit-scrollbar { display: none; }
 .topnav a {
   flex: none; padding: 7px 11px; border-radius: 999px; color: var(--ivory-2);
@@ -418,7 +423,7 @@ footer.site code { color: var(--ivory-2); }
   .tag.live::before, .playbtn[data-state="loading"] svg { animation: none; }
 }
 @media (max-width: 720px) {
-  .brand span { display: none; }
+  .home span { display: none; }
   .topbar { gap: 10px; }
   section { padding-block: 48px; }
 }
