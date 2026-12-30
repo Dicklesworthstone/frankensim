@@ -363,10 +363,11 @@ It applies no balance correction, extrapolation, standby or cycling model.
   resolves and evaluates identically, while WHO pinned it must be
   cross-checked against the external record (e.g. the project file),
   exactly like the query point.
-- `same_material(a, b)` — whether two `MaterialStateId::chemistry` names state
-  one material: equal text, or one grade in `data/matdb/GRADES.tsv`, where each
-  row quotes the source words that support it. An unlisted name matches only
-  itself. It compares designations, not heat lots, phases or processes.
+- `same_material(a, b)` — whether two material names state one material: equal
+  text, or one grade in `data/matdb/GRADES.tsv`, where each row quotes the
+  source words that support it. A name is a `MaterialStateId::chemistry`, or
+  `chemistry/phase/process` for a card that keeps its temper there. An
+  unlisted name matches only itself. It compares designations, not heat lots.
 - `ClaimSet::{query_envelope, query_envelope_typed}` own conservative-box
   support for discovery and project binding. `ClaimSelection` retains either
   the existing policy or an exact pin. `EnvelopeAnswer` keeps both corner

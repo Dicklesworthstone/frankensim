@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fs_blake3::{ContentHash, hash_bytes};
 use fs_evidence::uncertainty::RequirementRelation;
-use fs_matdb::{NormalizedInterfacePack, NormalizedMaterialCardPack, PackError, same_material};
+use fs_matdb::{
+    MaterialStateId, NormalizedInterfacePack, NormalizedMaterialCardPack, PackError, same_material,
+};
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::draft::{
     ControllerDecl, ControllerLaw, DraftAssembly, DraftAssemblyInput, DraftEnvironment,
@@ -1536,22 +1538,30 @@ fn check_joints(
         };
         let measured = [entry.card.surface_a(), entry.card.surface_b()]
             .map(|surface| surface.material.chemistry.as_str());
-        let bodies = sides.map(|side| -> Vec<&str> {
+        let bodies = sides.map(|side| -> Vec<&MaterialStateId> {
             input
                 .parts
                 .iter()
                 .filter(|part| part.entity == side)
                 .flat_map(|part| &part.materials)
                 .filter_map(|material| cards.material(&material.card))
-                .map(|card| card.id().chemistry.as_str())
+                .map(|card| card.id())
                 .collect()
         });
+        // Some cards keep form and temper beside the name: `Aluminum 6061`, `wrought`, `T6`.
+        let state = |id: &MaterialStateId| format!("{}/{}/{}", id.chemistry, id.phase, id.process);
         let fits = bodies.iter().zip(measured).all(|(body, surface)| {
-            !body.is_empty() && body.iter().all(|name| same_material(name, surface))
+            !body.is_empty()
+                && body.iter().all(|id| {
+                    same_material(&id.chemistry, surface) || same_material(&state(id), surface)
+                })
         });
         let [a, b] = bodies.map(|body| match body.as_slice() {
             [] => "no stated material".to_owned(),
-            names => format!("`{}`", names.join("` + `")),
+            ids => {
+                let names: Vec<_> = ids.iter().map(|id| id.chemistry.as_str()).collect();
+                format!("`{}`", names.join("` + `"))
+            }
         });
         let [first, second] = measured;
         match (fits, substitute) {
@@ -6133,11 +6143,16 @@ mod tests {
             UncertaintyModel,
         };
 
-        let state = |chemistry: &str| MaterialStateId {
-            chemistry: chemistry.into(),
-            phase: "wrought".into(),
-            process: "as-received".into(),
-            revision: 0,
+        // `name`, or `name/form/temper`.
+        let state = |text: &str| {
+            let mut parts = text.split('/');
+            let mut next = |or: &str| parts.next().unwrap_or(or).to_owned();
+            MaterialStateId {
+                chemistry: next(""),
+                phase: next("wrought"),
+                process: next("as-received"),
+                revision: 0,
+            }
         };
         // Every pack needs one value and the observation behind it; the values are not read here.
         let claims = |tag: &str| {
@@ -6186,8 +6201,11 @@ mod tests {
             "stainless-304-nist-cryogenic",
             "silver",
         ];
+        // The handbook's card of the same alloy keeps its temper apart, and so does another alloy's.
+        let split = ["Aluminum 6061/wrought/T6", "Aluminum 7075/sheet/T6"];
         let mut raw: Vec<Vec<u8>> = metals
             .iter()
+            .chain(&split)
             .map(|name| {
                 NormalizedMaterialCardPack::new(state(name), claims(name))
                     .unwrap()
@@ -6235,11 +6253,18 @@ mod tests {
         };
         let [aluminum, steel, silver] = metals;
 
-        let measured = admit(aluminum, steel, "").expect("the measured pair needs no word");
-        assert!(measured.joint_substitutes.is_empty());
+        for metal in [aluminum, "Aluminum 6061"] {
+            let measured = admit(metal, steel, "").expect("the measured pair needs no word");
+            assert!(measured.joint_substitutes.is_empty());
+        }
 
         // One wrong side, the other wrong side, and the measured pair turned round.
-        for (a, b) in [(silver, steel), (aluminum, silver), (steel, aluminum)] {
+        for (a, b) in [
+            (silver, steel),
+            (aluminum, silver),
+            (steel, aluminum),
+            ("Aluminum 7075", steel),
+        ] {
             let refusal = admit(a, b, "").err().expect("another pair is refused");
             assert_eq!(refusal.code, "cli-assembly-joint-material");
             for name in [first, second, a, b] {

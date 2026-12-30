@@ -1,6 +1,7 @@
 # Which material names mean the same alloy, compound or product (frankensim-rc-1109-root-3gc12.29.32).
 # A joint card was measured between two particular surfaces. This list says when a body's material is one of them.
 # name: the exact chemistry text of a joint card's surface, or the exact name a material card declares.
+#   A card that keeps form and temper apart from its name is listed as name/form/temper.
 # grade: alloy and temper as the source states them. Without a temper, the source does not state one.
 # basis: the words in the source that support the row.
 # Rule: a name is listed only when its own source states the grade. Names not listed here match only themselves.
@@ -9,6 +10,9 @@
 grade	name	basis
 6061-T6	6061-T6 aluminum alloy	Atkins 1964, Table I samples
 6061-T6	aluminum-6061-t6-cryogenic	NIST: Aluminum 6061-T6 (UNS A96061)
+6061-T6	Aluminum 6061/wrought/T6	MIL-HDBK-5J Table 3.6.2.0(b1): 6061 sheet, temper T6
+7075-T6	75S-T6 aluminum alloy (modern designation AA7075-T6)	Barzelay 1955, Table I: 75S-T6
+7075-T6	Aluminum 7075/sheet/T6	MIL-HDBK-5J Table 3.7.6.0(b1): 7075 sheet, temper T6
 AISI 304	Type 304 stainless steel (SS304)	Atkins 1964, Smuda 1968, Chang 2026; temper unstated
 AISI 304	stainless-304-nist-cryogenic	NIST: 304 Stainless (UNS S30400); temper unstated
 AISI 316	stainless-316-nist-cryogenic	NIST: 316 Stainless (UNS S31600); temper unstated

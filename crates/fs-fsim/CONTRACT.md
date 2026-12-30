@@ -150,7 +150,8 @@ Syntax parsing, card-pack decoding, and structural admission do not mint scienti
 ## Joint cards and their two materials
 
 An interface card's first surface must be the material of the part at `:a` and
-its second that of the part at `:b`, by `fs_matdb::same_material`. A mismatch
+its second that of the part at `:b`, by `fs_matdb::same_material` on the card's
+name or on its name, form and temper (`Aluminum 6061/wrought/T6`). A mismatch
 refuses with `cli-assembly-joint-material` and names both materials on each
 side; every material of a part must match, and a part without a material never
 does. `:accept-substitute "<reason>"` admits the mismatch and records

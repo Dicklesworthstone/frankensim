@@ -26,10 +26,11 @@ fn grades() -> &'static BTreeMap<&'static str, &'static str> {
     })
 }
 
-/// Whether two names (the `chemistry` of two [`crate::MaterialStateId`]s) state
-/// one material: the same text, or one grade in `data/matdb/GRADES.tsv`. A name
-/// the list does not hold matches only itself, so pure aluminum never answers
-/// for 6061-T6.
+/// Whether two names state one material: the same text, or one grade in
+/// `data/matdb/GRADES.tsv`. A name is the `chemistry` of a
+/// [`crate::MaterialStateId`], or `chemistry/phase/process` for a card that
+/// keeps its temper there. A name the list does not hold matches only itself,
+/// so pure aluminum never answers for 6061-T6.
 #[must_use]
 pub fn same_material(a: &str, b: &str) -> bool {
     a == b
@@ -48,10 +49,14 @@ mod tests {
     fn g0_only_names_whose_sources_state_one_grade_match() {
         let (alloy, card) = ("6061-T6 aluminum alloy", "aluminum-6061-t6-cryogenic");
         assert!(same_material(alloy, card) && same_material(card, alloy));
-        // Pure aluminum, another temper's name and an unlisted name are other materials.
+        assert!(same_material(alloy, "Aluminum 6061/wrought/T6"));
+        // Pure aluminum, another temper's name, a name without its temper and an unlisted name are other materials.
         for other in [
             "aluminum-pure-nbs-c447",
             "6061-O aluminum alloy",
+            "Aluminum 6061",
+            "Aluminum 6061/wrought/O",
+            "Aluminum 7075/sheet/T6",
             "stainless-304a-nasa-cr-71699",
         ] {
             assert!(!same_material(alloy, other), "{other}");
@@ -80,6 +85,19 @@ mod tests {
                     .filter_map(|line| line.split('\t').nth(1).map(str::to_owned)),
             );
         }
+        // The cards beside the examples, by name, form and temper.
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/packs");
+        let states: Vec<_> = std::fs::read_dir(&shipped)
+            .unwrap()
+            .map(|file| file.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|end| end == "fsmcdpk"))
+            .map(|path| {
+                let bytes = std::fs::read(path).unwrap();
+                let pack = crate::NormalizedMaterialCardPack::from_bytes(&bytes).unwrap();
+                let id = pack.card().id();
+                format!("{}/{}/{}", id.chemistry, id.phase, id.process)
+            })
+            .collect();
         let mut rows = TABLE.lines().filter(|line| !line.starts_with('#'));
         assert_eq!(rows.next(), Some("grade\tname\tbasis"));
         let mut count = 0;
@@ -87,7 +105,8 @@ mod tests {
             let columns: Vec<_> = row.split('\t').collect();
             assert!(columns.len() == 3 && !columns.contains(&""), "{row}");
             let name = columns[1];
-            let known = catalogue.join(name).is_dir() || surfaces.iter().any(|s| s == name);
+            let known = catalogue.join(name).is_dir()
+                || surfaces.iter().chain(&states).any(|known| known == name);
             assert!(known, "`{name}` is neither a pack nor a joint surface");
             count += 1;
         }
