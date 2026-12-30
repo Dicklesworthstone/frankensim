@@ -50,7 +50,7 @@ CHART = {
 # the tune after it. The call is played with lighter lips (LIGHT, below), which
 # are as loud with less breath: it was heard at 11.7, 12.9 and 14, the tune at
 # 17.5, 19.25 and 21.
-EFFORT, CALL_ENDS = (12.9, 19.25), 6.3
+EFFORT, CALL_ENDS = (12.9, 21.0), 6.3
 # Over or under that rule, for the level of an anechoic trumpet (University of
 # Iowa) at the solved bell: .34 dB more for each semitone at one written dynamic.
 EVEN = {

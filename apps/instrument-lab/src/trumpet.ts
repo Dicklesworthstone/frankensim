@@ -45,10 +45,10 @@ const MOMENTS:Moment[]=[
   {at:39.5,end:42.1,view:"chest",speed:1,name:"Air for the climb",text:"After almost 12 seconds of rest the player draws in 1.8 litres in half a second. The lungs hold 4 litres when the tune goes on."},
   {at:43.4,end:44.55,view:"air",speed:1,name:"A beam of high harmonics",text:"The low harmonics of this F spread to every side. The high ones leave straight ahead, so the note sounds darker from the side."},
   {at:75.1,end:79.3,view:"power",speed:1,name:"What leaves as sound",text:"The lungs push for almost four seconds to hold the last note. About a twentieth of that work leaves as sound, and the rest ends as warmth at the lips and in the tube.",
-    instead:{linear:"In this imaginary air about a fortieth of the work of the last note leaves as sound. Real air sends out almost twice as much, because its steep fronts are full of the high harmonics that the bell lets out."}},
+    instead:{linear:"In this imaginary air about 3 percent of the work of the last note leaves as sound. Real air sends out almost twice as much, because its steep fronts are full of the high harmonics that the bell lets out."}},
 ];
 // Metres from the bell, and radians off the way it points: across the church and 8 degrees towards the floor.
-const SEATS:Record<string,{name:string;r:number;angle:number}>={front:{name:"Close by",r:1.81,angle:.659},beside:{name:"To the side",r:1.53,angle:2.047},first:{name:"In front",r:4.23,angle:.259},third:{name:"In the nave",r:10.0,angle:1.395}};
+const SEATS:Record<string,{name:string;r:number;angle:number}>={front:{name:"Close by",r:1.81,angle:.659},beside:{name:"To the side",r:1.53,angle:1.797},first:{name:"In front",r:4.23,angle:.259},third:{name:"In the nave",r:10.0,angle:1.395}};
 const MODELS:Record<string,string>={
   silver:"Silver-plated brass, solved in air that behaves as air does.",
   gold:"The same trumpet in solid 14-karat gold. Bell, pistons and fingers are solved again with the heavier metal.",
