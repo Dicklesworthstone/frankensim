@@ -467,10 +467,11 @@ for (const engine of ["chromium", "webkit"]) {
         assert.deepEqual(files.filter((f) => f.endsWith(".gz") && !f.endsWith("-score.json.gz")), []);
         // The recorded motion is optional for live play. A missing or
         // stalled score must leave the independent keyboard accessible.
+        // The page asks for a lost score again until the keyboard is back.
         const motion = "**/*-keys-*.gz";
         await page.route(motion, (route) => route.abort(), { times: 1 });
         await page.click("#liveSwitch");
-        await page.waitForFunction(() => document.querySelector("#message").textContent.includes("Playback stopped"));
+        await page.waitForFunction(() => document.querySelector("#message").textContent.includes("connection was lost"));
         await page.evaluate(() => { window.midiPermission = "granted"; });
         await page.click("#liveSwitch");
         assert.ok(await page.locator("#manual").isVisible());

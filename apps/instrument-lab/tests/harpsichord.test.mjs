@@ -902,6 +902,45 @@ for (const engine of ["chromium", "webkit"]) {
       await page.waitForFunction(() => +document.querySelector("#detail").dataset.event % 2 === 1);
       assert.equal(await page.locator("#detail").getAttribute("data-take"), b.id);
       assert.deepEqual(errors, []);
+      // A broken line costs neither the music nor the controls.
+      const says = (words) =>
+        page.waitForFunction((words) => document.querySelector("#message").textContent.includes(words), words);
+      const quiet = () => page.waitForFunction(() => document.querySelector("#message").textContent === "");
+      await page.route("**/*.flac", (route) => route.abort());
+      await player.click();
+      await page.locator("#wood").selectOption("0");
+      await says("The other version did not arrive");
+      assert.equal(await page.locator("#wood").inputValue(), "1");
+      assert.equal(await page.locator("body").getAttribute("data-take"), b.id);
+      assert.equal(await player.getAttribute("aria-label"), "Pause");
+      await page.unroute("**/*.flac");
+      const pages = "**/" + b.id.slice(0, 12) + "-*-*.gz";
+      await page.route(pages, (route) => route.abort());
+      await choose("field");
+      await page.locator("#seek").evaluate((e) => {
+        e.value = "100";
+        for (const type of ["input", "change"]) e.dispatchEvent(new Event(type, { bubbles: true }));
+      });
+      await says("Some measurements did not arrive");
+      assert.equal(await player.getAttribute("aria-label"), "Pause");
+      await page.unroute(pages);
+      await quiet();
+      await onFrame(b.id, "field");
+      // A call takes the sound away. Play goes on from the same place.
+      await page.evaluate(() => window.lastSource.context.suspend());
+      await says("The sound was interrupted");
+      assert.equal(await player.getAttribute("aria-label"), "Play");
+      const rest = Number(await page.locator("#seek").inputValue());
+      await player.click();
+      await quiet();
+      await page.waitForFunction((t) => +document.querySelector("#seek").value > t + 0.2, rest);
+      assert.ok(Number(await page.locator("#seek").inputValue()) < rest + 5);
+      await player.click();
+      await choose("jack");
+      await page.waitForFunction((id) => {
+        const { style, dataset } = document.querySelector("#detail");
+        return style.visibility === "visible" && dataset.take === id;
+      }, b.id);
       // Cross the material boundary with a real, wrong probe strip.
       await page.route("**/" + a.id.slice(0, 12) + "-jack-*.gz", async (route) => {
         const name = new URL(route.request().url()).pathname.split("/").at(-1);

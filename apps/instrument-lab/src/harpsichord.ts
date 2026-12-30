@@ -1,7 +1,8 @@
 import "./harpsichord.css";
 import { manual as liveManual } from "./harpsichordLive";
 import { offlineBank } from "./harpsichordOffline";
-import { arrived, arrivingFlac, here, soon, voice, whole, type Voice } from "./arrivingSound";
+import { arrived, arrivingFlac, held, here, soon, voice, whole, type Voice } from "./arrivingSound";
+import { playAsMusic } from "./live/liveAudio";
 import { contactAt, scoreHands, liveHands, supportAt, type HandMode } from "./harpsichordHands";
 import type { createStage, Layout, View, Layer, CrossSection } from "./harpsichordStage";
 import {
@@ -82,6 +83,8 @@ export type Probes = {
   pages: Map<string, string>;
   wanted: Map<string, string>;
   pending: Set<string>;
+  /** How often a broken line has cost each page that is still missing. */
+  misses: Map<string, number>;
   cycle: Int16Array;
   rays: Int16Array;
   edge: Int16Array;
@@ -135,12 +138,45 @@ async function bytes(path: string) {
     for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
     return u.buffer;
   }
-  return (await open(path)).arrayBuffer();
+  return (await open(path)).arrayBuffer().catch(lost);
 }
-async function open(path: string) {
-  const res = await fetch(new URL("./data/k208-cantabile/" + path, document.baseURI));
+/** The line broke, so it is worth asking again. Any other error is in the data. */
+class Lost extends Error {
+  constructor() {
+    super("The connection was lost");
+  }
+}
+function lost(e: unknown): never {
+  throw e instanceof TypeError ? new Lost() : e;
+}
+async function open(path: string, signal?: AbortSignal) {
+  const res = await fetch(new URL("./data/k208-cantabile/" + path, document.baseURI), { signal }).catch(lost);
+  if (res.status >= 500) throw new Lost();
   if (!res.ok) throw Error(path + " unavailable");
   return res;
+}
+/** Waits longer after every failure in a row, but not once the line is back. */
+const calm = (misses: number) =>
+  new Promise<void>((resolve) => {
+    const go = () => {
+      clearTimeout(timer);
+      removeEventListener("online", go);
+      resolve();
+    };
+    const timer = setTimeout(go, Math.min(64000, 2000 * 2 ** misses));
+    addEventListener("online", go);
+  });
+/** What the page cannot open without is asked for until it is there. */
+async function insist<T>(read: () => Promise<T>) {
+  for (let misses = 0; ; misses++) {
+    try {
+      return await read();
+    } catch (e) {
+      if (!(e instanceof Lost)) throw e;
+      message.textContent = "The connection was lost · Trying again…";
+      await calm(misses);
+    }
+  }
 }
 async function checksum(data: ArrayBuffer) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
@@ -221,6 +257,7 @@ async function loadProbes(t: Take): Promise<Probes> {
     pages: new Map(),
     wanted: new Map(),
     pending: new Set(),
+    misses: new Map(),
   };
 }
 
@@ -264,6 +301,7 @@ function measurements(frame: number, event: number) {
       void read(t, id)
         .then((data) => {
           p.pending.delete(id);
+          p.misses.delete(id);
           if (p.wanted.get(slot) !== id) return;
           const unit = p[key].BYTES_PER_ELEMENT;
           if (data.byteLength !== Math.min(rows - start, block) * width * unit)
@@ -283,9 +321,23 @@ function measurements(frame: number, event: number) {
             wake();
           }
         })
-        .catch((err) => {
+        .catch(async (err) => {
+          const needed = () => p === probes && p.wanted.get(slot) === id;
+          if (err instanceof Lost) {
+            // The music and the last picture stay while the page asks again.
+            const misses = p.misses.get(id) ?? 0;
+            p.misses.set(id, misses + 1);
+            if (needed() && !message.textContent) message.textContent = missing;
+            await calm(misses);
+            p.pending.delete(id);
+            if (needed()) {
+              last = -1;
+              wake();
+            }
+            return;
+          }
           p.pending.delete(id);
-          if (p === probes && p.wanted.get(slot) === id) fail(err);
+          if (needed()) fail(err);
         });
     }
   }
@@ -311,8 +363,10 @@ function measurements(frame: number, event: number) {
     else need("rays", 15);
   }
   if (view === "modes") need("modes", 24);
+  if (available && message.textContent === missing) message.textContent = "";
   return available;
 }
+const missing = "Some measurements did not arrive · Trying again…";
 let take: Take, probes: Probes, stage: Awaited<ReturnType<typeof createStage>> | undefined;
 let handMode: HandMode = "hands";
 const showingPlayer = () => view === "keys" && handMode !== "bare" && !!take?.gripRows;
@@ -495,28 +549,57 @@ function loadTake(entry: Entry) {
 }
 const mechanics = (t: Take) => cached(models, t.id, 2, () => loadProbes(t));
 // The studio's recordings play while they arrive. The travel edition
-// carries its own and needs no network.
-const recordingFor = (t: Take, key: string) =>
-  cached(recordings, t.id + key, smallDevice ? 1 : 2, async () => {
+// carries its own and needs no network. The recording in use and the ones in
+// the cache go on arriving. The rest stop, so that they do not hold up these.
+const lines = new Map<string, AbortController>();
+let inUse = "";
+function hangUp() {
+  for (const [id, line] of lines)
+    if (id !== inUse && !recordings.has(id)) {
+      line.abort();
+      lines.delete(id);
+    }
+}
+function recordingFor(t: Take, key: string) {
+  const id = t.id + key;
+  if (recording && id === inUse) {
+    if (smallDevice) recordings.clear();
+    hangUp();
+    return Promise.resolve(buffer!);
+  }
+  const task = cached(recordings, id, smallDevice ? 1 : 2, async () => {
     if (concert) return context.decodeAudioData(await read(t, key));
-    const asset = owned(t, key);
-    const sound = await arrivingFlac(await open(asset.file), asset.sha);
-    whole(sound)!.catch((e) => {
-      recordings.delete(t.id + key);
-      if (buffer !== sound) return;
-      // Play fetches it again and goes on from this place.
-      stop();
-      recording = false;
-      dropped = true;
-      message.classList.remove("busy");
-      message.textContent =
-        "Playback stopped · " + (e instanceof TypeError ? "The connection was lost" : e.message) +
-        " · Press Play to try again";
+    const asset = owned(t, key), line = new AbortController();
+    lines.set(id, line);
+    const sound = await arrivingFlac(await open(asset.file, line.signal), asset.sha).catch(lost);
+    whole(sound)!.catch(() => {
+      if (recordings.get(id) === task) recordings.delete(id);
     });
     return sound;
   });
+  hangUp();
+  return task;
+}
+/** Stops and says why. Play fetches the recording again and goes on from this
+ * place. */
+function silenced(e: unknown) {
+  stop();
+  recording = false;
+  dropped = true;
+  message.classList.remove("busy");
+  message.textContent =
+    "Playback stopped · " +
+    (e instanceof TypeError ? "The connection was lost" : e instanceof Error ? e.message : String(e)) +
+    " · Press Play to try again";
+}
+/** The recording in use can still break off. */
+const watchLine = (sound: AudioBuffer) =>
+  whole(sound)?.catch((e) => {
+    if (buffer === sound && recording) silenced(e);
+  });
 let counterpart: Take | undefined;
-let pairing: Take | undefined;
+let pairing: Take | undefined,
+  pairMisses = 0;
 // The unison clocks need a second score, never a second audio source.
 // Opening this chart in mid-phrase must leave the audio clock running.
 async function pairScore(t: Take) {
@@ -526,13 +609,19 @@ async function pairScore(t: Take) {
     const partner = catalog.find((c) => c.wood === t.wood && !!c.stagger !== !!t.card.stagger_m);
     if (!partner) throw Error("Missing paired voicing");
     const other = await loadTake(partner);
+    pairMisses = 0;
     if (t === take) {
       counterpart = other;
       last = -1;
       wake();
     }
   } catch (e) {
-    if (t === take && view === "pair") fail(e);
+    if (t !== take || view !== "pair") return;
+    if (!(e instanceof Lost)) return fail(e);
+    message.textContent ||= missing;
+    await calm(pairMisses++);
+    last = -1;
+    wake();
   } finally {
     if (pairing === t) pairing = undefined;
   }
@@ -774,14 +863,29 @@ function playState(active: boolean) {
   play.querySelector("path")!.setAttribute("d", active ? "M5 3h5v18H5zm9 0h5v18h-5z" : "M6 3v18l15-9z");
 }
 // The clock stands still while a jump, a bar loop or a slower speed waits for
-// its part of the recording.
+// its part of the recording, and when a call or another app takes the sound
+// away.
 function awaitSound() {
-  const waits = !!source && context.state === "suspended";
+  const waits = !!source && context.state !== "running";
+  if (waits && !held(context)) {
+    stop();
+    previewUntil = 0;
+    if (!loading) {
+      message.classList.remove("busy");
+      message.textContent = "The sound was interrupted. Press Play to go on.";
+    }
+    wake();
+    return;
+  }
   if (loading || message.classList.contains("busy") === waits) return;
   message.classList.toggle("busy", waits);
   message.textContent = waits ? "Opening recording…" : "";
 }
+/** Ends the wait for a part of a new recording. Pause, a loop or another speed
+ * changes which part that is. */
+let moved = () => {};
 function stop() {
+  moved();
   if (waitingForSound || source) playState(false);
   waitingForSound = false;
   if (!source) return;
@@ -814,6 +918,8 @@ function start(previous?: Voice) {
     previous.onended = null;
     previous.stop(when);
   }
+  // What an earlier stop said is over.
+  if (!loading && !message.classList.contains("busy") && message.textContent !== missing) message.textContent = "";
   source = voice(context, buffer);
   source.connect(context.destination);
   rate = speed();
@@ -830,6 +936,7 @@ function start(previous?: Voice) {
   else source.start(when, position);
   wake();
   playState(true);
+  moved();
 }
 function playbackEnded() {
   stop();
@@ -1043,14 +1150,14 @@ function fail(e: unknown) {
 }
 // At rest the first pressure window was checked silent by the exporter.
 // Only fetch a lossless recording when playback or a pressure plot needs it.
+const needsSound = () => position > 0 || view === "spectrum" || sampleView();
 let loading = false;
 async function change(listen = false) {
   loading = true;
   const ticket = ++turn;
   const entry = selectedEntry();
   const receiver = mic.value;
-  const request =
-    listen || !!source || waitingForSound || position > 0 || view === "spectrum" || sampleView();
+  const request = listen || !!source || waitingForSound || needsSound();
   message.classList.toggle("busy", !!probes);
   message.textContent = probes
     ? listen
@@ -1072,15 +1179,20 @@ async function change(listen = false) {
       sound.length !== (request ? Math.round(target.seconds * target.rate) : 577)
     )
       throw Error("Unexpected microphone format");
-    // Keep the old take playing until the new one has arrived up to this place.
-    for (let coming; source && (coming = arrived(sound, source.loop || rate !== 1 ? Infinity : now() + 3)); ) {
-      await coming;
+    // Keep the old take playing until the new one has arrived up to this
+    // place. A loop needs only its bars, another speed the whole recording.
+    while (source) {
+      const coming = arrived(sound, source.loop ? source.loopEnd : rate !== 1 ? Infinity : now() + 3);
+      if (!coming) break;
+      await Promise.race([coming, new Promise<void>((resolve) => { moved = resolve; })]);
       if (ticket !== turn) return;
     }
     if (take !== target) stage?.prepare(target);
     const levels = Float32Array.from(audio.outline, (x) => x / 255);
     const requested = waitingForSound;
     recording = request;
+    inUse = target.id + receiver;
+    openings = 0;
     dropped = false;
     loading = false;
     const resume = !!source;
@@ -1145,10 +1257,36 @@ async function change(listen = false) {
       take.id;
     detail.style.visibility = "visible";
     if (resume || requested) start(source);
+    if (request) watchLine(sound);
+    hangUp();
     wake();
   } catch (e) {
-    if (ticket === turn) fail(e);
+    if (ticket !== turn) return;
+    if (ready) return keep(e);
+    if (!(e instanceof Lost)) return fail(e);
+    message.classList.remove("busy");
+    message.textContent = "The connection was lost · Trying again…";
+    await calm(openings++);
+    if (ticket === turn) void change(listen);
   }
+}
+let openings = 0;
+/** A version that did not arrive leaves the one that is here, and the controls
+ * go back to it. */
+function keep(e: unknown) {
+  console.error(e);
+  loading = false;
+  wantsGold = isMetal(take);
+  if (!wantsGold) boardChoice = take.wood === "cedar-western-red" ? "1" : "0";
+  voicing.value = take.card.stagger_m ? "1" : "0";
+  mic.value = document.body.dataset.mic!;
+  describe();
+  if (!recording && (waitingForSound || needsSound())) silenced(e);
+  else {
+    message.classList.remove("busy");
+    message.textContent = "The other version did not arrive. Try again.";
+  }
+  wake();
 }
 
 function eventAt(t: number) {
@@ -1743,7 +1881,7 @@ function frame() {
   if (!manual && !pinned) inspectIndex = inspectionAt(s, i);
   if (!manual && sampleView()) trackSample(inspectIndex, s);
   if (ready && buffer) {
-    const useSound = position > 0 || view === "spectrum" || sampleView();
+    const useSound = needsSound();
     if (!recording && useSound && !dropped) {
       if (!loading) void change(true);
       // Data arrival or render completion schedules the next paused frame.
@@ -2318,11 +2456,12 @@ function connect(t: Take) {
   pick("case");
 }
 async function init() {
-  catalog = JSON.parse(new TextDecoder().decode(await bytes("catalog.json")));
+  catalog = JSON.parse(new TextDecoder().decode(await insist(() => bytes("catalog.json"))));
   wantsGold &&= catalog.some((c) => c.wood === metalName);
-  const first = await loadTake(selectedEntry());
+  const first = await insist(() => loadTake(selectedEntry()));
   const startLive = !concert && new URLSearchParams(location.search).get("live") === "1";
   if (!startLive) void mechanics(first);
+  playAsMusic();
   context = new AudioContext({ sampleRate: first.rate, latencyHint: "interactive" });
   context.onstatechange = awaitSound;
   connect(first);
