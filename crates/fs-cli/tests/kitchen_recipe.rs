@@ -419,7 +419,7 @@ fn a_loaf_lies_flat_and_a_ball_of_dough_leaves_a_hot_oven() {
 
 #[test]
 fn a_step_no_model_runs_is_refused_by_name() {
-    const FLIP: &str = r#"{"gesture_id":"flip","trigger":{"kind":"TimerElapsed","after_gesture_id":"fry","delay_s":30},"action":{"op":"Flip","batch_id":"potatoes","fixture_id":"fryer-twin-1","vessel_id":"basket-1","face_index":1}}"#;
+    const FLIP: &str = r#"{"gesture_id":"flip","trigger":{"kind":"TimerElapsed","after_gesture_id":"fry","delay_s":30},"action":{"op":"Flip","batch_id":"potatoes","vessel_id":"basket-1"}}"#;
     const NEVER: &str = r#"{"kind":"TemperatureThreshold","target_id":"potatoes","threshold_k":500,"rising":true,"timeout_s":120}"#;
     let cases: [(&str, &str, &str, &[&str]); 8] = [
         (

@@ -273,7 +273,11 @@ fn a_prediction_comes_from_the_run_it_names() {
     assert!(refusal("burner.json", burner).contains("says nothing of `burner_derating_factor`"));
     let unknown = week.replace("box_peak_k", "box_mean_k");
     assert!(refusal("unknown.json", unknown).contains("the stored report has no"));
-    let no_run = week.replace("\"kitchen_run\"", "\"kitchen\"");
+    let misspelt = week.replace("\"kitchen_run\"", "\"kitchen\"");
+    assert!(refusal("misspelt.json", misspelt).contains("`kitchen` is not read in the request"));
+    let (before, clause) = week.split_once("\"kitchen_run\":{").expect("the clause");
+    let (_, after) = clause.split_once("},").expect("its end");
+    let no_run = format!("{before}{after}");
     assert!(refusal("no-run.json", no_run).contains("a `metric` needs `kitchen_run`"));
     let dirt = week.replace("walkin_ua_w_per_k", "condenser_fouling_factor");
     assert!(refusal("dirt.json", dirt).contains("has a rated capacity, not a cycle"));
