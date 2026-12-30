@@ -1075,6 +1075,65 @@ fn oscillator_velocity_limit_reverses_on_lighter_device_after_refinement() {
     }
 }
 
+/// A step load of 10 N on 1.95 kg, 200 N/m and 4 N s/m swings to F/k (1 + exp(-pi zeta / sqrt(1 - zeta^2)))
+/// before it settles. A probe read twice a second never sees that peak. What it misses is a known error,
+/// so a limit between the two values is not called kept.
+#[test]
+fn a_peak_between_the_samples_of_a_slow_probe_counts_as_a_known_error() {
+    let pack = RawCardPack {
+        kind: CardPackKind::Material,
+        source: "steel".into(),
+        bytes: include_bytes!(
+            "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+        )
+        .to_vec(),
+        expect: None,
+    };
+    let packs = CardPackSet::admit(vec![pack]).unwrap();
+    let zeta = 4.0 / (2.0 * (200.0_f64 * 1.95).sqrt());
+    let peak = 0.05 * (1.0 + (-std::f64::consts::PI * zeta / (1.0 - zeta * zeta).sqrt()).exp());
+    let base = include_str!("../../../examples/assemblies/forced_oscillator.fsim")
+        .replace(":horizon 0.05s", ":horizon 2.0s")
+        .replace(":limit 0.06m", ":limit 0.07m");
+    let read = |rate: &str| {
+        let budget = run_budget(&packs, &base.replace("1000Hz", rate));
+        let term = budget.split("\"kind\":\"discretization\"").nth(1).unwrap();
+        (
+            json_number_field(&budget, "nominal"),
+            json_number_field(term, "value"),
+            json_number_field(&budget, "decision_headroom"),
+            budget,
+        )
+    };
+    let (every, error, room, text) = read("1000Hz");
+    assert!((every - peak).abs() < 1e-5, "{every} {peak}");
+    assert!(error < 1e-5 && room > 0.016, "{error} {room}");
+    assert!(!text.contains("between the samples"), "{text}");
+
+    let (seen, error, room, text) = read("2Hz");
+    assert!(seen < 0.066 && peak > 0.086, "{seen} {peak}");
+    assert!(
+        (seen + error - peak).abs() < 1e-5,
+        "{seen} + {error}, {peak}"
+    );
+    assert!(text.contains("between the samples of the probe"), "{text}");
+    // 0.07 m lies between what was read and what happened: the known errors reach across it.
+    assert_eq!(room, 0.0, "{text}");
+
+    // With every other error declared, that limit was called kept.
+    let declared = base.replace("1000Hz", "2Hz").replace(
+        "\n  (requirement \"mode1_freq\"",
+        "\n  (envelope geometry :part \"mass\" :axis lx :half-width 0.0001m :source \"drawing\")\
+         \n  (envelope boundary-conditions :target \"load\" :half-width 0.1N :source \"load cell\")\
+         \n  (envelope measurement :probe \"mass_pos\" :half-width 0.0001m :source \"laser\")\
+         \n  (envelope model-form :probe \"mass_pos\" :half-width 0.0005m :source \"test\")\
+         \n  (requirement \"mode1_freq\"",
+    );
+    let budget = run_budget(&packs, &declared);
+    assert!(budget.contains("\"unmeasured_terms\":[]"), "{budget}");
+    assert!(budget.contains("\"outcome\":\"indeterminate\""), "{budget}");
+}
+
 #[test]
 fn assembly3_oscillator_modal_harmonic_analytic_and_stationary_equilibrium() {
     let packs =

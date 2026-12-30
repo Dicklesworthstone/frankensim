@@ -1400,6 +1400,34 @@ struct ExtraAcc<'a> {
     mono: f64,
     json: Vec<String>,
     metrics: Vec<(i64, String, f64)>,
+    /// For each requirement, what the samples of its probe missed in the step-halved run.
+    missed: Vec<f64>,
+}
+
+/// How far the highest or lowest value over every step of `tr` lies beyond `p`, the same probe read at
+/// its declared rate. Zero for a probe that already holds every step, and for a final value.
+fn missed_between_samples(
+    adm: &AdmittedAssembly,
+    tr: &RunTrace,
+    p: &EvaluatedProbe,
+    stat: ProbeStat,
+) -> Result<f64, SolveRefusal> {
+    let decl = adm.draft.input().probes.iter().find(|d| d.name == p.name);
+    let Some(decl) = decl.filter(|_| {
+        tr.analysis == "transient" && stat != ProbeStat::Final && p.values.len() < tr.times_s.len()
+    }) else {
+        return Ok(0.0);
+    };
+    // A probe whose period is the plan's step keeps every step.
+    let period_s = 1.0 / decl.sample_rate.value;
+    let one = std::slice::from_ref(decl);
+    let (_, _, every) = evaluate_probes(one, &adm.entity_names, tr, Some(period_s))?;
+    let stats = every
+        .first()
+        .and_then(|all| Some((probe_stat(&all.values, stat)?, probe_stat(&p.values, stat)?)));
+    stats
+        .map(|(all, read)| (all - read).abs())
+        .ok_or_else(|| req_refusal(format!("probe `{}` empty/non-finite", p.name)))
 }
 
 fn run_extra<B, F>(
@@ -1413,6 +1441,7 @@ where
     F: FnMut(&mut LoweredSystem, BudgetRun) -> Result<RunTrace, SolveRefusal>,
 {
     let (kind, label, dt_s, rel, mono, run) = meta;
+    let halved = matches!(run, BudgetRun::HalfStep(_));
     let (cap, mkey) = (
         acc.adm.wall_budget_s,
         format!("driver.budget.{label}.wall_s"),
@@ -1432,19 +1461,27 @@ where
                 let (_, _, ep) = evaluate_probes(&inp.probes, &acc.adm.entity_names, &tr, dt)
                     .map_err(|e| e.what)?;
                 let mut vals = Vec::with_capacity(acc.reqs.len());
+                let mut missed = Vec::new();
                 for rq in acc.reqs {
-                    let v = ep
-                        .iter()
-                        .find(|p| p.name == rq.probe)
-                        .and_then(|p| probe_stat(&p.values, rq.stat));
+                    let p = ep.iter().find(|p| p.name == rq.probe);
+                    let v = p.and_then(|p| probe_stat(&p.values, rq.stat));
                     vals.push(v.ok_or_else(|| "extra run missing probe".to_string())?);
+                    if let Some(p) = p.filter(|_| halved) {
+                        let miss = missed_between_samples(acc.adm, &tr, p, rq.stat);
+                        missed.push(miss.map_err(|e| e.what)?);
+                    }
                 }
-                Ok((tr.times_s.len().saturating_sub(1), vals))
+                Ok((tr.times_s.len().saturating_sub(1), vals, missed))
             });
             acc.metrics
                 .push((9, mkey.clone(), st0.elapsed().as_secs_f64()));
             match r {
-                Ok((n, vals)) => (Ok(vals), n, "ok", format!("{label} completed")),
+                Ok((n, vals, missed)) => {
+                    if halved {
+                        acc.missed = missed;
+                    }
+                    (Ok(vals), n, "ok", format!("{label} completed"))
+                }
                 Err(e) => {
                     let d = format!("{label} refused: {e}");
                     (Err(d.clone()), 0, "refused", d)
@@ -1562,6 +1599,7 @@ where
         mono: d_mono,
         json: Vec::new(),
         metrics: Vec::new(),
+        missed: Vec::new(),
     };
     let relower = || {
         super::lowering_registry_for(adm.precision, FidelitySelectionPolicy::FirstRegistered)
@@ -1682,6 +1720,7 @@ where
             &mut run_case,
         ))
     };
+    let missed = std::mem::take(&mut acc.missed);
     let tight = run_extra(
         &mut acc,
         (
@@ -1885,7 +1924,7 @@ where
         } else {
             match &half {
                 Some(Ok(v)) => {
-                    let why = match mode {
+                    let mut why = match mode {
                         BudgetMode::Transient { .. } => match adm.draft.input().time_plan.step_policy {
                             StepPolicy::Fixed { .. } => format!(
                                 "2*|stat(dt)-stat(dt/2)| for nominal dt={dt}s assuming order p>=1 (Estimated)"
@@ -1900,11 +1939,17 @@ where
                             "2*|stat(dt)-stat(dt/2)| on implicit-midpoint linearisation probe step (Estimated)".into()
                         }
                     };
-                    (
-                        (
-                            TermValue::interval(0.0, 2.0 * (nom - v[i]).abs()).unwrap(),
+                    // The highest value may lie between two readings of a slow probe.
+                    let miss = missed.get(i).copied().unwrap_or_default();
+                    if miss > 0.0 {
+                        let _ = write!(
                             why,
-                        ),
+                            "; plus {miss:.3e} {unit} that the run reaches between the samples of the probe"
+                        );
+                    }
+                    let size = 2.0 * (nom - v[i]).abs() + miss;
+                    (
+                        (TermValue::interval(0.0, size).unwrap(), why),
                         "step-halving",
                     )
                 }
