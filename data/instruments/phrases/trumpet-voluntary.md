@@ -42,13 +42,26 @@ Nobody has published the whole bore of one modern B-flat trumpet with its measur
   stated there.
 - The leadpipe is the mean of 13 pipes measured by J. Buick and others, *Distinguishing between similar tubular objects using pulse
   reflectometry: a study of trumpet and cornet leadpipes*, Meas. Sci. Technol. 13 (2002), figure 8.
-- The radius was then changed smoothly, by a few percent, until the first twelve resonances and their heights agree with those that
-  J.-F. Petiot and others measured on a real B-flat trumpet (2025, figure 6). The sound of a trumpet had no part in this fit.
+- The radius was then changed smoothly, by a few percent, to bring the first twelve resonances and their heights near those that
+  J.-F. Petiot and others measured on a real B-flat trumpet (2025, figure 6). The sound of a trumpet had no part in this fit. How near
+  they are is in the table below.
 - The lips reach 1 mm into the cup, so the air column starts there. This is a choice.
 - The tuning slide was pushed in until the open tube tunes near A4 = 440 Hz. The air column with all valves up is 1.378 m long. A
   player does the same before a concert.
 - The valve loops come from `trumpet-bach-strad37-authored-v1`. That geometry was drawn from photographs and published dimensions and
   was not measured.
+
+The resonances of the open tube beside those of the measured trumpet. The tube is tuned higher, by 46 cents over resonances 2 to 8, and
+that is taken out of the first row. From the eighth resonance up its peaks are too tall, by 1.7 to 3.8 dB, and from the tenth up they
+lie low.
+
+| Resonance | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Pitch, cents from the measured | +18 | −4 | −14 | +3 | +5 | +11 | −3 | +3 | −12 | −20 | −27 | −14 |
+| Height, dB from the measured | −0.3 | −1.0 | −0.1 | −1.3 | −1.2 | −2.6 | +0.5 | +3.4 | +3.8 | +2.6 | +1.7 | +2.5 |
+
+The curves in **Resonances** are computed from the published description of the tube with `apps/instrument-lab/tools/duct_answer.py`:
+soft sound, rigid walls, and the losses of air that rubs and exchanges heat along the wall. The open end is the one of the solve.
 
 A valve opens two holes in the tube while its piston travels 16.5 mm. Part of the way down, the straight path and the loop both leak,
 and the solve carries that state. The piston holds three passages of its own: a straight one, one into the loop and one out of it. Each
