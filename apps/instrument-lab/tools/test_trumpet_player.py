@@ -163,7 +163,8 @@ class Orders(unittest.TestCase):
                 part = player.SHAKE_MASS     # whatever its two notes have elsewhere
             # In a short note the lips are still on their way from the last one.
             if n["stop"] - n["on"] > 0.25:
-                self.assertAlmostEqual(self.at(middle, 4) / rule, part, delta=1e-6, msg=n["on"])
+                for s, share in n.get("loose", [(middle - n["on"], 1.0)]):
+                    self.assertAlmostEqual(self.at(n["on"] + s, 4) / rule, part * share, delta=1e-6, msg=(n["on"], s))
 
     def test_a_shake_does_not_take_over_the_lips_of_its_notes(self):
         shakes = [n for n in self.timed if n["how"] == "R"]

@@ -7,8 +7,9 @@ that plays them. They are compiled into one program. A server ran it for the pie
 trumpet yourself.
 
 Nothing in the sound is recorded, sampled, equalised or corrected. The recording named on the page decided the notes, their times, how
-strongly each is played against its neighbours and how the long ones swell. It did not decide the tone, the level or the tuning, with two
-exceptions that are named below: six passing notes, and how light or heavy the lips are on eighteen quick ones.
+strongly each is played against its neighbours and how the long ones swell. It did not decide the tone, the level or the tuning, with three
+exceptions that are named below: six passing notes, how light or heavy the lips are on eighteen quick ones, and how they change during one
+long one.
 
 ## What to look for
 
@@ -294,6 +295,14 @@ recording. AI models that can hear put the tune with them nearer than with the r
 time in three hundred. Most of the answers were marked as guesses, so the difference is a small one. Twelve other notes, ten of them held,
 were tried in the same way with lips 0.85 to 1.40 times as heavy, and put nearer in 49 of 96 answers. They keep the rule.
 
+On one long note the lips change while it sounds. In the recording the D5 at 20.8 s begins bright and then darkens: from its first third of a
+second to its last, what lies between 4.5 and 9 kHz falls by 4.5 dB in one channel and by 6.0 dB in the other, against what lies between 0.3
+and 2 kHz. Solved with one setting of the lips it falls by 1.3 and 1.2 dB at the two microphones. So the moving part of the lips goes from
+0.75 times the note's usual mass at the start to about 1.1 times it in the second half, and the fall becomes 5.3 and 4.6 dB (`loose` in the
+last column: parts of the mass at seconds after the onset). The pitch stays where it was. The course is fitted to the recording. AI models
+that can hear put the note with it nearer in 26 of 32 answers. The same was tried on nine other long notes and put nearer in 55 of 112
+answers. They keep one setting.
+
 The last column comes from practice. The player starts a note at its own place in the piece, after the notes before it, with other
 settings each time: a stronger or longer push of breath (`puff`, a part of the note's breath, and `back`, seconds), another tension of
 the lips behind the tongue (`aim`), another gap between them there (`near`, a part of the note's usual gap), and a release that comes
@@ -367,7 +376,7 @@ both channels of the recording. On 14 notes of the call and 12 of the tune the t
 | What | Value | Kind |
 |---|---|---|
 | Lung pressure | 19.25 Pa for each hertz of the note in the tune, times 1.22 on the low F and 0.92 to 1.02 on the others. In the opening call 12.9 Pa, times 0.98 to 1.17, and 26.9 Pa on its two low Fs. 19.4 kPa at the most | choice, made by listening from the player's side (see The church). N. H. Fletcher and A. Tarnopolsky (1999) found a threshold near 7 Pa for each hertz and up to 3.9 times that at the loudest. The factors make the level at the bell climb with pitch as in the University of Iowa's recordings of a trumpet in a dead room |
-| Moving mass of both lips | 0.17 g at B♭4 in the tune and 0.06 g in the opening call, falling as one over frequency. In the tune the F4, the E♭5 and the E5 have 1.10 to 1.13 times that, the D5 0.85 and the F5 0.92 times. Fourteen quick B♭4s of the tune have 0.80 and two quick A4s 0.85 times. The call's low Fs keep the tune's rule. Five of its notes have 1.2 to 1.6 times as much as others of their name, and the D5 at 4.9 s has 0.66 times | choice, the call's made by listening. The rule is Adachi and Sato's, and the tune's mass is close to theirs. The five notes' own parts are fitted to a trumpet recorded in a dead room, those of the quick notes to the recording |
+| Moving mass of both lips | 0.17 g at B♭4 in the tune and 0.06 g in the opening call, falling as one over frequency. In the tune the F4, the E♭5 and the E5 have 1.10 to 1.13 times that, the D5 0.85 and the F5 0.92 times. Fourteen quick B♭4s of the tune have 0.80 and two quick A4s 0.85 times. On the D5 at 20.8 s the mass goes from 0.75 to 1.2 times the note's own. The call's low Fs keep the tune's rule. Five of its notes have 1.2 to 1.6 times as much as others of their name, and the D5 at 4.9 s has 0.66 times | choice, the call's made by listening. The rule is Adachi and Sato's, and the tune's mass is close to theirs. The five notes' own parts are fitted to a trumpet recorded in a dead room, those of the quick notes and the D5's course to the recording |
 | Lips' own frequency against the note | 0.95 to 1.02 in the tune, 0.99 to 1.05 in the opening call | chosen on the model alone, where a note starts at once over a wide range of breath |
 | Opening of the lips at rest | 0.045 mm to each side at D5, wider for low notes. On the tune's low F twice what that rule gives, 0.20 mm | chosen on the model alone. The low F's was found beside a trumpet in a dead room and kept by listening |
 | Breath as the tongue lets go | 35 % above the note's own where nothing else is written, gone after 0.04 s. None in the opening call, but 3 % on its low F at 2.6 s and 20 % on the F4 and the B♭4 of the climb at 4.7 s | chosen on the model alone; without it the high F of the tune speaks 75 ms late, and light lips speak at once. How much stronger or weaker it is on each tongued note is read from the recording |
