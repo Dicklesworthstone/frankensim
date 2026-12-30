@@ -125,6 +125,7 @@ body main .performance-cover button{background:var(--wine);color:#fff6e6}
 #keys button:focus-visible{z-index:2;outline-offset:-3px}#keys button[aria-pressed=true]:focus-visible{outline-color:#ffe9cf}
 #live .tiny{min-height:18px}
 #live,#transport,#keys{scroll-margin:12px}
+#live:focus{outline:none}
 footer{display:flex;justify-content:space-between;gap:20px;padding:14px 2px 0;font-size:13px;color:var(--dim)}
 footer a{white-space:nowrap}
 dialog{width:min(640px,94vw);max-height:84dvh;overflow:auto;padding:32px 36px;border:0;border-radius:6px;background:var(--card);color:var(--ink);line-height:1.6;box-shadow:0 30px 90px #2a0a1088}
@@ -140,10 +141,15 @@ main.large #transport{position:fixed;inset:auto 0 0;z-index:5;height:var(--bar);
 main.large #score{height:50px;margin:8px 0 0}
 main.large .tiny{display:none}
 main.large .modes{display:none}
+/* The picture gives way, never the row with the button that brings the page back. */
+main.large #scene{min-height:0}
 @media (max-width:1300px){main.large :is(#guide,#again){display:none}}
 main.large:has(#live:not([hidden])){--bar:214px}
 main.large #live{position:fixed;inset:auto 0 0;z-index:5;height:var(--bar);margin:0;padding:9px 18px;border-width:1px 0 0;border-radius:0}
+/* The keys take what the controls above them leave. */
+@media (min-width:761px){main.large #live{display:flex;flex-direction:column}main.large .board{flex:1;min-height:0;margin:10px 0 2px}main.large #keys{height:auto}}
 @media (max-width:1080px){
+  main.large:has(#live:not([hidden])){--bar:240px}
   .shell{flex-direction:column}
   aside{width:auto;border-left:0;border-top:1px solid var(--stage-rule);display:grid;grid-template-columns:1fr 1fr;gap:12px 20px}
   .now,.jump{grid-column:1/-1}
@@ -176,7 +182,8 @@ main.large #live{position:fixed;inset:auto 0 0;z-index:5;height:var(--bar);margi
   /* Eight white keys at a time; the arrows move by an octave. */
   .board{flex-wrap:wrap;margin-top:0}
   /* The keys come first, right under the picture, and what shapes the notes after them. */
-  main.live:not(.large) #live{display:flex;flex-direction:column}
+  main.large:has(#live:not([hidden])){--bar:214px}
+  main.live #live{display:flex;flex-direction:column;overflow-y:auto}
   #back{order:-2}.board{order:-1}
   #lower,#higher{display:block;flex:1;min-height:44px}
   #keys{--white:calc(100%/8);order:1;flex:0 0 100%;overflow-x:hidden}
@@ -184,5 +191,18 @@ main.large #live{position:fixed;inset:auto 0 0;z-index:5;height:var(--bar);margi
   main.large :is(#cue,#loop,.inspect,#seat){display:none}
   footer{flex-direction:column;gap:6px}
 }
+/* A phone on its side: one row under the picture, or the keys alone. */
+@media (max-height:520px){
+  main.large{--bar:74px}
+  main.large #score{display:none}
+  main.large :is(.rail,#transport .controls){flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  main.large :is(.rail,#transport .controls)>*{flex:none}
+  main.large #expand{position:sticky;right:0;box-shadow:-8px 0 8px var(--stage),17px 0 0 var(--stage)}
+  main.large:has(#live:not([hidden])){--bar:128px}
+  main.large #live>:is(.controls,.tiny,#back){display:none}
+  main.large .board{flex-wrap:nowrap;margin:0}main.large #keys{flex:1;height:108px}main.large :is(#lower,#higher){flex:none}
+  main.large.live nav{display:none}
+}
+@media (max-height:600px){main.large #hint{display:none}}
 @media (max-width:460px){aside{grid-template-columns:1fr}.readings,.pistons{grid-column:1}main.live:not(.large) .now{flex:1}main.live:not(.large) .pistons{flex:none}main.live:not(.large) #lock{display:none}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}

@@ -1,7 +1,7 @@
 import "./trumpet.css";
 import {openPerformance} from "./openPerformance";
 import {readBore,type Bore} from "./trumpet/model";
-import {Outdated,Pages,bytes,written,BODY,DRIVE,TIP,type Source,type Take,type Vibration} from "./trumpet/take";
+import {Outdated,Pages,bytes,written,BODY,DRIVE,PHRASES,REST,TIP,type Source,type Take,type Vibration} from "./trumpet/take";
 import type {Live} from "./trumpet/live";
 import * as plot from "./trumpet/plots";
 import type {Focus,Frame,stage} from "./trumpet/stage";
@@ -29,11 +29,6 @@ const VIEWS:Record<View,{title:string;hint:string;solid?:Focus}>={
   air:{title:"Air in front of the bell",hint:"Low harmonics spread in every direction. High ones leave as a beam."},
   power:{title:"Where the breath goes",hint:"Almost all of the breath is spent at the lips and in the tube. Very little leaves as sound."},
 };
-const PHRASES:plot.Phrase[]=[
-  {at:.78,end:7.62,name:"Opening call"},{at:7.65,end:12.66,name:"First trill"},{at:12.68,end:19.25,name:"Down to the low F"},{at:19.28,end:27.2,name:"Trill and close"},
-  {at:40.6,end:51,name:"Climb to the high G"},{at:51.05,end:55.08,name:"Call again"},{at:55.12,end:61.05,name:"Running notes"},{at:61.1,end:65.68,name:"Slur up to F"},
-  {at:65.72,end:69.62,name:"Trill returns"},{at:69.66,end:80.55,name:"Last trill and close"},
-];
 /** Moments worth watching, each with the view and the speed that show it best. In the gold trumpet or the other air some of them show something else. */
 interface Moment{at:number;end:number;view:View;speed:number;name:string;text:string;instead?:Partial<Record<string,string>>}
 const MOMENTS:Moment[]=[
@@ -45,7 +40,7 @@ const MOMENTS:Moment[]=[
   {at:9.7,end:9.72,view:"lips",speed:400,name:"One puff of air",text:"On this D the lips open and shut 587 times a second. Slowed 400 times, one puff takes two thirds of a second."},
   {at:20.75,end:21.85,view:"wall",speed:1,name:"The bell joins in",text:"This D sounds at 587 Hz, and the bell rings by itself at 590 Hz. No other note moves the rim as far.",
     instead:{gold:"The gold bell rings by itself at 398 Hz. This D sounds at 587 Hz and moves the rim about a ninth as far as it moves the brass one."}},
-  {at:39.5,end:42.1,view:"chest",speed:1,name:"Air for the climb",text:"After 13 seconds of rest the player draws in 1.8 litres in half a second. The lungs hold 4 litres when the tune goes on."},
+  {at:39.5,end:42.1,view:"chest",speed:1,name:"Air for the climb",text:"After almost 12 seconds of rest the player draws in 1.8 litres in half a second. The lungs hold 4 litres when the tune goes on."},
   {at:43.4,end:44.55,view:"air",speed:1,name:"A beam of high harmonics",text:"The low harmonics of this F spread to every side. The high ones leave straight ahead, so the note sounds darker from the side."},
   {at:75.1,end:79.3,view:"power",speed:1,name:"What leaves as sound",text:"The lungs push for almost four seconds to hold the last note. About a twentieth of that work leaves as sound, and the rest ends as warmth at the lips and in the tube.",
     instead:{linear:"In this imaginary air about a fortieth of the work of the last note leaves as sound. Real air sends out almost twice as much, because its steep fronts are full of the high harmonics that the bell lets out."}},
@@ -68,15 +63,17 @@ const kept=new Map<string,Pages>();
 const pages=()=>kept.get(model);
 /** Someone plays: the views read the engine that runs, not a stored take. */
 let playsLive=false,live:Live|undefined,session=0,heldAt=0,pieceAt=0;
+/** Counts what moves the cursor or the sound. An answer that comes after something newer is dropped. */
+let act=0;
 const source=():Source|undefined=>playsLive?live?.take:pages();
 
 const say=(s:string)=>put("notice",s);
 let outdated=false;
-const fail=(e:unknown)=>{console.error(e);outdated||=e instanceof Outdated;say(e instanceof Error?e.message:String(e));btn("retry").hidden=false;};
-/** A page of the take is late. It is asked for again by itself, and the notice goes when one arrives. */
+const fail=(e:unknown)=>{console.error(e);outdated||=e instanceof Outdated;say(e instanceof Error?e.message:String(e));btn("retry").hidden=false;showPlay();};
+/** A page of the take is late. It is asked for again by itself, and the notice goes when what stands at the cursor is there. */
 const LATE="Part of the picture has not arrived yet. The page keeps asking for it.";
-const late=(e:unknown)=>{if(e instanceof Outdated)fail(e);else{console.warn(e);if(!el("notice").textContent)say(LATE);}};
-const came=()=>{if(el("notice").textContent===LATE)say("");};
+const late=(e:unknown)=>{if(e instanceof Outdated){fail(e);return;}console.warn(e);if(!el("notice").textContent)say(LATE);setTimeout(refresh,REST+100);};
+const came=()=>{const p=pages();if(el("notice").textContent===LATE&&p?.controls(cursor)&&(playing()||p.history(TIP.gap,Math.round(cursor),1)))say("");};
 /** A part of the player is built when it is first looked at. The page says so in one picture and builds in the next, so that a tap is answered at once. */
 const BUILDING="Building this view…";
 const refresh=()=>{shown=-1;};
@@ -110,7 +107,7 @@ function progress(){
   if(!loop&&now!==phrase){phrase=now;pick("cue").selectedIndex=now;}
   const html=`${clock(t)} <span>/ ${clock(total()/RATE)}</span>`;if(el("clock").innerHTML!==html)el("clock").innerHTML=html;
   put("sample",`${(t*1000).toFixed(2)} ms · sample ${cursor.toLocaleString("en-US")}`);
-  put("phraseName",t>27.2&&t<40.6?"The organ plays alone":PHRASES[phrase]!.name);
+  put("phraseName",t>PHRASES[3]!.end&&t<PHRASES[4]!.at?"The organ plays alone":PHRASES[phrase]!.name);
 }
 function setSpeed(n:number){
   divisor=n;pick("speed").value=String(n);leadTo=-1;
@@ -118,26 +115,38 @@ function setSpeed(n:number){
   showPlay();
 }
 let slowRun=false;
+/** Something plays, or will as soon as its sound has arrived. */
+const going=()=>playing()||divisor>1&&slowRun||wanted&&btn("retry").hidden;
 function showPlay(){
-  const on=playing()||divisor>1&&slowRun;
+  const on=going();
   for(const b of [btn("begin"),btn("play")]){
     b.setAttribute("aria-label",on?"Pause":"Play");
     b.querySelector("path")!.setAttribute("d",on?"M6 4h4.4v16H6zM13.6 4H18v16h-4.4z":"M7 4l13 8-13 8z");
   }
 }
 function seekTo(frame:number,still=false){
-  if(still){audio.pause();slowRun=false;}
+  act++;if(still){audio.pause();slowRun=false;wanted=false;}
   cursor=frame;leadTo=-1;refresh();progress();slowFrom=cursor;slowAt=performance.now();
   if(ready)audio.currentTime=cursor/RATE;
   showPlay();
 }
+/** A browser may allow sound only inside the press itself, and the press came while the sound was still on its way. */
+const PRESS="The sound is ready. Press play.";
 function start(){
-  if(cursor>=total()-2)seekTo(0);
+  act++;if(cursor>=total()-2)seekTo(0);
   if(divisor>1){slowRun=true;slowFrom=cursor;slowAt=performance.now();showPlay();return;}
-  if(!ready){wanted=true;return;}
+  // After a sound that did not load, play tries again.
+  if(!ready){wanted=true;if(btn("retry").hidden)showPlay();else btn("retry").click();return;}
   if(Math.abs(audio.currentTime*RATE-cursor)>1)audio.currentTime=cursor/RATE;
   const mine=edition;
-  audio.play().catch(e=>{if(e.name!=="AbortError"&&mine===edition)fail(e);});
+  audio.play().catch(e=>{if(e.name==="AbortError"||mine!==edition)return;if(e.name==="NotAllowedError"){say(PRESS);showPlay();}else fail(e);});
+}
+/** The end of a moment, or of a phrase that repeats. A hidden tab draws nothing while its sound goes on, so the sound's own clock asks as well. */
+function turnBack(){
+  if(playsLive||!playing()||audio.seeking)return;
+  const now=audio.currentTime*RATE;
+  if(leadTo>=0&&now>=leadTo){seekTo(leadTo,true);giveBack();}
+  else if(loop&&now>=PHRASES[phrase]!.end*RATE)seekTo(PHRASES[phrase]!.at*RATE);
 }
 const words=(m:Moment)=>m.instead?.[pick("model").value]??m.text;
 /** The speed that stood before a moment brought its own, or 0. It returns when the moment ends or is left. */
@@ -155,12 +164,12 @@ function visit(m:Moment){
   const {top,bottom}=el("scene").getBoundingClientRect();
   if(top<0||bottom>innerHeight)document.querySelector(".stage")!.scrollIntoView({block:"start",behavior:glide()});
 }
-function stop(){wanted=false;slowRun=false;audio.pause();showPlay();}
+function stop(){act++;wanted=false;slowRun=false;audio.pause();showPlay();}
 
 /** Load what `model` and the seat ask for. The picture and the sound stay on the same instant. */
 async function open(){
-  const mine=++edition,seat=pick("seat").value,id=pick("model").value,go=playing()||wanted;
-  btn("retry").hidden=true;say("");wanted=go&&!playsLive;ready=false;audio.pause();
+  act++;const mine=++edition,seat=pick("seat").value,id=pick("model").value,go=playing()||wanted;
+  btn("retry").hidden=true;say("");wanted=go&&!playsLive;ready=false;audio.pause();showPlay();
   try{
     const p=await takeOf(id);if(mine!==edition)return;
     if(model!==id){const was=finish();model=id;if(finish()!==was){plot.plate(finish());el("pistons").dataset.metal=finish();scene?.build(bore,finish());}}
@@ -177,7 +186,12 @@ async function open(){
       ready=true;btn("begin").disabled=btn("play").disabled=false;if(cursor)audio.currentTime=cursor/RATE;
       if(wanted){wanted=false;start();}else foresee();
     };
-    audio.onerror=()=>{if(mine===edition)fail(Error("The sound could not be loaded"));};
+    audio.onerror=async()=>{
+      if(mine!==edition)return;
+      // A media element does not say why. A server that holds another build no longer knows the file, or knows it by another digest.
+      const answer=await fetch(url,{headers:{Range:"bytes=0-0"}}).then(r=>r.status,()=>0);if(mine!==edition)return;
+      fail(answer===404||answer===409?new Outdated("The page has changed since it was opened"):Error("The sound could not be loaded"));
+    };
     audio.src=url;
     if(box("compare").checked)void takeOf(other()).then(refresh).catch(fail);
   }catch(e){if(mine===edition)fail(e);}
@@ -238,7 +252,7 @@ async function goLive(){
     // Another seat may have been chosen while the engine opened.
     if(pick("liveSeat").value!==seat)moveSeat();
     const board=el("keys");board.scrollLeft=7*board.scrollWidth/18;
-  }catch(e){if(mine===session){leaveLive();console.error(e);say(`The playable trumpet did not open (${e instanceof Error?e.message:e}). "Play it yourself" tries again.`);}}
+  }catch(e){if(mine===session){leaveLive();if(e instanceof Outdated){fail(e);return;}console.error(e);say(`The playable trumpet did not open (${e instanceof Error?e.message:e}). "Play it yourself" tries again.`);}}
 }
 const STAYED="That seat did not load. You still hear the one before it.";
 /** Move the live listener. If the new seat does not load, the old one goes on sounding and the menu returns to it. */
@@ -253,12 +267,15 @@ function moveSeat(){
 /** Stop the picture where it is, or let it run again. */
 function hold(on:boolean){
   if(!live?.take)return;
-  if(on){live.rest();heldAt=live.frame;live.freeze(heldAt);box("back").value="0";}else live.thaw();
+  // Early in the playing there are fewer seconds to step back through.
+  if(on){live.rest();heldAt=live.frame;live.freeze(heldAt);const b=box("back");b.min=Math.max(-4.9,Math.min(0,Math.ceil((live.oldest-heldAt)/RATE*100)/100)).toFixed(2);b.value="0";}else live.thaw();
   refresh();
 }
 
 // --- Views --------------------------------------------------------------------------------------------------------------------
 const flat=(v:View)=>!VIEWS[v].solid||!scene;
+/** The browser has said whether it can draw in three dimensions. */
+let asked=false;
 function change(next:View){
   view=next;refresh();pick("guide").value="";btn("again").hidden=true;
   for(const b of document.querySelectorAll<HTMLButtonElement>("[data-view]")){
@@ -269,7 +286,7 @@ function change(next:View){
   }
   const {title,hint,solid}=VIEWS[next],two=flat(next);
   put("lens",title);put("hint",playsLive&&next==="lips"?"One opening for each vibration. Hold still to step through it.":hint);
-  el("space").style.visibility=two?"hidden":"visible";el("renderStatus").hidden=two;
+  el("space").style.visibility=two?"hidden":"visible";el("renderStatus").hidden=!solid||asked&&two;
   pick("frame").hidden=next!=="trumpet"||two;
   for(const id of ["reset","turn"])el(id).hidden=two;
   el("cutLabel").hidden=el("shakeLabel").hidden=next!=="trumpet"||two;el("nameLabel").hidden=two;el("waysLabel").hidden=next!=="wave";el("realLabel").hidden=next!=="colour";
@@ -280,7 +297,7 @@ function change(next:View){
   el("forceLabel").hidden=next!=="lips";el("compareLabel").hidden=!COMPARED.includes(next)||playsLive;
   nameCompare();if(box("compare").checked&&COMPARED.includes(next)&&bore)void takeOf(other()).then(refresh).catch(fail);
   if(solid&&scene){scene.reset(next==="trumpet"?pick("frame").value as Focus:next==="hands"&&box("bones").checked?"bones":next==="player"&&box("inside").checked?"inside":solid);}
-  if(solid&&!scene)put("hint","This view needs WebGL or WebGPU. Every other view works without it.");
+  if(solid&&!scene&&asked)put("hint","This view needs WebGL or WebGPU. Every other view works without it.");
 }
 
 /** The views that show the player's body beside its course in time, and the event each can jump to. The whole player is one of them when opened. */
@@ -394,14 +411,14 @@ function draw(ms:number){
     const end=loop?PHRASES[phrase]!.end*RATE:leadTo>=0?leadTo:total()-1;
     if(cursor>=end){if(loop)seekTo(PHRASES[phrase]!.at*RATE);else{cursor=end;leadTo=-1;slowRun=false;showPlay();giveBack();}}
   }else if(playing()&&!audio.seeking){
-    cursor=audio.currentTime*RATE;
-    if(leadTo>=0&&cursor>=leadTo){const at=leadTo;seekTo(at,true);giveBack();}
-    else if(loop&&cursor>=PHRASES[phrase]!.end*RATE)seekTo(PHRASES[phrase]!.at*RATE);
+    cursor=audio.currentTime*RATE;turnBack();
   }
   const strobe=playsLive?live!.moving:playing(),redraw=scene?.needsDraw()&&!flat(view);
   if(!strobe&&Math.round(cursor)===shown&&lastPages===revision()&&!redraw)return;
   if(strobe&&ms-stamp<1000/60-2)return;
   stamp=ms;lastPages=revision();if(!playsLive)progress();shown=cursor;
+  // The curve of the lungs' pressure reaches back past the cursor, after a jump into a page before the first one that is there.
+  if(view==="power"||view==="player"&&box("inside").checked)p.want(Math.max(0,cursor-4*RATE),false);
   const fine=!strobe;p.want(cursor,fine||view==="lips");
   const compare=box("compare").checked&&COMPARED.includes(view)&&!playsLive?kept.get(other()):undefined;compare?.want(cursor,false);
   const d=p.controls(cursor),v=p.vibration(cursor),shell=document.querySelector<HTMLElement>(".shell")!;
@@ -513,7 +530,7 @@ async function prepare(){
     const {stage}=await import("./trumpet/stage"),made=await stage(sheet("space"),el("renderStatus"));
     if(made){made.build(bore,finish());scene=made;(window as unknown as {trumpet?:unknown}).trumpet=made;}
   }catch(e){console.warn("Trumpet view",e);}
-  if(!scene)el("renderStatus").textContent="";
+  asked=true;if(!scene)el("renderStatus").textContent="";
   // A moment may have been chosen before the picture was ready.
   const chosen=pick("guide").value;change(view);if(chosen)tell(MOMENTS[Number(chosen)]!);
   foresee();
@@ -527,16 +544,25 @@ function foresee(){
 function wire(){
   const modal=el<HTMLDialogElement>("method");
   btn("about").onclick=()=>{modal.showModal();modal.scrollTop=0;};btn("draft").onclick=()=>{modal.showModal();el("draftNote").scrollIntoView();};btn("close").onclick=()=>modal.close();
-  modal.onclick=e=>{if(e.target===modal)modal.close();};
+  // A press beside the box closes it; one between its paragraphs, or a selection that ends outside, does not.
+  const beside=(e:MouseEvent)=>{const r=modal.getBoundingClientRect();return e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom;};
+  let out=false;modal.onpointerdown=e=>{out=beside(e);};modal.onclick=e=>{if(out&&beside(e))modal.close();};
+  // As in Safari, a button or a box that the mouse has pressed does not keep the focus: the space bar goes on playing.
+  addEventListener("click",e=>{
+    if((e as PointerEvent).pointerType==="mouse")requestAnimationFrame(()=>{
+      const a=document.activeElement;if((a instanceof HTMLButtonElement||a instanceof HTMLInputElement&&a.type==="checkbox")&&!a.closest("dialog"))a.blur();
+    });
+  });
   btn("retry").onclick=()=>{if(!bore||outdated)location.reload();else void open();};
   for(const b of document.querySelectorAll<HTMLButtonElement>("[data-view]"))b.onclick=()=>change(b.dataset.view as View);
   pick("seat").onchange=()=>void open();
   pick("model").onchange=()=>{void open();if(playsLive)void goLive();};
   const playable=import.meta.env.DEV||!!files?.["engine.wasm"];
   el("modes").hidden=el("liveNote").hidden=!playable;
-  btn("toLive").onclick=()=>{if(!playsLive){void goLive();bring(matchMedia("(max-width:760px)").matches?"keys":"live");}};btn("toPiece").onclick=()=>{leaveLive();bring("transport");};
+  btn("toLive").onclick=()=>{if(!playsLive){void goLive();el("live").focus({preventScroll:true});bring(matchMedia("(max-width:760px)").matches?"keys":"live");}};btn("toPiece").onclick=()=>{leaveLive();bring("transport");};
   pick("liveSeat").onchange=moveSeat;
-  btn("liveTongue").onclick=e=>live?.tongue(e.timeStamp);btn("freeze").onclick=()=>hold(!live?.frozen);
+  // At the touch: a second finger makes no click while the first holds a key.
+  btn("liveTongue").onpointerdown=e=>{if(!e.button)live?.tongue(e.timeStamp);};btn("liveTongue").onclick=e=>{if(!e.detail)live?.tongue(e.timeStamp);};btn("freeze").onclick=()=>hold(!live?.frozen);
   box("back").oninput=()=>{live?.freeze(heldAt+box("back").valueAsNumber*RATE);refresh();};
   const slide=(by:number)=>{const b=el("keys");b.scrollBy({left:by*b.clientWidth*7/8,behavior:glide()});};
   btn("lower").onclick=()=>slide(-1);btn("higher").onclick=()=>slide(1);
@@ -551,9 +577,10 @@ function wire(){
   btn("moment").onclick=()=>{const p=pages();if(!p||!limb(view))return;const at=MOMENT[view].find(p,cursor/RATE);if(at!==undefined){stop();seekTo(Math.round(at*RATE),true);}};
   box("compare").onchange=()=>{refresh();if(box("compare").checked)void takeOf(other()).then(refresh).catch(fail);};
   btn("expand").onclick=()=>press(btn("expand"),document.querySelector("main")!.classList.toggle("large"));
-  btn("begin").onclick=btn("play").onclick=()=>{if(playsLive){leaveLive();start();}else if(playing()||slowRun)stop();else{if(leadTo<0)giveBack();start();}};
-  audio.onplay=audio.onpause=()=>{showPlay();refresh();};
-  audio.onended=()=>seekTo(0,true);
+  btn("begin").onclick=btn("play").onclick=()=>{if(playsLive){leaveLive();start();}else if(going()||slowRun)stop();else{if(leadTo<0)giveBack();start();}};
+  audio.onplay=audio.onpause=()=>{if(playing()&&el("notice").textContent===PRESS)say("");showPlay();refresh();};
+  audio.ontimeupdate=turnBack;
+  audio.onended=()=>{if(loop&&!playsLive){seekTo(PHRASES[phrase]!.at*RATE);start();}else seekTo(0,true);};
   box("seek").oninput=()=>{loop=false;press(btn("loop"),false);seekTo(box("seek").valueAsNumber);giveBack();};
   for(const [i,q] of PHRASES.entries())pick("cue").add(new Option(`${clock(q.at)}  ${q.name}`,String(i)));
   pick("cue").onchange=()=>{phrase=pick("cue").selectedIndex;seekTo(PHRASES[phrase]!.at*RATE);giveBack();};
@@ -563,14 +590,14 @@ function wire(){
   pick("speed").onchange=()=>{const n=Number(pick("speed").value),go=playing()||slowRun;own=0;setSpeed(n);if(go){if(n===1)slowRun=false;start();}};
   const step=(n:number)=>seekTo(Math.round(cursor)+n,true);
   btn("minus").onclick=()=>step(-1);btn("plus").onclick=()=>step(1);
-  const jump=(find:Promise<number|undefined>)=>{const mine=edition;find.then(n=>{if(n!==undefined&&mine===edition)seekTo(n,true);}).catch(fail);};
+  const jump=(find:Promise<number|undefined>)=>{const mine=act;find.then(n=>{if(n!==undefined&&mine===act)seekTo(n,true);}).catch(fail);};
   btn("closing").onclick=()=>{stop();const p=pages();if(p){change("lips");jump(p.edge(Math.round(cursor),true));}};
   btn("valve").onclick=()=>{stop();const p=pages();if(p){change("valves");jump(p.valve(Math.round(cursor)));}};
   btn("hear").onclick=()=>{const at=Math.round(cursor);if(divisor>1)setSpeed(1);seekTo(Math.max(0,at-1.5*RATE),true);leadTo=at+.3*RATE;start();};
   addEventListener("keydown",e=>{
     // With one of these keys down it is the browser's own: an arrow then goes back a page.
     if(e.ctrlKey||e.altKey||e.metaKey)return;
-    if(modal.open||e.target instanceof HTMLSelectElement||e.target instanceof HTMLInputElement&&e.target.type!=="checkbox")return;
+    if(modal.open||e.target instanceof HTMLSelectElement||e.target instanceof HTMLInputElement&&e.target.type!=="checkbox"&&e.target.id!=="seek")return;
     if(playsLive){
       // The keys play (trumpet/live.ts). The arrows move a picture that is held still, by as little as the engine kept.
       if(live?.frozen&&(e.key==="ArrowLeft"||e.key==="ArrowRight")){
@@ -580,8 +607,8 @@ function wire(){
       if(e.key==="Escape"&&btn("expand").ariaPressed==="true")btn("expand").click();
       return;
     }
-    // The space bar presses a button or ticks a box that has the focus.
-    if(e.key===" "&&!(e.target instanceof HTMLButtonElement||e.target instanceof HTMLInputElement)){e.preventDefault();btn("play").click();}
+    // The space bar presses a button or ticks a box that has the focus. The line of time has no use for it.
+    if(e.key===" "&&!(e.target instanceof HTMLButtonElement||e.target instanceof HTMLInputElement&&e.target.type==="checkbox")){e.preventDefault();btn("play").click();}
     if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();step((e.key==="ArrowRight"?1:-1)*(e.shiftKey?RATE:1));}
     if(e.key==="Escape"&&btn("expand").ariaPressed==="true")btn("expand").click();
   });

@@ -6,6 +6,12 @@ const NAMES=["C","D♭","D","E♭","E","F","G♭","G","A♭","A","B♭","B"];
 export const nameOf=(key:number)=>NAMES[key%12]!+(Math.floor(key/12)-1);
 /** The frequency of a note by that name, at A4 = 440 Hz. */
 export const written=(name:string)=>440*2**((NAMES.indexOf(name.slice(0,-1))+12*Number(name.slice(-1))-57)/12);
+/** The phrases of the piece. Each begins and ends where nothing sounds, so that a phrase that repeats cuts no note. */
+export const PHRASES=[
+  {at:.78,end:7.72,name:"Opening call"},{at:7.74,end:12.77,name:"First trill"},{at:12.78,end:19.36,name:"Down to the low F"},{at:19.38,end:28.95,name:"Trill and close"},
+  {at:40.6,end:51,name:"Climb to the high G"},{at:51.05,end:55.2,name:"Call again"},{at:55.21,end:61.14,name:"Running notes"},{at:61.16,end:65.68,name:"Slur up to F"},
+  {at:65.72,end:69.62,name:"Trill returns"},{at:69.66,end:80.55,name:"Last trill and close"},
+];
 export type Take={
   /** `reach`: the largest pressure a place ever has, as a part of the largest anywhere. Its stored bytes are parts of that. */
   id:string;seconds:number;rate:number;places:[string,number][];reach:number[];step:number;phases:number;
@@ -59,7 +65,7 @@ async function opened(b:ArrayBuffer):Promise<ArrayBuffer>{
 
 type Moving={count:number;head:Float32Array;controls:Float32Array;air:Int8Array;tip:Int8Array};
 /** ms until a page that did not come is asked for again. The views ask with every picture. */
-const REST=2000;
+export const REST=2000;
 /** Pages near the one last asked for, fetched once each; the farthest one goes when the shelf is full. */
 class Shelf<T>{
   private kept=new Map<number,T>();private running=new Map<number,Promise<T>>();private rests=new Map<number,number>();private near=0;

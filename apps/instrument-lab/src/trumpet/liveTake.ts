@@ -47,6 +47,9 @@ export class LiveTake implements Source{
     this.take={...like,id:"live",seconds:KEPT,places,reach:places.map(()=>1),score:this.notes};
   }
 
+  /** The earliest frame that has a vibration before it to show. */
+  get oldest(){return Math.max(0,Math.min(this.end-1,this.first+4*SLOWEST));}
+
   /** A note that sounds from engine frame `at` until the next one or `stop`. */
   note(name:string,at:number){this.stop(at);this.notes.push([at/RATE,Infinity,name,"T"]);if(this.notes.length>64)this.notes.shift();}
   stop(at:number){const last=this.notes.at(-1);if(last&&last[1]===Infinity)this.notes[this.notes.length-1]=[last[0],at/RATE,last[2],last[3]];}

@@ -15,7 +15,7 @@ import { harmonic, size, splitWaves } from "../src/ductWaves.ts";
 import { DRIVES, hz, LIMBS, LivePlayer, NOTES, PAST, PICTURE, PROBES, RATE, ROW, SNAP, STILL } from "../src/trumpet/livePlayer.ts";
 import { KEPT, LiveTake, placesOf } from "../src/trumpet/liveTake.ts";
 import { radiusAt, readBore } from "../src/trumpet/model.ts";
-import { BODY, nameOf, Outdated, Pages, TIP, written } from "../src/trumpet/take.ts";
+import { BODY, nameOf, Outdated, Pages, PHRASES, TIP, written } from "../src/trumpet/take.ts";
 
 test("G0 · the sound thread plays every frame that an engine wrote into shared memory, once and in order", () => {
   const memory = ringMemory(), head = new Int32Array(memory, 0, 8), out = new Float32Array(128);
@@ -295,6 +295,14 @@ test("G3 · however close two keys fall, the newer one is blown, and no tap is l
   // With empty lungs the player is awake until they are full again.
   const { player } = play([[5, press(70, true)], [400, { release: true }]], 500); player.filled(.6);
   player.rows(48000); assert.equal(player.idle, false); player.filled(.99); player.rows(4800); assert.equal(player.idle, true);
+});
+
+test("G3 · a phrase that repeats cuts none of the notes the trumpet plays, and every note belongs to one", () => {
+  const list = readFileSync(new URL("../../../data/instruments/phrases/trumpet-voluntary.tsv", import.meta.url), "utf8");
+  const notes = list.split("\n").filter((l) => /^\d/.test(l)).map((l) => l.split("\t")).map((c) => [Number(c[0]), Number(c[3]), c[1]]);
+  assert.equal(notes.length, 174);
+  for (const [on, stop, name] of notes) assert.equal(PHRASES.filter((p) => p.at < on && stop < p.end).length, 1, `${name} at ${on} s`);
+  for (const [i, p] of PHRASES.entries()) assert.ok(p.at < p.end && (i === 0 || PHRASES[i - 1].end <= p.at), p.name);
 });
 
 test("G1 · the places shown reach both ends of every duct", () => {

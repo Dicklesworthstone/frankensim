@@ -6,7 +6,7 @@ import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
 import {monophonicMidi,type Held} from "../live/monophonicMidi";
 import {NOTES,RATE,valvesOf} from "./livePlayer";
-import {KEPT,LiveTake,placesOf} from "./liveTake";
+import {LiveTake,placesOf} from "./liveTake";
 import type {FromWind,Gesture,ToWind} from "./liveWind";
 import type {Bore} from "./model";
 import {listed} from "./plots";
@@ -161,7 +161,7 @@ export async function playLive(o:Setup){
   const supported=typeof navigator.requestMIDIAccess==="function";
   o.midi.hidden=!supported;o.midi.textContent="Connect MIDI";
   o.midiStatus.textContent=supported?"":"This browser has no MIDI. Play with keys or touch.";
-  o.midi.onclick=()=>{
+  const byButton=o.midi.onclick=()=>{
     byHand=true;
     if(!ports){connect();return;}
     ports.dispose();ports=undefined;o.midi.textContent="Connect MIDI";o.midiStatus.textContent="";
@@ -183,7 +183,8 @@ export async function playLive(o:Setup){
       const over=document.elementFromPoint(e.clientX,e.clientY)?.closest<HTMLElement>("[data-note]");
       if(over&&o.keys.contains(over))press(id,Number(over.dataset.note),e.timeStamp);
     };
-    b.onpointerup=e=>lift("p"+e.pointerId,e.timeStamp);
+    // Where a touch may start sound only when it ends, its end does so.
+    b.onpointerup=e=>{if(!done&&!failed&&context.state!=="running")void context.resume().then(catchUp,fail);lift("p"+e.pointerId,e.timeStamp);};
     b.onpointercancel=b.onlostpointercapture=e=>lift("p"+e.pointerId);
     // A screen reader or a switch presses without a pointer: a short note.
     b.onclick=e=>{if(e.detail===0&&!held.has("focus")){const id="a"+e.timeStamp;press(id,note);setTimeout(()=>lift(id),350);}};
@@ -246,7 +247,8 @@ export async function playLive(o:Setup){
 
   function close(keepKeys=false){
     done=!keepKeys;held.clear();light(-1);
-    ports?.dispose();ports=undefined;o.midi.onclick=null;
+    // Another trumpet may have the button already.
+    ports?.dispose();ports=undefined;if(o.midi.onclick===byButton)o.midi.onclick=null;
     removeEventListener("keydown",onKey,{capture:true});removeEventListener("keyup",onKey,{capture:true});removeEventListener("blur",rest);
     document.removeEventListener("visibilitychange",hidden);
     o.breath.removeEventListener("input",adjust);o.vibrato.removeEventListener("input",adjust);
@@ -279,7 +281,8 @@ export async function playLive(o:Setup){
       return frozen>=0?frozen:Math.max(0,Math.min(take.end-1,now));
     },
     /** Hold the picture still at an engine frame that is still kept. The next note lets it run again. */
-    freeze(frame:number){if(!take)return;take.hold();frozen=Math.max(take.end-(KEPT-.1)*RATE,Math.min(take.end-1,Math.round(frame)));},
+    freeze(frame:number){if(!take)return;take.hold();frozen=Math.max(take.oldest,Math.min(take.end-1,Math.round(frame)));},
+    get oldest(){return take?.oldest??0;},
     thaw,
     /** The seat that is heard. It stays when the answer of the next one does not load. */
     get seat(){return seat;},
