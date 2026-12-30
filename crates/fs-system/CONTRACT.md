@@ -555,8 +555,10 @@ Regression coverage also uses the lowering source tests and the real mechanical,
 thermal and electrical graphs in `tests/lowering_registry.rs`.
 
 A declared query-point key takes the axis spec that every claim bounding that
-axis gives it: a dimension-only spec when the dims match, or absolute
-temperature for a kelvin value. A key the claims type differently, or whose dims
+axis gives it: a dimension-only spec when the dims match, absolute temperature
+for a kelvin value, static pressure for a pressure, or moisture for a plain
+number, in the basis (dry mass, wet mass, relative humidity) that the card
+names. A key the claims type differently, or whose dims
 differ from their spec, is refused by name. Under any other semantic kind the
 key stays untyped, and the query refuses that axis.
 
@@ -1069,6 +1071,17 @@ does not add finite-body conduction, dynamic third-body properties or a new
 material authority. Owner-group thermal timelines retain their own caloric
 and contact laws. The lowering-registry tests compare both solver tiers with
 an independent midpoint energy solve and check atomic domain-exit refusal.
+
+## Conditions a card does not mention
+
+A part's material and a film's fluid are read from their cards under the
+conditions the assembly states. A stated condition that no source on the card
+mentions is refused by name: it is misspelled, or it describes another material.
+Temperature and pressure are exempt, because every lookup carries the
+surroundings. The rule holds for the card as a whole: a density without a
+porosity range still answers a part whose porosity bounds the card's
+conductivity. The conditions of an interface card are the inputs of its coupling
+law and are read by that law.
 
 ## Live card-bound slab
 

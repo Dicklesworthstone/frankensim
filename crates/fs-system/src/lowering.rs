@@ -1982,6 +1982,7 @@ impl ProvenanceRecorder {
                 card_kind: "material",
                 card_hash: mat_ref.card,
             })?;
+        require_mentioned(item_scope, &mat_ref.query_point, card)?;
         let point = build_query_point(
             item_scope,
             &mat_ref.query_point,
@@ -2063,6 +2064,7 @@ impl ProvenanceRecorder {
                 card_kind: "material",
                 card_hash: third_body.material_card,
             })?;
+        require_mentioned(item_scope, &third_body.query_point, card)?;
         let point = build_query_point(
             item_scope,
             &third_body.query_point,
@@ -2179,6 +2181,44 @@ impl ProvenanceRecorder {
     }
 }
 
+/// A query ignores a condition that the selected claim never mentions. So a
+/// declared condition that no source on the card mentions is refused here: it is
+/// misspelled, or it describes another material, and the values would come back
+/// as if it had been checked. Temperature and pressure describe the surroundings,
+/// which every query carries, so a card may leave them out.
+pub(crate) fn require_mentioned(
+    item_scope: &str,
+    declared: &[(ParameterKey, QtyAny)],
+    card: &MaterialCard,
+) -> Result<(), LoweringError> {
+    const SURROUNDINGS: [&str; 4] = ["T", "temperature", "P", "pressure"];
+    let mentioned = |axis: &str| {
+        card.claims()
+            .claims_ordered()
+            .any(|(_, claim)| claim.declares_axis(axis))
+            || card
+                .models()
+                .iter()
+                .any(|model| model.validity.bound(axis).is_some())
+    };
+    let unknown: Vec<String> = declared
+        .iter()
+        .map(|(key, _)| key.name.as_str())
+        .filter(|name| !SURROUNDINGS.contains(name) && !mentioned(name))
+        .map(|name| format!("`{name}`"))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(LoweringError::Invalid {
+        item: item_scope.to_owned(),
+        detail: format!(
+            "no source on this card mentions {}; remove it or use a card that states it",
+            unknown.join(", ")
+        ),
+    })
+}
+
 pub(crate) fn build_query_point(
     item_scope: &str,
     declared: &[(fs_scenario::assembly::ParameterKey, fs_qty::QtyAny)],
@@ -2197,8 +2237,15 @@ pub(crate) fn build_query_point(
             .iter()
             .all(|(_, c)| c.validity.axis_quantities().get("T") == Some(&abs_t));
     // A declared key takes the one spec its bounding claims agree on; never a guess. A bare
-    // quantity has dims alone, so the one semantic kind it takes is absolute temperature
-    // (kelvin); under another it stays untyped and the query refuses the axis.
+    // quantity has dims alone, so the semantic kinds it takes are absolute temperature
+    // (kelvin), pressure and moisture (a plain number in the basis that the card names);
+    // under another it stays untyped and the query refuses the axis.
+    let moisture = |s: QuantitySpec| {
+        s.semantic_type().is_some_and(|kind| {
+            kind.form() == ValueForm::Static
+                && matches!(kind.kind(), fs_qty::semantic::QuantityKind::Moisture(_))
+        })
+    };
     let spec = |name: &str, dims: Dims| {
         let spec_of = |c: &fs_matdb::PropertyClaim| c.validity.axis_quantities().get(name).copied();
         let mut bounding = list
@@ -2209,7 +2256,9 @@ pub(crate) fn build_query_point(
         match first {
             _ if !agreed => Err("its claims disagree on its quantity"),
             Some(s) if s.dims() != dims => Err("its dims are not its claims' axis dims"),
-            Some(s) if s.semantic_type().is_none() || s == abs_t || s == press_q => Ok(Some(s)),
+            Some(s) if s.semantic_type().is_none() || s == abs_t || s == press_q || moisture(s) => {
+                Ok(Some(s))
+            }
             _ => Ok(None),
         }
         .map_err(|why| LoweringError::Invalid {

@@ -23,7 +23,7 @@ use crate::lowering::{
     AREA_DIMS, ConstitutiveModelRef, FidelityRungKind, InterfaceKindTag, InterfaceLoweringContext,
     InterfaceLoweringKey, LoweredInterfaceOutput, LoweredPartOutput, LoweringError, LoweringGraph,
     LoweringRegistry, Observed, PISTON_FACE_FAMILY, PartLoweringContext, PartLoweringKey,
-    TEMPERATURE_DIMS, VOLUME_DIMS,
+    TEMPERATURE_DIMS, VOLUME_DIMS, require_mentioned,
 };
 
 const P_DIMS: Dims = Dims([-1, 1, -2, 0, 0, 0]);
@@ -94,6 +94,7 @@ fn prepare_cavity(
             card_kind: "material",
             card_hash: mat.card,
         })?;
+    require_mentioned(&it.item, &mat.query_point, card)?;
     let env = &ctx.draft.input().environment.base;
     let mut pick = |decl: Option<QtyAny>, eq: QtyAny, (f, ef, d)| {
         let q = decl.unwrap_or(eq);

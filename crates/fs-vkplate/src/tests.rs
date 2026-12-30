@@ -1708,9 +1708,7 @@ fn a_spring_in_series_that_is_none_is_refused() {
 #[test]
 fn g0_floor_tom_viscous_layer_refines_its_clock() {
     let gas = standard_gas();
-    let point = materials::temperature_point("T", gas.temperature).unwrap()
-        .with_quantity("moisture_content", fs_qty::QuantitySpec::dimensional(fs_qty::Dims::NONE), 0.12)
-        .unwrap();
+    let point = kit_cards::hickory_point(gas.temperature).unwrap();
     let cards = materials::KitMaterials::from_card_packs(
         include_bytes!("../packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk"),
         &[],

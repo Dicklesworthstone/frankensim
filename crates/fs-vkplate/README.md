@@ -482,8 +482,9 @@ uses Wood Handbook Table 5-3a for shagbark hickory at 12 % moisture content:
   diameter) and compression perpendicular to the grain 12.1 MPa (the stress at
   the proportional limit), from the same Table 5-3a row.
 
-It is admitted from 288.15 to 298.15 K, by Table 5-15. The other true
-hickories' values are kept as the stated spread.
+It is admitted from 288.15 to 298.15 K, by Table 5-15, and its density only at
+12 % moisture (`moisture_content 0.12`). The other true hickories' values are
+kept as the stated spread.
 
 ### The crash struck with the shaft
 

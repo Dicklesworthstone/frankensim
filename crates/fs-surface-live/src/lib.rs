@@ -528,6 +528,8 @@ mod tests {
     const HEAD_FILM: &[u8] =
         include_bytes!("../../fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk");
     const HICKORY: &[u8] = include_bytes!("../../fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk");
+    /// The hickory card gives the wood's density at 12 % moisture and at no other.
+    const DRY_STICK: [&str; 3] = ["", "", "moisture_content=0.12"];
 
     #[test]
     fn preset_drums_label_their_fitted_head_loss_and_a_card_route_states_its_own() {
@@ -535,7 +537,8 @@ mod tests {
             let drum = !matches!(piece, "hihat" | "hihat-closed" | "hihat-open" | "crash" | "ride");
             assert_eq!(head_loss_receipt(piece, None), drum.then_some(FITTED_HEAD_LOSS_RECEIPT), "{piece}");
         }
-        let cards = KitMaterials::from_packs_at_temperature(HEAD_FILM, &[], HICKORY, "T", 293.15, 9e-6, 0.005, 0.05).unwrap();
+        let cards = environment_materials(HEAD_FILM, &[], HICKORY, "T", 293.15, 9e-6, 0.005, 0.05,
+            DRY_STICK, "preset", "frequency", 1000.0, [0.0; 2]).unwrap();
         assert_eq!(head_loss_receipt("tom-12", Some(&cards)), None);
         let declared = cards.with_stated_unknown_film_loss().unwrap();
         assert_eq!(
@@ -662,10 +665,8 @@ mod tests {
 
     #[test]
     fn material_heat_counts_both_film_heads_once_and_survives_copy() {
-        let film = film_loss_materials(
-            HEAD_FILM, &[], HICKORY, "T", 293.15, 9e-6, 0.005, 0.05, "frequency",
-        )
-        .unwrap();
+        let film = environment_materials(HEAD_FILM, &[], HICKORY, "T", 293.15, 9e-6, 0.005, 0.05,
+            DRY_STICK, "generalized-maxwell", "frequency", 1000.0, [0.0; 2]).unwrap();
         let mut live = Live::with_materials_record("tom-12", 5.0, "293.15 101325 0", film).unwrap();
         assert_eq!(material_bending_loss_j(&live), 0.0);
         live.strike(0.35 * live.radius, 0.0, 3.5);

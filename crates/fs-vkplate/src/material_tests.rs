@@ -6,6 +6,7 @@ use crate::materials::{
     EDGE_LOSS_STATED_UNKNOWN_RECEIPT, FILM_LOSS_REFUSAL, FILM_LOSS_STATED_UNKNOWN_RECEIPT,
     HERTZ_HALF_SPACE_CAVEAT, KitMaterials, TIP_ANISOTROPY, axial_indentation_modulus,
 };
+use crate::kit_cards::hickory_point;
 use fs_blake3::hash_domain;
 use fs_evidence::ValidityDomain;
 use fs_matdb::{
@@ -1181,12 +1182,6 @@ fn g1_the_sourced_head_film_card_supplies_density_and_modulus_and_claims_no_loss
 
 /// The stick card compiled from data/matdb/seed-v1/stick-hickory-shagbark-fpl-gtr282.
 const HICKORY: &[u8] = include_bytes!("../packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk");
-
-fn hickory_point(temperature_k: f64) -> Result<fs_matdb::QueryPoint, String> {
-    crate::materials::temperature_point("T", temperature_k)?
-        .with_quantity("moisture_content", QuantitySpec::dimensional(Dims::NONE), 0.12)
-        .map_err(|error| error.to_string())
-}
 
 #[test]
 fn g1_the_hickory_stick_card_sets_the_striker_mass_and_its_hertz_pair_with_the_film() {

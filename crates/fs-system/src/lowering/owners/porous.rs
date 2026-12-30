@@ -51,7 +51,7 @@ use crate::lowering::{
     AREA_DIMS, CONDUCTANCE_DIMS, FidelityRungKind, LENGTH_DIMS, LoweredPartOutput, LoweringError,
     LoweringGraph, LoweringRegistry, Observed, PartLoweringContext, PartLoweringKey,
     ProvenanceRecorder, SourceLoweringReceipt, TEMPERATURE_DIMS, VOLUME_DIMS,
-    geometry_generator_label, lumped_initial_temp,
+    geometry_generator_label, lumped_initial_temp, require_mentioned,
 };
 
 const POROUS_COMPONENT: &str = "fs_porous::component::PorousBody1d";
@@ -118,6 +118,7 @@ pub(super) fn query_porous_property(
             property: property.to_owned(),
         });
     }
+    require_mentioned(scope, &mat_ref.query_point, card)?;
     let env = &ctx.draft.input().environment.base;
     let mut point = QueryPoint::new();
     let mut has_temp = false;

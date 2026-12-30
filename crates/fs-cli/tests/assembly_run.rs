@@ -1478,24 +1478,33 @@ fn shear_film_third_body_qoi_budget_handles_unstated_and_stated_viscosity() {
     let (narrow, wide) = (term(0.25), term(0.5));
     assert!(narrow > 0.0 && wide > 1.5 * narrow, "{narrow} {wide}");
     assert_eq!(wide.to_bits(), json_term_val(&s, "parameters").to_bits());
-    // The same cards, but the file says the pad is PVC and the oil is ISO VG 46.
-    // Neither card mentions a grade, so no verdict can rest on their values.
-    let graded = src
-        .replacen(":query-temp 300K", ":query-at (T 300K grade-pvc 1)", 1)
-        .replace("(T 300K) :area", "(T 300K grade-iso-vg-46 1) :area");
-    let g = run_source(
-        &graded,
-        UncertaintyModel::HalfWidth {
-            half_width: 0.5,
-            confidence: 0.95,
-        },
-    );
-    for needle in [
-        "\"kind\":\"parameters\",\"state\":\"no-data\"",
-        "no source on the card mentions: grade-iso-vg-46 (dynamic_viscosity), grade-pvc (density)",
-        "\"outcome\":\"indeterminate\"",
+    // The same cards, but the file says the rotor is PVC, or the oil ISO VG 46. Neither
+    // card mentions a grade, so nothing is run on their values.
+    let oil = claim_pack("test-oil", "dynamic_viscosity", 2.0, visc, UncertaintyModel::Unstated);
+    let packs = CardPackSet::admit(vec![body.clone(), oil]).unwrap();
+    for (said, graded, what) in [
+        (
+            ":query-temp 300K",
+            ":query-at (T 300K grade-pvc 1)",
+            "part:rotor: no source on this card mentions `grade-pvc`",
+        ),
+        (
+            "(T 300K) :area",
+            "(T 300K grade-iso-vg-46 1) :area",
+            "interface:film: no source on this card mentions `grade-iso-vg-46`",
+        ),
     ] {
-        assert!(g.contains(needle), "missing `{needle}` in {g}");
+        let refused = run_assembly(
+            &Ledger::open(":memory:").unwrap(),
+            src.replacen(said, graded, 1).as_bytes(),
+            &packs,
+            AssemblyAnalysisMode::Transient,
+            &mut step_clock(0.1),
+            AssemblyCancelPlan::default(),
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, "cli-assembly-lower");
+        assert!(refused.what.contains(what), "{}", refused.what);
     }
 }
 
@@ -1701,7 +1710,7 @@ fn srm1453_slab_stationary_matches_closed_form_and_refuses_transient() {
             &s_str.replace(":query-at (", &format!(":query-at ({axis} {value} ")),
             &p,
             AssemblyAnalysisMode::Stationary,
-            &format!("does not cover condition `{axis}`"),
+            &format!("no source on this card mentions `{axis}`; remove it"),
         );
     }
     assert_ref(

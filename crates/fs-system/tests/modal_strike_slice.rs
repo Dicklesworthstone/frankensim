@@ -309,4 +309,12 @@ fn modal_strike_parity_signs_and_shared_feature_refusals() {
         let got = lower(d, &s).err().unwrap();
         assert!(got.contains(want), "got `{got}`, want `{want}`");
     }
+    // The card gives the stick's density at 12 % moisture; a wetter stick is heavier.
+    let (mut wet, s) = build(cards, xy);
+    wet.parts[0].materials[0].query_point[1].1 = q(0.2, [0; 6]);
+    let got = lower(wet, &s).err().unwrap();
+    assert!(
+        got.contains("outside the validity") && got.contains("'density'"),
+        "{got}"
+    );
 }

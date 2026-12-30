@@ -9,7 +9,7 @@
 //! 7476).
 
 use fs_matdb::QueryPoint;
-use fs_qty::{Dims, QuantitySpec};
+use fs_qty::{QuantitySpec, semantic::{MoistureBasis, QuantityKind, SemanticType, ValueForm}};
 use crate::kit::{self, CymbalSpec, DrumSpec, Piece};
 use crate::materials::{KitMaterials, ThinSolid, temperature_frequency_point, temperature_point};
 use crate::shaft::{SHOULDER_STATION_M, ShaftStrike};
@@ -26,9 +26,11 @@ const HEAD_FILM: &[u8] =
     include_bytes!("../packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk");
 const HICKORY: &[u8] = include_bytes!("../packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk");
 
-fn hickory_point(temperature_k: f64) -> Result<QueryPoint, String> {
+/// The card gives the wood's density at 12 % of its dry mass.
+pub(crate) fn hickory_point(temperature_k: f64) -> Result<QueryPoint, String> {
     temperature_point("T", temperature_k)?
-        .with_quantity("moisture_content", QuantitySpec::dimensional(Dims::NONE), 0.12)
+        .with_quantity("moisture_content",
+            QuantitySpec::semantic(SemanticType::new(QuantityKind::Moisture(MoistureBasis::DryMass), ValueForm::Static)), 0.12)
         .map_err(|error| error.to_string())
 }
 

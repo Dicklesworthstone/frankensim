@@ -73,7 +73,7 @@ use crate::lowering::{
     FidelityRungKind, HEAT_CAPACITY_DIMS, LoweredPartOutput, LoweringError, LoweringGraph,
     LoweringRegistry, MASS_DIMS, POWER_DIMS, PartLoweringContext, PartLoweringKey,
     ProvenanceRecorder, SourceLoweringReceipt, TEMPERATURE_DIMS, VOLUME_DIMS,
-    geometry_generator_label, geometry_volume_m3, lumped_initial_temp,
+    geometry_generator_label, geometry_volume_m3, lumped_initial_temp, require_mentioned,
 };
 
 const POINT_REACTOR_COMPONENT: &str = "fs_nuclear::component::PointReactor";
@@ -221,6 +221,10 @@ fn build_card_query_point(
         }
     };
 
+    // The two axes below are switches of this owner, not conditions of the card.
+    let mut conditions = mat_ref.query_point.clone();
+    conditions.retain(|(k, _)| k.name != RESERVOIR_EQUILIBRIUM_AXIS && k.name != FEEDBACK_LAW_AXIS);
+    require_mentioned(scope, &conditions, card)?;
     let mut point = QueryPoint::new();
     let mut has_temp = false;
     let mut has_pressure = false;

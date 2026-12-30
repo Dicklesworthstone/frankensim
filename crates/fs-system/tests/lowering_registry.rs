@@ -2003,6 +2003,91 @@ fn a_declared_key_takes_its_claims_axis_spec_or_is_refused_by_name() {
     assert!(refusal.contains(&named("dims are not")), "{refusal}");
     let refusal = run(&[&typed, &legacy], Dims::NONE).unwrap_err();
     assert!(refusal.contains(&named("claims disagree")), "{refusal}");
+    // A moisture is a plain number in the basis its card names. An angle is a plain number too, and stays refused.
+    use fs_qty::semantic::{
+        AngleDomain, MoistureBasis, QuantityKind, SemanticType, ValueForm::Static,
+    };
+    let of = |kind| fs_qty::QuantitySpec::semantic(SemanticType::new(kind, Static));
+    let axis = |kind| {
+        legacy
+            .clone()
+            .with_quantity("phase-liquid", of(kind), 1.0, 1.0)
+    };
+    let wood = axis(QuantityKind::Moisture(MoistureBasis::DryMass));
+    assert_eq!(run(&[&wood], Dims::NONE), Ok(()));
+    let ore = axis(QuantityKind::Moisture(MoistureBasis::WetMass));
+    let refusal = run(&[&wood, &ore], Dims::NONE).unwrap_err();
+    assert!(refusal.contains(&named("claims disagree")), "{refusal}");
+    let angle = axis(QuantityKind::Angle(AngleDomain::Mechanical));
+    assert!(run(&[&angle], Dims::NONE).is_err());
+}
+
+/// The query itself ignores a condition that its claim never mentions. A part
+/// that states one no source on its card mentions would run on the plain value.
+#[test]
+fn a_condition_no_source_on_the_card_mentions_is_refused_by_name() {
+    let env = fs_system::MatDbQueryEnv {
+        ambient_temp_k: 293.15,
+        ambient_pressure_pa: 101_325.0,
+        policy: fs_matdb::SelectionPolicy::SingleClaimOnly,
+    };
+    // Only the specific heat names the condition; the density is good without it.
+    let mut claims = ClaimSet::new();
+    let mut heat = scalar_claim("specific_heat_capacity", 900.0, SPECIFIC_HEAT, "dry heat");
+    heat.validity = heat.validity.with("porosity", 0.0, 0.1);
+    let density = scalar_claim("density", 2700.0, DENSITY, "weighed");
+    claims.insert_claim(heat).unwrap();
+    claims.insert_claim(density).unwrap();
+    let card = MaterialCard::assemble(steel_card().id().clone(), claims, vec![]).unwrap();
+    let mut cards = CardStore::new();
+    let hash = cards.insert_material(card);
+    let conditions = |names: &[&str]| -> Vec<(ParameterKey, QtyAny)> {
+        let zero = QtyAny::dimensionless(0.0);
+        let stated = names
+            .iter()
+            .map(|n| (ParameterKey::new(*n, Dims::NONE), zero));
+        mat_ref(hash)
+            .query_point
+            .into_iter()
+            .chain(stated)
+            .collect()
+    };
+    let solid = |names: &[&str]| {
+        let mut material = mat_ref(hash);
+        material.query_point = conditions(names);
+        let mut r = ProvenanceRecorder::default();
+        r.query_material_property("part:m", &cards, &material, "density", "density", env)
+            .map(|(sample, _)| sample.value)
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(solid(&[]), Ok(2700.0));
+    assert_eq!(solid(&["porosity"]), Ok(2700.0));
+    let refusal = solid(&["porosity", "porosty", "cold-worked"]).unwrap_err();
+    assert!(
+        refusal.contains("no source on this card mentions `porosty`, `cold-worked`; remove it"),
+        "{refusal}"
+    );
+    // The fluid of a film is read from its card the same way.
+    let film = |names: &[&str]| {
+        let third_body = ThirdBodyDecl {
+            material_card: hash,
+            film_thickness: QtyAny::new(1.0e-4, LENGTH),
+            query_point: conditions(names),
+        };
+        let mut r = ProvenanceRecorder::default();
+        r.query_third_body_property(
+            "interface:f",
+            &cards,
+            &third_body,
+            "density",
+            "density",
+            env,
+        )
+        .map(|(sample, _)| sample.value)
+        .map_err(|error| error.to_string())
+    };
+    assert_eq!(film(&["porosity"]), Ok(2700.0));
+    assert!(film(&["aged"]).unwrap_err().contains("mentions `aged`"));
 }
 
 /// A toy owner group: one heat capacity of the card's density and specific
