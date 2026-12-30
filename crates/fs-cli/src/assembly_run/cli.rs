@@ -683,6 +683,7 @@ fn render_explanation(run_id: &str, exp: &super::AssemblyExplanation, mode: Outp
             out.push_str(&crate::run_answer::explained_assembly(
                 exp.probe_series_json.as_deref(),
                 exp.qoi_budget_json.as_deref(),
+                &exp.other_analyses,
             ));
             out
         }

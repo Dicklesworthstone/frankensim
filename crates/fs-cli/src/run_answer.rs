@@ -61,6 +61,8 @@ struct Answer {
     probes: Vec<Probe>,
     quantities: Vec<Quantity>,
     requirements: Vec<Requirement>,
+    /// The requirements of the file that this run did not look at: the name, and the analysis that does.
+    elsewhere: Vec<(String, &'static str)>,
 }
 
 /// Add the answer of an assembly run to its output, in text as the last lines. A run that stopped
@@ -78,6 +80,7 @@ pub(crate) fn add_assembly(
             Answer::of_assembly(
                 e.probe_series_json.as_deref()?,
                 e.qoi_budget_json.as_deref(),
+                &e.other_analyses,
             )
         });
     if let Some(answer) = answer {
@@ -103,9 +106,13 @@ pub(crate) fn add_cooling(
 }
 
 /// The end of `explain` for an assembly run, from the probe series and the error budget that it stored.
-pub(crate) fn explained_assembly(probes: Option<&str>, budget: Option<&str>) -> String {
+pub(crate) fn explained_assembly(
+    probes: Option<&str>,
+    budget: Option<&str>,
+    others: &[(String, &'static str)],
+) -> String {
     probes
-        .and_then(|probes| Answer::of_assembly(probes, budget))
+        .and_then(|probes| Answer::of_assembly(probes, budget, others))
         .map_or_else(String::new, |answer| answer.explained())
 }
 
@@ -1019,24 +1026,32 @@ fn unmeasured(row: &JsonValue) -> Option<Vec<String>> {
 }
 
 impl Answer {
-    fn of_assembly(probes: &str, budget: Option<&str>) -> Option<Self> {
+    /// `others` are the requirements that belong to another analysis. One without a named analysis is
+    /// answered by this run all the same when the run has its probe.
+    fn of_assembly(
+        probes: &str,
+        budget: Option<&str>,
+        others: &[(String, &'static str)],
+    ) -> Option<Self> {
         let probes = JsonValue::parse(probes).ok()?;
         let budget = budget.and_then(|text| JsonValue::parse(text).ok());
         let requirements = budget
             .as_ref()
-            .and_then(|b| b.get("requirements")?.as_array());
+            .and_then(|b| b.get("requirements")?.as_array())
+            .unwrap_or_default();
         Some(Self {
+            elsewhere: others
+                .iter()
+                .filter(|(id, _)| requirements.iter().all(|r| r.str_field("id") != Some(id)))
+                .cloned()
+                .collect(),
             probes: probes
                 .get("probes")?
                 .as_array()?
                 .iter()
                 .filter_map(Probe::read)
                 .collect(),
-            requirements: requirements
-                .unwrap_or_default()
-                .iter()
-                .filter_map(Requirement::read)
-                .collect(),
+            requirements: requirements.iter().filter_map(Requirement::read).collect(),
             ..Self::default()
         })
     }
@@ -1094,7 +1109,8 @@ impl Answer {
             }
             OutputMode::Text => {
                 out.stdout.push_str("result\n");
-                for line in self.values(MOST).into_iter().chain(self.verdicts()) {
+                let lines = self.values(MOST).into_iter().chain(self.verdicts());
+                for line in lines.chain(self.not_looked_at()) {
                     let _ = writeln!(out.stdout, "  {line}");
                 }
                 let _ = writeln!(
@@ -1124,7 +1140,17 @@ impl Answer {
             }
             before = of;
         }
+        for line in self.not_looked_at() {
+            let _ = writeln!(out, "  {line}");
+        }
         out
+    }
+
+    fn not_looked_at(&self) -> impl Iterator<Item = String> + '_ {
+        self.elsewhere.iter().map(|(id, analysis)| {
+            let id = escape_text(id);
+            format!("{id}: not looked at in this run; `--analysis {analysis}` answers it")
+        })
     }
 
     fn verdicts(&self) -> Vec<String> {
@@ -1149,13 +1175,14 @@ impl Answer {
             lines.truncate(most);
             lines.push(format!("and {more} more values"));
         }
-        if lines.is_empty() && self.requirements.is_empty() {
+        if lines.is_empty() && self.requirements.is_empty() && self.elsewhere.is_empty() {
             lines.push("the file asks for no value, so there is nothing to report".to_owned());
         }
         lines
     }
 
     /// `,"probes":[...],"requirements":[...]` without the samples; a cooling run has `qois`.
+    /// Requirements of another analysis follow as `requirements_not_run`, when the file has any.
     fn json(&self) -> String {
         let text = |value: &str| {
             let mut out = String::new();
@@ -1204,11 +1231,19 @@ impl Answer {
         } else {
             ("qois", quantities.collect::<Vec<_>>())
         };
-        format!(
+        let mut rows = format!(
             ",\"{key}\":[{}],\"requirements\":[{}]",
             values.join(","),
             requirements.collect::<Vec<_>>().join(",")
-        )
+        );
+        if !self.elsewhere.is_empty() {
+            let left = self.elsewhere.iter().map(|(id, analysis)| {
+                format!("{{\"id\":{},\"analysis\":\"{analysis}\"}}", text(id))
+            });
+            let left = left.collect::<Vec<_>>().join(",");
+            let _ = write!(rows, ",\"requirements_not_run\":[{left}]");
+        }
+        rows
     }
 }
 
@@ -1220,6 +1255,7 @@ mod tests {
         let answer = Answer::of_assembly(
             &format!("{{\"probes\":[{probes}]}}"),
             Some(&format!("{{\"requirements\":[{requirements}]}}")),
+            &[],
         )
         .expect("stored rows");
         JsonValue::parse(&format!("{{\"a\":1{}}}", answer.json())).expect("the rows are JSON");
@@ -1522,7 +1558,7 @@ mod tests {
         let budget = format!("{{\"requirements\":[{},{}]}}", row("quiet"), row("law"));
         let probes = format!("{{\"probes\":[{MICROPHONE}]}}");
         assert_eq!(
-            explained_assembly(Some(&probes), Some(&budget)),
+            explained_assembly(Some(&probes), Some(&budget), &[]),
             "result
   mb (microphone): -18.9 Pa at the end, between -18.9 Pa and 83.4 Pa over the run
   quiet: highest mb 83.5 Pa, at most 100 Pa: yes, 16.25 Pa remain after allowing for the known errors. Known errors total 0.25 Pa. The largest is 0.25 Pa from the material's numbers (100%)
@@ -1532,6 +1568,35 @@ mod tests {
   law: highest mb 83.5 Pa, at most 100 Pa: yes, 16.25 Pa remain after allowing for the known errors. Known errors total 0.25 Pa. The largest is 0.25 Pa from the material's numbers (100%)
 "
         );
-        assert_eq!(explained_assembly(None, Some(&budget)), "");
+        assert_eq!(explained_assembly(None, Some(&budget), &[]), "");
+    }
+
+    #[test]
+    fn a_limit_of_another_analysis_is_named_and_not_passed_over() {
+        let probes = format!("{{\"probes\":[{MICROPHONE}]}}");
+        let budget = format!(
+            "{{\"requirements\":[{}]}}",
+            requirement(16.5, "pass", "null", "")
+        );
+        // `quiet` names no analysis and was answered here, because this run has its probe.
+        let others = [("quiet".into(), "transient"), ("pitch".into(), "modal")];
+        let answer = Answer::of_assembly(&probes, Some(&budget), &others).unwrap();
+        let said: Vec<String> = answer.not_looked_at().collect();
+        assert_eq!(
+            said,
+            ["pitch: not looked at in this run; `--analysis modal` answers it"]
+        );
+        let json = JsonValue::parse(&format!("{{\"a\":1{}}}", answer.json())).unwrap();
+        let left = json
+            .get("requirements_not_run")
+            .and_then(JsonValue::as_array);
+        assert_eq!(left.map(<[JsonValue]>::len), Some(1), "{json:?}");
+        let words = explained_assembly(Some(&probes), Some(&budget), &others);
+        assert!(words.ends_with(&format!("  {}\n", said[0])), "{words}");
+
+        // A run that answers none of the limits does not say that the file asks for nothing.
+        let none = Answer::of_assembly("{\"probes\":[]}", None, &others).unwrap();
+        assert!(none.values(MOST).is_empty());
+        assert_eq!(none.not_looked_at().count(), 2);
     }
 }

@@ -179,6 +179,54 @@ fn binary_assembly_preserves_distinct_probe_and_requirement_claims() {
     );
 }
 
+/// `forced_oscillator.fsim` states one limit for each of the four analyses. Every run answers one and
+/// names the other three with the analysis that answers them.
+#[test]
+fn a_run_names_the_limits_that_belong_to_another_analysis() {
+    let dir = scratch_dir("other_limits");
+    let scene = repo_path("examples/assemblies/forced_oscillator.fsim");
+    let steel =
+        repo_path("examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk");
+    let limits = [
+        ("pos_limit", "transient"),
+        ("mode1_freq", "modal"),
+        ("harm_peak", "harmonic"),
+        ("eq_extension", "stationary"),
+    ];
+    for (own, analysis) in limits {
+        let db = dir.join(format!("{analysis}.db"));
+        let run = |words: &[&str]| {
+            let out = bin_run(words);
+            assert_eq!(out.status.code(), Some(0), "{}", s(&out.stderr));
+            s(&out.stdout)
+        };
+        let args = [
+            "run",
+            scene.to_str().unwrap(),
+            db.to_str().unwrap(),
+            "--materials",
+            steel.to_str().unwrap(),
+            "--analysis",
+            analysis,
+        ];
+        let text = run(&args);
+        let json = run(&[&["--json"][..], &args[..]].concat());
+        let explained = run(&["explain", jstr(&json, "run"), db.to_str().unwrap()]);
+        for (id, its) in limits {
+            let line =
+                format!("  {id}: not looked at in this run; `--analysis {its}` answers it\n");
+            let row = format!("{{\"id\":\"{id}\",\"analysis\":\"{its}\"}}");
+            assert_eq!(text.contains(&line), id != own, "{text}");
+            assert_eq!(explained.contains(&line), id != own, "{explained}");
+            assert_eq!(json.contains(&row), id != own, "{json}");
+        }
+        assert!(
+            json.contains(&format!("\"id\":\"{own}\",\"probe\"")),
+            "{json}"
+        );
+    }
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn binary_runs_three_assemblies_explains_and_resumes_interrupted_run() {
@@ -641,7 +689,10 @@ fn binary_structured_refusals_use_existing_exit_codes() {
     assert_eq!(e1.status.code(), Some(i32::from(exit::INPUT)));
     assert!(s(&e1.stderr).contains("cli-export-ledger-required"));
 
-    let e2 = bin_run(&["--json", "run", sp.to_str().unwrap(), lstr]);
+    // A run takes the cards beside its scene, so this copy of the scene has none.
+    let alone = dir.join("slider.fsim");
+    std::fs::copy(&sp, &alone).unwrap();
+    let e2 = bin_run(&["--json", "run", alone.to_str().unwrap(), lstr]);
     assert_eq!(e2.status.code(), Some(i32::from(exit::REFUSED)));
     assert!(s(&e2.stderr).contains("cli-assembly-card-missing"));
 

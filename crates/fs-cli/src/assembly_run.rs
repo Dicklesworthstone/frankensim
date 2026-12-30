@@ -277,6 +277,8 @@ pub struct AssemblyExplanation {
     pub probe_series_json: Option<String>,
     /// Canonical eight-term QoI uncertainty budget & verdict JSON, when requirements were declared.
     pub qoi_budget_json: Option<String>,
+    /// The requirements this run does not answer, each with the analysis it belongs to.
+    pub(crate) other_analyses: Vec<(String, &'static str)>,
     /// The actual analysis, time plan, precision and allowances read during attestation.
     pub(crate) cost_context: crate::voi_settle::RunCostContext,
     /// Completed stages `(name, op_id, receipt_hash)`.
@@ -2326,8 +2328,17 @@ pub fn explain_assembly_run(
             _ => {}
         }
     }
+    let other_analyses = v
+        .admitted
+        .requirements
+        .iter()
+        .map(|r| (r, r.analysis.unwrap_or(AssemblyAnalysisMode::Transient)))
+        .filter(|(_, its)| *its != v.analysis)
+        .map(|(r, its)| (r.id.clone(), its.as_str()))
+        .collect();
     Ok(AssemblyExplanation {
         run: run.to_hex(),
+        other_analyses,
         stages_completed: v.state.completed.len(),
         analysis: v.analysis.as_str().to_string(),
         cost_context: assembly_cost_context(&v.admitted, v.analysis.as_str()),
