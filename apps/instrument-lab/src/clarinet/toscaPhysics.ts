@@ -1,5 +1,6 @@
 import { readGeometry, magnitude, KEYS, HOLES, RATE } from "./engine";
 import engineUrl from "./wind.wasm?url";
+import { insistOn, sha256 } from "../insist";
 
 // One isolated, unplayed column for the two experiments. No pulse
 // response or map sample can be sent to the audio output.
@@ -53,10 +54,10 @@ function decode(bytes:ArrayBuffer) {
 }
 
 export async function laboratory(engineHash:string, load:Load, frames:number, ready:()=>void, url=engineUrl) {
-  const response=await fetch(url), bytes=await response.arrayBuffer();
-  const hex=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
-  if(hex!==engineHash)throw Error("Different column in the probe lab");
-  const wasm=await WebAssembly.compile(bytes);
+  const wasm=await insistOn(url,async file=>{
+    if(await sha256(file)!==engineHash)throw Error("Different column in the probe lab");
+    return WebAssembly.compile(file);
+  });
   const engines=new Map<number,ProbeEngine>();
   function get(flags:number){
     let api=engines.get(flags);

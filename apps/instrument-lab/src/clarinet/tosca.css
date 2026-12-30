@@ -63,7 +63,7 @@ nav button{flex:1;white-space:nowrap;padding:8px 5px;min-height:39px}
 #house{opacity:.38;filter:blur(2px)}
 .stage:not(.lit) #viewport::after{content:"Lighting the stage…";position:absolute;inset:48% 0 auto;text-align:center;font:italic 25px Fraunces,serif;color:#ffe6c7}
 .stage:not(.lit) #map{visibility:hidden}
-.stage.no3d #viewport::after{content:"3D unavailable · try Wavefront or Power";position:absolute;inset:45% 8% auto;text-align:center;font:italic 20px Fraunces,serif;color:#ffe6c7}
+.stage.no3d #viewport::after{content:attr(data-why);position:absolute;inset:45% 8% auto;text-align:center;font:italic 20px Fraunces,serif;color:#ffe6c7}
 .stage.no3d :is(.zoom,#viewport canvas,#map),.stage.no3d:not(:has(#lab:not([hidden]))) #guide{display:none}
 .stage.no3d #viewport{cursor:default;touch-action:auto}
 .stage:has(#lab:not([hidden])) .caption{background:none;justify-content:center}
@@ -145,6 +145,10 @@ h3{color:#f8eddc;font-weight:500}
  #vent svg{width:31px}
  .options{gap:6px 14px}
  .columns{gap:6px}
+}
+/* A phone on its side. The picture takes every touch, so leave room to scroll beside it. */
+@media(max-height:480px) and (orientation:landscape){
+ .stage{min-height:72svh}
 }
 @media(max-width:620px){
  main{padding:14px 12px 24px}

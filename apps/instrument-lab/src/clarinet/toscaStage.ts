@@ -1,5 +1,6 @@
 import * as T from "three";
 import { film, recitalRenderer } from "../recitalRenderer";
+import { byTouch, pinch } from "../handling";
 import { instrument, MOVING_SLICES } from "./instrument";
 import { performer } from "./toscaGrip";
 import { closedCrest, indexBanks, indexRoll, primaryHoles, radii, registerTouch, ringFace,
@@ -257,7 +258,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   };
   reset();
   const guides:Record<string,string>={
-    body:"Drag to turn · tap a key · scroll to zoom",
+    body:byTouch()?"Drag to turn · tap a key · pinch to zoom":"Drag to turn · tap a key · scroll to zoom",
     keys:"Pad travel follows the solved key lifts",
     wave:"Drag to orbit · tap to measure",
     history:"Drag to turn · tap to freeze",
@@ -290,6 +291,8 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     dirty=true;wake();
   }
   viewport.onkeydown=e=>{
+    // The browser's own zoom and history keys.
+    if(e.ctrlKey||e.metaKey||e.altKey)return;
     const dx=Number(e.key==="ArrowRight")-Number(e.key==="ArrowLeft");
     const dy=Number(e.key==="ArrowDown")-Number(e.key==="ArrowUp");
     if(e.key==="Home")reset();
@@ -312,6 +315,14 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     dirty=true;wake();
   },{passive:false});
   let pressed=[0,0];
+  const pinching=pinch(viewport,(scale,dx,dy)=>{
+    zoom=clamp(zoom*scale,.75,6);
+    pan=clamp(pan-dx/w/zoom,-4,4);
+    rise=clamp(rise+dy/w/zoom,-2,2);
+    // Neither finger is a tap, and the one that stays turns nothing.
+    pressed=[-99,-99];viewport.onpointermove=null;
+    dirty=true;wake();
+  });
   viewport.onpointerup=e=>{
     if(e.button!==0 || Math.hypot(e.clientX-pressed[0]!,e.clientY-pressed[1]!)>5)return;
     const r=viewport.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
@@ -337,6 +348,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   viewport.onpointerdown=e=>{
     pressed=[e.clientX,e.clientY];
     viewport.setPointerCapture(e.pointerId);
+    if(pinching()){pressed=[-99,-99];viewport.onpointermove=null;return;}
     const {clientX:x,clientY:y}=e, origin=[yaw,roll,pan,rise] as const;
     viewport.onpointermove=m=>{
       const dx=m.clientX-x,dy=m.clientY-y;

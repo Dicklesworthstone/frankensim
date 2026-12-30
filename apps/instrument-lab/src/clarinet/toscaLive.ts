@@ -366,10 +366,14 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   room.oninput=mix;
   grip.oninput=()=>{expression();};
   trim.oninput=()=>{expression();};
+  let live48="Preparing the reed…";
+  const ready=(ctx:BaseAudioContext)=>ctx.state==="running"?live48:"Sound is paused. Play a note to start it.";
   async function start(){
     if(failed)return;
     const ctx=context();
     if(starting)return;
+    // A finger's touch may start the sound only when it lifts.
+    ctx.addEventListener("statechange",()=>{if(!failed)status.textContent=ready(ctx);});
     starting=true;arm.hidden=true;
     if(bus)info.textContent=devices;
     status.textContent="Preparing the reed…";
@@ -435,7 +439,8 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
         dry.gain.value=1-wet.gain.value;
         node.connect(space,1).connect(wet).connect(ctx.destination);
       }else{room.disabled=true;room.value="0";mix();}
-      status.textContent=direct?"Live · 48 kHz · Direct":"Live · 48 kHz · Buffered";
+      live48=direct?"Live · 48 kHz · Direct":"Live · 48 kHz · Buffered";
+      status.textContent=ready(ctx);
     }catch{fail();}
   }
   function press(id:string,i:number){
@@ -478,7 +483,8 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
       const target=document.elementFromPoint(e.clientX,e.clientY)?.closest<HTMLButtonElement>("[data-note]");
       if(target)press(id,Number(target.dataset.note));
     };
-    key.onlostpointercapture=key.onpointercancel=key.onpointerup=e=>lift(String(e.pointerId));
+    key.onlostpointercapture=key.onpointercancel=e=>lift(String(e.pointerId));
+    key.onpointerup=e=>{lift(String(e.pointerId));void start().catch(fail);};
     key.oncontextmenu=e=>e.preventDefault();
     key.onclick=e=>{
       if(e.detail!==0)return;

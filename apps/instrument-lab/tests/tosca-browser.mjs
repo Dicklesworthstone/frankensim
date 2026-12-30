@@ -179,19 +179,78 @@ try {
       await page.waitForFunction(()=>document.querySelector("#stroke").textContent.startsWith("slur"));
       assert.equal(await page.inputValue("#seek"),"26.305");
 
-      // A failed jump leaves the old staff in place. Restore its bar
-      // selector too, so the same destination can be selected again.
+      // A file that is not there fails the jump and leaves the old staff in
+      // place. Restore its bar selector too, so the same destination can be
+      // selected again.
       const failedJump=async (seconds,bar)=>{
-        const offline=route=>route.abort();
-        await page.route("**/*.f32",offline);
+        const missing=route=>route.fulfill({status:404});
+        await page.route("**/*.f32",missing);
         try {
           await page.selectOption("#bar",{index:12});
           await page.waitForFunction(t=>document.querySelector("#status").textContent.includes("Couldn’t load") &&
             document.querySelector("#seek").valueAsNumber===t,seconds);
           assert.equal(await page.locator("#bar").evaluate(b=>b.selectedIndex),bar);
-        } finally { await page.unroute("**/*.f32",offline); }
+        } finally { await page.unroute("**/*.f32",missing); }
       };
       await failedJump(26.305,4);
+      // A lost line is no failure. The music asked for at 60 s starts by
+      // itself when the line is back.
+      const offline=route=>route.abort();
+      await page.route("**/*.f32",offline);
+      let queued;
+      try {
+        await scrub(60);
+        await page.click("#play");
+        await page.waitForFunction(()=>document.querySelector("#status").textContent.startsWith("The connection was lost"));
+        assert.equal(await page.inputValue("#seek"),"60");
+        queued=await page.evaluate(()=>window.scheduled.length);
+      } finally { await page.unroute("**/*.f32",offline); }
+      await page.waitForFunction(i=>window.scheduled.length>i,queued);
+      assert.doesNotMatch(await page.textContent("#status"),/lost|Loading/);
+      await page.click("#play");
+      // A drag across the piece fetches the page where it rests, not the
+      // nine pages of 6 MB on its way.
+      const drag=new Set(),fetched=r=>{if(r.url().endsWith(".f32"))drag.add(r.url());};
+      await scrub(1);
+      await page.waitForSelector('#gold[aria-busy="false"]',{state:"attached"});
+      page.on("request",fetched);
+      await page.locator("#seek").evaluate(input=>{
+        for(let t=2;t<=43;t++){input.valueAsNumber=t;input.dispatchEvent(new Event("input"));}
+      });
+      await page.waitForSelector('#gold[aria-busy="false"]',{state:"attached"});
+      page.off("request",fetched);
+      assert.equal(await page.inputValue("#seek"),"43");
+      assert(drag.size<=10,"A drag fetched "+drag.size+" files");
+      // Seconds, not the slider's milliseconds, and the time is spoken.
+      await page.focus("#seek");
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("PageDown");
+      assert.equal(await page.inputValue("#seek"),"34");
+      assert.equal(await page.getAttribute("#seek","aria-valuetext"),"0:34");
+      await page.keyboard.press("Space");
+      await page.waitForSelector('#play[aria-label="Pause"]');
+      await page.keyboard.press("Space");
+      await page.waitForSelector('#play[aria-label="Play"]');
+      await page.waitForSelector('#gold[aria-busy="false"]',{state:"attached"});
+      // Two fingers zoom and do not turn, and the letting go is no tap.
+      await view("body");
+      const zooms=await page.locator("#viewport").evaluate(async area=>{
+        const at=(id,x,y)=>({pointerId:id,pointerType:"touch",clientX:x,clientY:y,bubbles:true,buttons:1});
+        const send=(type,...a)=>area.dispatchEvent(new PointerEvent(type,at(...a)));
+        const capture=area.setPointerCapture;
+        area.setPointerCapture=()=>{};
+        const box=area.getBoundingClientRect(),x=box.x+box.width/2,y=box.y+box.height/2;
+        const before=document.querySelector('[aria-pressed=true][data-view]').dataset.view;
+        send("pointerdown",91,x-40,y);send("pointerdown",92,x+40,y);
+        const alone=typeof area.onpointermove;
+        send("pointermove",91,x-120,y);send("pointermove",92,x+120,y);
+        send("pointerup",91,x-120,y);send("pointerup",92,x+120,y);
+        area.setPointerCapture=capture;
+        return {alone,before,after:document.querySelector('[aria-pressed=true][data-view]').dataset.view};
+      });
+      assert.deepEqual(zooms,{alone:"object",before:"body",after:"body"});
+      await view("player");
+      console.log(engine,"lost line, drag ("+drag.size+" files), keys and two fingers");
       // The slider rounds the last probe to 82.400. Inspect the first
       // start after Play, since the queued page also has offset zero.
       const replay=async ()=>{

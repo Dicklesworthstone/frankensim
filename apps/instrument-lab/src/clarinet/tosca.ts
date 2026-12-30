@@ -7,6 +7,8 @@ import { NODES, WIDTH, STRIDE, RATE, LIP, readGeometry, type Geometry } from "./
 import type { stage, Surface } from "./toscaStage";
 import { microscopeBench } from "./toscaReed";
 import { playAsMusic } from "../live/liveAudio";
+import { insistOn, LineError, onLine, program, sha256 } from "../insist";
+import { timelineKeys } from "../handling";
 import { fingers, laboratory, type Lab, type Data, type Chunk, vent } from "./toscaPhysics";
 import { airway, contactHistory, gauges, history, pitch, plot, resonances, soundscape, soundscapeStatus, span, workPlot, workStart, type Frame } from "./toscaPlots";
 
@@ -24,7 +26,8 @@ const get=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementByI
 const seek=get<HTMLInputElement>("seek"), play=get<HTMLButtonElement>("play"), listener=get<HTMLSelectElement>("mic");
 const slow=get<HTMLButtonElement>("slow"), moment=get<HTMLSelectElement>("moment"),phase=get<HTMLInputElement>("phase");
 const hold=get<HTMLButtonElement>("hold"), experiment=get<HTMLButtonElement>("vent");
-const tell=(text:string)=>get("status").textContent=text;
+// The options and their status line are hidden while the visitor plays.
+const tell=(text:string)=>get(playingLive?"liveStatus":"status").textContent=text;
 const frame=window.frameElement as HTMLIFrameElement|null;
 const query=new URLSearchParams(location.search),playingLive=query.has("play");
 let releaseKeys:(()=>void)|undefined,liveRow:Float32Array|undefined,blowing=false;
@@ -53,46 +56,46 @@ if(frame && new URLSearchParams(location.search).has("embed")){
   new ResizeObserver(()=>{frame.style.height=Math.ceil(main.getBoundingClientRect().height)+"px";}).observe(main);
 }
 
-async function load(id:string){
+async function load(id:string,signal?:AbortSignal){
+  const check=async(bytes:ArrayBuffer)=>{
+    if(await sha256(bytes)!==id)throw Error("Pressure data changed");
+    return bytes;
+  };
   const inline=document.getElementById(id);
-  let bytes:ArrayBuffer;
-  if(inline){
-    const raw=atob(inline.textContent!);
-    const a=new Uint8Array(raw.length);
-    for(let k=0;k<a.length;k++)a[k]=raw.charCodeAt(k);
-    bytes=a.buffer;
-  }else{
-    const response=await fetch("./"+id+".f32");
-    if(!response.ok)throw Error("Missing pressure data");
-    bytes=await response.arrayBuffer();
-  }
-  const sum=await crypto.subtle.digest("SHA-256",bytes);
-  const hex=Array.from(new Uint8Array(sum),x=>x.toString(16).padStart(2,"0")).join("");
-  if(hex!==id)throw Error("Pressure data changed");
-  return bytes;
+  if(!inline)return insistOn("./"+id+".f32",check,signal);
+  const raw=atob(inline.textContent!);
+  const a=new Uint8Array(raw.length);
+  for(let k=0;k<a.length;k++)a[k]=raw.charCodeAt(k);
+  return check(a.buffer);
 }
 // Current, upcoming and recently heard pages. The limits apply across
-// every material and microphone, including the moving receiver.
+// every material and microphone, including the moving receiver. A page
+// that falls out before it has arrived is no longer downloaded.
 function cache<T>(capacity:number) {
-  const entries=new Map<string,Promise<T>>();
-  return (key:string,create:()=>Promise<T>)=>{
-    let value=entries.get(key);
-    if(value)entries.delete(key);
+  const entries=new Map<string,{value:Promise<T>;line:AbortController}>();
+  return (key:string,create:(signal:AbortSignal)=>Promise<T>)=>{
+    let entry=entries.get(key);
+    if(entry)entries.delete(key);
     else{
-      if(entries.size>=capacity)entries.delete(entries.keys().next().value!);
-      value=create().catch(e=>{if(entries.get(key)===value)entries.delete(key);throw e;});
+      if(entries.size>=capacity){
+        const [oldest,{line}]=entries.entries().next().value!;
+        entries.delete(oldest);line.abort();
+      }
+      const line=new AbortController(),made={line,value:create(line.signal)};
+      made.value.catch(()=>{if(entries.get(key)===made)entries.delete(key);});
+      entry=made;
     }
-    entries.set(key,value);
-    return value;
+    entries.set(key,entry);
+    return entry.value;
   };
 }
-async function unpack(id:string){
-  const input=await load(id);
+async function unpack(id:string,signal?:AbortSignal){
+  const input=await load(id,signal);
   const stream=new Blob([input]).stream().pipeThrough(new DecompressionStream("deflate"));
   return new Float32Array(await new Response(stream).arrayBuffer());
 }
-async function probeData(chunk:Chunk){
-  const data=await unpack(chunk.probe);
+async function probeData(chunk:Chunk,signal:AbortSignal){
+  const data=await unpack(chunk.probe,signal);
   let cursor=0;
   const next=(n:number)=>{
     const array=data.subarray(cursor,cursor+n);
@@ -109,9 +112,9 @@ async function probeData(chunk:Chunk){
   const work=()=>log??=contactHistory(power,chunk.work);
   return {fields,action,sweep,work,from:chunk.from};
 }
-async function listen(c:Chunk,key:string){
+async function listen(c:Chunk,key:string,signal:AbortSignal){
   const names=key==="salon"?["left","right"]:key==="holes"?["broad","bell"]:[key];
-  const signals=await Promise.all(names.map(async k=>new Float32Array(await load(c.signals[k]!))));
+  const signals=await Promise.all(names.map(async k=>new Float32Array(await load(c.signals[k]!,signal))));
   const length=c.end-c.start;
   if(signals.some((p,i)=>p.length!==(names[i]==="right"?length:c.to-c.from)))
     throw Error("Incomplete microphone page");
@@ -130,10 +133,10 @@ const fields=cache<Awaited<ReturnType<typeof probeData>>>(5);
 const sounds=cache<Awaited<ReturnType<typeof listen>>>(5);
 const reels=cache<Float32Array>(3);
 const bench=microscopeBench({
-  config:performanceData, decode:id=>reels(id,()=>unpack(id)),
+  config:performanceData, decode:id=>reels(id,signal=>unpack(id,signal)),
   page:async(index,key,f)=>{
     const c=takes[index]!.chunks[pageAt(f)]!;
-    const {audio}=await sounds(c.probe+key,()=>listen(c,key));
+    const {audio}=await sounds(c.probe+key,signal=>listen(c,key,signal));
     return {audio,start:c.start};
   },
   context:()=>{unlock();frame?.dispatchEvent(new Event("studio-play"));return ctx!;},
@@ -152,9 +155,9 @@ const numberAt=(seconds:number)=>pageAt(Math.min(frames-1,Math.max(0,Math.round(
 async function readPage(index:number,key:string,n:number){
   const t=takes[index]!,chunk=t.chunks[n]!,peak=t.peaks[key]!;
   const [probes,sound,chart]=await Promise.all([
-    fields(chunk.probe,()=>probeData(chunk)),
-    sounds(chunk.probe+key,()=>listen(chunk,key)),
-    charts(peak,async()=>new Float32Array(await load(peak)))]);
+    fields(chunk.probe,signal=>probeData(chunk,signal)),
+    sounds(chunk.probe+key,signal=>listen(chunk,key,signal)),
+    charts(peak,async signal=>new Float32Array(await load(peak,signal)))]);
   return {index,key,n,chunk,probes,sound,chart};
 }
 type Page=Awaited<ReturnType<typeof readPage>>;
@@ -165,9 +168,11 @@ function mount(data:Page){
 }
 const models=cache<{profile:Geometry;lab:Lab}>(6);
 let regular:Promise<Lab>,metal:Promise<Lab>|undefined;
+const alloy=()=>metal??=laboratory(alloyHash,load,frames,invalidate,alloyUrl)
+  .catch(e=>{metal=undefined;throw e;});
 function modelFor(t:Data){
   return models(String(t.flags),async()=>{
-    const lab=await (t.observer?(metal??=laboratory(alloyHash,load,frames,invalidate,alloyUrl)):regular);
+    const lab=await (t.observer?alloy():regular);
     const profile=lab.geometry(t);
     const digest=await crypto.subtle.digest("SHA-256",profile.layout.slice().buffer);
     const shape=Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,"0")).join("");
@@ -407,15 +412,32 @@ function jump(t:number){
   void move(Math.min(duration,Math.max(0,t)),playing);
 }
 function unlock(){
-  if(!ctx)playAsMusic();
-  ctx??=new AudioContext({sampleRate:rate,latencyHint:"interactive"});
-  void ctx.resume().catch(()=>{pause();tell("Audio was blocked. Press play to retry.");});
+  if(!ctx){
+    playAsMusic();
+    const device=ctx=new AudioContext({sampleRate:rate,latencyHint:"interactive"});
+    // A call or an alarm takes the device away and may not give it back.
+    device.onstatechange=()=>{
+      if(device.state==="running"||!voice)return;
+      pause();tell("The sound was interrupted. Press play to go on.");
+    };
+  }
+  void ctx.resume().catch(()=>{pause();tell("Audio was blocked. "+(playingLive?"Play a note":"Press play")+" to retry.");});
 }
 play.onclick=()=>{
   if(voice||resumeSeek){pause();return;}
   microscope(false);unlock();start();
 };
-seek.oninput=()=>jump(seek.valueAsNumber);
+// A drag crosses many pages of 6 MB. The cursor follows the hand and only
+// the page where it rests is fetched.
+let resting=0;
+seek.oninput=()=>{
+  const t=seek.valueAsNumber;
+  if(numberAt(t)===active?.n){jump(t);return;}
+  const playing=!!voice||resumeSeek;
+  microscope(false);
+  void move(t,playing,false,false,150);
+};
+timelineKeys(seek,1,()=>play.click());
 get("home").onclick=()=>jump(0);
 function step(n:-1|1){
   const frame=frozen?starts[burstIndex]!+phase.valueAsNumber*STRIDE:Math.round(now()*rate);
@@ -474,6 +496,14 @@ function pendingState(value:boolean){
   buttonGold.setAttribute("aria-busy",String(value));
   if(value)tell("Loading performance…");
 }
+onLine(lost=>{
+  if(playingLive){
+    if(!releaseKeys)tell(lost?"The connection was lost. Opening goes on as soon as it is back.":"Opening the instrument…");
+  }else if(lost)tell("The connection was lost. Loading goes on as soon as it is back.");
+  else if(!active)tell("Opening the performance…");
+  else if(buttonGold.getAttribute("aria-busy")==="true")tell("Loading performance…");
+  else status();
+});
 function failed(ticket:number,e:unknown){
   if(ticket!==pending)return;
   wantedAir=air;wantedMic=mic;
@@ -482,7 +512,7 @@ function failed(ticket:number,e:unknown){
   transport(!!voice);
   listener.value=mic;tell("Couldn’t load that selection. Try again. "+String(e));
 }
-async function move(t:number,playing:boolean,inspect=false,audition=false){
+async function move(t:number,playing:boolean,inspect=false,audition=false,rest=0){
   if(!active)return false;
   pause();
   // An interior page end belongs to the next page. Keep the exact end
@@ -499,7 +529,12 @@ async function move(t:number,playing:boolean,inspect=false,audition=false){
   resumeSeek=playing && t<duration;
   inspectSeek=inspect;leap=audition;
   transport(resumeSeek);
-  return loadSelection();
+  if(!rest)return loadSelection();
+  // Whatever is still on its way belongs to a place already passed.
+  pending++;pendingState(true);
+  clearTimeout(resting);
+  resting=window.setTimeout(()=>void loadSelection(),rest);
+  return false;
 }
 function choose(index:number,position=wantedMic,audition=false){
   wantedAir=index;wantedMic=position;
@@ -510,6 +545,7 @@ function choose(index:number,position=wantedMic,audition=false){
   return loadSelection();
 }
 async function loadSelection(){
+  clearTimeout(resting);
   const ticket=++pending,index=wantedAir,position=wantedMic,take=takes[index]!;
   try{
     if(active && index===air && position===mic && seekFrom!==undefined){
@@ -691,8 +727,15 @@ function touch(direction:number){
   const i=direction>0?touches.find(t=>t>k)??touches[0]!:touches.filter(t=>t<k).at(-1)??touches.at(-1)!;
   inspectProbe(i);
 }
+// Every choice makes the row anew. Keep the keyboard where it was.
 function updateTools(){
-  const tools=get("tools");tools.replaceChildren();
+  const tools=get("tools"),at=document.activeElement;
+  const name=at instanceof HTMLButtonElement&&tools.contains(at)?at.textContent:undefined;
+  fillTools(tools);
+  if(name)Array.from(tools.querySelectorAll("button")).find(b=>b.textContent===name)?.focus({preventScroll:true});
+}
+function fillTools(tools:HTMLElement){
+  tools.replaceChildren();
   if(guided){configure();
     button("tools","Explore this view",manual);
     const stop=button("tools",guideAction(!!voice||resumeSeek),()=>{if(voice||resumeSeek)pause();else{unlock();start();}});
@@ -1100,7 +1143,10 @@ function noGraphics(e:unknown){
   viewport.parentElement!.classList.add("no3d");
   viewport.removeAttribute("tabindex");
   viewport.removeAttribute("aria-label");
-  get("renderer").textContent="3D unavailable · audio and probes only";
+  const late=e instanceof LineError;
+  viewport.dataset.why=late?"The 3D view did not arrive. Reload the page to try again."
+    :playingLive?"3D unavailable here. The keys still play.":"3D unavailable · try Wavefront or Power";
+  get("renderer").textContent=late?"3D view missing · audio and probes only":"3D unavailable · audio and probes only";
   console.error(e);
 }
 async function open(){
@@ -1111,7 +1157,7 @@ async function open(){
   const model=await modelFor(takes[0]!);
   profile=model.profile;lab=model.lab;
   select("body");
-  const opening=import("./toscaStage").then(({stage})=>stage(profile,wake,(kind,i)=>{
+  const opening=program(()=>import("./toscaStage")).then(({stage})=>stage(profile,wake,(kind,i)=>{
     manual();
     if(playingLive && (kind==="tip"||kind==="history"))return;
     if(kind==="tip"){get("blade").click();return;}
@@ -1137,9 +1183,7 @@ async function open(){
       b.hidden=views.indexOf(b.dataset.view!)>=5;
       b.disabled=b.hidden;
     });
-    const response=await fetch(playerUrl);
-    if(!response.ok)throw Error("Cannot load the player");
-    const wasm=await WebAssembly.compile(await response.arrayBuffer());
+    const wasm=await insistOn(playerUrl,file=>WebAssembly.compile(file));
     const api=new WebAssembly.Instance(wasm,{}).exports as unknown as Parameters<typeof readGeometry>[0]&{
       wind_player:(effort:number)=>number;
       wind_fingering:(i:number)=>number;
@@ -1260,10 +1304,9 @@ async function open(){
   initialControls.forEach(control=>control.disabled=false);
   // The metal shader uses the same pipeline. Compile the solver and
   // read the alternate geometry only after the opening becomes usable.
-  void opening.then(()=>modelFor(takes[3]!)).catch(()=>{metal=undefined;});
+  void opening.then(()=>modelFor(takes[3]!)).catch(()=>{});
 }
 void open().catch(e=>{
-  if(playingLive)get("liveStatus").textContent="Cannot load the wind model. "+String(e);
-  tell("Unable to open the performance. "+String(e));
-  button("status","Retry",()=>location.reload());
+  tell((playingLive?"Cannot load the wind model. ":"Unable to open the performance. ")+String(e)+" ");
+  button(playingLive?"liveStatus":"status","Retry",()=>location.reload());
 });
