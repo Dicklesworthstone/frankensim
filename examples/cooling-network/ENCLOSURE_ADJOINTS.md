@@ -124,10 +124,7 @@ tests. They cover nonsymmetric transpose/black limits, complete steady and
 trajectory perturbations, nonmatching contact, exact accepted-field and selected
 candidate replay, unrolled repeated controls, global mesh confirmation, initial
 peaks and budget/adaptive-policy refusals. Existing forward and UQ regressions
-remain. These Rust tests were authored but NOT executed here: no Rust toolchain
-or executable CI lane was available. Cargo.lock was not regenerated after the
-explicit local fs-couple/fs-solver dependency declarations; Cargo resolution,
-compilation and actual command behavior remain unverified.
+remain. They pass (29 December 2026).
 
 Independent NumPy/SciPy calculations ran 18 radiosity comparisons, 144 complete
 steady-physics derivative comparisons and 64 complete-trajectory comparisons.

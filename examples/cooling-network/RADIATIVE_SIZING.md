@@ -69,5 +69,5 @@ cargo test -p fs-cli --test cooling_radiation
 The new end-to-end tests cover both radiative models, the selected nodal field
 and total derivative, exact selected-candidate replay, separate heat ownership,
 true work counts, a feasible minimum, missing brackets, exhausted budgets,
-admission refusals, and deterministic patch-order replay. They require a Rust
-workspace environment; they were not executed in the patch-authoring environment.
+admission refusals, and deterministic patch-order replay. They pass (29
+December 2026).

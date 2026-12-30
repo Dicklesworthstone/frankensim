@@ -83,8 +83,8 @@ cargo test -p fs-cli --test cooling_radiation
 Six new actual-command Rust regressions cover both strategies, exact refined
 field replay, preserved patch/material/source declarations, signed heating by
 hot surroundings, patch-order determinism, vanishing emissivity, marker-free
-uniform execution and budget/global-confirmation refusals. These tests were
-written but NOT executed in the authoring environment, which lacks Rust/RCH.
+uniform execution and budget/global-confirmation refusals. They pass (29
+December 2026).
 
 Independent sparse NumPy/SciPy FEM and direct-transpose calculations, with
 analytic air elimination rather than the Rust nested iteration, exercised the

@@ -103,9 +103,8 @@ jq '.mesh_convergence.resolved_request' study.json > resolved-cooling.json
 frankensim --json cooling-network resolved-cooling.json
 ```
 
-Exact same-profile replay of temperatures and objective is asserted by the
-committed actual-command regression; it has not been executed in the authoring
-environment. The resolved field source no longer has named component controls;
+Exact same-profile replay of temperatures and objective is asserted by an
+actual-command regression, which passes. The resolved field source no longer has named component controls;
 those base declarations must not be reattached as a new fine-mesh footprint.
 
 ## Resource and feature boundaries
@@ -159,8 +158,8 @@ cargo test -p fs-cli --test cooling_mesh_convergence
 Fifteen added Rust tests include four actual-command regressions. They cover
 source interpolation/integration, independent coincident traces, material and
 contact inheritance, complete refined-request replay, observable selection,
-output limits, cancellation and refusal. These Rust tests were NOT executed in
-the authoring environment, which has no Rust toolchain. The independent Python
+output limits, cancellation and refusal. They pass (29 December 2026). The
+independent Python
 reference ran seven mesh/source cases with seven deliberately altered-footprint
 controls, four analytic-slab comparisons, and 36 signed-source transfer checks.
 Those calculations are not Rust compilation, CLI execution or physical validation.

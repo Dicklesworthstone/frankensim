@@ -138,10 +138,8 @@ switches and exact ties, independent peak times, initial wall maxima, each
 criterion's own adjoint, unchanged physical fields, derivative-free execution,
 closed-enclosure reflection, complete-set resource admission, interrupted-set
 accounting and refusal of missing/bad constraints. Earlier single-objective
-regressions remain. These Rust tests have NOT been executed here: the authoring
-environment lacks a Rust toolchain. Compilation and actual CLI behavior remain
-unverified. No new dependencies were added; the prior enclosure-adjoint lockfile
-regeneration remains unresolved.
+regressions remain. The tests pass (29 December 2026). No new dependencies were
+added.
 
 Independent NumPy/SciPy P1 calculations ran eight allocation cases covering
 single/repeated trajectories, constant/nonlinear materials, matching/nonmatching

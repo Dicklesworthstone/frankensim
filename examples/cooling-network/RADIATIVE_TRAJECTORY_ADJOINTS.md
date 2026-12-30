@@ -100,8 +100,8 @@ Seven new actual-command regressions compare complete perturbed trajectories,
 shared repeated versus unrolled controls, unchanged forward fields and energies,
 mean-objective ordering, initial maxima, bounded failure and selected workload
 replay. A new unit regression rejects changed reconstruction bits. Two existing
-radiation-chain-rule unit tests moved into the shared feedback module. The Rust
-tests have NOT been executed in the authoring environment, which lacks Rust/RCH.
+radiation-chain-rule unit tests moved into the shared feedback module. The
+tests pass (29 December 2026).
 
 Independent NumPy P1 calculations passed 120 complete-trajectory finite-difference
 comparisons across constant/nonlinear materials, contact/no-contact, single/two

@@ -118,8 +118,7 @@ actual-command tests. They cover consistent source integration, prescribed-row
 elimination, a dormant component, complete trajectory finite differences,
 repeated/unrolled control sums, split contact controls, overridden base powers,
 unchanged forward fields and reverse solve counts, and memory/input refusals.
-These Rust tests have NOT been executed in the authoring environment, which has
-no Rust toolchain. Compilation and actual CLI behavior remain unverified.
+They pass (29 December 2026).
 
 Independent NumPy P1 calculations performed 84 symmetric complete-trajectory
 comparisons and 14 admissible one-sided/base-override comparisons. Maximum errors
@@ -136,3 +135,13 @@ cooldown chip sensitivity is nonzero because the FIRST cooldown precedes that
 peak; its multiplier derivative is zero because its actual watts are zero.
 These are independent mathematical references, NOT execution of FrankenSim,
 measured speedups, continuum-error bounds or physical validation.
+
+Measured 2026-12-29 with a debug build, the program's sampled peak is
+301.340686 K at 20 seconds. Its heating-interval sensitivities are
+0.089589 K/W for chip, 0.002485 K/W for memory and 0.045185 K/W for standby,
+and the contact derivative is 0.016788 K per unit log-resistance change. The
+program uses lumped (row-sum) P1 capacitance rather than the reference's
+consistent mass, so the two differ on this 12-tet mesh. The derivatives belong
+to the program's own peak: moving each base power and the contact resistance a
+little and running the file again gives the printed base-power and resistance
+derivatives to within 1e-7.

@@ -15,10 +15,12 @@ drifts from what the product does fails those lanes when they run.
 
 ## 0. What you are validating
 
-The `validate` command checks your project against the frozen schema
-(`.fsim` v18, printed as `fsim_version`). For projects with an optional
-`(scenario-assembly ...)` section, validation also builds the assembly
-description and checks any embedded MIDI against the declared note chart.
+The `validate` command checks your project against the frozen schema; the
+result prints its number as `fsim_version`. A project written for an older
+version, as most of the examples are, is raised to it as it is read. For
+projects with an optional `(scenario-assembly ...)` section, validation also
+builds the assembly description and checks any embedded MIDI against the
+declared note chart.
 This step runs no physics.
 
 A solve runs seven durable stages — import-verify,
@@ -205,8 +207,11 @@ Now read the refusals the pipeline is built around. Strip the
 `(conduction ...)` form out of a copy of the project and run it: the solve
 refuses at the conduction stage with `cli-solve-conduction-undeclared`
 (exit 4) — the stage exists, the declaration does not — and writes no
-report or package. Omit `--materials`: material-resolve refuses with
-`project-material-card-unknown`. Declare
+report or package. Omit `--materials`: `run` looks for the card that the
+project names by its content hash in the folders nearby (`packs`,
+`materials`), and its result lists the file it took under `cards_found`.
+Where no file holds that card, and always in `solve`, which does not look,
+material-resolve refuses with `project-material-card-unknown`. Declare
 `:speed-ratio 1.2` instead of `0.7`: the channel Reynolds number rises past
 the Hausen card's laminar ceiling (Re 2300; at 1.0 it is still about 2150
 and the card answers) and the conduction stage refuses with

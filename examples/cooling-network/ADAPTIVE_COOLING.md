@@ -101,6 +101,5 @@ maximum of 301.7460144 K. The input splits into 533.2398947 J stored and
 66.7601052 J exhausted. Against the example's 303.25 K limit, the first
 violation is at 24.227 s.
 
-Compilation, Rust tests and formatting have not been run in the authoring
-environment. No new dependency, native `.fsim` integration, ledger workflow,
+The Rust tests pass (29 December 2026). No new dependency, native `.fsim` integration, ledger workflow,
 transient adjoint or fan-off convection model is introduced.

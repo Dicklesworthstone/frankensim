@@ -140,8 +140,7 @@ cargo test -p fs-cli --lib uq_command
 cargo test -p fs-cli --test cooling_uq_design
 ```
 
-Those Rust tests were not executed in the authoring environment, which had no
-Rust toolchain. Independent Python checks exercised exact-rational allocation,
+Those Rust tests pass (29 December 2026). Independent Python checks exercised exact-rational allocation,
 selection tables, abstract prefix replay, high-precision confidence radii, and
 finite-horizon Bernoulli boundary probabilities. They are mathematical checks,
 not Rust or physical-solver execution.

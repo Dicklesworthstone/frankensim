@@ -115,8 +115,7 @@ Ten new Rust regressions comprise four direct policy/grid tests and six actual
 command tests. They cover complete field comparison when maxima agree, exact
 common-time alignment, noninteger interval lengths, repeated radiating storage,
 nonmatching contact, final-grid replay, default-path equivalence, cumulative and
-per-trajectory limits, and unsupported policies. These Rust tests were authored
-but NOT executed in the authoring environment, which has no Rust/RCH toolchain.
+per-trajectory limits, and unsupported policies. They pass (29 December 2026).
 
 Independent NumPy P1 calculations with direct nonlinear solves and analytic
 air elimination exercised the same illustrative radiating model. For the full

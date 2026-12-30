@@ -155,8 +155,7 @@ Eleven new Rust tests cover independent hot/cold-surroundings slab equilibria,
 nonlinear materials/contact, air-versus-radiation energy ownership, a
 vanishing-emissivity control, patch-order/ordinary replay, budget/admission
 refusals, actual uncertain solves, exact chunked checkpoint/result replay, and
-terminal invalid samples. These tests were not executed in the authoring
-environment, which has no Rust toolchain.
+terminal invalid samples. They pass (29 December 2026).
 
 Independent NumPy finite-element calculations solve the full reduced equations
 with a direct Newton method, eliminating the air references analytically. Twelve

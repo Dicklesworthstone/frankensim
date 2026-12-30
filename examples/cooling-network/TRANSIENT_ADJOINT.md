@@ -195,6 +195,5 @@ field/history retention, single-cycle equivalence, initial all-cycle peaks,
 whole-trajectory checkpoint admission, and unsupported/interrupted runs.
 The design tests add actual-candidate replay, non-unit multiplier chain rules,
 fan/workload searches, named watts, zero workload, derivative-free controls and
-refusals. The authoring environment has no Rust toolchain: these test sources
-were not executed there. Independent dense NumPy FEM checks are numerical
+refusals. They pass (29 December 2026). Independent dense NumPy FEM checks are numerical
 references, not Rust execution or runtime benchmarks.

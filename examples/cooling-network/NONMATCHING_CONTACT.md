@@ -178,9 +178,7 @@ tests cover one-sided local refinement, nonuniform contact bilinear forms,
 source conservation, complete uniform/adaptive radiative command runs, exact
 refined-field replay, face-order determinism, global confirmation and unchanged
 contact work caps. An older mesh-refusal test now checks actual pair-budget
-exhaustion rather than missing functionality. These Rust tests have NOT been
-executed in the authoring environment, which lacks Rust/RCH. Compilation and
-actual command behavior remain unverified.
+exhaustion rather than missing functionality. The tests pass (29 December 2026).
 
 Independent Python calculations use exact-rational contact intersections and
 analytic polynomial moments with sparse volume FEM and direct transpose solves.

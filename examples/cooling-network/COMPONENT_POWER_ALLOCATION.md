@@ -140,10 +140,8 @@ Fourteen new Rust regressions comprise eight allocation-unit tests, one shared
 child-output test, and five actual-command tests. They cover workload preservation,
 zero-power controls, priority order, global budgets, wrong/missing adjoints,
 selected-request equality, complete replay, enclosure reflection and useful
-partial results. These tests have NOT run in the authoring environment, which
-has no Rust toolchain. Compilation and actual CLI behavior remain unverified.
-This feature adds no new dependencies; it does not resolve the previously noted
-unregenerated lockfile after the enclosure-adjoint dependency additions.
+partial results. They pass (29 December 2026). This feature adds no new
+dependencies.
 
 Independent NumPy P1 calculations ran twelve allocation cases spanning single
 and repeated trajectories, constant/nonlinear materials, matching/nonmatching

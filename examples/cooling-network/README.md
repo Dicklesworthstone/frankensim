@@ -242,7 +242,8 @@ give a baseline first-surface mean of 301.118638 K but a whole-solid peak of
 301.690663 K. The mean would pass 301.5 K while the actual discrete peak fails.
 A separate bounded numerical search reaches a passing peak near 301.499991 K
 at h ≈ 162.459319 W/(m² K). The active vertex changes across the search.
-These are independent reference calculations, **not retained Rust execution**.
+These are independent reference calculations. FrankenSim gives the same baseline:
+301.118638 K and 301.690663 K (29 December 2026).
 
 ```bash
 cargo test -p fs-cli --lib network_command::solid_data::tests
@@ -253,5 +254,4 @@ No new runtime dependency is introduced. Constant properties, fixed hydraulics,
 conforming mesh and declared isotropic materials remain the model boundaries.
 Temperature-dependent flow, buoyancy, recirculation, contact, radiation,
 mesh-convergence bounds, uncertainty certification and experimental validation
-are not inferred. The new Rust tests have not been executed in the authoring
-environment, which has no Rust/Cargo, DSR or RCH.
+are not inferred. The Rust tests pass (29 December 2026).

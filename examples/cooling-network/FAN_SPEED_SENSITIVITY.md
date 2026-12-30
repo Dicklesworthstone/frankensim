@@ -104,8 +104,7 @@ On this example at a 302.4 K target, the independent search mirror used 21
 complete evaluations with three Newton proposals versus 19 for bisection;
 the new derivative capability is not presented as a measured speedup.
 
-The authoring environment did not provide a Rust toolchain. Compilation and
-Rust test execution remain unverified. The workflow remains a nominal,
+The Rust tests pass (29 December 2026). The workflow remains a nominal,
 fixed-discretization JSON product, not physical validation or a native .fsim
 ledger-backed study. Executable-bound UQ checkpoints from a different binary
 continue to refuse rather than silently mixing old and new sample producers.

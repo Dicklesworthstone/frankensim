@@ -80,9 +80,8 @@ cargo test -p fs-cli --test cooling_mixed_iqn
 
 The ten new tests cover stiff split/merge coupling, real FEM/air derivatives,
 full transpose identities, contact gradients, nonlinear transient regression,
-positive-temperature fallback, cancellation and exhausted budgets. The Rust
-tests were not executed in the authoring environment, which has no Rust
-compiler. Independent Python thermal-algebra checks are not Rust benchmarks:
+positive-temperature fallback, cancellation and exhausted budgets. They pass
+(29 December 2026). Independent Python thermal-algebra checks are not Rust benchmarks:
 they needed five map evaluations for the powered split/merge fixture and four
 for each slab primal, tangent and adjoint; stationary controls exhausted twelve.
 No general convergence, continuous-time peak, continuum-error or physical

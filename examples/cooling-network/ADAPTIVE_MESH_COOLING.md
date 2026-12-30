@@ -114,8 +114,8 @@ cargo test -p fs-cli --lib mesh_convergence
 Eleven new Rust tests cover edge-star conformity, remote-cell preservation,
 signed P1/source-volume conservation, material parentage, shuffled contact traces,
 mark-order replay, actual nonlinear cooling/refined-request replay, global
-confirmation, and cancellation/resource/adjoint failures. These tests were NOT
-executed in the authoring environment, which had no Rust toolchain.
+confirmation, and cancellation/resource/adjoint failures. They pass (29
+December 2026).
 
 An independent sparse NumPy/SciPy FEM calculation, with analytic air elimination
 and a direct transpose solve, exercised 72 random-mark/contact/source-transfer

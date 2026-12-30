@@ -169,8 +169,7 @@ exceeds it at 326 seconds. The final solid reaches 305.5585429 K.
 
 These are independent mathematical references, not executed Rust measurements.
 The focused Rust tests cover state carryover, energy totals, single-cycle parity,
-power sizing and refusal behavior. Rust compilation, formatting and test execution
-were unavailable in the authoring environment. This remains the experimental
+power sizing and refusal behavior; they pass (29 December 2026). This remains the experimental
 JSON cooling command, not a native `.fsim`/ledger workflow. Repeating a specified
 number of cycles does not establish a settled periodic thermal state.
 

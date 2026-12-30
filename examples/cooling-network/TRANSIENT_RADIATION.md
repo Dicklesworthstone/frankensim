@@ -113,8 +113,8 @@ Nine new actual-command Rust tests cover independently manufactured hot/cold
 reservoir endpoints, nonlinear contact pulses, signed/window heat accounting,
 repeated versus explicitly unrolled schedules, accepted adaptive half-steps and
 rejected trials, default-path and patch-order replay, missing-policy/derivative/
-budget refusals, and exact transient-UQ checkpoint replay. They were not executed
-in the authoring environment, which had no Rust toolchain.
+budget refusals, and exact transient-UQ checkpoint replay. They pass (29
+December 2026).
 
 Independent NumPy P1 calculations compared twelve constant/nonlinear/contact
 endpoints against a separate nested-iteration mathematical mirror. The maximum
