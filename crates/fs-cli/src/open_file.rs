@@ -397,12 +397,22 @@ impl Opened {
             if !card.others.is_empty() {
                 let _ = write!(line, "; {} has that name too", list(&card.others));
             }
+            if let Some(path) = &card.passed_over {
+                let _ = write!(
+                    line,
+                    "; {} is not used, because no card of that name could be read from it",
+                    path.display()
+                );
+            }
             self.lines.push(line);
             rows.push(format!(
-                "{{\"name\":{},\"pack\":{},\"same_name\":{}}}",
+                "{{\"name\":{},\"pack\":{},\"same_name\":{},\"passed_over\":{}}}",
                 quote(&card.name),
                 quote(&card.path.to_string_lossy()),
-                quote_all(&card.others)
+                quote_all(&card.others),
+                card.passed_over
+                    .as_ref()
+                    .map_or_else(|| "null".to_owned(), |path| quote(&path.to_string_lossy()))
             ));
         }
         self.fields

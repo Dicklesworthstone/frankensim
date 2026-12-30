@@ -34,6 +34,9 @@ pub(crate) struct Card {
     pub(crate) path: PathBuf,
     /// Other packs found that answer to the same name.
     pub(crate) others: Vec<PathBuf>,
+    /// A file beside the input that has this name and from which no card of this name could be read, when the
+    /// card had to come from a library.
+    pub(crate) passed_over: Option<PathBuf>,
 }
 
 /// The geometry of a project, in the order the project lists it.
@@ -388,6 +391,11 @@ fn assembly_cards_in(
                 .filter(|other| other.path != pack.path)
                 .map(|other| other.path.clone())
                 .collect(),
+            passed_over: beside
+                .iter()
+                .find(|path| path.file_stem().is_some_and(|stem| stem == *name))
+                .filter(|_| !beside.contains(&pack.path))
+                .cloned(),
         });
     }
     cards
@@ -443,6 +451,7 @@ pub(crate) fn project_cards(input: &Path, text: &str) -> Vec<Card> {
             kind: pack.kind,
             path: pack.path,
             others: Vec::new(),
+            passed_over: None,
         })
         .collect()
 }
@@ -639,6 +648,30 @@ mod tests {
         assert!(said[0].contains("names no material state"), "{said:?}");
         // A pack that the scene does not name is nobody's business.
         assert!(warnings("(part \"a\" :material \"another\")").is_empty());
+    }
+
+    #[test]
+    fn a_card_from_a_library_names_the_file_beside_the_scene_that_it_replaces() {
+        let folder = std::env::temp_dir().join(format!("frankensim-passed-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let input = folder.join("scene.fsim");
+        let text = "(part \"a\" :material \"aluminum-pure-nbs-c447\")";
+        let library = root().join("examples/assemblies/packs");
+        let found = || {
+            let mut warnings = Vec::new();
+            assembly_cards_in(&input, text, [library.clone()], |_| true, &mut warnings)
+        };
+        let cards = found();
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        assert_eq!(cards[0].passed_over, None);
+        // The user's own card, cut short: the library's stands in for it, and that is said.
+        let own = folder.join("aluminum-pure-nbs-c447.fsmcdpk");
+        std::fs::write(&own, b"FSMCDPK\0cut").unwrap();
+        let cards = found();
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        let passed_over = cards[0].passed_over.as_ref().unwrap();
+        assert_eq!(passed_over.file_name(), own.file_name(), "{cards:?}");
+        assert_ne!(*passed_over, cards[0].path);
     }
 
     #[test]
