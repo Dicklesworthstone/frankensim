@@ -8,6 +8,7 @@ import { fluteBreath, fluteExpression, tongueRelease } from './fluteMidi';
 import { monophonicMidi, type Held } from './live/monophonicMidi';
 import { listenToMidi } from './live/midiPorts';
 import { midiPermission } from './live/midiInput';
+import { playAsMusic } from './live/liveAudio';
 import worklet from './fluteAudio.worklet.js?worker&url';
 
 declare const __FLUTE_INSTRUMENT__:{
@@ -245,6 +246,7 @@ function display(action:'change'|'press'|'stop'='change',release?:number){
 async function connect(){
   if(!isSecureContext||!window.AudioWorkletNode||!window.WebAssembly)
     throw Error('Open over HTTPS in a browser with Web Audio and Wasm.');
+  playAsMusic();
   const ctx=context=new AudioContext({sampleRate:48000,latencyHint:'interactive'});
   ctx.onstatechange=()=>{
     enable.hidden=!subscription||ctx.state==='running'||failed;

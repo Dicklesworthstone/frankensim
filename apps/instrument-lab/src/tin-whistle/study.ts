@@ -12,6 +12,7 @@ import FieldWorker from "./fieldWorker.ts?worker&inline";
 import {listen,capsule} from "./listening.ts";
 import {instruction,cameraFor,type Lens} from "./lessons.ts";
 import {scoreView} from "./scoreView.ts";
+import {playAsMusic} from "../live/liveAudio.ts";
 useWorker(new FieldWorker());
 import {clamp} from "./observatory.ts";
 
@@ -41,7 +42,10 @@ const inspection=inspector(controls,schedule,i=>scene?.frameAt(i),(index,play)=>
   if(play)start();
 },ear=>{receiver.value=String(ear);receiver.dispatchEvent(new Event("change"));},()=>scene?.adjust(0));
 let ctx:AudioContext|undefined,source:ReturnType<typeof listen>|undefined;
-const context=()=>ctx??=new AudioContext({sampleRate:48000});
+const context=()=>{
+  if(!ctx)playAsMusic();
+  return ctx??=new AudioContext({sampleRate:48000});
+};
 const lab=workshop(context);
 const breath=breathLab(context,schedule);
 const live=playable(context,()=>{
@@ -182,7 +186,7 @@ function start(){
   if(!a||bad||loading)return;
   if(time>=a.duration)time=0;
   try{
-    ctx??=new AudioContext({sampleRate:48000});
+    ctx=context();
     if(ctx.sampleRate!==48000)return error("This audio device did not accept 48 kHz.");
     void ctx.resume().catch(e=>{if(source===session)error(e);});
   }catch(e){error(e);return;}

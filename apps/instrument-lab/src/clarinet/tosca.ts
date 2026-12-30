@@ -6,6 +6,7 @@ import playerUrl from "./wind-grip.wasm?url&no-inline";
 import { NODES, WIDTH, STRIDE, RATE, LIP, readGeometry, type Geometry } from "./engine";
 import type { stage, Surface } from "./toscaStage";
 import { microscopeBench } from "./toscaReed";
+import { playAsMusic } from "../live/liveAudio";
 import { fingers, laboratory, type Lab, type Data, type Chunk, vent } from "./toscaPhysics";
 import { airway, contactHistory, gauges, history, pitch, plot, resonances, soundscape, soundscapeStatus, span, workPlot, workStart, type Frame } from "./toscaPlots";
 
@@ -406,6 +407,7 @@ function jump(t:number){
   void move(Math.min(duration,Math.max(0,t)),playing);
 }
 function unlock(){
+  if(!ctx)playAsMusic();
   ctx??=new AudioContext({sampleRate:rate,latencyHint:"interactive"});
   void ctx.resume().catch(()=>{pause();tell("Audio was blocked. Press play to retry.");});
 }

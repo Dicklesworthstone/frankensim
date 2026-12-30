@@ -6,10 +6,12 @@ import {shortcuts as keys,windGesture} from './dudukMidi'
 import {midiPermission} from './live/midiInput'
 import {listenToMidi} from './live/midiPorts'
 import {monophonicMidi,type Held} from './live/monophonicMidi'
+import {playAsMusic} from './live/liveAudio'
 import outputURL from './dudukAudio.worklet.js?worker&url'
 
 export type Instant={probe:Probe,inlet:Float32Array,gaps:Float32Array,spectrum:Spectrum}
 export function performer(take:Take,report:(message:string)=>void){
+  playAsMusic()
   const context=new AudioContext({latencyHint:'interactive',sampleRate:rate})
   const worker=new Worker(new URL('./dudukWind.ts',import.meta.url),{type:'module'})
   const notes=Object.keys(take.chart).map(Number)
