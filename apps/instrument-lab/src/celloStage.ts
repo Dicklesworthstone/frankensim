@@ -8,7 +8,7 @@ import type { PerformanceFrame } from "./celloPrelude";
 import type { Digit, Gesture } from "./celloPlayer";
 import { anatomy, type Posture } from "./celloAnatomy";
 import { seatedHands, type Layer } from "./celloHands";
-import { cellist, STAND, UPRIGHT } from "./celloSeat";
+import { behindPlayer, cellist, STAND, UPRIGHT } from "./celloSeat";
 import { alongGrain, plateVelocity, type PlateModes, type Air } from "./celloAcoustics";
 import { radiation, fieldMap, modalSkin, bridgePixels, bridgeVectors } from "./celloRadiation";
 import { bowModel, bridgeMap, plate, varnishes } from "./luthier";
@@ -1133,16 +1133,19 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,plateNodes,axes,temperature,edgeMarkers,strings,history,bowPlane,bowCentre}=makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
   // Whole sleeves run into the coat, and whole arms into the shoulder girdle.
-  // Close to a hand from behind the arms are drawn alone.
+  // Where the player's back would cover a close view, only the arms are
+  // drawn. A faded sleeve is kept for the thumb behind the neck.
   const dressed=seatedHands(cello,undefined,{fullSleeve:true,softWeb:true,bentElbow:true},UPRIGHT),
     bare=seatedHands(cello,undefined,{softWeb:true});
   const sitter=cellist(cello,-(stroke.room?.source[2]??STAND));
   function musician(p:Posture|undefined,layer:Layer){
     // Clothes would hide the hands from behind. Bones and tendons do not.
-    const clear=!followThumb && (layer!=="skin" || camera.position.z>target.z-.4);
-    dressed(clear ? p : undefined,layer);
-    bare(clear ? undefined : p,layer);
-    sitter(clear ? p : undefined,layer);
+    // A picture that reaches up to the shoulders shows the whole player.
+    const wide=lens==="player" ? playerView==="both" : framing==="full" || framing==="neck" || zoom<1;
+    const covered=layer==="skin" && !wide && behindPlayer(camera.position,target);
+    dressed(followThumb ? undefined : p,layer);
+    bare(followThumb ? p : undefined,layer);
+    sitter(followThumb || covered ? undefined : p,layer);
   }
   let playerLayer:Layer="skin", playerView="both", followThumb=false;
   let player:Posture|undefined;

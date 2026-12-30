@@ -6,7 +6,7 @@ import type { Gesture } from "./celloPlayer";
 import { anatomy } from "./celloAnatomy";
 import { seatedHands, type Layer } from "./celloHands";
 import { liveHands } from "./celloLiveHands";
-import { cellist, UPRIGHT } from "./celloSeat";
+import { behindPlayer, cellist, UPRIGHT } from "./celloSeat";
 import { hallStage, type Hall } from "./hallStage";
 
 export type Assembly = {
@@ -50,8 +50,9 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   let frame=0, lens="body", busy=true, queued=false, resized=true;
   const shares=[0,0,0,0];
   let mount=liveHands(body);
-  // Whole arms run into the coat or the shoulder girdle. Close to a hand
-  // from behind, the arms are drawn alone.
+  // Whole arms run into the coat or the shoulder girdle. Where the
+  // player's back would cover a hand's close-up, only the arms are drawn.
+  // A faded sleeve is kept for the thumb behind the neck.
   const dressed=seatedHands(cello,undefined,{fullSleeve:true,softWeb:true,bentElbow:true},UPRIGHT),
     bare=seatedHands(cello,undefined,{softWeb:true});
   const sitter=cellist(cello,floor);
@@ -146,11 +147,11 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
       const player=lens==="bridge" || lens==="open" ? undefined : pose;
       hall.visible=lens!=="open" && camera.position.y>floor+.02;
       const mode=lens==="body" ? "skin" : layer;
-      const clear=!thumb && (mode!=="skin" || camera.position.z>orbit.target.z-.4);
-      dressed(clear ? player : undefined,mode);
-      bare(clear ? undefined : player,mode);
-      sitter(clear ? player : undefined,mode);
       const span=2*camera.position.distanceTo(orbit.target)*Math.tan(camera.fov*Math.PI/360);
+      const covered=mode==="skin" && lens!=="body" && span<.5 && behindPlayer(camera.position,orbit.target);
+      dressed(thumb ? undefined : player,mode);
+      bare(thumb ? player : undefined,mode);
+      sitter(thumb || covered ? undefined : player,mode);
       model.strings(span/heightPx);
     }
     if("expose" in target){

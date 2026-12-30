@@ -82,6 +82,12 @@ function chair(parent:T.Object3D,floor:number,top:number,front:number){
   for(const z of [front-.05,back+.006])tube(parent,[v(-half,top-.062,z),v(half,top-.062,z)],.009,steel);
 }
 
+/** Whether the player's back stands in front of what the camera looks at.
+ * Beside the player it does not, however near the camera is. */
+export function behindPlayer(camera:V,target:V){
+  return camera.z-target.z<-Math.max(.4,.6*camera.distanceTo(target));
+}
+
 /** A cellist behind the instrument whose arms are the solver's. Returns the
  * drawing for one posture, hidden without one. */
 export function cellist(parent:T.Object3D,floor:number){
