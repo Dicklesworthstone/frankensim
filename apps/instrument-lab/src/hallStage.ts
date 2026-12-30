@@ -1,5 +1,5 @@
 import * as T from "three";
-import { recitalStage } from "./luthier";
+import { defocus, recitalStage } from "./luthier";
 
 /** A rectangular hall as the solver heard it, in metres. Axes of the page: x
  * across the platform, y up, z from the stage wall towards the audience. */
@@ -65,7 +65,7 @@ function bay(width:number,height:number,dado:number){
   c.fillStyle="#8c6338";c.fillRect(w/2-.035*px,lamp-.13*px,.07*px,.26*px);
   c.fillStyle="#ffe9bd";c.fillRect(w/2-.024*px,lamp-.11*px,.048*px,.2*px);
   // Distant walls lie outside the plane of focus.
-  c.filter="blur(3px)";c.drawImage(board,0,0);
+  defocus(c,board,3);
   return board;
 }
 
