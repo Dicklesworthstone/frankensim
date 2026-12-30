@@ -5,7 +5,8 @@ import { performanceFor, recordingFile, cache, editionFor, compatible, count, ra
 import { el, note, staff, staffIndex, scope, work, waveform, ladder, radiation, spectrum, feedback, position, walls } from './flutePlots';
 import { hasHands, handTrace } from './fluteTrace';
 import { travelling, wavePoint, playerRoll, soundField, stillArriving } from './flutePlots';
-import { arrived, arrivingFlac, here, known, soon, voice, whole, type Voice } from './arrivingSound';
+import { arrived, arrivingFlac, held as clockHeld, here, known, soon, voice, whole, type Voice } from './arrivingSound';
+import { playAsMusic } from './live/liveAudio';
 const button=(id:string)=>el<HTMLButtonElement>(id);
 const buttons=(s:string)=>Array.from(document.querySelectorAll<HTMLButtonElement>(s+' button'));
 const press=(b:HTMLElement,v:boolean)=>b.setAttribute('aria-pressed',String(v));
@@ -19,19 +20,20 @@ const err=(e:unknown)=>{el('scene-error').textContent=String(e);};
 const names=['D♯ trill','D trill','C♯ vent','C','B','B♭','A','G♯','G','F♯','F','E','D♯','D','C♯','C'];
 // Both can be used while they arrive. A recording that breaks off or fails
 // its digest leaves the cache, and the next press of Play fetches it again.
-const recording=cache(2,async(key:string,drop)=>{
+// One that nobody wants any more stops downloading.
+const recording=cache(2,async(key:string,drop,signal)=>{
   const [id,m]=key.split(' ');
-  const {file,mic}=await recordingFile(id as Edition,Number(m));
+  const {file,mic}=await recordingFile(id as Edition,Number(m),signal);
   const sound=await arrivingFlac(file,mic.audio);
   whole(sound)?.catch(drop);
   if(sound.sampleRate!==48000||sound.numberOfChannels!==mic.angles.length)
     throw Error('Incorrect decoded sound dimensions');
   return sound;
 });
-async function listen(id:Edition,m:number,seconds:number){
+async function listen(id:Edition,m:number,seconds:number,inUse?:string){
   const [take,sound]=await Promise.all([
     performanceFor(id).then(async take=>{await take.load(seconds);return take;}),
-    recording(id+' '+m)]);
+    recording(id+' '+m,inUse)]);
   if(sound.length!==take.meta.samples)throw Error('Wrong duration');
   return {take,sound};
 }
@@ -67,6 +69,9 @@ async function start(){
   let held=take.frame(1.36);
   const warm=take.meta;
   let mic=0;
+  const inUse=()=>take.id+' '+mic;
+  // The version the visitor asked for last. It can still be on its way.
+  let wanted={gas:take.gas,m:mic,gold:take.gold},choice=0;
   const material=button('material'),large=button('strongest');
   let other:Take|undefined;
   const otherId=()=>editionFor(take.gas,!take.gold);
@@ -77,7 +82,7 @@ async function start(){
     compatible(active.meta,pair.meta);
     other=pair;
     if(view===7)refresh();
-    if(preheat)await recording(id+' '+angle);
+    if(preheat&&wanted.gas===take.gas&&wanted.m===mic)await recording(id+' '+angle,inUse());
   }
   let draw:Awaited<typeof scene>|undefined,view=0,vent=6,automatic=true;
   let station=12;
@@ -120,7 +125,8 @@ async function start(){
   let context:AudioContext|undefined,source:Voice|undefined;
   let anchor=0,begun=0,looping=false,loopA=0,loopB=0,until=0,ear=0;
   // lost: the recording broke off. lacks: the picture waits for its sound.
-  let lost=false,lacks=false;
+  // moving: the timer of a seek bar that has not come to rest.
+  let lost=false,lacks=false,moving=0;
   let passage=1.36,edition:Gas='warm',profiles:number[][]|undefined;
   const events=warm.notes;
   const bars=events.map(([, , ,k],i)=>k!==events[i-1]?.[3]?i:-1).filter(i=>i>=0);
@@ -185,8 +191,12 @@ async function start(){
     if(looping&&s>=loopB)s=loopA+(s-loopB)%(loopB-loopA);
     return Math.max(0,Math.min(s,until||sound.duration));
   }
+  // A version on its way waits for the sound at one place. This wakes it when
+  // the visitor has left that place.
+  let moved=()=>{};
   function pause(){
     cursor=time();
+    moved();
     if(source){source.onended=null;source.stop();source.disconnect();source=undefined;}
     until=0;
     returnTo=undefined;
@@ -199,8 +209,6 @@ async function start(){
     const {gold}=take;
     document.documentElement.dataset.material=gold?'gold':'silver';
     press(material,gold);
-    el('material-name').textContent=gold?'Return to the silver flute':'What if the entire flute were made of 14K gold?';
-    material.setAttribute('aria-label',el('material-name').textContent!);
     material.querySelector('.assay')!.textContent=gold?'Ag':'14K';
     el('stock').textContent=gold?'14K yellow gold':'Silver';
     el('assay-data').textContent='·  '+Math.round(m.metal.blankKg*1000)+' g tube blank  ·  '+(m.metal.young*1e-9).toFixed(1)+' GPa';
@@ -228,52 +236,87 @@ async function start(){
     bar.replaceChildren(...(study?[new Option('Fixed A','0')]:options));
     bar.disabled=study;
     buttons('#angles').forEach(b=>press(b,Number(b.dataset.m)===mic));
-    if(!lost)credit();
+    credit();
+    preparing();
     button('channel').hidden=sound.numberOfChannels===1;
     button('channel').textContent=ear?'R':'L';
     line();
   }
-  const credit=()=>{status.textContent='Simulated · '+(mic===3?'direct stereo':take.meta.room)+' · '+take.meta.mics[mic]!.pcm.slice(0,10);};
-  const line=()=>waveform(sound,sound.numberOfChannels===1?0:ear,take.meta.fullScale);
-  const opens='Opening recording…';
-  // The audio clock stands still while a jump or a loop waits for its part of
-  // the recording.
-  function awaitSound(){
-    if(source&&context!.state==='suspended')status.textContent=opens;
-    else if(status.textContent===opens)credit();
+  // Marks the choice that is still on its way.
+  function preparing(){
+    const {gas,m,gold}=wanted,study=gas==='study',swaps=gold!==take.gold;
+    const mark=(b:HTMLElement,v:boolean)=>v?b.setAttribute('aria-busy','true'):b.removeAttribute('aria-busy');
+    mark(material,swaps);
+    el('material-name').textContent=swaps?(gold?'Preparing 14K gold…':'Preparing silver…'):
+      gold?'Return to the silver flute':'What if the entire flute were made of 14K gold?';
+    material.setAttribute('aria-label',el('material-name').textContent!);
+    buttons('#gas').forEach((b,i)=>mark(b,!study&&gas!==take.gas&&i===(gas==='cold'?1:0)));
+    buttons('#angles').forEach(b=>mark(b,m!==mic&&Number(b.dataset.m)===m));
+    mark(button('experiment'),study!==take.meta.study);
   }
+  // What the visitor has to know about the sound stands beside Play and in
+  // the footer for as long as it is true.
+  let notice='',opening=0;
+  const opens='Opening recording…';
   const broken='The recording did not arrive whole. Press Play to try again.';
+  function say(text=''){
+    if(text===notice)return;
+    notice=text;
+    el('notice').textContent=text;
+    credit();
+  }
+  const credit=()=>{status.textContent=notice||'Simulated · '+(mic===3?'direct stereo':take.meta.room)+' · '+take.meta.mics[mic]!.pcm.slice(0,10);};
+  const absent=(e:unknown)=>{
+    console.warn('Flute version',e);
+    say(lost?broken:'The other version did not arrive. Try again.');
+  };
+  // How much of the recording the line shows.
+  let drawn=0;
+  const line=()=>{
+    drawn=known(sound);
+    waveform(sound,sound.numberOfChannels===1?0:ear,take.meta.fullScale);
+  };
+  // The audio clock stands still while a jump or a loop waits for its part of
+  // the recording, and when a call or another app takes the sound away.
+  function awaitSound(){
+    const still=!!source&&context!.state!=='running';
+    if(still&&!clockHeld(context!)){
+      pause();refresh();
+      say('The sound was interrupted. Press Play to go on.');
+    }else if(still)say(opens);
+    else if(notice===opens&&!opening)say();
+  }
   function follow(track:AudioBuffer){
     lost=false;
+    if(notice===broken)say();
     whole(track)?.catch(e=>{
       if(sound!==track)return;
       console.warn('Flute recording',e);
       lost=true;
       if(source)pause();
       refresh();
-      status.textContent=broken;
+      say(broken);
     });
   }
   async function reopen(stop:number){
-    status.textContent=opens;
-    if(await switchTo(take.gas,mic)){run(stop);refresh();}
-    else if(lost&&status.textContent===opens)status.textContent=broken;
+    const token=epoch;
+    opening++;say(opens);
+    const there=await switchTo(wanted.gas).finally(()=>{opening--;});
+    // Another choice can have taken over. A capture keeps the music stopped.
+    if(there&&!source&&!lens&&capturing<0){run(token===epoch?stop:0);refresh();}
+    else if(notice===opens&&!opening&&!source)say(lost?broken:'');
   }
   // The line of the recording grows while it arrives, and a paused picture
   // gets the sound it lacks.
-  let drawn=0;
   setInterval(()=>{
-    const ready=known(sound);
-    if(ready===drawn)return;
-    drawn=ready;line();
+    if(known(sound)===drawn)return;
+    line();
     if(lacks&&!source&&!slow)refresh();
   },400);
   const missing='Some of the fields did not arrive. Trying again…';
-  function told(e?:unknown){
-    const box=el('scene-error');
-    if(e){console.warn('Flute fields',e);box.textContent=missing;}
-    else if(box.textContent===missing)box.textContent='';
-    if(!source&&!slow)refresh();
+  function told(from:Take,e?:unknown){
+    if(e)console.warn('Flute fields',e);
+    if((from===take||from===other)&&!source&&!slow)refresh();
   }
   const keys=names.map((name,i)=>{
     const b=document.createElement('button');
@@ -407,11 +450,17 @@ async function start(){
     const n=locate(s);
     // Fetch the fields of this moment and of the next ones. The player's roll
     // starts at the bar line. A loop comes back to its start.
+    // While the seek bar moves, only the place where it stops counts.
     const soonest=source&&looping?loopA:view===9?Math.min(s,events[from]![0]/1000):s;
-    take.supply(soonest,s+(source?12:5),told);
-    const pair=view===7?other:undefined;
-    pair?.supply(s,s+(source?12:0),told);
+    const pair=view===7?other:undefined,shown=take;
+    if(!moving){
+      take.supply(soonest,s+(source?12:5),e=>told(shown,e));
+      pair?.supply(s,s+(source?12:0),e=>told(pair,e));
+    }
     const there=take.has(s)&&(!pair||pair.has(s));
+    const box=el('scene-error');
+    if(!there&&(take.failing(s)||pair?.failing(s)))box.textContent=missing;
+    else if(box.textContent===missing)box.textContent='';
     if(there)held=take.frame(s);
     let f:typeof held=held;
     if(lens)f=lens.inspect(f,step,m,jetMode()?phase:3);
@@ -527,7 +576,10 @@ async function start(){
     return {w,h,label:(s:string,x:number,y:number)=>c.fillText(s,x,y,w)};
   }
   function ready(){
-    if(!context){context=new AudioContext({sampleRate:48000});context.onstatechange=awaitSound;}
+    if(!context){
+      playAsMusic();
+      context=new AudioContext({sampleRate:48000});context.onstatechange=awaitSound;
+    }
     if(context.state!=='running')void context.resume().catch(err);
   }
   function finished(stop:number){
@@ -537,7 +589,7 @@ async function start(){
   function run(stop=0,replace=false){
     ready();
     if(!replace)frame?.dispatchEvent(new Event('studio-play'));
-    if(lost){void reopen(stop).catch(()=>{status.textContent=broken;});return;}
+    if(lost){void reopen(stop).catch(absent);return;}
     const old=replace?source:undefined;
     const when=soon(context!);
     if(old){
@@ -570,6 +622,7 @@ async function start(){
     until=stop;
     if(stop)node.start(when,cursor,stop-cursor);
     else node.start(when,cursor);
+    say(clockHeld(context!)?opens:'');
   }
   function live(){
     if(lens)cursor=playhead();
@@ -596,42 +649,66 @@ async function start(){
     capturing=token;
     refresh();
     try{
-      const packet=await take.microscope(captureIndex(z));
-      await take.load(packet.startMs/1000+count/2/rate);
-      if(token!==epoch)return;
+      // Another metal or air can take over meanwhile. Show its own capture.
+      let packet:Lens,from:Take;
+      do{
+        from=take;
+        packet=await from.microscope(captureIndex(z));
+        await from.load(packet.startMs/1000+count/2/rate);
+        if(token!==epoch)return;
+      }while(from!==take);
       el('scene-error').textContent='';
       lens=packet;zoom=z;step=count/2;phase=3;slow=animate;
       refresh();
     }catch(e){if(token===epoch)throw e;}
     finally{if(capturing===token)capturing=-1;}
   }
-  async function switchTo(gas:Gas,m:number,gold=take.gold){
-    const token=++epoch;
+  // The last choice wins, whatever the transport does until it is there.
+  async function switchTo(gas:Gas,m=wanted.m,gold=wanted.gold){
+    const token=++choice;
+    if(gas==='study'&&wanted.gas!=='study')edition=wanted.gas;
+    wanted={gas,m,gold};
+    if(!opening)say();
+    preparing();
+    try{return await arrive(token);}
+    catch(e){
+      if(token!==choice)return false;
+      wanted={gas:take.gas,m:mic,gold:take.gold};
+      preparing();
+      throw e;
+    }
+  }
+  async function arrive(token:number){
+    const {gas,m,gold}=wanted;
     const study=gas==='study',change=study!==take.meta.study;
     const place=()=>!change?playhead():study?2.6:passage;
-    const loaded=await listen(editionFor(gas,gold),m,place()).catch(e=>{if(token===epoch)throw e;});
-    if(!loaded||token!==epoch)return false;
+    const loaded=await listen(editionFor(gas,gold),m,place(),inUse());
+    if(token!==choice)return false;
     const {take:next,sound:track}=loaded;
     compatible(warm,next.meta);
     compatible(take.meta,next.meta);
     // The study compares its two holds.
     if(study)await Promise.all([next.load(2.6),next.load(10.2)]);
-    // Keep the old edition playing until the new one is there up to this place.
+    // Keep the old edition playing, or its capture on screen, until the new
+    // audio, fields AND microscope window are there for this place. The
+    // visitor can move meanwhile. Commit on one clock tick.
+    let packet:Lens|undefined,at=-1;
     for(;;){
-      if(token!==epoch)return false;
-      const s=place(),coming=source&&!change?arrived(track,looping?Infinity:s+3):undefined;
-      if(!coming&&next.has(s))break;
-      await Promise.all([coming,next.load(s)]);
+      if(token!==choice)return false;
+      const s=place(),coming=source&&!change?arrived(track,looping?loopB:s+3):undefined;
+      const index=lens&&!change?captureIndex(zoom):-1,window=index<0||index===at;
+      if(!coming&&next.has(s)&&window)break;
+      const ready=Promise.all([coming,next.load(s),window?undefined:next.microscope(index).then(
+        p=>{packet=p;at=index;},e=>{if(lens)throw e;})]);
+      await Promise.race([ready,new Promise<void>(resolve=>{moved=resolve;})]);
     }
-    // Keep the old edition coherent until the new audio, fields AND
-    // the current microscope window are ready. Commit on one clock tick.
-    const packet=lens&&!change?await next.microscope(captureIndex(zoom)).catch(e=>{if(token===epoch&&lens)throw e;}):undefined;
-    if(token!==epoch)return false;
     const running=!!source,stop=until,animate=slow;
     if(change||!running)pause();
     const previous=take;
     if(change){
-      if(next.meta.study){passage=playhead();edition=take.gas;}
+      // A capture on its way belongs to the old performance.
+      epoch++;
+      if(next.meta.study)passage=playhead();
       looping=false;view=next.meta.study?3:0;
       live();cursor=next.meta.study?(running?0:2.6):passage;pristine=false;
     }
@@ -678,7 +755,11 @@ async function start(){
     if(resume)run();
     refresh();
   };
-  seek.oninput=()=>go(seek.valueAsNumber,!!source);
+  seek.oninput=()=>{
+    clearTimeout(moving);
+    moving=window.setTimeout(()=>{moving=0;if(!source&&!slow)refresh();},200);
+    go(seek.valueAsNumber,!!source);
+  };
   bar.onchange=()=>go(events[Number(bar.value)]![0]/1000,!!source);
   el('staff').onclick=e=>{
     if(take.meta.study)return;
@@ -819,27 +900,16 @@ async function start(){
     if(view===7){selectVent(Math.floor((e.offsetX-28)*16/(field.clientWidth-48)));return;}
     if(view===6)go(playhead()+((e.offsetX-42)/(field.clientWidth-56)-.5)*3,!!source);
   };
-  buttons('#gas').forEach((b,i)=>b.onclick=()=>void switchTo(i?'cold':'warm',mic).catch(err));
-  buttons('#angles').forEach(b=>b.onclick=()=>void switchTo(take.gas,Number(b.dataset.m)).catch(err));
+  buttons('#gas').forEach((b,i)=>b.onclick=()=>void switchTo(i?'cold':'warm').catch(absent));
+  buttons('#angles').forEach(b=>b.onclick=()=>void switchTo(wanted.gas,Number(b.dataset.m)).catch(absent));
   button('channel').onclick=()=>{ear=1-ear;describe();refresh();};
-  button('experiment').onclick=()=>void switchTo(take.meta.study?edition:'study',mic).catch(err);
+  button('experiment').onclick=()=>void switchTo(wanted.gas==='study'?edition:'study').catch(absent);
   button('compare').onclick=()=>{choose(7);el('shell').scrollIntoView({block:'start'});};
   large.onclick=()=>{
     const t=take.peak(vent);
     if(t!==null)go(t,false);
   };
-  material.onclick=async()=>{
-    if(material.getAttribute('aria-busy')==='true')return;
-    material.setAttribute('aria-busy','true');
-    const label=el('material-name'),old=label.textContent;
-    label.textContent=take.gold?'Preparing silver…':'Preparing 14K gold…';
-    try{await switchTo(take.gas,mic,!take.gold);}
-    catch(e){err(e);}
-    finally{
-      material.removeAttribute('aria-busy');
-      if(label.textContent?.startsWith('Preparing'))label.textContent=old;
-    }
-  };
+  material.onclick=()=>void switchTo(wanted.gas,wanted.m,!wanted.gold).catch(absent);
   el('ladder').onclick=e=>go(sound.duration*(e.offsetX-35)/(el('ladder').clientWidth-46),!!source);
   button('retreat').onclick=()=>{looping=false;go(10.4,true,13.5);};
   button('rising').onclick=()=>{looping=false;go(1.9,true,3.4);};
@@ -847,7 +917,7 @@ async function start(){
   button('sweep').onclick=()=>{looping=false;go(0,true);};
   buttons('nav').forEach(b=>b.onclick=()=>{
     const jump=async()=>{
-      if(take.meta.study&&!await switchTo(edition,mic))return;
+      if((take.meta.study||wanted.gas==='study')&&!await switchTo(edition))return;
       const n=events.findIndex(e=>e[3]===Number(b.dataset.at))+Number(b.dataset.index??0);
       const [a,end]=events[n]!;
       go('onset' in b.dataset?a/1000:(a+end)/2000,!!source);

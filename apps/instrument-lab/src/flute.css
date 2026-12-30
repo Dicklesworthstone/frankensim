@@ -73,6 +73,7 @@ i{display:inline-block;width:19px;height:1px;background:var(--gold);margin:0 5px
 #material:hover{filter:brightness(1.08)}
 #material[aria-pressed=true]{background:linear-gradient(123deg,#8e9daa,#fff 34%,#b9c7ce 62%,#eaf6fa 94%);border-color:#eff8ff;color:#1f2b32}
 #material[aria-busy=true]{cursor:progress;opacity:.82}
+:is(#gas button,#angles button,#experiment)[aria-busy=true]{cursor:progress;box-shadow:inset 0 0 0 1px var(--mint)}
 .assay{border:1px solid currentColor;padding:4px 5px;border-radius:3px;font:bold 12px/1 ui-monospace,monospace;box-shadow:0 1px #fff7,inset 0 1px #fff6}
 .alloy-notes{font-size:13px;line-height:1.5;color:#ced8df;font-variant-numeric:tabular-nums}
 #stock{color:#f3f8ff;margin-right:7px}
@@ -104,6 +105,9 @@ canvas{display:block;width:100%;height:100%}
 #seek,#needle{position:absolute;inset:0;margin:0;width:100%;height:100%;opacity:0}
 #needle{opacity:1;width:2px;background:var(--gold)}
 #needle:before{content:"";position:absolute;top:0;left:-3px;background:var(--gold);border-radius:4px;width:8px;height:8px}
+#notice{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:max-content;max-width:100%;pointer-events:none;
+  padding:3px 9px;border-radius:6px;background:#101b22ed;color:var(--white);font-size:12px;line-height:1.2;text-align:center}
+#notice:empty{display:none}
 .desk{display:grid;grid-template-columns:minmax(0,1fr) clamp(310px,26vw,398px)}
 aside{border-left:1px solid var(--line);display:flex;flex-direction:column}
 .library{min-width:0}

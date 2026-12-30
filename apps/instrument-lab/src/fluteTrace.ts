@@ -55,7 +55,7 @@ function decode(s:string):ArrayBuffer{
   for(let i=0;i<a.length;i++)a[i]=raw.charCodeAt(i);
   return a.buffer;
 }
-async function open(key:string,priority?:RequestPriority):Promise<Response>{
+async function open(key:string,priority?:RequestPriority,signal?:AbortSignal):Promise<Response>{
   const inline=document.getElementById(key);
   if(inline)return new Response(decode(inline.textContent!));
   if(location.protocol==='file:'){
@@ -73,7 +73,7 @@ async function open(key:string,priority?:RequestPriority):Promise<Response>{
       document.head.append(script);
     });
   }
-  const response=await fetch('./'+key,{priority});
+  const response=await fetch('./'+key,{priority,signal});
   if(!response.ok) throw Error('Missing '+key);
   return response;
 }
@@ -395,46 +395,51 @@ export function unpack(bytes:ArrayBuffer,page:Page,slot:number,startMs:number){
 
 // Bound whole-performance storage even after visiting all 24 recordings.
 // A request shares its in-flight promise, but a failed load is retryable.
-// load() can also drop its own entry later.
-export function cache<K,V>(limit:number,load:(key:K,drop:()=>void)=>Promise<V>){
-  const map=new Map<K,Promise<V>>();
-  return (key:K)=>{
-    let task=map.get(key);
-    if(task)map.delete(key);
+// load() can also drop its own entry later. Its signal aborts when another
+// entry takes the place of this one. The entry in use goes last.
+export function cache<K,V>(limit:number,load:(key:K,drop:()=>void,signal:AbortSignal)=>Promise<V>){
+  const map=new Map<K,{task:Promise<V>;line:AbortController}>();
+  return (key:K,inUse=key)=>{
+    let entry=map.get(key);
+    const used=map.get(inUse);
+    if(used){map.delete(inUse);map.set(inUse,used);}
+    if(entry)map.delete(key);
     else{
-      const drop=()=>{if(map.get(key)===task)map.delete(key);};
-      task=load(key,drop);
-      task.catch(drop);
+      const line=new AbortController();
+      const drop=()=>{if(map.get(key)?.line===line)map.delete(key);};
+      entry={task:load(key,drop,line.signal),line};
+      entry.task.catch(drop);
     }
-    map.set(key,task);
-    if(map.size>limit)map.delete(map.keys().next().value!);
-    return task;
+    map.set(key,entry);
+    if(map.size>limit){
+      const [old,{line}]=map.entries().next().value!;
+      map.delete(old);line.abort();
+    }
+    return entry.task;
   };
 }
 // The player reads a recording while it arrives. Its file may come last.
-export async function recordingFile(id:Edition,m:number){
+export async function recordingFile(id:Edition,m:number,signal:AbortSignal){
   const mic=bindings![id].mics[m]!;
-  return {file:await open(id+'/'+mic.name,'low'),mic};
+  return {file:await open(id+'/'+mic.name,'low',signal),mic};
 }
+// Waits, but not past the moment the connection comes back.
+const calm=(ms:number)=>new Promise<void>(resolve=>{
+  const go=()=>{clearTimeout(timer);removeEventListener('online',go);resolve();};
+  const timer=setTimeout(go,ms);
+  addEventListener('online',go);
+});
 const prepared=cache(3,async(id:Edition)=>{
   const binding=bindings![id];
   const data=traceFile(await asset(id,'facts.json',binding.facts));
   const trace=loadTrace(data,id,binding);
-  const {parts}=trace,there=new Set<number>(),asked=new Set<number>();
+  const {parts}=trace,there=new Set<number>(),asked=new Set<number>(),failures=new Map<number,number>();
   if(parts.count!==binding.parts.length)throw Error('Mismatched parts');
-  let delay=1000;
+  let running=0;
   const part=cache(parts.count,async(i:number)=>{
-    try{
-      // The page opens on the first part. The others share the line with the sound.
-      const packed=await asset(id,'fields-'+i+'.bin',binding.parts[i]!,i?'low':undefined);
-      await addPart(new Response(packed),data,parts.ranges(i));
-    }catch(e){
-      // The page asks at every frame. Leave a broken line some time.
-      delay=Math.min(64000,2*delay);
-      await new Promise(resolve=>setTimeout(resolve,delay));
-      throw e;
-    }
-    delay=1000;
+    // The page opens on the first part. The others share the line with the sound.
+    const packed=await asset(id,'fields-'+i+'.bin',binding.parts[i]!,i?'low':undefined);
+    await addPart(new Response(packed),data,parts.ranges(i));
     trace.admit(i);
     there.add(i);
   });
@@ -443,13 +448,26 @@ const prepared=cache(3,async(id:Edition)=>{
   // of the trace finds zeros.
   const has=(seconds:number)=>there.has(partAt(seconds));
   const load=(seconds:number)=>part(partAt(seconds));
-  // Ask for a stretch of the performance. tell() hears once of each part that
-  // was missing, with the error if it failed.
+  // Whether this moment's part has failed and is being asked for again.
+  const failing=(seconds:number)=>failures.has(partAt(seconds));
+  // Ask for a stretch of the performance, three parts at a time and the first
+  // at once. The page asks at every frame. tell() hears of each part that was
+  // missing. After a failure it hears the error at once, and is called again
+  // when the page may ask once more: a broken line gets some time.
   function supply(from:number,to:number,tell:(error?:unknown)=>void){
-    for(let i=partAt(from);i<=partAt(to);i++){
+    const first=partAt(from);
+    for(let i=first;i<=partAt(to);i++){
       if(there.has(i)||asked.has(i))continue;
-      asked.add(i);
-      void part(i).then(()=>undefined,(e:unknown)=>e).then(e=>{asked.delete(i);tell(e);});
+      if(i!==first&&running>2)return;
+      asked.add(i);running++;
+      void part(i).finally(()=>{running--;}).then(()=>{
+        failures.delete(i);asked.delete(i);tell();
+      },async(e:unknown)=>{
+        const n=failures.get(i)??0;
+        failures.set(i,n+1);tell(e);
+        await calm(Math.min(64000,2000*2**n));
+        asked.delete(i);tell();
+      });
     }
   }
   const pages=cache(2,async(p:number)=>{
@@ -471,7 +489,7 @@ const prepared=cache(3,async(id:Edition)=>{
     const p=Math.floor(index/pageSize);
     return unpack(await pages(p),binding.pages[p]!,index%pageSize,trace.meta.windows[index]!);
   }
-  return {...trace,microscope,has,load,supply,id,gas:gasOf(id),gold:id!==gasOf(id)};
+  return {...trace,microscope,has,failing,load,supply,id,gas:gasOf(id),gold:id!==gasOf(id)};
 });
 export function performanceFor(id:Edition){return prepared(id);}
 export type Take=Awaited<ReturnType<typeof performanceFor>>;

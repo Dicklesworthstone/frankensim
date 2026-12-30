@@ -62,6 +62,8 @@ try{
       if(i===4&&width===390)await page.click('#section');
       const before=await position(),initial=await picture();
       await page.waitForFunction(t=>document.querySelector('#seek').valueAsNumber>t+.14,before,{timeout:4000});
+      // A busy machine can need several tenths for one 3D frame.
+      for(let i=0;i<15&&await picture()===initial;i++)await page.waitForTimeout(100);
       assert.ok(await picture()!==initial,'Frozen '+await view.textContent());
       if(await page.isVisible('#stage')){
         // A native node can silently bypass temporal AA, shadow cascades
@@ -188,6 +190,54 @@ try{
     await page.waitForFunction(()=>!document.querySelector('#scale').textContent.includes('arriving'));
     assert.equal(await text('scene-error'),'');
     assert.ok(await picture()!==waiting);
+    // The last choices win together while the old take plays on, and a
+    // recording that nobody wants any more stops downloading.
+    const stopped=[],held=/\/(cold|ice)\/[^/]+\.flac$/;
+    page.on('requestfailed',r=>{const n=held.exec(r.url());if(n)stopped.push(n[1]);});
+    await page.route(held,()=>{});
+    await visit();
+    await page.click('#play');
+    await page.waitForFunction(()=>document.querySelector('#seek').valueAsNumber>.5);
+    const [warm,cold]=await page.locator('#gas button').all(),gold=page.locator('#material');
+    await Promise.all([page.waitForRequest(/\/cold\/[^/]+\.flac$/),cold.click()]);
+    assert.equal(await cold.getAttribute('aria-busy'),'true');
+    await Promise.all([page.waitForRequest(/\/ice\/[^/]+\.flac$/),gold.click()]);
+    assert.equal(await gold.getAttribute('aria-busy'),'true');
+    assert.equal(await page.getAttribute('#play','aria-label'),'Pause');
+    await warm.click();
+    await page.waitForFunction(()=>document.documentElement.dataset.material==='gold');
+    assert.equal(await warm.getAttribute('aria-pressed'),'true');
+    assert.equal(await page.locator('#gas [aria-busy],#material[aria-busy]').count(),0);
+    assert.equal(await page.getAttribute('#play','aria-label'),'Pause');
+    assert.deepEqual(stopped,['cold','ice']);
+    await page.unroute(held);
+    // A call or another app can take the sound away.
+    await page.evaluate(()=>track.context.suspend());
+    await page.waitForSelector('#play[aria-label=Play]');
+    assert.match(await text('status'),/interrupted/);
+    assert.equal(await text('notice'),await text('status'));
+    const rest=await position();
+    await page.click('#play');
+    await page.waitForFunction(rest=>document.querySelector('#seek').valueAsNumber>rest+.3,rest);
+    assert.doesNotMatch(await text('status'),/interrupted/);
+    assert.equal(await page.isVisible('#notice'),false);
+    // Dragging the seek bar over the whole piece asks for the fields of the
+    // place where it stops, not for all of them. A visitor who saves data
+    // does not get them ahead of time.
+    const parts=new Set();
+    page.on('request',r=>{const n=/\/fields-(\d+)\.bin$/.exec(r.url());if(n)parts.add(Number(n[1]));});
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(process.argv[2],{waitUntil:'domcontentloaded'});
+    await page.click('.performance-cover button');
+    await page.waitForSelector('#concert:enabled',{timeout:90000});
+    await page.waitForTimeout(1500);
+    parts.clear();
+    for(let s=10;s<=205;s+=5){await move(s);await page.waitForTimeout(20);}
+    for(let i=0;i<100&&!parts.has(41);i++)await page.waitForTimeout(100);
+    await page.waitForFunction(()=>!document.querySelector('#scale').textContent.includes('arriving'));
+    console.log('dragged over 40 places, fields asked for:',[...parts].join(' '));
+    // A busy machine can draw so slowly that the bar seems to rest.
+    assert.ok(parts.has(41)&&parts.size<=20);
   }
   assert.deepEqual(errors,[]);
 }finally{await browser.close();}

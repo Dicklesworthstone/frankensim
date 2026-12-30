@@ -111,8 +111,17 @@ const tick = 1 / 128, piece = 5, reserve = 3;
  * one source and start another there to join them without a gap. */
 export const soon = (context: AudioContext) => Math.ceil((context.currentTime + .02) / tick) * tick;
 
+// How many voices keep a context's clock standing still, or are just starting
+// it again.
+const holds = new WeakMap<AudioContext, number>();
+const hold = (context: AudioContext, more: number) => holds.set(context, (holds.get(context) ?? 0) + more);
+/** Whether a voice stopped the clock itself to wait for its recording. A
+ * context that is not running and not held was interrupted, by a call say. */
+export const held = (context: AudioContext) => !!holds.get(context);
+
 /** Joins the pieces that have arrived on one audio clock, then hands the rest
- * to the browser's own node. Loops and other speeds need that node at once. */
+ * to the browser's own node. A loop needs all its bars before it starts, any
+ * other speed the whole recording. */
 class ArrivingVoice implements Voice {
   loop = false;
   loopStart = 0;
@@ -156,8 +165,16 @@ class ArrivingVoice implements Voice {
     if (!this.nodes.size) queueMicrotask(() => this.ended());
   }
   private ended() { this.onended?.call(this as unknown as AudioBufferSourceNode, new Event("ended")); }
-  private play(buffer: AudioBuffer, first: number, count: number) {
-    const node = this.context.createBufferSource();
+  /** A copy of `count` frames from `base` on. A native node can keep the
+   * samples it was given, so it never sees a recording with a gap. */
+  private cut(base: number, count: number) {
+    const { buffer } = this, part = this.context.createBuffer(buffer.numberOfChannels, count, buffer.sampleRate);
+    for (let c = 0; c < buffer.numberOfChannels; c++) buffer.copyFromChannel(part.getChannelData(c), c, base);
+    return part;
+  }
+  /** Schedules the next `count` frames. The buffer begins with frame `base`. */
+  private play(buffer: AudioBuffer, base: number, count: number) {
+    const node = this.context.createBufferSource(), offset = (this.frame - base) / buffer.sampleRate;
     node.buffer = buffer;
     node.connect(this.to!);
     this.nodes.add(node);
@@ -168,34 +185,38 @@ class ArrivingVoice implements Voice {
     };
     node.playbackRate.value = this.playbackRate.value;
     if (this.loop) {
-      Object.assign(node, { loop: true, loopStart: this.loopStart, loopEnd: this.loopEnd });
-      node.start(this.when, first / buffer.sampleRate);
-    } else node.start(this.when, first / buffer.sampleRate, count / buffer.sampleRate);
+      const lead = base / buffer.sampleRate;
+      Object.assign(node, { loop: true, loopStart: this.loopStart - lead, loopEnd: this.loopEnd - lead });
+      node.start(this.when, offset);
+    } else node.start(this.when, offset, count / buffer.sampleRate);
     this.frame += count;
     this.when += count / buffer.sampleRate;
   }
   private pump = () => {
     const { context, buffer, arrival } = this, rate = buffer.sampleRate, now = context.currentTime;
     const known = Math.min(this.end, arrival.known), speed = this.playbackRate.value;
-    const joins = !this.loop && speed === 1;
-    if (!arrival.done && !joins && !this.waiting) this.wait();
-    if (!arrival.done && this.waiting && (!joins || known < Math.min(this.end, this.frame + reserve * rate))) return;
+    const joins = !this.loop && speed === 1, bars = Math.ceil(this.loopEnd * rate) + 1;
+    const needs = this.loop ? Math.max(this.frame, bars) : joins ? this.frame + reserve * rate : Infinity;
+    const lacks = !arrival.done && known < Math.min(this.end, needs);
+    if (lacks && !joins && !this.waiting) this.wait();
+    if (lacks && this.waiting) return;
     if (this.when < now) {
       // The clock can run on for a moment before it stands still. Stay with it.
       const late = soon(context) - this.when;
       this.frame = Math.min(this.end, this.frame + Math.round(late * rate * speed));
       this.when += late;
     }
-    if (arrival.done && this.frame < this.end) this.play(buffer, this.frame, this.end - this.frame);
+    if (arrival.done && this.frame < this.end) this.play(buffer, 0, this.end - this.frame);
+    else if (this.loop && this.frame < this.end) {
+      const base = Math.min(this.frame, Math.floor(this.loopStart * rate));
+      this.play(this.cut(base, Math.min(this.end, needs) - base), base, this.end - this.frame);
+    }
     // Two pieces ahead cover a timer that a hidden page slows to one second.
     while (this.frame < this.end && this.when < now + 2 * piece) {
       const left = known - this.frame, tail = known === this.end && left <= piece * rate;
       const count = tail ? left : Math.min(piece * rate, Math.floor(left * 128 / rate) * rate / 128);
       if (!count || (!tail && count < rate / 2)) break;
-      const part = context.createBuffer(buffer.numberOfChannels, count, rate);
-      for (let c = 0; c < buffer.numberOfChannels; c++)
-        buffer.copyFromChannel(part.getChannelData(c), c, this.frame);
-      this.play(part, 0, count);
+      this.play(this.cut(this.frame, count), this.frame, count);
     }
     if (this.frame === this.end) {
       this.finish();
@@ -205,11 +226,14 @@ class ArrivingVoice implements Voice {
   };
   private wait() {
     this.waiting = true;
+    hold(this.context, 1);
     void this.context.suspend();
   }
   private go() {
     this.waiting = false;
-    void this.context.resume();
+    // The clock stands still until resume() has settled.
+    const free = () => { hold(this.context, -1); };
+    this.context.resume().then(free, free);
   }
   /** Nothing more to schedule. What is on the clock plays on. */
   private finish() {

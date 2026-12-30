@@ -21,7 +21,7 @@ const bundle = driver && await build({
 const script = driver && [bundle].flat()[0].output.find(f => f.type === "chunk").code;
 
 async function listen(sha) {
-  const { arrived, arrivingFlac, soon, voice, whole } = await import("/sound.js");
+  const { arrived, arrivingFlac, held, soon, voice, whole } = await import("/sound.js");
   const bytes = new Uint8Array(await (await fetch("/take.flac")).arrayBuffer());
   const rate = 51200, context = new AudioContext({ sampleRate: rate });
   await context.audioWorklet.addModule(URL.createObjectURL(await (await fetch("/tap.js")).blob()));
@@ -32,7 +32,7 @@ async function listen(sha) {
   const wanted = (await context.decodeAudioData(bytes.slice().buffer)).getChannelData(0)
     .map(x => Math.round(x * 32768) / 32768);
   // The line stops at 45 % until the player has run dry for a while.
-  let states = [], open = () => {};
+  let states = [], open = () => {}, interrupted = 0;
   const slow = () => {
     const gate = Promise.withResolvers(), cut = Math.floor(bytes.length * .45);
     open = gate.resolve;
@@ -50,6 +50,7 @@ async function listen(sha) {
   context.onstatechange = () => {
     states.push(context.state);
     if (context.state === "suspended") setTimeout(open, 600);
+    if (context.state !== "running" && !held(context)) interrupted++;
   };
   const listenTo = async ({ sound, at, lasts, loop, join }) => {
     heard.length = states.length = 0;
@@ -105,6 +106,15 @@ async function listen(sha) {
   results.again = await listenTo({ sound: b, at: 8.0625 });
   results.ahead = await listenTo({ sound: await slow(), at: 7.303 });
   results.loop = await listenTo({ sound: await slow(), at: 6.2, loop: [6, 6.5] });
+  // These bars are there. The rest of the recording has still to come.
+  results.bars = await listenTo({ sound: await slow(), at: 2.25, loop: [2, 2.5] });
+  open();
+  // The voices stopped the clock themselves. This time somebody else does.
+  results.waited = interrupted;
+  await context.suspend();
+  await new Promise(r => setTimeout(r, 100));
+  results.interrupted = interrupted;
+  await context.resume();
   const fails = async (file, digest) => {
     try { await whole(await arrivingFlac(new Response(file), digest)); return "accepted"; } catch (e) { return e.message; }
   };
@@ -149,7 +159,9 @@ for (const engine of ["chromium", "webkit"])
       assert.ok(r.loop.equal > 51200 && r.ahead.late < .1 && r.loop.late < .1, shown);
       assert.deepEqual([r.middle.native, r.all.native, r.again.native], [false, false, true]);
       // The clock stands still while something is missing, never otherwise.
-      assert.ok(!r.middle.states.includes("suspended") && !r.again.states.includes("suspended"), shown);
+      for (const part of [r.middle, r.again, r.bars]) assert.ok(!part.states.includes("suspended"), shown);
+      assert.ok(r.bars.equal > 2 * 51200 && r.bars.late === 0, shown);
+      assert.deepEqual([r.waited, r.interrupted], [0, 1], shown);
       for (const part of [r.all, r.ahead, r.loop]) assert.ok(part.states.includes("suspended"), shown);
       assert.match(r.damaged, /recording/);
       assert.match(r.short, /recording/);
