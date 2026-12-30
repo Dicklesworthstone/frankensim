@@ -148,14 +148,15 @@ test("G3. Both plates share the playing clock and use the selected material's mo
     return b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength);
   };
   const raw=file("","cello-prelude"),duration=decodePrelude(raw).count/3000;
-  const gold=file("gold","cello-modes");
-  await assert.rejects(readModes(gold,raw,duration),/another performance/);
-  const wood=await readModes(file("","cello-modes"),raw,duration);
-  const metal=await readModes(gold,file("gold","cello-prelude"),duration);
+  const gold=file("gold","cello-modes"),plates=[3196,3164];
+  await assert.rejects(readModes(gold,raw,duration,plates),/another performance/);
+  await assert.rejects(readModes(file("","cello-modes"),raw,duration,[3143,3112]),/Invalid plate motion/);
+  const wood=await readModes(file("","cello-modes"),raw,duration,plates);
+  const metal=await readModes(gold,file("gold","cello-prelude"),duration,plates);
   assert.notDeepEqual(wood.hz,metal.hz);
   for(const m of [wood,metal]){
     assert.equal(m.hz.length,16);
-    assert.deepEqual(m.sizes,[3196,3164]);
+    assert.deepEqual(m.sizes,plates);
     const out=new Float32Array(6360);
     plateVelocity(m,.2,false,-1,out);
     const expected=out.slice();
@@ -450,6 +451,23 @@ test("G3. The skin sewn between thumb and index loses its fold in both hands",as
   }
 });
 
+test("G0. The gold studio restates every passage of the page that holds only for the hall recital",()=>{
+  const read=path=>readFileSync(new URL(path,import.meta.url),"utf8");
+  const {passages,shell}=JSON.parse(read("../share/cello/gold.json"));
+  let page=read("../cello.html");
+  for(const {at,through,say} of passages){
+    assert.equal(page.split(at).length,2,at);
+    const from=page.indexOf(at),last=through ? page.indexOf(through,from) : from;
+    assert.ok(last>=0,through);
+    page=page.slice(0,from)+say+page.slice(last+(through ?? at).length);
+  }
+  const said=page.replace(/<details id="gold-next-door"[\s\S]*?<\/details>/,"");
+  for(const word of [/\bhall\b/i,/Worcester/,/2\.4 m/,/5,180/,/2,868/,/four corners/])assert.doesNotMatch(said,word);
+  assert.match(said,/723 triangular elements/);
+  assert.match(read("../../../data/instruments/geometry/cello-castelbarco-1697-shell/"+shell),
+    /\ncomponent\tbridge\tmaple\t[\d.]+\t1\t463\t723\t/);
+});
+
 test("G3. The cellist's bent elbows stand inside their sleeves, whose cloth never runs back over itself",async()=>{
   const bytes=name=>{
     const b=readFileSync(join(performanceDir,name));
@@ -727,7 +745,7 @@ test("G3. Shared bow carries a string past the hand transfer and releases it on 
     await verifyRecording(music,name,file(name));
     await assert.rejects(verifyRecording(music,name,file(name,"")),/another performance/);
   }
-  await readModes(file("cello-modes.bin"),raw,music.count/music.rate);
+  await readModes(file("cello-modes.bin"),raw,music.count/music.rate,[3196,3164]);
   await readAir(file("cello-air-prelude.bin"),raw,music.count/music.rate);
   await readPower(file("cello-power.bin"),raw,music.count/3);
 });

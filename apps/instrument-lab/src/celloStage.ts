@@ -12,7 +12,7 @@ import { cellist, STAND, UPRIGHT } from "./celloSeat";
 import { alongGrain, plateVelocity, type PlateModes, type Air } from "./celloAcoustics";
 import { radiation, fieldMap, modalSkin, bridgePixels, bridgeVectors } from "./celloRadiation";
 import { bowModel, bridgeMap, plate, varnishes } from "./luthier";
-import { hallStage, type Hall } from "./hallStage";
+import { hallStage, roomStage, type Hall, type Room } from "./hallStage";
 import { meshedPlate } from "./meshedPlate";
 import { forcePlate, forceRibbon, type ForceSample } from "./forcePlate";
 export type Inspection = {
@@ -26,7 +26,7 @@ export type Inspection = {
   moment?:Float64Array; mean?:number[]; rise?:number[]; bridgeSide?:boolean;
 };
 type Instrument = Pick<Stroke,"spans"|"bowStation"|"rate"> & {
-  room?:Hall;
+  room?:Hall|Room;
   /** Height of the origin above the floor when no hall is named. */
   stand?:number;
   material?:string;
@@ -1026,6 +1026,7 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
   }
   return { material,finish:applyFinish,openBody, stick, contact, notches, perform, feet, stressMap, pick, mark, plateField, axes, temperature, strings, history, bowPlane:()=>bow.rotation.y,
     bowCentre:points[1]!.clone().lerp(points[2]!,.5),
+    plateNodes:plates.map(p=>p.n),
     edgeMarkers,bar: anchor("bass-bar","y",.038), post: anchor("soundpost","z",-.082) };
 }
 
@@ -1127,9 +1128,9 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   const label=document.getElementById("renderer")!,studioLabel="FrankenThreeD · WebGPU · Studio";
   const choice=recitalRenderer(canvas,label,!!(webGPU&&loadRenderer),studioLabel);
   const {scene,cello,studio,polished,key}=celloStudio(stroke.material==="gold-14k-px0314");
-  const room=stroke.room ? hallStage(stroke.room) : undefined;
+  const space=stroke.room,room=space && ("platform" in space ? hallStage(space) : roomStage(space));
   if(room)scene.add(room);
-  const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,axes,temperature,edgeMarkers,strings,history,bowPlane,bowCentre}=makeCello(cello,stroke,stress);
+  const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,plateNodes,axes,temperature,edgeMarkers,strings,history,bowPlane,bowCentre}=makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
   // Whole sleeves run into the coat, and whole arms into the shoulder girdle.
   // Close to a hand from behind the arms are drawn alone.
@@ -1543,6 +1544,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     distance(1);
   };
   return {
+    plateNodes,
     focusPlayer(view:string,layer:Layer,thumb:boolean){
       playerLayer=layer;
       if(view!==playerView || thumb!==followThumb){

@@ -1,5 +1,5 @@
 // Build the recital in dist/cello-site/cello and the playable page in cello/play.
-// cello/gold holds the gold studio, copied from the public address. An upload
+// cello/gold holds the gold studio, built with "build-cello.mjs OUT gold". An upload
 // replaces everything, so it needs all three. STUDIOS serves older recital files.
 {
   "name": "frankensim-cello",

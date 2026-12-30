@@ -1,0 +1,79 @@
+{
+  "card": {
+    "title": "A cello of 14-karat gold plays Bach · FrankenSim",
+    "description": "Hear Bach’s fourth cello suite on a simulated cello of 14-karat gold, beside the same instrument in wood."
+  },
+  "shell": "shell-assembly-h12.5-outline-r24-bem.tsv",
+  "passages": [
+    {
+      "at": "<script type=\"module\"",
+      "say": "<script>if(!location.search)history.replaceState(null,\"\",\"?gold=1\")</script>\n  <script type=\"module\""
+    },
+    {
+      "at": "<a class=\"live\" href=\"/cello/play/\">Play live · MIDI ↗</a>",
+      "say": "<a class=\"live\" href=\"/cello/\">Cello recital ↗</a>"
+    },
+    {
+      "at": "49 · Let the hall ring",
+      "say": "49 · Let the room ring"
+    },
+    {
+      "at": "Mic at <strong>2.4 metres</strong>",
+      "say": "Mic at <strong>1 metre</strong>"
+    },
+    {
+      "at": "The bridge is drawn from the mesh that was solved, 11 mm thick at the feet and 2.5 mm at the strings.",
+      "say": "The bridge is drawn from the mesh that was solved, an even 4.4 mm thick."
+    },
+    {
+      "at": "5,180 triangular elements",
+      "say": "723 triangular elements"
+    },
+    {
+      "at": "across 2,868 nodes",
+      "say": "across 463 nodes"
+    },
+    {
+      "at": "The three markers show the directions of the microphones,",
+      "through": "with a microphone for each ear.",
+      "say": "The three markers lie one metre away. Select one to move the microphone."
+    },
+    {
+      "at": "at the selected microphone, or midway between the pair.",
+      "say": "at the selected microphone."
+    },
+    {
+      "at": "<details id=\"gold-here\">",
+      "through": "</details>",
+      "say": "<details id=\"gold-here\"><summary>What changes in the gold experiment?</summary>\n      <p>The shell, bridge, bass bar, soundpost, neck, blocks, fingerboard, scroll, four solid wires and sleeve use 14-karat yellow gold. The bow, hair, rosin, air and player stay the same. Pegs and tailpiece remain ideal supports. The finish is illustrative.</p>\n      <p>At full length a solid A₃ wire would require about 1,252 MPa, above the alloy’s 1,000 MPa tensile strength. The highest string is tuned to E₃ instead. The player stops it farther up the fingerboard to play the same notes. The performance assumes a rigid support for the heavier instrument.</p>\n      <p>The material card uses <a href=\"https://pxgroup.com/sites/default/files/0314.pdf\">PX 0314</a> density and cold-worked strength. Elastic and thermal properties are estimates. The gold wires change how quickly heat leaves the rosin. Internal friction is assumed. The shell uses a reduced set of shapes that may miss some gold resonances. The model omits sag and failure under load.</p>\n      <p>Both takes use the same score, timing, room, microphone positions and playback gain per pascal. The gold cello is quieter. Peak shows the largest absolute pressure across all three microphones over the entire Prelude. The meter tracks the selected microphone.</p>\n    </details>"
+    },
+    {
+      "at": "A string rarely speaks at once.",
+      "through": "The fingers only have to resist its motion a little to keep it still.",
+      "say": "During rehearsal the player tries different bow pressures when the hair repeatedly slips out of step with waves returning along the string. The final performance runs continuously from rest."
+    },
+    {
+      "at": "all four gold strings also twist",
+      "say": "all four solid gold wires also twist"
+    },
+    {
+      "at": "Look just below the bridge. Each string continues",
+      "through": "comes back from it.",
+      "say": "Look just below the bridge on the G string. A small sleeve, 2.5 g on the wooden cello and 4.0 g on the gold one, changes how the short section rings and how waves return to the bridge."
+    },
+    {
+      "at": "Every microphone and Spectrum include reflections in a hall",
+      "through": "without their shapes.",
+      "say": "The three microphones and Spectrum include reflections in an 8.6 × 12.7 × 5.7 m recital room. A timber wall behind the player returns the first waves. Tiny holes in panels over 8 and 24 mm air pockets dissipate energy at the sides, rear and ceiling. Sound also loses energy as it travels through air at 50% relative humidity. Both cellos use the same room."
+    },
+    {
+      "at": "Blocks at both ends and in the four corners transfer",
+      "say": "End blocks transfer"
+    },
+    {
+      "at": "In wood the strings feel the body’s resonances",
+      "through": "In gold both stop at 5 kHz.",
+      "say": "The model retains structural modes up to 5 kHz."
+    }
+  ]
+}

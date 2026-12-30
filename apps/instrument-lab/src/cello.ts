@@ -243,7 +243,7 @@ async function start() {
     mode.disabled=true;
     el("mode-status").textContent="Loading shell velocities…";
     try{
-      const field=await readModes(await load(takePath(edition)+"cello-modes.bin"),owner,duration);
+      const field=await readModes(await load(takePath(edition)+"cello-modes.bin"),owner,duration,(await scene).plateNodes);
       if(owner!==raw)return;
       const pick=mode.value;
       mode.replaceChildren(new Option("All 16 modes","-1"),
@@ -1114,9 +1114,10 @@ async function start() {
   }
   // Use score landmarks, so the same invitation works with either
   // reading, all three instruments and any duration of the fermata.
+  const place=prelude?.room && "platform" in prelude.room ? "hall" : "room";
   const passages = new Map<number,[string,string]>([
     [1, ["whole","The bow leaps from the lowest string to the highest. Watch the C string keep ringing after the bow leaves it."]],
-    [49, ["air","Listen through the rest. The map shows the direct wave. The microphones also hear the hall."]],
+    [49, ["air","Listen through the rest. The map shows the direct wave. The microphones also hear the "+place+"."]],
     [61, ["spectrum","Follow the bright bands as the fingers alternate F♯ and G. The higher bands make the pitch change easier to see."]],
     [81, ["power","Follow the G and D notches. One finger holds B♭ while another taps E♭ and lifts to let the open D ring."]],
     [90, ["whole","Watch the stopped notes descend from high D. Each jump to another string changes the angle of the bow."]],

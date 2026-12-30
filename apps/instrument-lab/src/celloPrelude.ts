@@ -1,4 +1,4 @@
-import type { Hall } from "./hallStage";
+import type { Hall, Room } from "./hallStage";
 
 // Read the compact performance export from tools/cello_prelude.py.
 // The audio stays at 48 kHz. Each probe spans 16 audio frames.
@@ -7,7 +7,7 @@ export type Recording = "cello-pair.mp3" | "cello-prelude.mp3" | "cello-centre.f
 type Header = {
   player?:string; playedStrings?:number[]; fingering?:number[];
   edges?:string; reading?:"recital"; bearing?:[number,number][];
-  room?:Hall;
+  room?:Hall|Room;
   material?:"wood"|"gold-14k-px0314"; tuning?:number[]; modes?:number; scalePa:number;
   audio?:Partial<Record<Recording,string>>;
   sharedBowOffsetsM?:number[]; sharedBowRollM?:number[];

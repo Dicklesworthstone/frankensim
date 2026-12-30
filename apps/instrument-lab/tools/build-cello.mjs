@@ -1,5 +1,8 @@
 // Build the recital in the cello Worker's /cello/ directory. The playable
 // page builds separately under /cello/play/. Both use the same share art.
+// "build-cello.mjs OUT gold" builds the gold studio for /cello/gold/ from the
+// same page. Its takes are older, so share/cello/gold.json names the body they
+// were solved on and what the page says of them.
 import { build } from "vite";
 import { shareTags } from "../cloudflare/studios.mjs";
 import { fileURLToPath } from "node:url";
@@ -10,6 +13,7 @@ import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 const root = fileURLToPath(new URL("../",import.meta.url));
 const outDir = resolve(process.argv[2]);
+const studio = process.argv[3]==="gold";
 const sibling = resolve(root,"../../..","franken_threed");
 const performanceDir=resolve(process.env.CELLO_PERFORMANCE_DIR ?? resolve(root,"src/cello-performance"));
 // Keep the original signed samples and scales. Include the extra second
@@ -26,6 +30,21 @@ function emit(name,bytes,ext="bin",draft=undefined){
 mkdirSync(resolve(outDir,"assets"),{recursive:true});
 const share = file => readFileSync(resolve(root,"share/cello",file));
 const card = JSON.parse(share("meta.json"));
+const own = studio ? JSON.parse(share("gold.json")) : undefined;
+// Say what holds for the studio's own takes. A passage that has moved or changed
+// in the page stops the build: it has to be read again for this studio too.
+function restate(page){
+  for(const {at,through,say} of own.passages){
+    const from=page.indexOf(at), last=through ? page.indexOf(through,from) : from;
+    if(from<0 || last<0 || page.indexOf(at,from+1)>=0)throw new Error("gold.json does not match the page at: "+at);
+    page=page.slice(0,from)+say+page.slice(last+(through ?? at).length);
+  }
+  return page;
+}
+if(studio){
+  restate(readFileSync(resolve(root,"cello.html"),"utf8"));
+  Object.assign(card,own.card);
+}
 for (const kind of ["opengraph","twitter"]) {
   card[kind]=emit(kind+"-image",share(kind+"-image.png"),"png").slice(2);
 }
@@ -57,7 +76,7 @@ function boxFlac(file,digest){
   throw new Error("The box does not hold the frames of "+file);
 }
 for(const name of ["cello-stroke.bin","cello-rocking.bin","cello-bridge.bin","cello-performance/cello-air-stroke.bin"])
-  asset(name,resolve(root,"src",name));
+  asset(name,studio && name==="cello-bridge.bin" ? resolve(performanceDir,name) : resolve(root,"src",name));
 let score;
 // Without a gold take the page links to the gold studio at ./gold/.
 for(const folder of ["","gold","shared"].filter(f=>f!=="gold" || existsSync(resolve(performanceDir,f)))){
@@ -117,6 +136,10 @@ const bundle = await build({
   define:{__CELLO_PAGES__:JSON.stringify(pageIndex)},
   plugins:[{
     name:"cello-performance",
+    enforce:"pre",
+    resolveId(id,importer){
+      if(studio && id.includes("/shell-assembly-"))return resolve(dirname(importer),dirname(id),own.shell)+"?raw";
+    },
     load(id){
       if(id===resolve(root,"src/celloAssets.ts"))return "export const assets="+JSON.stringify(assets);
     },
@@ -137,8 +160,9 @@ const files = output.map(item => {
   mkdirSync(dirname(path),{recursive:true});
   let content=item.type === "chunk" ? item.code : item.source;
   if (name==="index.html") {
-    content=String(content).replace(/<meta name="description"[^>]*>/,shareTags("cello",card))
+    content=String(content).replace(/<meta name="description"[^>]*>/,shareTags("cello",card,studio ? "gold/" : ""))
       .replace(/<title>[^<]*<\/title>/,"<title>"+card.title+"</title>");
+    if(studio)content=restate(content);
   }
   writeFileSync(path,content);
   return name;

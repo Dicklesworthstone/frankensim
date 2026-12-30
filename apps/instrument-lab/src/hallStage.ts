@@ -1,4 +1,5 @@
 import * as T from "three";
+import { recitalStage } from "./luthier";
 
 /** A rectangular hall as the solver heard it, in metres. Axes of the page: x
  * across the platform, y up, z from the stage wall towards the audience. */
@@ -10,6 +11,19 @@ export type Hall = {
   microphones?:[x:number,z:number,y:number][];
   pair?:[x:number,z:number,y:number][];
 };
+
+/** A room without a platform or seats: the player sits on its floor. */
+export type Room = Pick<Hall,"size"|"source">;
+
+/** Its floor, its four timber walls with their lamps, and its ceiling. */
+export function roomStage(room:Room):T.Group {
+  const group=recitalStage(room),[across,length,height]=room.size,[x,z,y]=room.source;
+  const ceiling=new T.Mesh(new T.PlaneGeometry(across,length),new T.MeshBasicMaterial({color:0x0b1019}));
+  ceiling.rotation.x=PI/2;
+  ceiling.position.set(across/2-x,height-y,length/2-z);
+  group.add(ceiling);
+  return group;
+}
 
 const {PI,sin,floor,round}=Math;
 // The same wood on every visit.

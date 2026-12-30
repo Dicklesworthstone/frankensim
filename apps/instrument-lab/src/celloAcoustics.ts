@@ -22,7 +22,8 @@ export async function readPower(buffer:ArrayBuffer,take:ArrayBuffer,ms:number){
 
 export type BridgePower=ReturnType<Awaited<ReturnType<typeof readPower>>>;
 
-export async function readModes(buffer:ArrayBuffer,take:ArrayBuffer,seconds:number):Promise<PlateModes>{
+/** plates: how many nodes the drawn top and back have. */
+export async function readModes(buffer:ArrayBuffer,take:ArrayBuffer,seconds:number,plates:number[]):Promise<PlateModes>{
   const view=new DataView(buffer);
   const start=8+view.getUint32(4,true);
   const meta=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,8,start-8)));
@@ -32,7 +33,7 @@ export async function readModes(buffer:ArrayBuffer,take:ArrayBuffer,seconds:numb
   const {sizes,hz,rate,count}=meta;
   const nodes=sizes[0]+sizes[1];
   if(view.getUint32(0)!==0x504c5631 || start%4 || sizes.length!==2 ||
-    sizes[0]!==3196 || sizes[1]!==3164 || hz.length!==16 ||
+    sizes[0]!==plates[0] || sizes[1]!==plates[1] || hz.length!==16 ||
     !hz.every((f:number)=>f>0 && f<rate/2) || rate!==1500 || count!==Math.ceil(seconds*rate-1e-6) ||
     buffer.byteLength!==start+hz.length*(count+nodes*4))throw new Error("Invalid plate motion");
   const shapes=new Float32Array(buffer,start,nodes*hz.length);
