@@ -92,15 +92,17 @@ fn a_cylinder_on_a_scene_flywheel_does_what_the_engine_system_does() {
     let mut card = OttoEngineCard::nominal_1877_four_stroke();
     card.prony_brake_torque_nm = 0.0;
     let mut engine = OttoFourStrokeSystem::new(card).unwrap();
-    engine.advance(1.0, 5.0e-4).unwrap();
+    // From 180 rpm two cycles take about 1.1 s. The end stands in the middle of the third.
+    let duration_s = 1.3;
+    engine.advance(duration_s, 5.0e-4).unwrap();
     let reference = engine.snapshot();
     let scene = run(&on_a_flywheel(
         &[("c", "")],
         card.bearing_viscous_nm_s_per_rad,
         card.initial_rpm * TAU / 60.0,
-        1.0,
+        duration_s,
     ));
-    assert!(reference.completed_cycles >= 2);
+    assert_eq!(reference.completed_cycles, 2);
     for (path, expected) in [
         ("wheel.angular_velocity_rad_s", reference.omega_rad_s),
         ("c.crank_angle_rad", reference.crank_angle_rad),
