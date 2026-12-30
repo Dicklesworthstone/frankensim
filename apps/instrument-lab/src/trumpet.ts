@@ -1,7 +1,7 @@
 import "./trumpet.css";
 import {openPerformance} from "./openPerformance";
 import {readBore,type Bore} from "./trumpet/model";
-import {Outdated,Pages,bytes,BODY,DRIVE,TIP,type Source,type Take,type Vibration} from "./trumpet/take";
+import {Outdated,Pages,bytes,written,BODY,DRIVE,TIP,type Source,type Take,type Vibration} from "./trumpet/take";
 import type {Live} from "./trumpet/live";
 import * as plot from "./trumpet/plots";
 import type {Focus,Frame,stage} from "./trumpet/stage";
@@ -488,7 +488,7 @@ function lipsView(c:CanvasRenderingContext2D,w:number,h:number,p:Source,q:plot.L
 function aside(p:Source,d:Float32Array,v:Vibration,phase:number,q:plot.Lips,down:number[],key:string,sounding:boolean,fine:boolean,note:Take["score"][number]|undefined){
   // The name is the written note's, and the cents say how far the lips are from it.
   const hz=RATE/v.period,now=cursor/RATE,last=note??p.take.score.filter(m=>now>=m[0]).at(-1);
-  const name=last?last[2].replace("'","").replace("b","♭"):plot.pitchName(hz).name,cents=Math.round(1200*Math.log2(hz/plot.written(name)));
+  const name=last?last[2].replace("'","").replace("b","♭"):plot.pitchName(hz).name,cents=Math.round(1200*Math.log2(hz/written(name)));
   // Lips that are starting, running down or in the middle of a trill have no pitch to compare.
   const edge=note?Math.min(.06,.3*(note[1]-note[0])):0,steady=note&&note[1]-note[0]>.12&&now>note[0]+edge&&now<note[1]-edge;
   put("noteName",sounding?name:"Rest");

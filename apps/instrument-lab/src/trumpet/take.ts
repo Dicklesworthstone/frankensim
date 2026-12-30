@@ -1,6 +1,11 @@
 // One solved take as tools/trumpet-pack.py wrote it: moving pages (the player's controls and one whole vibration of the air every
 // 40 ms) and sample pages (the lips at every frame). Every file is named with its digest in index.json and checked on arrival.
 export type Note=readonly[start:number,end:number,name:string,how:string];
+const NAMES=["C","D♭","D","E♭","E","F","G♭","G","A♭","A","B♭","B"];
+/** The name of a key as MIDI counts them: 70 is B♭4. */
+export const nameOf=(key:number)=>NAMES[key%12]!+(Math.floor(key/12)-1);
+/** The frequency of a note by that name, at A4 = 440 Hz. */
+export const written=(name:string)=>440*2**((NAMES.indexOf(name.slice(0,-1))+12*Number(name.slice(-1))-57)/12);
 export type Take={
   /** `reach`: the largest pressure a place ever has, as a part of the largest anywhere. Its stored bytes are parts of that. */
   id:string;seconds:number;rate:number;places:[string,number][];reach:number[];step:number;phases:number;

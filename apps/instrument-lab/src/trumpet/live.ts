@@ -10,7 +10,7 @@ import {KEPT,LiveTake,placesOf} from "./liveTake";
 import type {FromWind,Gesture,ToWind} from "./liveWind";
 import type {Bore} from "./model";
 import {listed} from "./plots";
-import type {Take} from "./take";
+import {nameOf,type Take} from "./take";
 
 export type Setup={
   bore:Bore;
@@ -30,8 +30,6 @@ export type Setup={
 };
 export type Live=Awaited<ReturnType<typeof playLive>>;
 
-const FLAT=["C","D♭","D","E♭","E","F","G♭","G","A♭","A","B♭","B"];
-export const nameOf=(note:number)=>FLAT[note%12]!+(Math.floor(note/12)-1);
 const isBlack=(note:number)=>[1,3,6,8,10].includes(note%12);
 // Two rows of the computer's keys lie like a piano's: the lower ones from E3 to G4, the upper ones from A4 to B♭5.
 const CODES=["KeyZ","KeyX","KeyD","KeyC","KeyF","KeyV","KeyG","KeyB","KeyN","KeyJ","KeyM","KeyK","Comma","Period","Semicolon","Slash",
@@ -90,8 +88,9 @@ export async function playLive(o:Setup){
     shape(key,stamp);
     const tongued=again||o.start.value==="tongue"&&!key.read?.().legato;
     gesture({press:{note:key.note,strength:told.strength,tongued}},stamp);
-    sounding=key.note;frozen=-1;
+    sounding=key.note;thaw();
   }
+  function thaw(){frozen=-1;take?.go();}
   function release(stamp?:number){
     if(sounding<0)return;
     sounding=-1;gesture({release:true},stamp);
@@ -232,8 +231,7 @@ export async function playLive(o:Setup){
       o.status.textContent="Ready";
       catchUp();
     }
-    // While the picture is held still nothing may push out what it shows.
-    else if("seen" in data){if(frozen<0)take?.add(data.seen);}
+    else if("seen" in data)take?.add(data.seen);
     else if("played" in data){const {note,frame}=data.played;if(note===undefined)take?.stop(frame);else take?.note(nameOf(note),frame);}
     else if("clock" in data){
       clock=data.clock;asleep=false;
@@ -281,8 +279,8 @@ export async function playLive(o:Setup){
       return frozen>=0?frozen:Math.max(0,Math.min(take.end-1,now));
     },
     /** Hold the picture still at an engine frame that is still kept. The next note lets it run again. */
-    freeze(frame:number){if(take)frozen=Math.max(take.end-(KEPT-.1)*RATE,Math.min(take.end-1,Math.round(frame)));},
-    thaw(){frozen=-1;},
+    freeze(frame:number){if(!take)return;take.hold();frozen=Math.max(take.end-(KEPT-.1)*RATE,Math.min(take.end-1,Math.round(frame)));},
+    thaw,
     /** The seat that is heard. It stays when the answer of the next one does not load. */
     get seat(){return seat;},
     sit,rest,tongue,

@@ -12,10 +12,10 @@ import worker from "../cloudflare/trumpet.mjs";
 import { quickNormals, softNormals } from "../src/anatomy/softNormals.ts";
 import { RingReader, RingWriter, closeRing, ringMemory } from "../src/live/ring.ts";
 import { harmonic, size, splitWaves } from "../src/ductWaves.ts";
-import { DRIVES, LIMBS, LivePlayer, PAST, PICTURE, PROBES, RATE, ROW, SNAP, STILL } from "../src/trumpet/livePlayer.ts";
+import { DRIVES, hz, LIMBS, LivePlayer, NOTES, PAST, PICTURE, PROBES, RATE, ROW, SNAP, STILL } from "../src/trumpet/livePlayer.ts";
 import { KEPT, LiveTake, placesOf } from "../src/trumpet/liveTake.ts";
 import { radiusAt, readBore } from "../src/trumpet/model.ts";
-import { BODY, Outdated, Pages, TIP } from "../src/trumpet/take.ts";
+import { BODY, nameOf, Outdated, Pages, TIP, written } from "../src/trumpet/take.ts";
 
 test("G0 · the sound thread plays every frame that an engine wrote into shared memory, once and in order", () => {
   const memory = ringMemory(), head = new Int32Array(memory, 0, 8), out = new Float32Array(128);
@@ -222,6 +222,19 @@ test("G1 · six seconds of a running engine are read back sample for sample, als
   assert.deepEqual([...take.body(take.end - 1)], [...Array(BODY.finger).keys(), ...[2, 1, 0].flatMap(k => [0, 1, 2, 3, 4, 5].map(j => BODY.finger + 6 * k + j))]);
   assert.equal(take.history(TIP.gap, frame + 10 * PICTURE + 5, 10), undefined);
   assert.equal(take.vibration(frame + 11 * PICTURE - 1), undefined);
+  // Held still, it shows what it showed. Let go long after, it shows the newest pictures, also when the engine sends no more.
+  for (frame += 11 * PICTURE; take.vibration(take.end - 1) === undefined; frame += PICTURE) take.add(picture(frame));
+  const shown = take.end, still = take.history(TIP.gap, shown - 1, 400); take.hold();
+  for (let i = 0; i < 2 * shelf / PICTURE; i++, frame += PICTURE) take.add({ ...picture(frame), probes: new Float32Array(PICTURE * PROBES) });
+  take.hold(); assert.equal(take.end, shown); assert.deepEqual(take.history(TIP.gap, shown - 1, 400), still);
+  take.go(); assert.equal(take.end, frame);
+  assert.deepEqual([...take.history(TIP.gap, frame - 1, 400)], Array(400).fill(0), "nothing vibrates any more"); assert.ok(take.vibration(frame - 1));
+  take.add(picture(frame)); assert.equal(take.end, frame + PICTURE, "and it runs on");
+});
+
+test("G0 · every key has a name that leads back to its pitch", () => {
+  for (const key of NOTES) assert.ok(Math.abs(written(nameOf(key)) / hz(key) - 1) < 1e-9, nameOf(key));
+  assert.equal(nameOf(61), "D♭4"); assert.equal(written("G♭4").toFixed(2), "369.99");
 });
 
 test("G4 · a page that does not come is asked for again after a rest, not with every picture, and is there once it comes", async t => {

@@ -1,7 +1,7 @@
 // The last seconds of live playing, kept so that the views read them exactly as they read a solved take (take.ts).
 // Every number here came out of the running engine (liveWind.ts). Between two of them the curves are joined smoothly.
 import type {Bore} from "./model";
-import {PAST,PICTURE,PROBES,RATE,SNAP,DRIVES,LIMBS} from "./livePlayer.ts";
+import {PAST,PICTURE,PROBES,RATE,SNAP,STILL,DRIVES,LIMBS} from "./livePlayer.ts";
 import type {Seen} from "./liveWind";
 import {BODY,TIP,type Note,type Source,type Take,type Vibration} from "./take.ts";
 
@@ -40,6 +40,7 @@ export class LiveTake implements Source{
   private readonly limbs=new Float32Array(PICTURES*LIMBS);private readonly drives=new Float32Array(PICTURES*DRIVES);
   /** Engine frames held: from `first` up to, not including, `end`. And the pictures of the body, each made at its last frame. */
   private first=0;end=0;private made=0;private from=0;
+  private waiting:Seen[]|undefined;
   /** `walls`: how many of the bell's shapes, from the lowest up, the engine solves. The others stay at rest. */
   constructor(places:Take["places"],like:Take,walls:number){
     this.walls=walls;this.wide=places.length+walls;this.air=new Int16Array(SNAPS*this.wide);
@@ -50,7 +51,14 @@ export class LiveTake implements Source{
   note(name:string,at:number){this.stop(at);this.notes.push([at/RATE,Infinity,name,"T"]);if(this.notes.length>64)this.notes.shift();}
   stop(at:number){const last=this.notes.at(-1);if(last&&last[1]===Infinity)this.notes[this.notes.length-1]=[last[0],at/RATE,last[2],last[3]];}
 
-  add({frame,probes,air,body,drive}:Seen){
+  /** While the picture is held still nothing may push out what it shows. The newest pictures wait, as many as a view needs to see that
+   *  nothing vibrates: an engine that has gone to sleep meanwhile sends no more. */
+  hold(){this.waiting??=[];}
+  go(){const seen=this.waiting;this.waiting=undefined;seen?.forEach(s=>this.add(s));}
+
+  add(seen:Seen){
+    if(this.waiting){if(this.waiting.push(seen)*PICTURE>STILL)this.waiting.shift();return;}
+    const {frame,probes,air,body,drive}=seen;
     if(frame!==this.end||air.length!==PICTURE/SNAP*this.wide){this.first=frame;this.from=this.made;}
     if(air.length!==PICTURE/SNAP*this.wide){this.end=frame+PICTURE;this.first=this.end;return;}
     // The engine works in blocks that divide the shelf, so a picture may run over its end by a block.
