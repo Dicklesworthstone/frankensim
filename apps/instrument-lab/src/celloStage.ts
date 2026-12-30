@@ -1176,7 +1176,8 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   // The focus plane passes through the selected landmark. Use a flat
   // projection only for the metric polar slice and receiver positions.
   const focus=1.65;
-  const lensCamera=new T.PerspectiveCamera(35,1,.08,30);
+  // From anywhere in the hall its farthest corner stays in the picture.
+  const lensCamera=new T.PerspectiveCamera(35,1,.08,stroke.room ? Math.hypot(...stroke.room.size) : 30);
   const fieldCamera=new T.OrthographicCamera(-1,1,1,-1,.08,6);
   let camera:Lens=lensCamera;
   const target = new T.Vector3();
