@@ -5,6 +5,7 @@ import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, writeFile
 import { createHash } from "node:crypto"
 import { dirname, resolve, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { packPage } from "./duduk-pack.mjs"
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"..")
 const [out,wasm,...sets]=process.argv.slice(2)
@@ -37,7 +38,9 @@ for(const [i,id] of ["low","a","gold"].entries()){
     ...["centre","reed","foot","direct","audience"].map(s=>[s+".flac",m.audio[s]])]){
     const source=join(sets[i],filename)
     if(hash(source)!==sha)throw Error("Mismatched "+id+"/"+filename)
-    copy(source,join(dest,filename))
+    if(filename.endsWith(".bin"))
+      writeFileSync(join(dest,filename.replace("bin","pack")),await packPage(readFileSync(source)),{flag:"wx"})
+    else copy(source,join(dest,filename))
   }
 }
 const method=resolve(root,"../../data/instruments/phrases/duduk.md")

@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import worker from "../cloudflare/duduk.mjs";
+import { packPage } from "../tools/duduk-pack.mjs";
+import { pageBytes, steps, tip, unpackPage } from "../src/dudukPage.ts";
 import { orderAt, pressureBands, pressureBars, projectColumn, strongestBand, timeOffset, windowSize } from "../src/dudukSpectrum.ts";
 
 test("G3 · inflating the cheeks leaves the lip seal on both moving blades", async t => {
@@ -54,6 +56,24 @@ test("G3 · duduk links preserve the query and only redirect documents", () => {
     [old + "/file", "explorer"], [old + "-study", "explorer"], ["/duduks", "site"]]) {
     const req = request(path);
     assert.deepEqual(worker.fetch(req, env), [target, req.url]);
+  }
+});
+
+test("G0 · a packed page of measurements comes back byte for byte, a cut one is refused", async () => {
+  const whole = file => file.buffer.slice(file.byteOffset, file.byteOffset + file.length);
+  // Noise in every byte, so each float pattern and each jump between two
+  // 16-bit values is there. Then a page of silence with the largest jumps.
+  const noise = Buffer.alloc(pageBytes), leaps = Buffer.alloc(pageBytes);
+  let seed = 9;
+  for (let i = 0; i < pageBytes; i++) noise[i] = (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) >>> 24;
+  for (const [at, rows, columns] of [tip, ...steps])
+    for (let i = 0; i < rows * columns; i++)
+      leaps.writeInt16LE((Math.floor(i / columns) + i) % 2 ? 32767 : -32768, at + 2 * i);
+  for (const page of [noise, leaps]) {
+    const file = await packPage(page);
+    assert.ok(Buffer.from(await unpackPage(whole(file))).equals(page));
+    await assert.rejects(unpackPage(whole(file.subarray(0, file.length - 9))));
+    await assert.rejects(unpackPage(whole(file.subarray(0, 5000))));
   }
 });
 

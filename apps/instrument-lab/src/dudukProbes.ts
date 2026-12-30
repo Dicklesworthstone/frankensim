@@ -2,6 +2,8 @@ import type {Geometry, Probe, stage} from './dudukStage'
 import type {Fingering} from './dudukMidi'
 import {breathView,lipSection} from './dudukBreath'
 import {Spectrum,windowSize,strongestBand,pressureBands,pressureBars,projectColumn} from './dudukSpectrum'
+import Unpacker from './dudukPageWorker.ts?worker&inline'
+import {asking} from './askWorker'
 export const rate=48000
 // Corresponds to profile::player::OBSERVATIONS in fs-wind-live.
 export const jointsWidth=140
@@ -17,11 +19,21 @@ export async function get(url:string,sha?:string,signal?:AbortSignal){
   const res=await fetch(url,{signal})
   if(!res.ok)throw Error('Missing '+url)
   const bytes=await res.arrayBuffer()
-  if(sha){
-    const actual=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('')
-    if(actual!==sha)throw Error('Digest mismatch · '+url)
-  }
+  if(sha)await verify(bytes,sha,url)
   return bytes
+}
+async function verify(bytes:ArrayBuffer,sha:string,url:string){
+  const actual=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('')
+  if(actual!==sha)throw Error('Digest mismatch · '+url)
+}
+let unpack:((file:ArrayBuffer,handOver:Transferable[])=>Promise<ArrayBuffer>)|undefined
+/** A page of the solve's own numbers. Its digest is checked once it is unpacked. */
+async function getPage(url:string,sha:string,signal:AbortSignal){
+  const file=await get(url,undefined,signal)
+  unpack??=asking<ArrayBuffer,ArrayBuffer>(new Unpacker())
+  const page=await unpack(file,[file])
+  await verify(page,sha,url)
+  return page
 }
 
 export class Pages{
@@ -52,7 +64,7 @@ export class Pages{
     if(running)return running
     const controller=new AbortController()
     this.requests.set(i,controller)
-    const work=get(this.path+i+'.bin',this.take.pages[i],controller.signal).then(data=>{
+    const work=getPage(this.path+i+'.pack',this.take.pages[i]!,controller.signal).then(data=>{
       if(controller.signal.aborted)return
       if(data.byteLength!==playerOffset+jointsWidth*(4+2*1000))throw Error('Invalid probe page')
       this.cache.set(i,data)
