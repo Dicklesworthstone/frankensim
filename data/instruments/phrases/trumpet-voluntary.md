@@ -8,7 +8,7 @@ trumpet yourself.
 
 Nothing in the sound is recorded, sampled, equalised or corrected. The recording named on the page decided the notes, their times, how
 strongly each is played against its neighbours and how the long ones swell. It did not decide the tone, the level or the tuning, with two
-exceptions that are named below: five passing notes, and how light the lips are on sixteen quick ones.
+exceptions that are named below: six passing notes, and how light or heavy the lips are on eighteen quick ones.
 
 ## What to look for
 
@@ -31,7 +31,8 @@ second. **Bones and tendons** in **Hands** shows the pull of both tendons of eac
 from the lungs through the windpipe and over the tongue to the lips. Solved there are the volumes of the lungs, the descent of the
 diaphragm, the gap over the tongue, the turn of the jaw and the three valve fingers. The rest is drawn by eye from common anatomy and
 fits no measured person: the section of the head, the voice box, the windpipe, the ribs and the muscles of the arms. The ribs swing
-with the solved volume of the lungs. The voice box, the windpipe and the muscles of the arms do not move.
+with the solved volume of the lungs. The voice box, the windpipe and the muscles of the arms do not move. The clothes are drawn too, with
+their folds.
 
 ## The instrument
 
@@ -193,7 +194,7 @@ the recording's own two channels lie 1.7 dB apart. E♭5 and G5 came 1.6 and 1.4
 
 In the opening call no organ hides anything, so its 18 notes were read more finely at that place. Each was compared with the recorded one in
 four bands from 300 Hz to 8 kHz, after the middle difference over all 18 had been thrown away, and 14 strengths were moved for it. In the
-flourish at 4.7 s the low F has gained 6 dB in the list, and the B♭4 after it, which had covered it, lost 19. Inside the three held notes the
+flourish at 4.7 s the low F has gained 6 dB in the list, and the B♭4 after it, which had covered it, lost 7. Inside the three held notes the
 breath follows the recorded course of three groups of harmonics (1 to 3, 4 to 8, 9 to 18), each weighed against its own mean in the note.
 AI models that can hear put the call with these strengths nearer to the recording than the one before in 31 of 48 answers. The first note
 of the piece is blown in more gently than that reading asks, by 9 dB in the list at its start. A start gentler still by 1 dB, and by
@@ -207,17 +208,25 @@ because the AI models that listened put it behind. Between 47 and 60 s the weigh
 then read once more by the ways above.
 
 Quick notes that only lead to the next one are touched and not played out, and the trumpeter's lips do not climb all the way to them.
-Five such notes, at 4.8, 4.9, 5.9, 40.9 and 71.1 s, were solved in their places with several strengths and with lips a little slack for
-them. Kept was what comes nearest to the recorded note in pitch and in the weight of its fourth to eighth harmonics. So for these five
-the recording's pitch and brightness do enter, as the measure of how little the player gives them. Two of them have slacker lips now, by
-12 and 22 cents, and one has lips 6 cents tighter.
+Five such notes, at 4.8, 4.9, 5.9, 40.9 and 71.1 s, were solved in their places with several strengths and with lips a little slack or
+tight for them. Kept was what comes nearest to the recorded note in pitch and in the weight of its fourth to eighth harmonics. So for
+these five the recording's pitch and brightness do enter, as the measure of how little the player gives them. Two of them have slacker
+lips now, by 22 and 24 cents, and two have tighter ones, by 6 and 8 cents.
+
+The first two belong to the climb F4, B♭4, D5 at 4.7 s, which takes three tenths of a second. It was worked out as one figure, together
+with the high F before it. That F stands 27 cents over its name in the recording, in both channels, and the lips are 31 cents tighter for
+it. The B♭4 lies 43 cents under its name there. Asked for 38 of them, the solved one fell by 126, so the lips are only 24 cents slacker,
+and at the bell it sounds about 25 cents low. It has 1.2 times the mass of the call's other quick notes of its name, and the D5 has 0.66
+times. The F4 and the B♭4 open with 20 % more breath. Two ways of playing the figure were set beside the recording: this one, and one
+with lips of the usual mass, hardly any extra breath and no change of tension on the F and the B♭4. AI models that can hear put this one
+nearer in 21 of 32 answers, and in 10 of the 12 that were not marked as a guess.
 
 The opening call is played with lighter lips than the tune. About a third as much of them moves (0.35 times), which is 0.06 g at B♭4 for
 both, the weight of a strip 7 mm wide, 2 mm tall and 2 mm thick from each lip. The breath and the tension that suit such lips were found on
 the solved trumpet alone: each note is in tune, and at the bell about as loud as heavier lips make it with 20 Pa for each hertz. They need
 11.7 Pa for that, and they speak without the push of breath that opens a note of the tune. The call is blown a tenth harder, at 12.9 Pa (see
 The church). Lips as light as these play the low F a third of a semitone flat, so the call's two low Fs keep the heavier ones, with 26.9 Pa
-and a push of 3 %. That the call has light lips and the tune has not was
+and a push of 3 %, or of 20 % in the climb at 4.7 s. That the call has light lips and the tune has not was
 chosen by listening. AI models that can hear put the call with light lips nearer to the recording in 18 of 24 judgements (its low Fs were up to
 1.5 dB weaker in that trial), and the whole piece with light lips in 24 of 108. With the starts of the tune practised again for light
 lips it was 11 of 64.
@@ -226,9 +235,9 @@ Both low Fs of the call have lips of their own. The one at 2.6 s is lighter and 
 lips are 45 % heavier than a low F's usual ones, 1.3 % tighter, and reach 31 % farther into the cup (`mass`, `hold` and `reach` in the last
 column, each a part of the usual value). The amounts come from what sets the two low Fs of the recording apart, harmonic by harmonic. So the
 recording decides how this F differs from the other, and the tone of a low F stays the model's. Of 24 answers about the opening, 21 put the
-call with this F nearer to the recording. The other one, at 4.7 s, begins the flourish and lasts 50 ms. On a low F's usual lips its
+call with this F nearer to the recording. The other one, at 4.7 s, begins the flourish and lasts 37 ms. On a low F's usual lips its
 vibrations differed in length by 31 cents from one to the next, and in the recording's two channels by 7 and 8. With lips 20 % heavier that
-reach as far into the cup as the first one's they differ by 11.
+reach as far into the cup as the first one's they differ about as little as the recorded ones.
 
 Two held notes of the call have heavier lips than its quick ones. In the B♭s at 0.9 and 1.6 s 1.6 times as much moves, with more
 breath, so that they stay as loud and are less bright. How much heavier these lips are was chosen by listening, among 1.3, 1.45 and 1.6
@@ -334,10 +343,10 @@ both channels of the recording. On 14 notes of the call and 12 of the tune the t
 | What | Value | Kind |
 |---|---|---|
 | Lung pressure | 19.25 Pa for each hertz of the note in the tune, times 1.22 on the low F and 0.92 to 1.02 on the others. In the opening call 12.9 Pa, times 0.98 to 1.17, and 26.9 Pa on its two low Fs. 19.4 kPa at the most | choice, made by listening from the player's side (see The church). N. H. Fletcher and A. Tarnopolsky (1999) found a threshold near 7 Pa for each hertz and up to 3.9 times that at the loudest. The factors make the level at the bell climb with pitch as in the University of Iowa's recordings of a trumpet in a dead room |
-| Moving mass of both lips | 0.17 g at B♭4 in the tune and 0.06 g in the opening call, falling as one over frequency. In the tune the F4, the E♭5 and the E5 have 1.10 to 1.13 times that, the D5 0.85 and the F5 0.92 times. Fourteen quick B♭4s of the tune have 0.80 and two quick A4s 0.85 times. The call's low Fs keep the tune's rule, and four of its notes have 1.2 to 1.6 times as much as others of their name | choice, the call's made by listening. The rule is Adachi and Sato's, and the tune's mass is close to theirs. The five notes' own parts are fitted to a trumpet recorded in a dead room, those of the sixteen quick notes to the recording |
+| Moving mass of both lips | 0.17 g at B♭4 in the tune and 0.06 g in the opening call, falling as one over frequency. In the tune the F4, the E♭5 and the E5 have 1.10 to 1.13 times that, the D5 0.85 and the F5 0.92 times. Fourteen quick B♭4s of the tune have 0.80 and two quick A4s 0.85 times. The call's low Fs keep the tune's rule. Five of its notes have 1.2 to 1.6 times as much as others of their name, and the D5 at 4.9 s has 0.66 times | choice, the call's made by listening. The rule is Adachi and Sato's, and the tune's mass is close to theirs. The five notes' own parts are fitted to a trumpet recorded in a dead room, those of the quick notes to the recording |
 | Lips' own frequency against the note | 0.95 to 1.02 in the tune, 0.99 to 1.05 in the opening call | chosen on the model alone, where a note starts at once over a wide range of breath |
 | Opening of the lips at rest | 0.045 mm to each side at D5, wider for low notes. On the tune's low F twice what that rule gives, 0.20 mm | chosen on the model alone. The low F's was found beside a trumpet in a dead room and kept by listening |
-| Breath as the tongue lets go | 35 % above the note's own where nothing else is written, gone after 0.04 s. None in the opening call, but 3 % on its low Fs | chosen on the model alone; without it the high F of the tune speaks 75 ms late, and light lips speak at once. How much stronger or weaker it is on each tongued note is read from the recording |
+| Breath as the tongue lets go | 35 % above the note's own where nothing else is written, gone after 0.04 s. None in the opening call, but 3 % on its low F at 2.6 s and 20 % on the F4 and the B♭4 of the climb at 4.7 s | chosen on the model alone; without it the high F of the tune speaks 75 ms late, and light lips speak at once. How much stronger or weaker it is on each tongued note is read from the recording |
 | Opening of a held note | grows to full strength in 0.08 s, from 1.9 dB under it where nothing could be read | read from the recording, note by note; the time is one value for all |
 | Breath inside a short tongued note | on notes under 0.28 s. At the onset a part of it is still to come, 10 % in the tune and 3 % in the opening call, and is there 0.03 s later. From 0.02 s after the onset to the end it falls by 14 % | read from the recording, the fall as one value for all: there such a note is brightest 0.03 to 0.06 s after its start and then loses 2 to 4 dB above 3 kHz. Between 54 and 61 s its harmonics from 6 to 10 kHz need 16 and 17 ms in the two channels to come within 3 dB of their level. The solved ones need 11 ms with 3 % still to come, and 17 ms with 10 %. By ear the two are even: AI models that can hear put the tune with 10 % nearer in 30 of 64 answers. The call with 10 % was put nearer in 9 of 24, so there it stays at 3 % |
 | Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension, and the breath follows a little. On 31 notes each crest and trough has its own time and size, elsewhere they are 6 cents either way and differ from one another by 28 % in size and 10 % in length | times and sizes are read from the recording, with the slow drift of the pitch under them. How far a tension bends each note (2.0 to 3.7 cents for one percent, up to 5.0 with the light lips of the call) was measured on the model alone. So was how the breath follows: on each pitch in the way that lets the tone from 0.7 to 10 kHz pulse least. The church blurs a swing of pitch, so the lips swing farther than a listener hears. How much farther was set note by note and swing by swing, until two microphones beside the player, 1.7 m above the boards, heard the swing that the recording's two channels have. In the middle case it was 4.0 and 5.1 cents there (rms, 3 to 9 swings a second), and 4.4 and 5.2 in the recording. Where the page opens, the 27 long notes of the tune swing by 6.8 cents in the left and 6.7 in the right microphone, and by 5.3 and 6.5 in the recording, all four read from the second to the fifth harmonic. The low F at 17.2 s is left to the general rule. In the recording its pitch rises a little, and lips asked for that rise (9 cents) vibrate here in groups of three unequal cycles, which sounds rough |
