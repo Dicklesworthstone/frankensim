@@ -7,6 +7,7 @@
 //! searched. Only files the input names are used, so the run has the identity an explicit command line gives.
 
 use std::collections::BTreeSet;
+use std::io::Read as _;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
@@ -120,6 +121,16 @@ fn other_family(bytes: &[u8]) -> bool {
         bytes.get(..8),
         Some(b"FSMATPK\0" | b"FSSPCPK\0" | b"FSMODPK\0")
     )
+}
+
+/// Whether this file is called `name` and holds property tables without a material state, which no part can use.
+fn holds_only_properties(path: &Path, name: &str) -> bool {
+    let mut family = [0; 8];
+    path.file_stem().is_some_and(|stem| stem == name)
+        && std::fs::File::open(path)
+            .and_then(|mut file| file.read_exact(&mut family))
+            .is_ok()
+        && family == *b"FSMATPK\0"
 }
 
 fn read_pack(path: &Path) -> Result<PackCatalog, String> {
@@ -326,7 +337,7 @@ fn assembly_cards_in(
         .collect();
     // For each name, the packs that answer to it, the plain card first.
     let mut named: Vec<(&str, Vec<&Pack>)> = Vec::new();
-    for name in names {
+    for &name in &names {
         for kind in [CardPackKind::Material, CardPackKind::Interface] {
             let Some(mut answers) = sources
                 .iter()
@@ -345,6 +356,20 @@ fn assembly_cards_in(
                 key(a).cmp(&key(b))
             });
             named.push((name, answers));
+        }
+    }
+    let beside = files_in(nearby_folders(input), PACK_EXTENSIONS);
+    for name in names {
+        if named.iter().any(|(known, _)| *known == name) {
+            continue;
+        }
+        if let Some(path) = beside.iter().find(|path| holds_only_properties(path, name)) {
+            warnings.push(format!(
+                "`{}` holds property tables and names no material state, so no part can use it. Add a row to its \
+                 manifest.tsv, with tabs between the words `material`, the name, `solid` (or its phase) and how it was \
+                 made. Then compile it again",
+                path.display()
+            ));
         }
     }
     let taken = choose(&named, sets_up);
@@ -594,6 +619,26 @@ mod tests {
         assert!(
             assembly_cards(&path, "(assembly \"no cards\")", |_| true, &mut Vec::new()).is_empty()
         );
+    }
+
+    #[test]
+    fn a_pack_without_a_material_state_is_named_with_the_row_it_lacks() {
+        let folder = std::env::temp_dir().join(format!("frankensim-beside-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("packs")).unwrap();
+        let input = folder.join("scene.fsim");
+        std::fs::write(folder.join("packs/my-alloy.fsmcdpk"), b"FSMATPK\0rows").unwrap();
+        let warnings = |text: &str| {
+            let mut warnings = Vec::new();
+            let cards = assembly_cards_in(&input, text, [], |_| true, &mut warnings);
+            assert!(cards.is_empty(), "{cards:?}");
+            warnings
+        };
+        let said = warnings("(part \"a\" :material \"my-alloy\")");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("my-alloy.fsmcdpk"), "{said:?}");
+        assert!(said[0].contains("names no material state"), "{said:?}");
+        // A pack that the scene does not name is nobody's business.
+        assert!(warnings("(part \"a\" :material \"another\")").is_empty());
     }
 
     #[test]
