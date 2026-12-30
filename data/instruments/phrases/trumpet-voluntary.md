@@ -200,7 +200,9 @@ AI models that can hear put the call with these strengths nearer to the recordin
 of the piece is blown in more gently than that reading asks, by 9 dB in the list at its start. A start gentler still by 1 dB, and by
 2.5 dB after 0.14 s, was heard in short stretches around that note and put nearer in all 24 answers. The note also ends 5 dB softer, and
 the B♭4s at 2.3 and 2.9 s stop 26 and 12 ms sooner. Over the whole call the changes together were put nearer in 13 of 24, which does not
-decide.
+decide. The high F at 3.6 s comes in more gently than its reading as well, by 5 dB in the list at its start, and where its breath dips,
+after 0.33 s, it dips by 6 dB and not by 11. In a short stretch around that note this was put nearer in 17 of 24 answers over three
+hearings, and 21 of the 24 were marked as a guess. The same way in was tried on the B♭4s at 0.9 and 1.6 s and won nothing there.
 
 A trumpet that is blown harder sounds brighter, so the tone also tells how hard a note was blown. From 47 s on, the breath of 20 single
 notes follows how bright each one is in the recording beside other notes of its name. The same was tried before 47 s and dropped,
@@ -243,10 +245,10 @@ Two held notes of the call have heavier lips than its quick ones. In the B♭s a
 breath, so that they stay as loud and are less bright. How much heavier these lips are was chosen by listening, among 1.3, 1.45 and 1.6
 times, when all lips of the call were still as heavy as the tune's. The held high F at 3.6 s has the call's light lips. They were called
 nearer to the recording than lips 1.3 times as heavy in 19 of 24 answers, each of them marked as a guess. All three notes are brighter than
-the brightest fortissimo that the University of Iowa recorded in a dead room, from 3 to 5 kHz by 0.4, 3.5 and 3.9 dB and from 5 to 8 kHz by
-0.7, 5.5 and 5.2 dB. With 11.7 Pa for each hertz the last two stand 1.2 dB over it at the most. The harder breath was kept by listening.
-Where the page opens, the three notes are 1.3, 2.0 and 0.4 dB darker than the recorded ones (their harmonics from 5 to 10 kHz against
-those from 0.3 to 3 kHz).
+the brightest fortissimo that the University of Iowa recorded in a dead room, from 3 to 5 kHz by 0.4, 3.5 and 4.2 dB and from 5 to 8 kHz by
+0.7, 5.5 and 6.0 dB. With 11.7 Pa for each hertz the last two stand 1.2 dB over it at the most. The harder breath was kept by listening.
+Where the page opens, the B♭ at 0.9 s is 4.7 dB darker than the recorded one, the B♭ at 1.6 s is as bright, and the high F is 4.2 dB
+brighter (their harmonics from 5 to 10 kHz against those from 0.3 to 3 kHz).
 
 The tune's four low Fs, at 15.7, 16.4, 17.2 and 53.1 s, are played with lips that rest twice as far apart as on the rule in the table
 below, and reach 30 % farther into the cup. The wider gap was looked for beside the trumpet in the dead room, because the low F was the
@@ -311,6 +313,15 @@ ones in the middle case. Six notes are blown in more gently than these readings 
 15.7, 16.4, 26.5, 53.1, 74.3 and 75.2 s. Ten starts were tried this way and heard in eight short stretches, where they were put nearer in
 30 of 64 answers. The six lie in the five stretches where at least half of the answers were for them, 25 of 40 together. They were picked
 by these same answers, so that count says less than it seems to.
+
+Three D5s of the tune, at 41.1, 46.4 and 72.6 s, enter more softly still and then swell. Their breath starts 2.5 to 4.5 dB under its
+strength in the list, has it back after 0.14 to 0.19 s, stands 1.3 to 3.5 dB over it at 0.23 to 0.33 s and falls again. For the one at
+41.1 s three ways of entering were set beside the recording: an even one, a bright one, which is how the recorded note reads, and this
+soft one. AI models that can hear put the soft one nearer than the even one in 26 of 32 answers, and in 17 of the 21 that were not marked
+as a guess, and the bright one in 5 of 32. So here the ear and the reading do not agree, and the ear was followed. The soft entry was then
+tried on fourteen other long notes. Together they were put nearer in 62 of 128 answers, so it is no rule. Four of the fourteen leaned
+towards it and were heard again by other listeners. Only the D5 at 46.4 s won again, 18 of 24 answers over both hearings. The D5 at 72.6 s
+was tried in its own phrase and heard twice, 40 of 64. The E5 and the C5 that follow the long D5 at 41.1 s swell as the recorded ones read.
 
 Last comes the question when a note has found its pitch. On the solved flow at the bell each vibration is compared with the one before
 it. A note has settled when the two are alike (a correlation above 0.93) and as long as the written note asks, within 45 cents. Half of
