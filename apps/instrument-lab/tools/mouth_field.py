@@ -18,7 +18,7 @@ from scipy.special import j0, j1
 
 from duct_answer import open_end, read
 
-FINE = 96                       # cells to a mouth's radius
+FINE = 64, 96                   # cells to a mouth's radius, in two solves
 LONGEST, WAY = 10, 60           # mouth radii of duct behind the mouth, and of sound's way in the time that is solved
 AIR, LAYER = 2, .5              # mouth radii of free air on every side of the duct, and of absorbing air round that
 PULSE, COURANT, FADE = .135, .55, 21.6
@@ -26,7 +26,7 @@ HZ = np.r_[60., 120., 200., np.geomspace(300, 14000, 58)]
 ANGLES = (np.arange(30)+.5)*np.pi/30
 
 
-def field(stations, ka, angles, fine=FINE):
+def field(stations, ka, angles, fine):
     """A plane wave comes down a round duct whose last station is its mouth; a rigid lid closes the outside where the solved piece of
     duct begins. Returns the far pressure times the distance in mouth radii (angles by ka) and the wave sent back at that beginning (by
     ka), both per unit pressure of the wave that came."""
@@ -114,7 +114,11 @@ def lobes(description, hz=HZ, angles=ANGLES, fine=FINE):
     radius, speed = stations[-1][1], np.sqrt(gas[1]/gas[0])
     w = 2*np.pi*np.asarray(hz, float)
     ka = w*radius/speed
-    far = abs(field(stations, ka, angles, fine)[0])
+    # A sloping wall is a stair of cells. For waves longer than about 1.5 mouth radii the error that makes shrinks as the cell does, so two
+    # grids tell what no cell at all would give. On a trumpet's bell (63.5 mm) the pair below 140 degrees lies within .25 dB up to 5 kHz and
+    # .7 dB up to 10 kHz of the same reading from 96 and 160 cells, the finer grid alone within .5 and 1.2 dB.
+    coarse, finer = (field(stations, ka, angles, cells)[0] for cells in fine)
+    far = abs(finer+(finer-coarse)*fine[0]/(fine[1]-fine[0]))
     leaves = open_end(w, radius, gas).real*np.pi*radius**2/(gas[0]*speed)
     share = (far**2*np.sin(angles)[:, None]).sum(0)*np.pi/len(angles)/2
     return far*np.sqrt(4*leaves/ka**2/share)

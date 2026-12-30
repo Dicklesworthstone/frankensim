@@ -10,7 +10,7 @@ from scipy.special import j1, y1
 
 import mouth_field
 from duct_answer import open_end, read
-from mouth_field import ANGLES, FINE, HZ, field, lobes
+from mouth_field import ANGLES, HZ, field, lobes
 
 PIPE = [(0, .05), (1, .05)]  # a flue or an exhaust pipe
 HORN = [(0, .15), (2, .2), (3.4, .45), (4, 1)]
@@ -74,7 +74,7 @@ class MouthField(unittest.TestCase):
         gas = np.array((1.2, 141750., 1.5e-5, .71, 1.4))
         speed, ka = np.sqrt(gas[1]/gas[0]), np.array([.05, 1, 2])
         w = ka*speed/.05
-        table = lobes(({"end": (gas, gas, PIPE)}, ["end"], [], gas), w/(2*np.pi), fine=32)
+        table = lobes(({"end": (gas, gas, PIPE)}, ["end"], [], gas), w/(2*np.pi), fine=(16, 32))
         load = open_end(w, .05, gas)*np.pi*.05**2/(gas[0]*speed)
         np.testing.assert_allclose(table[:, 0], 1, atol=.03)
         np.testing.assert_allclose(table[0], abs(1+load), rtol=.03)
@@ -88,7 +88,7 @@ class MouthField(unittest.TestCase):
         np.testing.assert_allclose(stored["f"], HZ, atol=.051)
         np.testing.assert_allclose(stored["angle"], ANGLES, atol=5.1e-5)
         some = np.arange(0, len(HZ), 6)
-        found = lobes(read(os.path.join(folder, "device.txt")), HZ[some], fine=FINE)
+        found = lobes(read(os.path.join(folder, "device.txt")), HZ[some])
         np.testing.assert_allclose(np.array(stored["lobe"])[:, some], found, atol=6e-5)
 
 
