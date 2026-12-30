@@ -1,5 +1,6 @@
 import {wind,type performanceData} from "./take";
 import {bankOf, names, pitch, powerAt, type Display} from "./controls";
+import {here,known} from "../arrivingSound";
 
 type Data=Awaited<ReturnType<typeof performanceData>>;
 type Sample=(frame:number)=>number;
@@ -27,9 +28,10 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
         onClick(Math.max(start,Math.min(end-1,Math.round(start+u*(end-start)))));
       };
       const count=end-start;
-      const val=typeof sample==="function"?sample(point):2*(sample[point]??0);
+      // A microphone sample that has not arrived is NaN, and a path skips it.
+      const val=typeof sample==="function"?sample(point):2*(sample[point]??(end>sample.length?NaN:0));
       out.style.color=tint;
-      out.textContent=digits(val)+" "+unit;
+      out.textContent=Number.isNaN(val)?"arriving":digits(val)+" "+unit;
       if(label.textContent!==title){
         label.textContent=title;
         canvas.setAttribute("aria-label",title+" history in "+unit);
@@ -47,10 +49,11 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
           }
         }else{
           // Read the 96,000 microphone samples directly, in pascals.
-          for(let k=a;k<b;k++){
-            const v=2*(sample[start+k]??0);
+          for(let k=a;k<b&&start+k<sample.length;k++){
+            const v=2*sample[start+k]!;
             low=Math.min(low,v);high=Math.max(high,v);
           }
+          if(low>high){lo[i]=hi[i]=NaN;continue;}
         }
         lo[i]=low;hi[i]=high;
         scale=Math.max(scale,Math.abs(high),Math.abs(low));
@@ -100,7 +103,9 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
     if(!visible&&advancing)return;
     const index=Math.floor(seconds*100+1e-9);
     const pair=m&&!m.live?m.episode.counterpart:undefined;
-    const stamp=[i,supply,m?.lens,m?.live,m?.layer,m?.frame??index,pair===null?-1:pair?.length].join("-");
+    const microphone=buffer.getChannelData(0).subarray(0,known(buffer));
+    const stamp=[i,supply,m?.lens,m?.live,m?.layer,m?.frame??index,pair===null?-1:pair?.length,
+      here(buffer,seconds+2)].join("-");
     const changed=source?.deref()!==buffer;
     if(stamp===previous&&!changed)return;
     if(changed)source=new WeakRef(buffer);
@@ -147,9 +152,9 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
       }else{
         draw(0,"Mouth flow","L/s",k=>1000*ep.read(3,k));
         draw(1,"End flow","L/s",k=>1000*ep.read(4,k));
-        const audio=buffer.getChannelData(0),near=Math.min(start*480,audio.length-96000);
+        const near=Math.min(start*480,buffer.length-96000);
         graphs[2]!(buffer.numberOfChannels===1?"Microphone":"Left microphone","Pa",
-          audio,near,near+96000,Math.round(seconds*48000),k=>jump(k/48000));
+          microphone,near,near+96000,Math.round(seconds*48000),k=>jump(k/48000));
         el("period").textContent="2 s · 100 Hz / mic 48 kHz";
       }
       el("readHelp").textContent="Each trace has its own scale. The pipe snapshots are 10 ms apart and miss faster oscillations. Tap to seek or pause and inspect an attack to see individual cycles.";
@@ -204,12 +209,11 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
       const f=Math.round(seconds*48000),near=Math.max(0,Math.min(data.take.count-96000,f-67200));
       const start=Math.floor(near/480);
       const row=(j:number)=>(k:number)=>data.read(i,j,k-1);
-      const audio=buffer.getChannelData(0);
       const go=(k:number)=>jump(k/100);
       graphs[0]!("Foot pressure","Pa",row(0),start,start+200,index,go,true);
       graphs[1]!("Mid-bore RMS","Pa",row(7),start,start+200,index,go,true);
       graphs[2]!(buffer.numberOfChannels===1?"Microphone":"Left microphone","Pa",
-        audio,near,near+96000,f,k=>jump(k/48000));
+        microphone,near,near+96000,f,k=>jump(k/48000));
       el("period").textContent="2 s · "+(seconds-near/48000).toFixed(2)+" s from left";
       el("readHelp").textContent="Wind and bore pressure belong to this pipe only. The microphone hears the selected registration after propagation. Each trace uses its own scale. Tap a trace to seek.";
     }

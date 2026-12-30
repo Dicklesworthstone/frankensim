@@ -1,3 +1,5 @@
+import {arrivingFlac} from "../arrivingSound";
+
 type Card = [number,number,number,number,number,number,number,number,number,number,number,number,number];
 export interface Take {
   take:string; keys:string[]; count:number; rate:number; kelvin:number;
@@ -31,20 +33,25 @@ const hex=(data:ArrayBuffer)=>Array.from(new Uint8Array(data),x=>x.toString(16).
 export const opening=(window as Window & {
   organOpening?:{controller:AbortController;files:Map<string,Promise<Response>>}
 }).organOpening;
-async function verified(url:string, digest:string, signal?:AbortSignal) {
+async function request(url:string, init:RequestInit) {
   const pending=opening?.files.get(url);
   if(pending)opening!.files.delete(url);
-  const res=await (pending??fetch(url,{signal}));
+  const res=await (pending??fetch(url,init));
   if(!res.ok) throw Error("Missing " + url);
-  const data=await res.arrayBuffer();
+  return res;
+}
+async function verified(url:string, digest:string, signal?:AbortSignal) {
+  const data=await (await request(url,{signal})).arrayBuffer();
   if(hex(await crypto.subtle.digest("SHA-256",data))!==digest) throw Error("Mismatched "+url);
   return data;
 }
 
-export async function listen(id:string,ctx:AudioContext,room:string,signal:AbortSignal) {
-  const bytes=await verified("./"+id+"/"+room+".flac",recordings[id]!.audio[room]!,signal);
+// Playback needs the first seconds of the recording but the whole overview,
+// so the overview may go first. whole(buffer) tells whether the digest was right.
+export async function listen(id:string,room:string,signal:AbortSignal) {
+  const file=await request("./"+id+"/"+room+".flac",{signal,priority:"low"});
+  const buffer=await arrivingFlac(file,recordings[id]!.audio[room]!);
   signal.throwIfAborted();
-  const buffer=await ctx.decodeAudioData(bytes);
   const channels=["chamber","direct"].includes(room)?1:2;
   if(buffer.numberOfChannels!==channels || buffer.length!==8736000 || buffer.sampleRate!==48000)
     throw Error("Wrong microphone clock");

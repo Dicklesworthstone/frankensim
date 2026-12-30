@@ -33,7 +33,8 @@
   const defer=matchMedia("(pointer: coarse), (max-width: 680px)").matches || navigator.connection?.saveData;
   for(const file of defer?[]:["take.json","overview.bin","loft.flac"]){
     const url="./"+initial+"/"+file;
-    const request=fetch(url,{signal:controller.signal});
+    // The sound plays while it arrives, so its file may come last.
+    const request=fetch(url,{signal:controller.signal,priority:file==="loft.flac"?"low":"high"});
     request.catch(()=>{}); // verified() reports errors after the studio mounts
     files.set(url,request);
   }

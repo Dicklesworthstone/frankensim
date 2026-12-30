@@ -6,6 +6,7 @@ import {waterfall} from "./spectrum";
 import {readings} from "./readings";
 import {phrase} from "./phrase";
 import {openPerformance} from "../openPerformance";
+import {arrived,here,known,soon,voice,whole,type Voice} from "../arrivingSound";
 import {closeStudy,inMotion,lessons,motion,openStudy,paintStrip,reversal,samples,shift,stopMotion} from "./clock";
 
 type Data=Awaited<ReturnType<typeof performanceData>>;
@@ -60,7 +61,7 @@ const keyboardScore=phrase(async(i,t)=>{
   else {room.value="loft";resume=true;await select();}
 });
 let data:Data, scene:Awaited<ReturnType<typeof stage>>|undefined, focus=1, signed=false;
-let ctx:AudioContext, node:AudioBufferSourceNode|undefined, buffer:AudioBuffer;
+let ctx:AudioContext, node:Voice|undefined, buffer:AudioBuffer;
 let offset=0, start=0, ticket=0, last=-1, duration=182;
 let row=0;
 const rankFor=(d:number)=>d+3*(row===2&&d!==0?0:row);
@@ -97,7 +98,7 @@ el("prevBar").onclick=()=>stepBar(-1);
 el("nextBar").onclick=()=>stepBar(1);
 function position(at=ctx?.currentTime){
   if(!node)return offset;
-  const current=offset+at-start;
+  const current=offset+Math.max(0,at-start);
   if(repeat&&current>=repeat.b)return repeat.a+(current-repeat.a)%(repeat.b-repeat.a);
   return Math.min(duration,current);
 }
@@ -240,9 +241,12 @@ function draw(){
     if(!studying()||moment)traces(data,p,selected,buffer,!!node||inMotion(),lens==="wind",moment);
     if(weather!==weatherAt(p)){weather=!weather;setLesson();}
     if(lens==="spectrum"){
-      const cold=loadedAir==="cold";
-      chart(buffer,node?Math.floor(p*50)/50:p,weather?sounds.get(cold?"warmloft":"coldloft"):undefined,cold);
+      const cold=loadedAir==="cold",other=weather?sounds.get(cold?"warmloft":"coldloft"):undefined;
+      chart(buffer,node?Math.floor(p*50)/50:p,known(buffer),other&&here(other,p+.1)?other:undefined,cold);
     }
+    // The microphone trace reaches up to 2 s ahead. Draw it again, and the
+    // spectrum, when that part of the recording is there.
+    if(!node)arrived(buffer,p+2)?.then(wake,()=>{});
     // Spectrum and the probes-only fallback never submit a 3D frame.
     if(lens==="spectrum"||page.classList.contains("no3d")){
       const canvas=el("organ");
@@ -269,14 +273,13 @@ function pause() {
   play.querySelector("path")!.setAttribute("d","M8 4L28 16 8 28Z");
 }
 function startSource() {
-  const source=ctx.createBufferSource();
-  source.buffer=buffer;
+  const source=voice(ctx,buffer);
   if(repeat){source.loop=true;source.loopStart=repeat.a;source.loopEnd=repeat.b;}
   source.connect(ctx.destination);
   // Join two unprocessed takes on the same audio clock, including the
   // wrap of a bar loop. Leave the old source alone until its replacement
   // is ready. View changes never enter this path.
-  const previous=node,when=ctx.currentTime;
+  const previous=node,when=soon(ctx);
   offset=position(when);
   start=when;
   source.onended=()=>{if(node===source){pause();offset=duration;wake();}};
@@ -285,6 +288,8 @@ function startSource() {
 }
 function begin() {
   if(node)return;
+  // Its download broke off. Fetch it again and go on from here.
+  if(!sounds.has(loadedAir+loadedRoom)){resume=true;void select();return;}
   if(offset>=duration)offset=0;
   if(window.frameElement)window.frameElement.dispatchEvent(new Event("studio-play"));
   startSource();
@@ -351,6 +356,25 @@ function showMetal(t:Take){
     (t.sheet.proof?" The alloy’s proof stress is "+t.sheet.proof/1e6+" MPa.":" No yield check for tin.");
 }
 let resume=false;
+const opens="Opening recording…";
+function describe(){
+  message(data.take.keys.length+" pipes · 48 kHz · "+(buffer.numberOfChannels===2?"Stereo":"Mono")+
+    " · "+air.selectedOptions[0]!.textContent);
+}
+// The audio clock stands still while a jump or a bar loop waits for its part
+// of the recording.
+function awaitSound(){
+  if(loading)return;
+  if(node&&ctx.state==="suspended")message(opens);
+  else if(el("status").textContent===opens)describe();
+}
+function lost(key:string,sound:AudioBuffer,e:unknown){
+  if(sounds.get(key)===sound)sounds.delete(key);
+  if(buffer!==sound)return;
+  console.error(e);
+  stopPlayback();
+  message("The recording did not arrive whole. Press Play to try again.");
+}
 async function select() {
   const id=++ticket, temp=air.value, mic=room.value, key=temp+mic;
   loading?.abort();
@@ -367,10 +391,16 @@ async function select() {
   el("retry").hidden=true;
   message("Checking audio and measurements…");
   try {
-    ctx??=new AudioContext({sampleRate:48000});
+    if(!ctx){ctx=new AudioContext({sampleRate:48000});ctx.onstatechange=awaitSound;}
     const [next,sound]=await Promise.all([takes.get(temp)??performanceData(temp,prepare,signal),
-      sounds.get(key)??listen(temp,ctx,mic,signal)]);
+      sounds.get(key)??listen(temp,mic,signal)]);
     if(id!==ticket)return;
+    // Keep the old take playing until the new one has arrived up to this place.
+    for(let coming;continuous&&node&&(coming=arrived(sound,repeat?Infinity:position()+3));){
+      await coming;
+      if(id!==ticket)return;
+    }
+    if(!sounds.has(key))whole(sound)?.catch(e=>lost(key,sound,e));
     if(continuous)resume=false;
     const canvas=el("organ");
     if(next.take.take!==canvas.dataset.take){
@@ -386,8 +416,7 @@ async function select() {
     showMetal(next.take);
     duration=sound.duration;seek.max=String(duration);el("duration").textContent=pretty(duration);
     el("digest").textContent=data.take.take.slice(0,16);
-    message(data.take.keys.length+" pipes · 48 kHz · "+(sound.numberOfChannels===2?"Stereo":"Mono")+
-      " · "+air.selectedOptions[0]!.textContent);
+    describe();
     score(data.take);last=-1;scene?.refresh();wake();
     if(!samples.options.length) {
       next.take.bars.forEach((_,j)=>bars.add(new Option("Bar "+(j+1),String(j+1))));
@@ -784,7 +813,8 @@ el("try").onclick=async()=>{
   if(lens==="spectrum"&&["right","larigot"].includes(room.value))
     room.value=room.value==="right"?"larigot":"right";
   else room.value=room.value===mic?(lens==="spectrum"?"foundation":"loft"):mic;
-  await ctx.resume();resume=true;await select();
+  // Waking a clock that waits for a recording takes a moment. Stop first.
+  pause();await ctx.resume();resume=true;await select();
 };
 async function experiment(action:string,listen=false){
   if(!data||loadingTake())return;
@@ -843,7 +873,7 @@ async function hearStop(index:number){
   room.value=room.value===stop?"loft":stop;
   focus=index%3;row=Math.floor(index/3);
   selectRank();
-  await ctx.resume();resume=true;await select();
+  pause();await ctx.resume();resume=true;await select();
 }
 draw();
 async function startStudio(){

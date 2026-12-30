@@ -34,7 +34,7 @@ export function waterfall(canvas:HTMLCanvasElement,seek:(sec:number)=>void){
     }
   };
   let comparison:WeakRef<AudioBuffer>|undefined;
-  return (sound:AudioBuffer,t:number,other?:AudioBuffer,cold=false)=>{
+  return (sound:AudioBuffer,t:number,known:number,other?:AudioBuffer,cold=false)=>{
     const frame=Math.round(48000*t),w=canvas.clientWidth,h=canvas.clientHeight;
     if(!w||!h)return;
     if((comparison!==undefined)!==!!other||comparison?.deref()!==other){comparison=other&&new WeakRef(other);last=-1;}
@@ -42,6 +42,15 @@ export function waterfall(canvas:HTMLCanvasElement,seek:(sec:number)=>void){
     if(frame===last&&canvas.width===w*2&&canvas.height===h*2)return;
     last=frame;
     if(canvas.width!==w*2||canvas.height!==h*2){canvas.width=w*2;canvas.height=h*2;}
+    if(known<Math.min(sound.length,frame+N/2)){
+      // Rows of samples that are not there yet must not enter the history.
+      last=-1;previous=-Infinity;
+      pen.setTransform(2,0,0,2,0,0);
+      pen.fillStyle="#08151e";pen.fillRect(0,0,w,h);
+      pen.fillStyle="#afc8d1";pen.font="13px system-ui";pen.textAlign="center";
+      pen.fillText("This part of the recording is still arriving",w/2,h/2);
+      return;
+    }
     const channels=Array.from({length:sound.numberOfChannels},(_,i)=>sound.getChannelData(i));
     const left=48,right=w-18,span=right-left,ceiling=54;
     lo=Math.round(h*.56);hi=h-33;

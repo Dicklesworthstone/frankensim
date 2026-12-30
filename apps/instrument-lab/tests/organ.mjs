@@ -63,6 +63,12 @@ try {
       const pcm=new Int16Array(item.samples*item.channels);
       for(let i=0;i<item.samples;i++)for(let k=0;k<item.channels;k++)
         pcm[i*item.channels+k]=Math.round(channels[k][i]*32768);
+      // A recording still arriving plays in pieces, the last of them from the
+      // whole buffer. One that goes on where the piece before it ends on the
+      // audio clock belongs to the same press of the button.
+      const last=window.starts.at(-2);
+      item.head=!last||last.samples===8736000||item.when!==last.when+last.samples/last.rate;
+      if(item.samples<8736000)item.begins=Array.from(pcm.subarray(0,4800*item.channels));
       crypto.subtle.digest("SHA-256",pcm).then(d=>{
         item.hash=Array.from(new Uint8Array(d),v=>v.toString(16).padStart(2,"0")).join("");
       });
@@ -164,10 +170,11 @@ try {
   const changes=[["room","direct"],["room","chamber"],["air","warm"],["room","direct"],["room","chamber"],["air","cold"],
     ...["direct",...rest].map(id=>["room",id]),["air","warm"],...rest.map(id=>["room",id])];
   for(const [field,id] of changes) {
-    const before=await page.evaluate(()=>starts.length);
+    // Count new recordings. The old one can add a piece while it plays on.
+    const before=await page.evaluate(()=>starts.filter(s=>s.head).length);
     const now=Date.now();
     await page.selectOption("#"+field,id);
-    await page.waitForFunction(n=>starts.length>n && starts.at(-1).hash,before);
+    await page.waitForFunction(n=>starts.filter(s=>s.head)[n]?.hash,before);
     const actual=await page.textContent("#digest");
     assert.equal(actual,meta(await page.inputValue("#air")).take.slice(0,16),id+" "+actual);
     console.log(id,"switch and hash ms",Date.now()-now);
@@ -175,20 +182,37 @@ try {
   await page.click("#play");
   await page.click('[data-at="167"]');
   await page.waitForFunction(()=>document.querySelector("#step").textContent==="167.00 s");
-  const starts=await page.evaluate(()=>window.starts);
-  console.log("starts",starts.map(s=>[s.offset,s.hash?.slice(0,12)]));
+  const pieces=await page.evaluate(()=>window.starts);
+  const starts=pieces.filter(s=>s.head);
+  console.log("starts",starts.map(s=>[s.offset,s.samples,s.hash?.slice(0,12)]),"in",pieces.length,"pieces");
   const paths=["tin/loft","tin/loft","tin/direct","tin/chamber","warm/chamber","warm/direct","warm/chamber",
     ...["chamber","direct",...rest].map(id=>"cold/"+id),
     ...["loft",...rest].map(id=>"warm/"+id)];
   assert.equal(starts.length,paths.length);
-  function match(s,path) {
-    assert.ok(s.direct && s.rate===48000 && s.samples===8736000 && s.speed===1);
-    assert.equal(s.channels,/direct|chamber/.test(path)?1:2);
+  // The whole recording, or pieces of it that follow each other without a gap.
+  function match(path,...parts) {
     const bytes=execFileSync("ffmpeg",["-nostdin","-v","error","-threads","1","-i",resolve(dir,path+".flac"),
       "-f","s16le","-"],{maxBuffer:40000000});
-    assert.equal(s.hash,createHash("sha256").update(bytes).digest("hex"),path);
+    const channels=/direct|chamber/.test(path)?1:2,size=2*channels;
+    assert.equal(bytes.length,8736000*size);
+    let from;
+    for(const s of parts){
+      assert.ok(s.direct && s.rate===48000 && s.speed===1);
+      assert.equal(s.channels,channels);
+      if(s.samples===8736000){
+        if(from!==undefined)assert.equal(Math.round(s.offset*48000)*size,from,path);
+        from=0;
+      }else from??=bytes.indexOf(Buffer.from(Int16Array.from(s.begins).buffer));
+      assert.ok(from>=0 && from%size===0,path);
+      const to=from+s.samples*size;
+      assert.equal(s.hash,createHash("sha256").update(bytes.subarray(from,to)).digest("hex"),path);
+      from=to;
+    }
   }
-  starts.forEach((s,i)=>match(s,paths[i]));
+  starts.forEach((s,i)=>{
+    const at=pieces.indexOf(s),next=starts[i+1];
+    match(paths[i],...pieces.slice(at,next?pieces.indexOf(next):undefined));
+  });
   console.log("Matched",new Set(paths).size,"distinct recordings across both air temperatures");
   await page.click('[data-at="21"]');
   await page.click("#voices button:first-child");
@@ -478,14 +502,15 @@ try {
   await page.selectOption("#bars","7");
   await page.click("#again");
   const loopSwitch=async (act,take,id)=>{
-    const before=await page.evaluate(()=>starts.length);
+    const before=await page.evaluate(()=>starts.filter(s=>s.head).length);
     await act();
-    await page.waitForFunction(n=>starts.length>n && starts.at(-1).hash,before);
+    await page.waitForFunction(n=>starts.filter(s=>s.head)[n]?.hash,before);
     await shown(take);
     const s=await page.evaluate(()=>starts.at(-1));
     assert.ok(s.repeat&&s.from===gold.bars[6]/48000&&s.to===gold.bars[10]/48000);
     assert.ok(s.offset>=s.from&&s.offset<s.to);
-    match(s,(take.stock??"warm")+"/"+id);
+    assert.equal(s.samples,8736000);
+    match((take.stock??"warm")+"/"+id,s);
   };
   await loopSwitch(()=>page.click("#play"),original,"loft");
   for(const take of [gold,tin])await loopSwitch(()=>page.click("#gold"),take,"loft");
@@ -610,12 +635,12 @@ try {
     await pending;
     try {
       assert.ok(await page.isEnabled("#play"));
-      await page.waitForFunction(()=>starts.length===1 && audioClock.currentTime>starts[0].when+.1);
+      await page.waitForFunction(()=>starts.length && audioClock.currentTime>starts[0].when+.1);
       await page.click("#play");
     } finally {release();}
     await shown(gold);
     assert.equal(await page.getAttribute("#play","aria-label"),"Play");
-    assert.equal(await page.evaluate(()=>starts.length),1);
+    assert.equal(await page.evaluate(()=>starts.filter(s=>s.head).length),1);
     await page.unroute("**/gold/loft.flac");
     await page.selectOption("#air","cold");
     await shown(meta("cold"));
@@ -640,6 +665,17 @@ try {
     await page.unroute("**/gold/overview.bin");
     await page.click("#retry");
     await shown(gold);
+    // A swapped recording can begin. Its digest stops it, and Play asks for it again.
+    await page.unroute("**/tin/overview.bin");
+    await page.route("**/tin/loft.flac",route=>route.fulfill({path:resolve(dir,"gold/loft.flac")}));
+    await visit();
+    await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("did not arrive whole"));
+    assert.equal(await page.getAttribute("#play","aria-label"),"Play");
+    await page.unroute("**/tin/loft.flac");
+    await page.click("#play");
+    await page.waitForFunction(()=>starts.length&&audioClock.currentTime>starts.at(-1).when+.1);
+    assert.doesNotMatch(await page.innerText("#status"),/did not arrive/);
+    await page.click("#play");
     assert.deepEqual(errors,[]);
   }
 } finally {await browser?.close();server.close();}
