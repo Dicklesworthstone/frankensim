@@ -119,9 +119,10 @@ function flat(g: T.BufferGeometry) {
   return triangles;
 }
 
-// Linear radiance seen by the varnish and metal. Construct the two
-// banks of clerestory windows on planes so the bars remain straight
-// in reflection. Bake the low-frequency floor bounce into the probe.
+// Linear radiance seen by the varnish and metal. Construct the
+// barred panels on planes so the bars remain straight in reflection.
+// Every panel has the colour of the hall's lamps: gold turns green
+// under daylight. Bake the low-frequency floor bounce into the probe.
 export function studioLights(metal:boolean) {
   const width=1024, height=512;
   const data=new Uint16Array(width*height*4);
@@ -160,13 +161,13 @@ export function studioLights(metal:boolean) {
     const floor=Math.max(0,-up),fill=.005+.025*Math.max(0,up);
     for(let x=0;x<width;x++){
       const bounce=floor*reflection[x]!;
-      const warm=bounce+6.2*left(x,rise)+1.8*high(x,y)+1.1*low(x,y)
-        +(metal?5.8:7.2)*edge(x,rise)+3.8*rim(x,y);
-      const cool=4.1*right(x,rise)+3.8*sky(x,rise)+1.8*strip(x,y)+(metal?.66:3.4)*rail(x,y);
+      const lamps=bounce+6.2*left(x,rise)+1.8*high(x,y)+1.1*low(x,y)
+        +(metal?5.8:7.2)*edge(x,rise)+3.8*rim(x,y)
+        +3.5*right(x,rise)+3.3*sky(x,rise)+1.5*strip(x,y)+(metal?.57:2.9)*rail(x,y);
       const k=4*(y*width+x);
-      data[k]=T.DataUtils.toHalfFloat(fill+warm+.42*cool);
-      data[k+1]=T.DataUtils.toHalfFloat(fill+.8*warm+.76*cool-.23*bounce);
-      data[k+2]=T.DataUtils.toHalfFloat(fill+.53*warm+cool-.32*bounce);
+      data[k]=T.DataUtils.toHalfFloat(fill+lamps);
+      data[k+1]=T.DataUtils.toHalfFloat(fill+.8*lamps-.23*bounce);
+      data[k+2]=T.DataUtils.toHalfFloat(fill+.53*lamps-.32*bounce);
       data[k+3]=one;
     }
   }
@@ -1121,9 +1122,10 @@ export function celloStudio(gold:boolean) {
   key.shadow.normalBias = .00065;
   key.shadow.bias = -.00009;
   key.shadow.radius=4;
-  light(v(.34,.47,-.8),0xffb66b,3.1);
-  light(v(.65,-.38,.52),0xc0dfff,.72);
-  light(v(-.84,-.28,-.67),0x8dcaff,1.8);
+  light(v(.34,.47,-.8),0xffdcae,2.7);
+  // What comes from below has met the wooden floor.
+  light(v(.65,-.38,.52),0xc98f58,.25);
+  light(v(-.84,-.28,-.67),0xc98f58,.25);
   return {scene,cello,studio,polished,key};
 }
 
