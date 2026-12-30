@@ -22,7 +22,7 @@ CORNICE = -.275             # rear edge, level with the top of the fallboard
 PINBLOCK = -.38, -.235, -.009
 
 
-def case(surface, width, *, parts=("rim", "front", "lid"), dtype=np.float32):
+def case(surface, width, *, parts=("rim", "front", "lid"), dtype=np.float32, threads=1):
     """The walls, and the normal acceleration of the first panels per unit acceleration of each board shape.
 
     `surface` has the rows of `BaffledSurface`: x, y, z, area, shapes. A cell
@@ -104,4 +104,4 @@ def case(surface, width, *, parts=("rim", "front", "lid"), dtype=np.float32):
             rim = np.array([0, a*step, RIM[1]])
             sheet(rim, (0, step, 0), HINGE+(0, a*step, 0)-rim)
     centre, half_u, half_v = (np.array(v) for v in zip(*panels))
-    return ThinWalls(centre, half_u, half_v, dtype=dtype), motion
+    return ThinWalls(centre, half_u, half_v, dtype=dtype, threads=threads), motion

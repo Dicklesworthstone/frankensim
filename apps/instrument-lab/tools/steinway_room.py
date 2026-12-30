@@ -87,8 +87,15 @@ CENTRE = np.array([.675, 1., 0.])
 # near 75 and 118 Hz, so the solved frequencies lie close together. With the
 # concert board, the spline between them is off by -36 dB up to 140 Hz and
 # -30 dB from 290 Hz (-18 dB at one narrow line at 707 Hz).
+# From 650 to 1800 Hz the rim, which stands .131 m over the board, still hides
+# part of it from the seats, and the lid is smaller than a mirror. Solved every
+# 10 Hz, the spline between is off by -45 dB (four frequencies tried). Finer
+# panels there, 4.8 to a wave at the top: against .05 m they move the level at
+# the seats by up to 2 dB.
 # Panel size (m), solved frequencies, and the crossover to what lies above.
-CASE = [(.05, np.r_[np.arange(20., 140, 5), np.arange(140., 290, 2.5), np.arange(290., 906, 7.5)], (650., 850.))]
+# Each band takes the place of all that is under its crossover.
+CASE = [(.04, np.arange(650., 1811, 10), (1500., 1800.)),
+        (.05, np.r_[np.arange(20., 140, 5), np.arange(140., 290, 2.5), np.arange(290., 906, 7.5)], (650., 850.))]
 
 
 def air(take):
@@ -141,7 +148,7 @@ def pair(take, name, room, order, bed=None, *, diffraction=False, case=False):
         bands = []
         if case:
             from steinway_case import case as walls_of
-            bands = [OpenBand(*walls_of(take.surface, panel), grid, crossover) for panel, grid, crossover in CASE]
+            bands = [OpenBand(*walls_of(take.surface, panel, threads=4), grid, crossover) for panel, grid, crossover in CASE]
         # Include the raised lid's perimeter in the direct and first
         # floor arrivals. More distant wall images remain specular.
         gathered = [gather(plate, MICS[name], space, order=order, bands=bands)]
