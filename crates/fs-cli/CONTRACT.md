@@ -11105,8 +11105,14 @@ is too hot) and the search itself on curves in the module.
   `scenarios.len()` solves against `max-evals` with exact `--budget` / `--resume` split
   parity); objective and constraints aggregate by worst-case minimax across scenarios,
   recording `"worst_scenario"` and `"scenario_results"` on `best_design` / `doe_ranking`,
-  routing `:method auto` to authorized `fs-dfo`, and auditing `optimum_qoi_budget` and
-  `GoodhartGuard` at the binding worst-case scenario.
+  routing `:method auto` to authorized `fs-dfo`.
+- `optimum_qoi_budget` and `GoodhartGuard` cover every scenario at the accepted design. The
+  scenarios other than the binding one are solved once more for it; that costs time of the
+  study and no `max-evals`. Each requirement is answered by the scenario that is worst for it
+  (broken before undecided before kept, then the least room after the known errors), and its row
+  names that scenario in `"scenario"`. When the time of the study ends first there is no table.
+  A scenario whose model-form coverage does not hold refuses the study by name. Decision
+  revision `assembly-decision-v12`: earlier results of such studies are computed afresh.
 
 ## Native Assembly Run Comparison (`frankensim [--json] compare`)
 

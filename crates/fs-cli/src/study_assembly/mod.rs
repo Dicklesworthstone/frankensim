@@ -64,8 +64,9 @@ const PROBE_CLOCK_REVISION: &str = "assembly-decision-v6";
 const ENDPOINT_REVISION: &str = "assembly-decision-v7";
 const SENSOR_REVISION: &str = "assembly-decision-v8";
 const CAVITY_REVISION: &str = "assembly-decision-v9";
-const SCENARIO_WORK_REVISION: &str = "assembly-decision-v10";
 const CARD_CURVE_REVISION: &str = "assembly-decision-v11";
+/// Each limit is answered by the operating case that is worst for it, not by the one worst for the goal.
+const SCENARIO_REVISION: &str = "assembly-decision-v12";
 const UQ_REVISION: &str = "assembly-decision-v3";
 /// Raised when a design search itself changes. 2: both searches measure in the study's own sizes.
 const SEARCH_REVISION: u32 = 2;
@@ -89,16 +90,16 @@ fn decision_revision(study: &AdmittedStudy) -> &'static str {
     use spec::ProbeStatistic::{BeatFrequency, Final};
     let spec = &study.spec;
     let input = study.base_assembly.draft.input();
-    // A scenario may also change a face temperature or a heat input.
+    if spec.kind == StudyKind::Design && !spec.scenarios.is_empty() {
+        return SCENARIO_REVISION;
+    }
+    // The heat through a slab follows the curve of its card.
     if input
         .parts
         .iter()
         .any(crate::assembly_run::may_follow_thermal_card)
     {
         return CARD_CURVE_REVISION;
-    }
-    if spec.kind == StudyKind::Design && !spec.scenarios.is_empty() {
-        return SCENARIO_WORK_REVISION;
     }
     // A formerly refused gradient can change an automatic solver choice.
     let terminal_adjoint = match spec.kind {
@@ -440,7 +441,7 @@ fn read_or_resume(
         if matches!(
             revision,
             PROBE_CLOCK_REVISION | ENDPOINT_REVISION | SENSOR_REVISION | CAVITY_REVISION
-                | SCENARIO_WORK_REVISION
+                | SCENARIO_REVISION
         ) && loaded.value.str_field("decision_revision") != Some(revision)
         {
             return Err(Failure::refused(
@@ -519,7 +520,8 @@ fn read_or_resume(
                 if matches!(
                     loaded.value.str_field("decision_revision"),
                     Some(
-                        CARD_CURVE_REVISION
+                        SCENARIO_REVISION
+                            | CARD_CURVE_REVISION
                             | CAVITY_REVISION
                             | SENSOR_REVISION
                             | ENDPOINT_REVISION
@@ -2025,9 +2027,21 @@ fn build_design_html(
 ) -> String {
     let ckpt = &out.checkpoint;
     let mut checks = String::new();
-    if let Some((budget, _, _)) = &out.optimum_budget {
+    if let Some((budget, artifact, _)) = &out.optimum_budget {
+        let stored = std::str::from_utf8(&artifact.bytes)
+            .ok()
+            .and_then(|text| JsonValue::parse(text).ok());
         checks.push_str("<table><tr><th>Requirement</th><th>Probe</th><th>Limit</th><th>Nominal margin</th><th>Outcome</th><th>Missing bounds</th></tr>");
-        for r in &budget.requirements {
+        for (i, r) in budget.requirements.iter().enumerate() {
+            let case = stored
+                .as_ref()
+                .and_then(|table| {
+                    let rows = table.get("requirements")?.as_array()?;
+                    rows.get(i)?.str_field("scenario")
+                })
+                .map_or_else(String::new, |case| {
+                    format!(" in the case {}", escape_html(case))
+                });
             let unit = escape_html(&r.unit);
             let relation = a
                 .base_assembly
@@ -2046,7 +2060,7 @@ fn build_design_html(
                 .map_or("", relation_label);
             let _ = write!(
                 checks,
-                "<tr><td>{}</td><td>{}</td><td>{relation} {} {unit}</td><td>{} {unit}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td>{}{case}</td><td>{}</td><td>{relation} {} {unit}</td><td>{} {unit}</td><td>{}</td><td>{}</td></tr>",
                 escape_html(&r.id),
                 escape_html(&r.qoi),
                 r.effective_limit,

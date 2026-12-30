@@ -1170,11 +1170,11 @@ impl MultifidelityEvaluator for LiveMultifidelityEvaluator {
         best_artifacts: Option<&(AdmittedAssembly, StudyEvalOutcome)>,
         consumed_wall_s: f64,
     ) -> Result<Option<BudgetEvalOut>> {
+        let gate = Arc::new(CancelGate::new_clock_free());
         if let Some((asm, eval)) = best_artifacts {
-            return evaluate_optimum_verdict_table(asm, study.spec.analysis, eval, consumed_wall_s);
+            return evaluate_optimum_verdict_table(study, best, asm, eval, &gate, consumed_wall_s);
         }
         let start = Instant::now();
-        let gate = Arc::new(CancelGate::new_clock_free());
         match evaluate_design_at_resolution(
             study,
             &best.x,
@@ -1191,7 +1191,7 @@ impl MultifidelityEvaluator for LiveMultifidelityEvaluator {
                 if spent >= study.effective_wall_budget_s {
                     return Ok(None);
                 }
-                evaluate_optimum_verdict_table(&assembly, study.spec.analysis, &outcome, spent)
+                evaluate_optimum_verdict_table(study, best, &assembly, &outcome, &gate, spent)
             }
             ResolutionEvalOutcome::Completed { artifacts: None, .. }
             | ResolutionEvalOutcome::Cancelled { .. } => Ok(None),

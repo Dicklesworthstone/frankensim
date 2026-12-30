@@ -2,6 +2,7 @@
 //! extraction, card-uncertainty extraction, and optimum 8-term verdict budgets.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use fs_blake3::ContentHash;
 use fs_evidence::uncertainty::RequirementRelation;
@@ -17,7 +18,7 @@ use super::spec::{
     AdmittedStudy, ConstraintSpec, Failure, ObjectiveSense, ObjectiveSpec, OperatingScenarioSpec,
     ProbeStatistic, Result, VarTarget, verify_runtime_unit_matches,
 };
-use crate::assembly_run::budget::BudgetEvalOut;
+use crate::assembly_run::budget::{BudgetEvalOut, worst_of_cases};
 use crate::assembly_run::report::{EntitySample, at_declared_rate, plan_step_s};
 use crate::assembly_run::{
     MidSolveEvalResult, StudyEvalOutcome, assess_admitted_optimum_budget,
@@ -1501,14 +1502,56 @@ fn build_design_point_from_outcome(
     Ok(pt)
 }
 
-/// Evaluate the full eight-term QoI uncertainty budget at an optimum assembly.
+/// Evaluate the full eight-term QoI uncertainty budget at an accepted design.
+///
+/// `asm` and `eval` are the solve that the search kept: with several operating cases, the one that is
+/// worst for the goal. Another case can be worse for a limit, so every case is solved and assessed
+/// with its own errors, and each limit is answered by the case that is worst for it. `None` when the
+/// time of the study ends first: a table that lacks a case would read as one of all of them.
 pub(super) fn evaluate_optimum_verdict_table(
+    study: &AdmittedStudy,
+    best: &DesignEvalPoint,
     asm: &AdmittedAssembly,
-    analysis: fs_fsim::codec::AssemblyAnalysisMode,
     eval: &StudyEvalOutcome,
+    gate: &std::sync::Arc<fs_exec::CancelGate>,
     consumed_wall_s: f64,
 ) -> Result<Option<BudgetEvalOut>> {
-    assess_admitted_optimum_budget(asm, analysis, eval, consumed_wall_s)
+    let start = Instant::now();
+    let assess = |asm: &AdmittedAssembly, eval: &StudyEvalOutcome, spent: f64| {
+        assess_admitted_optimum_budget(asm, study.spec.analysis, eval, spent)
+    };
+    if study.spec.scenarios.is_empty() {
+        return assess(asm, eval, consumed_wall_s).map_err(|e| Failure::refused(e.code, e.what));
+    }
+    let mut tables = Vec::with_capacity(study.spec.scenarios.len());
+    for case in &study.spec.scenarios {
+        let solved = if best.worst_scenario.as_ref() == Some(&case.name) {
+            None
+        } else {
+            let (_, asm, eval) = evaluate_single_design_realization(
+                study,
+                &best.x,
+                &best.discrete,
+                Some(case),
+                gate,
+            )?;
+            Some((asm, eval))
+        };
+        let (asm, eval) = solved.as_ref().map_or((asm, eval), |(a, e)| (a, e));
+        let spent = consumed_wall_s + start.elapsed().as_secs_f64();
+        if spent >= study.effective_wall_budget_s {
+            return Ok(None);
+        }
+        let table = assess(asm, eval, spent).map_err(|e| {
+            Failure::refused(e.code, format!("in the case `{}`: {}", case.name, e.what))
+        })?;
+        let Some(table) = table else {
+            return Ok(None);
+        };
+        tables.push((case.name.as_str(), table));
+    }
+    worst_of_cases(&tables)
+        .map(Some)
         .map_err(|e| Failure::refused(e.code, e.what))
 }
 

@@ -93,6 +93,25 @@ fn design(report: &JsonValue) -> Vec<String> {
         amount(value, unit),
         figure(report.f64_field("evaluations_used").unwrap_or(0.0))
     )];
+    let cases: Vec<String> = best
+        .map(|b| rows(b, "scenario_results"))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|case| {
+            let value = amount(case.f64_field("raw_objective_qoi")?, unit);
+            Some(format!(
+                "{value} in `{}`",
+                escape_text(case.str_field("name")?)
+            ))
+        })
+        .collect();
+    if !cases.is_empty() {
+        lines.push(format!(
+            "the worst of the {} cases counts: {}",
+            cases.len(),
+            cases.join(", ")
+        ));
+    }
     lines.extend(rows(report, "variables").iter().filter_map(variable));
     for card in rows(report, "card_variables") {
         if let (Some(name), Some(part), Some(hash)) = (
@@ -114,12 +133,19 @@ fn design(report: &JsonValue) -> Vec<String> {
         .get("optimum_qoi_budget")
         .map(|budget| {
             requirement_lines(budget, |id| {
-                constraints
+                let name = constraints
                     .iter()
                     .find(|c| c.str_field("budget_id") == Some(id))
                     .and_then(|c| c.str_field("name"))
-                    .unwrap_or(id)
-                    .to_owned()
+                    .unwrap_or(id);
+                let case = rows(budget, "requirements")
+                    .iter()
+                    .find(|row| row.str_field("id") == Some(id))
+                    .and_then(|row| row.str_field("scenario"));
+                case.map_or_else(
+                    || name.to_owned(),
+                    |case| format!("{name} in the case `{case}`"),
+                )
             })
         })
         .unwrap_or_default();
@@ -361,6 +387,21 @@ mod tests {
         assert_eq!(
             said(&report("null", "null"))[1],
             "final_vel_cap: mass_vel 0.3115 m/s, at most 0.32 m/s: kept in this solve, whose error nobody assessed"
+        );
+    }
+
+    /// Two operating cases: the goal comes from one, the limit is answered by the other.
+    #[test]
+    fn a_limit_names_the_operating_case_that_answers_it() {
+        assert_eq!(
+            said(
+                r#"{"kind":"design","status":"completed","stop_reason":"doe-complete","objective_probe":"heat","objective_stat":"final","objective_sense":"target","objective_target":3.4,"evaluations_used":4,"variables":[],"card_variables":[],"constraints":[{"name":"cap","probe":"heat","stat":"final","unit":"W","limit":3.35,"relation":"at-most","value":3.316,"nominal_margin":0.034,"nominal_compliant":true,"budget_id":"study.0.cap"}],"best_design":{"raw_objective_qoi":3.122,"objective_unit":"W","scenario_results":[{"name":"warm","raw_objective_qoi":3.122},{"name":"hotter","raw_objective_qoi":3.316}]},"optimum_qoi_budget":{"requirements":[{"scenario":"hotter","id":"study.0.cap","probe":"heat","stat":"final","unit":"W","relation":"at-most","limit":3.35,"nominal":3.316,"nominal_margin":0.034,"outcome":"pass","decision_headroom":null,"unmeasured_terms":[]}]}}"#
+            ),
+            [
+                "best design: heat 3.122 W, the goal is 3.4 W in 4 solves",
+                "the worst of the 2 cases counts: 3.122 W in `warm`, 3.316 W in `hotter`",
+                "cap in the case `hotter`: heat 3.316 W, at most 3.35 W: yes, 0.034 W are left",
+            ]
         );
     }
 

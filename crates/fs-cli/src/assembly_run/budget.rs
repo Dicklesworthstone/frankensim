@@ -2125,6 +2125,130 @@ where
     ))
 }
 
+/// A parsed value as JSON text, every number as it was spelled.
+fn json_text(value: &JsonValue) -> String {
+    let joined = |items: Vec<String>| items.join(",");
+    match value {
+        JsonValue::Null => "null".into(),
+        JsonValue::Bool(b) => b.to_string(),
+        JsonValue::Number { raw, .. } => raw.clone(),
+        JsonValue::Str(s) => js(s),
+        JsonValue::Array(items) => {
+            format!("[{}]", joined(items.iter().map(json_text).collect()))
+        }
+        JsonValue::Object(members) => {
+            let member = |(k, v): &(String, JsonValue)| format!("{}:{}", js(k), json_text(v));
+            format!("{{{}}}", joined(members.iter().map(member).collect()))
+        }
+    }
+}
+
+/// One table out of the tables of several operating cases: each requirement as it comes out in the
+/// case that is worst for it, with the name of that case. A broken requirement comes before an
+/// undecided one, that before a kept one; then the case with the least room after its known errors.
+pub(crate) fn worst_of_cases(
+    cases: &[(&str, BudgetEvalOut)],
+) -> Result<BudgetEvalOut, SolveRefusal> {
+    let unlike = || req_refusal("the operating cases do not assess the same requirements");
+    let (_, (first, _, _)) = cases.first().ok_or_else(unlike)?;
+    let tables = cases
+        .iter()
+        .map(|(_, (_, artifact, _))| {
+            let text = std::str::from_utf8(&artifact.bytes).ok()?;
+            JsonValue::parse(text).ok()
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| req_refusal("the table of an operating case cannot be read"))?;
+    // A row of the table of one case, which says whose it is.
+    let named = |case: usize, row: &JsonValue| {
+        let name = js(cases[case].0);
+        format!("{{\"scenario\":{name},{}", &json_text(row)[1..])
+    };
+    let rows = |case: usize, key: &str| {
+        let list = tables[case].get(key).and_then(JsonValue::as_array);
+        list.unwrap_or_default()
+    };
+    let (mut requirements, mut terms, mut json_rows) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, asked) in first.requirements.iter().enumerate() {
+        let mut worst: Option<(usize, u8, f64)> = None;
+        for (case, (_, (table, _, _))) in cases.iter().enumerate() {
+            let item = table
+                .requirements
+                .get(i)
+                .filter(|item| item.id == asked.id)
+                .ok_or_else(unlike)?;
+            let known: f64 = own_terms(table, i).iter().filter_map(|t| t.value).sum();
+            let (rank, room) = (
+                match item.outcome.as_str() {
+                    "fail" => 0,
+                    "pass" => 2,
+                    _ => 1,
+                },
+                item.nominal_margin - known,
+            );
+            if worst.is_none_or(|(_, r, left)| rank < r || (rank == r && room < left)) {
+                worst = Some((case, rank, room));
+            }
+        }
+        let (case, _, _) = worst.ok_or_else(unlike)?;
+        let table = &cases[case].1.0;
+        requirements.push(table.requirements[i].clone());
+        terms.extend(own_terms(table, i).iter().cloned());
+        json_rows.push(named(
+            case,
+            rows(case, "requirements").get(i).ok_or_else(unlike)?,
+        ));
+    }
+    // Every case has its extra runs under the same labels, so each keeps its own clock.
+    let (mut extra, mut metrics) = (Vec::new(), Vec::new());
+    for (case, (_, (_, _, walls))) in cases.iter().enumerate() {
+        let own = format!("driver.budget.case{}.", case + 1);
+        extra.extend(
+            rows(case, "extra_runs")
+                .iter()
+                .map(|run| named(case, run).replace("\"driver.budget.", &format!("\"{own}"))),
+        );
+        metrics.extend(
+            walls
+                .iter()
+                .map(|(at, key, wall)| (*at, key.replacen("driver.budget.", &own, 1), *wall)),
+        );
+    }
+    let krawczyk_contraction_ratio = cases
+        .iter()
+        .filter_map(|(_, (table, _, _))| table.krawczyk_contraction_ratio)
+        .reduce(f64::max);
+    let ratio = krawczyk_contraction_ratio.map_or_else(String::new, |ratio| {
+        format!(",\"krawczyk_contraction_ratio\":{ratio:.17e}")
+    });
+    let wall = tables[0]
+        .get("wall_budget_s")
+        .map_or_else(|| "null".into(), json_text);
+    let bytes = format!(
+        "{{\"schema\":{},\"wall_budget_s\":{wall},\"requirements\":[{}]{ratio},\"extra_runs\":[{}]}}",
+        js(QOI_BUDGET_SCHEMA),
+        json_rows.join(","),
+        extra.join(",")
+    )
+    .into_bytes();
+    let side = RetainedSideArtifact {
+        kind: QOI_BUDGET_KIND,
+        artifact: hash_bytes(&bytes),
+        bytes,
+    };
+    let table = EvaluatedQoiBudget {
+        requirements,
+        terms,
+        krawczyk_contraction_ratio,
+    };
+    Ok((table, side, metrics))
+}
+
+/// The eight terms of requirement `i`.
+fn own_terms(table: &EvaluatedQoiBudget, i: usize) -> &[BudgetTermItem] {
+    table.terms.chunks(Uk::ALL.len()).nth(i).unwrap_or_default()
+}
+
 impl EvaluatedQoiBudget {
     pub(crate) fn from_json(text: &str) -> Result<Self, SolveRefusal> {
         let root =
@@ -2206,6 +2330,98 @@ mod tests {
         InterpolationPolicy, ObservationDataset, PropertyClaim, PropertyKey, Provenance,
     };
     use fs_qty::QtyAny;
+
+    /// Three limits and two cases: the first is undecided in the second case only, the second is kept
+    /// in both with less room where the nominal margin is larger, the third is broken in the first.
+    #[test]
+    fn each_requirement_is_answered_by_the_case_that_is_worst_for_it() {
+        let case = |rows: [(&str, f64, f64); 3]| -> BudgetEvalOut {
+            let row = |(at, (outcome, margin, width)): (usize, &(&str, f64, f64))| {
+                let terms: Vec<_> = Uk::ALL
+                    .iter()
+                    .enumerate()
+                    .map(|(k, kind)| {
+                        let value = if k == 2 { *width } else { 0.0 };
+                        format!(
+                            r#"{{"kind":"{}","state":"measured","value":{value:.17e},"reason":"r","owner":"o"}}"#,
+                            kind.name()
+                        )
+                    })
+                    .collect();
+                format!(
+                    r#"{{"id":"q{at}","probe":"p","stat":"final","qoi":"p.final","unit":"W","relation":"at-most","limit":3.35,"nominal":{:.17e},"nominal_margin":{margin:.17e},"outcome":"{outcome}","budget_hash":"h","decision_headroom":null,"unmeasured_terms":[],"terms":[{}]}}"#,
+                    3.35 - margin,
+                    terms.join(",")
+                )
+            };
+            let rows: Vec<_> = rows.iter().enumerate().map(row).collect();
+            let text = format!(
+                r#"{{"schema":"{QOI_BUDGET_SCHEMA}","wall_budget_s":6.0e1,"requirements":[{}],"extra_runs":[{{"kind":"solver_tight","label":"solver_tight","wall_s_metric":"driver.budget.solver_tight.wall_s"}}]}}"#,
+                rows.join(",")
+            );
+            let bytes = text.clone().into_bytes();
+            (
+                EvaluatedQoiBudget::from_json(&text).unwrap(),
+                RetainedSideArtifact {
+                    kind: QOI_BUDGET_KIND,
+                    artifact: hash_bytes(&bytes),
+                    bytes,
+                },
+                vec![(9, "driver.budget.solver_tight.wall_s".into(), 0.5)],
+            )
+        };
+        let warm = || {
+            case([
+                ("pass", 0.23, 0.15),
+                ("pass", 0.10, 0.05),
+                ("fail", -0.3, 0.1),
+            ])
+        };
+        let hotter = || {
+            case([
+                ("indeterminate", 0.03, 0.16),
+                ("pass", 0.20, 0.19),
+                ("pass", 0.5, 0.1),
+            ])
+        };
+        let said = |cases: &[(&str, BudgetEvalOut)]| {
+            let (table, artifact, metrics) = worst_of_cases(cases).unwrap();
+            let text = String::from_utf8(artifact.bytes.clone()).unwrap();
+            assert_eq!(artifact.artifact, hash_bytes(text.as_bytes()));
+            let back = EvaluatedQoiBudget::from_json(&text).unwrap();
+            assert_eq!(back.terms.len(), 3 * Uk::ALL.len());
+            let json = JsonValue::parse(&text).unwrap();
+            let rows = json.get("requirements").unwrap().as_array().unwrap();
+            let answers: Vec<_> = table
+                .requirements
+                .iter()
+                .zip(&back.requirements)
+                .zip(rows)
+                .map(|((item, stored), row)| {
+                    assert_eq!(item.outcome, stored.outcome);
+                    assert_eq!(item.nominal_margin, stored.nominal_margin);
+                    let case = row.str_field("scenario").unwrap().to_owned();
+                    (case, item.outcome.clone(), item.nominal_margin)
+                })
+                .collect();
+            let keys: Vec<_> = metrics.into_iter().map(|(_, key, _)| key).collect();
+            for key in &keys {
+                assert_eq!(text.matches(&js(key)).count(), 1, "{text}");
+            }
+            assert_eq!(keys.len(), 2);
+            answers
+        };
+        let want = [
+            ("hotter".to_owned(), "indeterminate".to_owned(), 0.03),
+            ("hotter".to_owned(), "pass".to_owned(), 0.20),
+            ("warm".to_owned(), "fail".to_owned(), -0.3),
+        ];
+        assert_eq!(said(&[("warm", warm()), ("hotter", hotter())]), want);
+        assert_eq!(said(&[("hotter", hotter()), ("warm", warm())]), want);
+        let mut short = hotter();
+        short.0.requirements.pop();
+        assert!(worst_of_cases(&[("warm", warm()), ("hotter", short)]).is_err());
+    }
 
     #[test]
     fn surface2d_perturbation_and_wall_metric_dedup() {

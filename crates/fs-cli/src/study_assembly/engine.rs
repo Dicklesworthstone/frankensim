@@ -11,7 +11,7 @@ use fs_adjoint::verify::{GradientVerdict, verify_gradient};
 use fs_blake3::ContentHash;
 use fs_evidence::uncertainty::RequirementRelation;
 use fs_exec::{CancelGate, StreamKey};
-use fs_fsim::codec::{AdmittedAssembly, AssemblyAnalysisMode};
+use fs_fsim::codec::AdmittedAssembly;
 use fs_matdb::ClaimId;
 use fs_uq::anytime::{
     AnytimeAdvanceStatus, AnytimeEstimate, AnytimeProbabilityState, AnytimeStepError,
@@ -108,14 +108,16 @@ pub(super) trait StudyEvaluator {
         stat: ProbeStatistic,
     ) -> Result<(f64, String, Option<f64>)>;
 
+    /// The verdict table of the accepted design, whose kept solve is `asm` and `eval`.
     fn evaluate_optimum_budget(
         &mut self,
-        asm: &AdmittedAssembly,
-        analysis: AssemblyAnalysisMode,
-        eval: &StudyEvalOutcome,
-        consumed_wall_s: f64,
+        _study: &AdmittedStudy,
+        _best: &DesignEvalPoint,
+        _asm: &AdmittedAssembly,
+        _eval: &StudyEvalOutcome,
+        _consumed_wall_s: f64,
     ) -> Result<Option<BudgetEvalOut>> {
-        evaluate_optimum_verdict_table(asm, analysis, eval, consumed_wall_s)
+        Ok(None)
     }
 
     /// Re-materialize the 8-term QoI verdict table at an accepted incumbent from an
@@ -170,6 +172,17 @@ impl StudyEvaluator for LiveStudyEvaluator {
         Ok((pt, Some((asm, outcome))))
     }
 
+    fn evaluate_optimum_budget(
+        &mut self,
+        study: &AdmittedStudy,
+        best: &DesignEvalPoint,
+        asm: &AdmittedAssembly,
+        eval: &StudyEvalOutcome,
+        consumed_wall_s: f64,
+    ) -> Result<Option<BudgetEvalOut>> {
+        evaluate_optimum_verdict_table(study, best, asm, eval, &self.0, consumed_wall_s)
+    }
+
     fn evaluate_optimum_budget_at_best(
         &mut self,
         study: &AdmittedStudy,
@@ -189,7 +202,7 @@ impl StudyEvaluator for LiveStudyEvaluator {
                 "reconstructed design disagrees with the retained winner. Run the study afresh.",
             ));
         }
-        evaluate_optimum_verdict_table(&opt_asm, study.spec.analysis, &opt_eval, spent)
+        evaluate_optimum_verdict_table(study, best, &opt_asm, &opt_eval, &self.0, spent)
     }
 
     fn probe_goodhart_perturbation(
@@ -1007,7 +1020,8 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
     ckpt.failed_trial_evals = guard.failed_trial_evals;
 
     // On completion, evaluate the full 8-term QoI verdict table at the optimum
-    // using the already-computed optimum artifacts (zero extra design evaluations!).
+    // using the already-computed optimum artifacts. The other operating cases of
+    // that design are solved once more, without charging a design evaluation.
     // When the incumbent came from an earlier resumed invocation, re-materialize its
     // verdict table via `evaluate_optimum_budget_at_best` without charging an extra
     // design evaluation so split and uninterrupted runs report identical `evals_used`.
@@ -1021,12 +1035,9 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
     {
         let wall_now = guard.wall_elapsed_total();
         if let Some((opt_asm, opt_eval)) = best_artifacts {
-            guard.eval.evaluate_optimum_budget(
-                &opt_asm,
-                study.spec.analysis,
-                &opt_eval,
-                wall_now,
-            )?
+            guard
+                .eval
+                .evaluate_optimum_budget(study, best, &opt_asm, &opt_eval, wall_now)?
         } else {
             incumbent_rebuilt = true;
             guard
@@ -6662,16 +6673,6 @@ mod budget_and_limits_tests {
             _stat: ProbeStatistic,
         ) -> std::result::Result<(f64, Vec<f64>), String> {
             unreachable!()
-        }
-
-        fn evaluate_optimum_budget(
-            &mut self,
-            _asm: &AdmittedAssembly,
-            _analysis: AssemblyAnalysisMode,
-            _eval: &StudyEvalOutcome,
-            _consumed_wall_s: f64,
-        ) -> Result<Option<BudgetEvalOut>> {
-            Ok(None)
         }
     }
 

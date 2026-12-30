@@ -2418,6 +2418,117 @@ fn beat_frequency_dimensionless_study_run_and_retained_resume_enforce_units() {
     );
 }
 
+/// A slab with a warmer and a hotter operating case. The goal picks the warmer one, whose limit is
+/// kept; in the hotter one the known errors are larger than the margin. The study must say what the
+/// hotter case says when it is studied alone. It said yes, from the warmer case.
+#[test]
+fn a_limit_is_answered_by_the_operating_case_that_is_worst_for_it() {
+    use json_read::JsonValue as J;
+    let dir = scratch_dir("limit-by-case");
+    let slab = std::fs::read_to_string(repo_root().join("examples/assemblies/srm1453_slab.fsim"));
+    let slab = slab.unwrap();
+    let covered = r#":covered-by-source "NIST SP 260-175 Eq. (17), sec. 7.2 (k=2 expanded uncertainty; lambda_exp budget Eq. (8), incl. imbalance dQ A1.3.2)""#;
+    assert!(slab.contains(covered));
+    // The certificate covers a difference of 20 K only, so the hotter case declares its own bound.
+    std::fs::write(dir.join("covered.fsim"), &slab).unwrap();
+    std::fs::write(
+        dir.join("declared.fsim"),
+        slab.replace(
+            covered,
+            ":half-width 0.01W :source \"declared for this test\"",
+        ),
+    )
+    .unwrap();
+    let pack = repo_root().join("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+    let warm = r#"(scenario "warm" (set :target (source "hot_face") :value 307.15K))"#;
+    let hotter = r#"(scenario "hotter" (set :target (source "hot_face") :value 308.35K))"#;
+    let study = |name: &str, assembly: &str, cases: &str| {
+        let path = dir.join(format!("{name}.fsim"));
+        let text = format!(
+            r#"(assembly-study "{name}"
+  (units si) (seed 0x111203) (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 4))
+  (capability (allow "fs-system") (allow "fs-uq"))
+  (model :assembly "{}" :materials ("{}") :interfaces () :analysis stationary)
+  (kind design)
+  (variables
+    (var "lx" :target (geometry "slab" "lx") :initial 0.01343m :bounds (0.01342m 0.01344m)))
+  {cases}
+  (objective :probe "slab_heat_rate" :stat final :sense target :target 3.4W)
+  (constraint "heat" :probe "slab_heat_rate" :stat final :relation at-most :limit 3.35W)
+  (optimizer :method doe :max-iters 2))"#,
+            dir.join(assembly).display(),
+            pack.display(),
+        );
+        std::fs::write(&path, text).unwrap();
+        let ledger = dir.join(format!("{name}.db"));
+        let ledger = ledger.to_str().unwrap().to_owned();
+        let words = run_cli(&["frankensim", "study", path.to_str().unwrap(), &ledger]);
+        (words, ledger)
+    };
+    let row = |(words, ledger): (CommandOutput, String)| {
+        assert_eq!(words.exit_code, exit::SUCCESS, "{}", words.stderr);
+        let run = words.stdout.lines().find_map(|l| l.strip_prefix("run="));
+        let report = run_cli(&["frankensim", "--json", "report", run.unwrap(), &ledger]);
+        assert_eq!(report.exit_code, exit::SUCCESS, "{}", report.stderr);
+        let stored = std::fs::read_to_string(extract_str(&report.stdout, "report_json")).unwrap();
+        let table = J::parse(&stored).unwrap();
+        let rows = table.get("optimum_qoi_budget").unwrap().get("requirements");
+        let rows = rows.unwrap().as_array().unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.str_field("id") == Some("study.0.heat"));
+        let page = std::fs::read_to_string(extract_str(&report.stdout, "report_html")).unwrap();
+        (words.stdout, row.unwrap().clone(), page)
+    };
+
+    let (_, alone, _) = row(study("hotter_alone", "declared.fsim", hotter));
+    let (_, mild, _) = row(study("warm_alone", "declared.fsim", warm));
+    let (words, both, page) = row(study("both", "declared.fsim", &format!("{warm} {hotter}")));
+    assert_eq!(mild.str_field("outcome"), Some("pass"));
+    assert_eq!(alone.str_field("outcome"), Some("indeterminate"));
+    // Conduction through the slab: 21.2 K drive 6 % more heat than 20 K, and a little more again
+    // because the foam conducts better 0.6 K warmer.
+    let more = alone.f64_field("nominal").unwrap() / mild.f64_field("nominal").unwrap();
+    assert!((1.060..1.064).contains(&more), "{more}");
+    // Everything but the hash of the assembly that the row was worked out from.
+    assert_eq!(both.str_field("scenario"), Some("hotter"));
+    for key in [
+        "nominal",
+        "nominal_margin",
+        "outcome",
+        "decision_headroom",
+        "terms",
+    ] {
+        assert_eq!(both.get(key), alone.get(key), "{key}");
+    }
+    let said = words
+        .lines()
+        .find(|line| line.contains("heat in the case `hotter`:"));
+    assert!(said.is_some_and(|l| l.contains("not decided")), "{words}");
+    assert!(
+        words.contains("the worst of the 2 cases counts: 3.122 W in `warm`, 3.316 W in `hotter`"),
+        "{words}"
+    );
+    assert!(page.contains("study.0.heat in the case hotter"), "{page}");
+
+    // What refuses the hotter case alone refuses the study of both, by the name of the case.
+    let (alone, _) = study("hotter_uncovered", "covered.fsim", hotter);
+    assert_eq!(alone.exit_code, exit::REFUSED, "{}", alone.stdout);
+    let (both, _) = study(
+        "both_uncovered",
+        "covered.fsim",
+        &format!("{warm} {hotter}"),
+    );
+    assert_eq!(both.exit_code, exit::REFUSED, "{}", both.stdout);
+    assert!(
+        both.stderr.contains("in the case `hotter`: "),
+        "{}",
+        both.stderr
+    );
+    assert!(both.stderr.contains("got 21.200000 K"), "{}", both.stderr);
+}
+
 #[path = "../src/json_read.rs"]
 mod json_read;
 
