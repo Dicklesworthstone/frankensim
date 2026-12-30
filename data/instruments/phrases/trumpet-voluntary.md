@@ -132,7 +132,7 @@ place were tried, and none of them takes this away. In gold the difference is th
 
 The page draws this in **Tone**, there as it was recorded, with the beam in both. Its films keep eleven harmonics of each note. Over
 those the solved trumpet and the real one differ by 2.0 dB in brass and in gold, and so do notes of the real one three semitones apart.
-In the air that cannot steepen the difference is 7.2 dB. The levels used are in
+In the air that cannot steepen the difference is 7.3 dB. The levels used are in
 `data/instruments/measured-tones/trumpet-bach37-iowa.json`, and a test of the page repeats the comparison.
 
 These recordings enter the performance in four places only: how loud the notes are against each other (Lung pressure, in the table
@@ -412,8 +412,10 @@ ten.
 
 The four seats lie in a church of 26 by 64 by 22 m. The player stands on a bare wooden platform, 26 by 12 m, and turns across the
 church. The bell is 1.5 m above the boards and 8 m from the wall behind the platform. It points at the side wall 10 m away and 8 degrees
-towards the floor. The other side wall is 16 m behind it. Its beam is the field of the solved bell in open air. A trumpet sends its high
-harmonics straight ahead, so a listener to the side hears a darker trumpet and less of each tongue stroke.
+towards the floor. The other side wall is 16 m behind it. Its beam is the field of this bell in open air, solved on two grids with 64 and
+96 cells to the mouth's radius, which together tell what no cell at all would give (`tools/mouth_field.py`). Below 140 degrees that lies
+within 0.25 dB up to 5 kHz, and 0.7 dB up to 10 kHz, of the same reading from 96 and 160 cells. A trumpet sends its high harmonics
+straight ahead, so a listener to the side hears a darker trumpet and less of each tongue stroke.
 
 The page opens beside the player: two microphones 1.5 m from the bell and 1.2 m above the boards, on the side of the wall behind the
 platform and behind the bell, 117 degrees off its axis. A second pair stands 1.8 m from the bell and 38 degrees off its axis. A third stands 4.2 m
@@ -510,7 +512,7 @@ as it is. In both churches the two walls nearest the bell are 8 and 10 m from it
 end of the nave are farther off and answer later and more weakly, so the sound drops at once when a note stops. What is left then fades
 slowly, because the sound travels farther from one wall to the next. The recording does the same. After a note of the call its octave from
 2.8 to 5.6 kHz stands 7.2 dB under the note between 40 and 80 ms, and 8.7 dB between 130 and 200 ms. In the church of 26 by 64 by 22 m
-these are 6.2 and 8.8 dB. When the size was chosen, with the call as it was played then, they were 4.9 and 8.4 dB in this church and 3.1
+these are 6.2 and 8.5 dB. When the size was chosen, with the call as it was played then, they were 4.9 and 8.4 dB in this church and 3.1
 and 7.0 dB in the one of 18 by 44 by 16 m.
 
 In the church of 26 by 64 by 22 m, at the place where the page opens, the tune was then heard with more breath, in both microphones.
@@ -534,13 +536,18 @@ The place and the church belong together. For a listener 1.7 m high at 106 degre
 by 64 by 22 m with the same surfaces was put nearer than the smaller one in only 15 of 36 comparisons, and one of 22 by 54 by 19 m
 panelled in wood in 11 of 36.
 
-Readings of the opening agree with the choice. What the church holds 50 to 200 ms after a note lies within 1.4 dB of the recording's
-from 300 Hz to 4.6 kHz, and 1.7 dB over it from there to 9 kHz. All the notes together stand within 2.0 dB of the recording's balance in
+Readings of the opening agree with the choice. What the church holds 50 to 200 ms after a note lies within 0.9 dB of the recording's
+from 300 Hz to 4.6 kHz, and 2.2 dB over it from there to 9 kHz. All the notes together stand within 2.4 dB of the recording's balance in
 five bands from 300 Hz to 9 kHz, when the mean level is set equal. The recording's own two channels lie up to 3.0 dB apart in the first
 reading and 3.4 dB in the second.
 
 The times, strengths, starts and vibrato in the note list were read in smaller churches of the same kind. So were the figures in the table
 of the player, except those for the place where the page opens.
+
+The churches, places and breaths compared above were heard with the beam of a bell whose mouth is 61.0 mm in radius. This one's is 63.5 mm.
+Its beam takes 0.1 dB at 1 kHz, 0.4 dB at 4 kHz and 0.6 to 0.7 dB at 12 kHz from what reaches the two microphones beside the player.
+Asked which of the two is nearer to the recording, the AI models chose the church with this bell's beam in 50 of 96 answers, and called
+every one of them a guess.
 
 The walls are brick, the floor in front of the platform carries pews with people in them, and the ceiling is plaster on lath. Each
 absorbs as table 15.1 of D. E. Hall's *Musical Acoustics* says (2nd edition, as printed at
@@ -561,10 +568,10 @@ and 750 Hz and 1.5, 3 and 6 kHz. All seats share one gain, so the seat down the 
 
 | Seat | 250 Hz | 1 kHz | 4 kHz | First 5 ms under the rest |
 |---|---|---|---|---|
-| To the side, 1.5 m (where the page opens) | 5.6 and 5.5 s | 3.8 and 3.9 s | 2.5 s | −4.9 and −4.8 dB |
-| Close by, 1.8 m | 5.1 s | 3.6 and 3.7 s | 2.0 and 2.1 s | −6.9 and −5.0 dB |
+| To the side, 1.5 m (where the page opens) | 5.6 and 5.5 s | 3.8 and 3.9 s | 2.5 s | −4.8 and −4.7 dB |
+| Close by, 1.8 m | 5.1 s | 3.6 and 3.7 s | 2.1 s | −6.8 and −4.9 dB |
 | In front, 4.2 m | 5.6 and 5.3 s | 4.0 and 3.7 s | 2.1 s | −5.8 and −5.9 dB |
-| In the nave, 10 m | 5.2 s | 3.9 and 3.8 s | 2.5 s | 9.2 and 9.3 dB |
+| In the nave, 10 m | 5.2 s | 3.9 and 3.8 s | 2.5 s | 9.3 and 9.4 dB |
 
 ## Playing it yourself
 
@@ -607,11 +614,12 @@ names these differences, the most audible first:
   seconds.
 - Some low notes after a rest start fuzzy, or reach their pitch from below.
 - The tone is narrower and more nasal than the recorded trumpet's, and some low notes sound hollow. In the tune the highest harmonics
-  are too weak: from 5 to 10 kHz, against its own middle, a held note stands 1.4 dB under the recorded one and a quick note 2.9 dB. A
+  are too weak: from 5 to 10 kHz, against its own middle, a held note stands 1.8 dB under the recorded one and a quick note 3.4 dB. A
   harder breath brings them up and still moves the tune away from the recording (21 Pa for each hertz, in the table above).
 
 Such a list has a limit, and it was measured. At 39 places where a fault had been named, the model marked that one fault without being
 told which sound was which: 0 for absent, 1 for a trace, 2 for plain. The recorded trumpeter was one of the sounds, reduced to the
 harmonics of the notes and laid over the same organ as this performance, which was reduced in the same way. The trumpeter got 0.96 on
 average and this performance 0.76, over 312 answers. So the model hears many of these faults in the real player too. The performance did
-worse in two kinds: the evenness of the trill (1.56 against 1.00, over 16 answers) and the ends of notes (1.00 against 0.71, over 24).
+worse in one kind, the ends of notes (1.00 against 0.71, over 24 answers). The evenness of the trill was asked more often. Over 40 answers
+it got 1.28 here and 1.20 in the real player's trills, which is no difference.
