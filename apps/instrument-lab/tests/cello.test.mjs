@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { decodeStroke, listeningPositions, peak } from "../src/celloTrace.ts";
 import { decodePrelude, readContacts, readEdges, verifyRecording } from "../src/celloPrelude.ts";
 import { readPlayer } from "../src/celloPlayer.ts";
+import { pack, unpack } from "../src/celloParts.ts";
 import { anatomy } from "../src/celloAnatomy.ts";
 import { seatedHands } from "../src/celloHands.ts";
 import { forceRibbon, phaseWindow } from "../src/forcePlate.ts";
@@ -701,6 +702,66 @@ test("G3. Seeking through compact probes preserves both force histories and abso
       assert.equal(compact.position(sample),full.position(sample));
     }
     if(!full.material)break;
+  }
+});
+
+test("G3. A performance that arrives in parts draws each moment as the whole one does",async()=>{
+  const file=(name,folder)=>new Uint8Array(readFileSync(join(performanceDir,folder,name)));
+  for(const folder of ["","shared"]){
+    const take=file("cello-prelude.bin",folder), player=file("cello-player.bin",folder);
+    const digest=createHash("sha256").update(take).digest("hex");
+    const contacts=folder ? file("cello-contacts.bin",folder) : undefined;
+    const {opening,parts}=await pack(take,digest,{player,contacts}), hosted=unpack(opening);
+    const whole=decodePrelude(take.slice().buffer,true), piece=decodePrelude(hosted.take,true,hosted.outline);
+    // The score, the bow and the outline of the sound are there at once.
+    assert.deepEqual(piece.notes,whole.notes);
+    assert.deepEqual(piece.envelopes,whole.envelopes);
+    assert.deepEqual(piece.resultant,whole.resultant);
+    for(const sample of [0,440012,whole.count-1])assert.equal(piece.at(sample).station,whole.at(sample).station);
+    assert.equal(piece.here(0),false);
+    const rows=t=>[t.traction,t.load,t.slip,...t.links,...t.normalLinks,...t.velocities,
+      ...t.rise,...t.bridgeRise,t.bridgeSlip,t.bridgeShare].filter(Boolean);
+    const same=sample=>{
+      const at=piece.inspect(sample), there=whole.inspect(sample);
+      const before=Math.min(sample,71), after=Math.min(whole.count-sample,36);
+      rows(piece).forEach((row,i)=>assert.deepEqual(row.subarray(at-before,at+after),
+        rows(whole)[i].subarray(there-before,there+after)));
+      piece.positions.forEach((row,i)=>assert.deepEqual(row.subarray(sample-before,sample+after),
+        whole.positions[i].subarray(sample-before,sample+after)));
+      assert.equal(piece.contact(sample),whole.contact(sample));
+    };
+    rows(piece).forEach((row,i)=>assert.equal(piece.peak(row),whole.peak(rows(whole)[i])));
+    // In the order of a visitor who jumps about. A moment needs what lies
+    // 24 ms on either side of it. Looking too early must not spoil the picture.
+    const arrive=part=>piece.admit(...hosted.put(part,parts[part]));
+    const jump=29*15000;
+    piece.inspect(jump+5000);
+    arrive(29);
+    same(jump+5000);
+    assert.equal(piece.here(jump+71),false);
+    assert.equal(piece.here(jump+72),true);
+    assert.equal(piece.here(jump+15000-73),true);
+    assert.equal(piece.here(jump+15000-72),false);
+    same(jump+72);same(jump+15000-73);
+    // The hands go on to the row that the next part begins with.
+    const row=8+new DataView(player.buffer,player.byteOffset).getUint32(4,true)+30*1000*224;
+    assert.equal(Buffer.compare(new Uint8Array(hosted.player,row,224),player.subarray(row,row+224)),0);
+    arrive(28);
+    assert.equal(piece.here(jump),true);
+    same(jump);same(jump-15000+72);
+    arrive(parts.length-1);
+    assert.equal(piece.here(whole.count-1),true);
+    same(whole.count-1);
+    assert.throws(()=>hosted.put(3,parts[3].subarray(1)),/Incomplete part/);
+    parts.forEach((_,i)=>arrive(i));
+    assert.equal(Buffer.compare(new Uint8Array(hosted.take),take),0);
+    assert.equal(Buffer.compare(new Uint8Array(hosted.player),player),0);
+    assert.equal(contacts ? Buffer.compare(new Uint8Array(hosted.contacts),contacts) : hosted.contacts,contacts ? 0 : undefined);
+    if(contacts){
+      const bound=await readContacts(contacts.slice().buffer,digest,whole);
+      assert.ok(bound.crossings.length>10);
+      assert.deepEqual(hosted.crossings,JSON.parse(JSON.stringify(bound.crossings)));
+    }
   }
 });
 

@@ -1,5 +1,6 @@
 // CEL1, tools/cello_player.py. Metres, radians, newtons and milliseconds.
 // The hands have their own sampling rate but share the audio's origin.
+import { digestOf } from "./arrivingParts.ts";
 type Triple=[number,number,number];
 type Card={
   duration:number; step:number; stride:number;
@@ -27,12 +28,12 @@ export type Gesture={
   left:Digit[]; right:Digit[];
 };
 
-export async function readPlayer(bytes:ArrayBuffer, owner:{player?:string;count:number}){
+/** digest: that of a file whose rows are still arriving. The build checked it. */
+export async function readPlayer(bytes:ArrayBuffer, owner:{player?:string;count:number}, digest?:string){
   const view=new DataView(bytes);
   if(!owner.player || bytes.byteLength<8 || view.getUint32(0)!==0x43454c31)
     throw new Error("Missing CEL1 hand motion");
-  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
-  if(Array.from(digest,x=>x.toString(16).padStart(2,"0")).join("")!==owner.player)
+  if((digest ?? await digestOf(bytes))!==owner.player)
     throw new Error("Hands belong to another performance");
   const base=8+view.getUint32(4,true);
   if(base>bytes.byteLength)throw new Error("Truncated hand card");

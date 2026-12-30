@@ -1,11 +1,15 @@
 import "./cello.css";
 import "./recitalRenderer.css"; // Keep the lazy stage free of stylesheet round trips.
 import { openPerformance, saveTransfer } from "./openPerformance";
-import { decodeStroke, listeningPositions, peak, scope, visibleRange } from "./celloTrace";
+import { decodeStroke, envelope, listeningPositions, peak, scope, visibleRange } from "./celloTrace";
 import { readPlayer, type Gesture } from "./celloPlayer";
 import type { Layer } from "./celloHands";
 import { hairScope } from "./celloHair";
 import { assets } from "./celloAssets";
+import { open, soundPart, soundRate } from "./celloParts";
+import { fetched, gunzip, haste, named, outdated, search, type Owner } from "./arrivingParts";
+import { playAsMusic } from "./live/liveAudio";
+import { reel, tape, type Reel, type Tape } from "./partSound";
 import { decodePrelude, readContacts, scoreStrip, verifyRecording, type Recording } from "./celloPrelude";
 import { readAir, readModes, readPower, secondMoment, type Air, type PlateModes } from "./celloAcoustics";
 import { frequencyAt, spectralView } from "./celloSpectrum";
@@ -64,10 +68,12 @@ if(edition==="gold" && !goldAvailable){
   visitGold();
 }
 const bridgePath=(metal:boolean)=>metal ? takePath("gold")+"cello-bridge.bin" : "./cello-bridge.bin";
-// The standalone Explorer build publishes time-local sections. Development
-// and older Lab builds can still open the original single-file exports.
-declare const __CELLO_PAGES__: Record<Edition,{step:number;urls:string[];compressed:string;byteLength:number;edges?:string;box:string;
-  player?:{compressed:string;byteLength:number}}>;
+// The hosted build publishes time-local sections, each named by its digest.
+// Development can still open the original single-file exports. take and player
+// are the digests of the files that the opening and the parts put together.
+// The sound of every microphone has parts of its own.
+declare const __CELLO_PAGES__: Record<Edition,{step:number;urls:string[];take:string;player?:string;
+  opening:string;parts:string[];edges?:string;sound:string[][]}>;
 const pages=typeof __CELLO_PAGES__==="undefined" ? undefined : __CELLO_PAGES__;
 const hint = music
   ? "Jump to a bar or drag through the Prelude. Auto follows the bow. Pick a string to keep watching it ring."
@@ -94,66 +100,70 @@ if (music) {
 function clock(seconds:number) {
   return Math.floor(seconds/60)+":"+String(Math.floor(seconds%60)).padStart(2,"0");
 }
+const unarrived=(error:unknown)=>outdated(error) ? "This page has been updated since. Reload it to go on." :
+  "This moment has not arrived. Trying again…";
+
+/** The place for messages is below the studio. One that matters stays in sight. */
+function say(text:string){
+  status.textContent=text;
+  status.toggleAttribute("data-alert",!!text && text!==hint);
+}
 
 async function start() {
   if (music) await openPerformance("Cello · Prelude in E-flat",
-    "Listen to Bach’s Fourth Suite and follow the bow as it crosses from string to string.", "38");
+    "Listen to Bach’s Fourth Suite and follow the bow as it crosses from string to string. "+
+    "The rest arrives as it plays, about "+(goldAvailable ? 24 : 35)+" MB for the whole piece.", "2");
+  // The take on show, by its bytes or their digest, and the probe on show.
+  // The first picture is of the first sustained stroke.
+  let raw:Owner="", sample=music ? 600 : 0;
   const sharedAvailable=!!assets[takePath("shared")+"cello-contacts.bin"];
   if(!sharedAvailable && edition==="shared")edition="wood";
+  // Whoever presses Play at once needs the first seconds of sound as soon as
+  // the first picture. The page starts with the last microphone of the list.
+  const overture=music ? pages?.[edition].sound.at(-1)![0] : undefined;
+  let early=overture ? named(overture,{priority:"high",silence:10000}).catch(()=>undefined) : undefined;
+  async function soundOf(url:string,...how:Parameters<typeof haste>){
+    if(url===overture && early){
+      const bytes=await early;
+      early=undefined;
+      if(bytes)return bytes;
+    }
+    return named(url,haste(...how));
+  }
   async function load(path: string, signal?:AbortSignal) {
     const url = path.startsWith("./assets/pressure-") ? path : assets[path];
     if (!url) throw new Error("Missing studio asset "+path);
-    const response = await fetch(url,{signal});
-    if (!response.ok) throw new Error("Missing cello trace");
-    return response.arrayBuffer();
-  }
-  async function performanceBytes(key:Edition) {
-    const entry=pages?.[key];
-    if(!entry || typeof DecompressionStream==="undefined")
-      return load(takePath(key)+"cello-prelude.bin");
-    return inflate(entry.compressed,entry.byteLength,key);
-  }
-  async function inflate(url:string,length:number,key:Edition) {
-    const response=await fetch(url,{priority:key===edition ? "high" : "low"});
-    if(!response.ok || !response.body)throw new Error("Missing performance");
-    // Inflate straight into the immutable probe store. Avoid retaining both
-    // a complete compressed response and the expanded 23 MB take on mobile.
-    const reader=response.body.pipeThrough(new DecompressionStream("gzip")).getReader();
-    const out=new Uint8Array(length);
-    let offset=0;
-    for(;;){
-      const {done,value}=await reader.read();
-      if(done)break;
-      if(offset+value.length>out.length){
-        await reader.cancel();
-        throw new Error("Oversize performance");
-      }
-      out.set(value,offset);
-      offset+=value.length;
-    }
-    if(offset!==out.length)throw new Error("Incomplete performance");
-    return out.buffer;
+    return fetched(url,{signal});
   }
   async function prepare(key:Edition) {
-    const [bytes,loads]=await Promise.all([performanceBytes(key),
-      key==="shared" ? load(takePath(key)+"cello-contacts.bin") : undefined]);
-    const next=decodePrelude(bytes,true);
+    const entry=pages?.[key], hosted=entry && typeof DecompressionStream!=="undefined";
+    // Late probes of a take that is not on show change nothing here.
+    const coming=hosted ? await open(entry.opening,entry.parts,error=>{
+      if(raw===entry.take)arrived(error);
+      else if(!raw && error)say(unarrived(error));
+    }) : undefined;
+    const whole=coming ? undefined : await load(takePath(key)+"cello-prelude.bin");
+    const next=coming?.piece ?? decodePrelude(whole!,true);
+    const owner:Owner=coming ? entry!.take : whole!;
     if (next.material || key!=="wood") {
       if (next.material!==(key==="gold" ? "gold-14k-px0314" : "wood") || !next.modes ||
           Boolean(next.sharedBowOffsetsM)!==(key==="shared"))
         throw new Error("Mismatched material");
     }
-    const packet=pages?.[key].player;
+    const loads=key!=="shared" ? undefined : coming ? coming.contacts : await load(takePath(key)+"cello-contacts.bin");
+    if(key==="shared" && !loads)throw new Error("Missing bow contacts");
     const [contacts,player]=await Promise.all([
-      loads && readContacts(loads,bytes,next),
-      next.player && (packet && typeof DecompressionStream!=="undefined" ?
-        inflate(packet.compressed,packet.byteLength,key) : load(takePath(key)+"cello-player.bin"))
-        .then(data=>readPlayer(data,next)) || undefined
+      loads && readContacts(loads,owner,next,coming?.crossings),
+      next.player ? coming ? readPlayer(coming.player!,next,entry!.player) :
+        load(takePath(key)+"cello-player.bin").then(data=>readPlayer(data,next)) : undefined
     ]);
-    return [bytes,next,contacts,player] as const;
+    // Nothing can be drawn before the probes of this very moment are here. The
+    // first take is waited for. Another one is not, when the line is broken.
+    await coming?.arrive(sample,key===edition);
+    return [owner,next,contacts,player,coming] as const;
   }
-  // Share one in-flight request per instrument. Retain compressed media
-  // and compact probes only. Failed or interrupted fetches remain retryable.
+  // Share one in-flight request per instrument. Retain compact probes only.
+  // Failed or interrupted fetches remain retryable.
   const takes=new Map<Edition,ReturnType<typeof prepare>>();
   function loadPerformance(key:Edition){
     let task=takes.get(key);
@@ -170,24 +180,30 @@ async function start() {
   let listener=2, wanted=2;
   const recordingOf=(mic:number):Recording=>mic===pairOfMics ? "cello-pair.mp3" :
     mic===1 ? "cello-centre.flac" : "cello-prelude.mp3";
-  // A paused comparison needs the mechanics immediately, but no recording.
-  // Fetch each one when it is first wanted and hold the verified bytes once.
-  const recordings=new Map<string,Blob>();
-  const loading=new Map<string,Promise<void>>();
-  const recorded=(key:Edition,mic=listener)=>recordings.get(key+"/"+recordingOf(mic));
-  function loadRecording(key:Edition,mic=listener) {
-    const file=recordingOf(mic), id=key+"/"+file;
-    if(recordings.has(id))return Promise.resolve();
-    const running=loading.get(id);
-    if(running)return running;
-    const task=Promise.all([loadPerformance(key),load(takePath(key)+file)]).then(async ([[,owner],bytes])=>{
-      // The build boxes the lossless recording in MP4 and passes the box's digest.
-      const box=file.endsWith(".flac") ? pages?.[key].box : undefined;
-      await verifyRecording(box ? {...owner,audio:{[file]:box}} : owner,file,bytes);
-      recordings.set(id,new Blob([bytes],{type:box ? "audio/mp4" : file.endsWith(".flac") ? "audio/flac" : "audio/mpeg"}));
-    }).finally(()=>loading.delete(id));
-    loading.set(id,task);
-    return task;
+  /** An original export holds the whole recording. Development plays it. */
+  async function wholeRecording(key:Edition,file:Recording){
+    const [bytes,[,owner]]=await Promise.all([load(takePath(key)+file),loadPerformance(key)]);
+    await verifyRecording(owner,file,bytes);
+    return bytes;
+  }
+  // The sound plays on the clock of the audio graph, and the picture follows
+  // that clock. Nothing decodes the whole recording at once.
+  const tapes=new Map<string,Tape>();
+  function tapeOf(key:Edition,mic=listener){
+    const id=key+"/"+mic;
+    let made=tapes.get(id);
+    if(!made){
+      const parts=pages?.[key].sound[mic], length=take.count*soundRate/take.rate;
+      made=parts ? tape(length,soundRate,soundPart,(i,...how)=>soundOf(parts[i]!,...how),unheard) :
+        tape(length,soundRate,Math.ceil(length/soundPart)*soundPart,()=>wholeRecording(key,recordingOf(mic)),unheard);
+      tapes.set(id,made);
+    }
+    return made;
+  }
+  function unheard(error?:unknown){
+    if(!error)return;
+    console.warn("Part of the sound did not arrive. Asking again.",error);
+    if(outdated(error))say(unarrived(error));
   }
   const bridges=new Map<boolean,Promise<ArrayBuffer>>();
   function bridgeFor(key:Edition){
@@ -200,11 +216,14 @@ async function start() {
     }
     return task;
   }
-  let [raw,prelude,contacts,performer] = await (music ? loadPerformance(edition) :
-    [await load("./cello-stroke.bin"),undefined,undefined,undefined] as const);
-  let take = prelude ?? decodeStroke(raw);
+  const stroke=music ? undefined : await load("./cello-stroke.bin");
+  let [owner,prelude,contacts,performer,coming] = stroke ?
+    [stroke,undefined,undefined,undefined,undefined] as const : await loadPerformance(edition);
+  raw=owner;
+  let take = prelude ?? decodeStroke(stroke!);
   let positions = "at" in take ? take.positions :
-    await listeningPositions(raw,take,await load("./cello-rocking.bin"));
+    await listeningPositions(stroke!,take,await load("./cello-rocking.bin"));
+  let envelopes=prelude?.envelopes ?? positions.map(row=>envelope(row,row.length,1,[0]));
   el("materials").hidden=!prelude?.material;
   const score = prelude && scoreStrip(prelude.notes, jump);
   el("score").hidden = el("follow").hidden = !music;
@@ -235,7 +254,7 @@ async function start() {
   el("modes-view").hidden=!music;
   mode.onchange=()=>paint();
   glyphs.onclick=()=>{pressed(glyphs,glyphs.getAttribute("aria-pressed")!=="true");paint();};
-  let modes:PlateModes|undefined,loadingModes:ArrayBuffer|undefined;
+  let modes:PlateModes|undefined,loadingModes:Owner|undefined;
   async function motionData(){
     if(!music || modes || loadingModes===raw)return;
     const owner=loadingModes=raw;
@@ -261,7 +280,7 @@ async function start() {
   const windowMs=el<HTMLSelectElement>("power-window"),powerStatus=el("power-status");
   el("power-view").hidden=!prelude?.ribbon;
   windowMs.onchange=()=>paint();
-  let power:Awaited<ReturnType<typeof readPower>>|undefined,loadingPower:ArrayBuffer|undefined;
+  let power:Awaited<ReturnType<typeof readPower>>|undefined,loadingPower:Owner|undefined;
   async function powerData(){
     if(power || loadingPower===raw)return;
     const owner=loadingPower=raw, ms=take.count/3;
@@ -355,7 +374,7 @@ async function start() {
     paint();
   }).catch(error => {
     console.error(error);
-    el("scene-error").textContent = "3D view unavailable. The audio and force traces are still active.";
+    el("scene-error").textContent = "3D view unavailable. Reload to try again. The audio and force traces are still active.";
     for (const b of document.querySelectorAll<HTMLButtonElement>("[data-view]:not([data-view=spectrum])"))
       b.disabled=true;
   });
@@ -382,11 +401,12 @@ async function start() {
   const bowDetail=el<HTMLButtonElement>("bow-detail");
   bowDetail.hidden=!music;
   const loads=document.querySelectorAll<HTMLElement>("#loads span");
+  const late=(probe:number)=>coming?.late(probe);
   const hair=hairScope(i=>go(i,true),paint);
   function attachHair(){
-    const key=edition, url=pages?.[key]?.edges, length=take.count*16;
-    hair.attach(ribbon,()=>url && typeof DecompressionStream!=="undefined"
-      ? inflate(url,length,key) : load(takePath(key)+"cello-edges.bin"));
+    const key=edition, url=pages?.[key]?.edges;
+    hair.attach(ribbon,async()=>url && typeof DecompressionStream!=="undefined"
+      ? (await gunzip(await named(url))).buffer : load(takePath(key)+"cello-edges.bin"),late);
   }
   attachHair();
   function describeMaterial(){
@@ -452,15 +472,15 @@ async function start() {
     paint();
   };
   let pressurePeak = Math.max(...positions.map(amplitude));
-  let string = 0, sample = 0, looping = false;
+  let string = 0, looping = false;
   const preview=el("preview");
   // The air probes have four samples per Prelude force reading. Retain
   // their subframes while inspecting, including when motion is paused.
   let airTime:number|undefined;
   let context: AudioContext | undefined, buffer: AudioBuffer | undefined;
-  let player:HTMLAudioElement|undefined, stream:MediaElementAudioSourceNode|undefined, routed="";
-  let streamSplit:ChannelSplitterNode|undefined;
-  let source:AudioBufferSourceNode|HTMLAudioElement|undefined,origin=0,started=0,speed=1;
+  // Where the recording of each microphone enters the graph.
+  let inputs:AudioNode[]=[];
+  let source:AudioBufferSourceNode|Reel|undefined,origin=0,started=0,speed=1;
   let animation = 0;
   let follow = music;
   el("follow").onclick = () => { follow = true; paint(); };
@@ -494,7 +514,7 @@ async function start() {
     const end=Math.min(take.count*4,(page+1)*entry.step+13200);
     return {url:entry.urls[page]!,seconds:(end-first)/12000,first};
   }
-  function probesFor(owner:ArrayBuffer,part:ReturnType<typeof section>){
+  function probesFor(owner:Owner,part:ReturnType<typeof section>){
     const {url,first,seconds}=part;
     const hit=sections.get(url);
     if(hit){
@@ -615,10 +635,40 @@ async function start() {
     if(name==="power")void powerData();
     requested=currentSection;
   }
+  // After a jump the probes of the new moment may still be on their way. The
+  // score and the clock go there at once. The last picture stays, dimmed.
+  let missing=false, ample=false, saying=0;
+  // While another take is on its way, whether the music is to go on with it.
+  let change:{playing:boolean}|undefined;
+  const arriving=el("arriving");
+  function arrived(error?:unknown){
+    if(error)console.warn("Part of the performance did not arrive. Asking again.",error);
+    if(!missing)return;
+    if(!error)paint();
+    // Said once, however often it is asked for again.
+    else if(arriving.textContent!==unarrived(error))arriving.textContent=unarrived(error);
+  }
+  function hold(now:boolean){
+    if(missing===now)return;
+    missing=now;
+    clearTimeout(saying);
+    arriving.textContent="";
+    if(now)saying=window.setTimeout(()=>{arriving.textContent||="This moment is still arriving…";},250);
+    arriving.hidden=!now;
+    document.documentElement.toggleAttribute("data-arriving",now);
+  }
+  function transport(){
+    buttonLabel(slow,scanning ? "Pause motion" : "Slow motion");
+    pressed(slow,scanning);
+    buttonLabel(play,source ? "Pause" : sample===take.count-1 ? "Replay" : "Play");
+    const playing = String(Boolean(source));
+    leadIn.disabled=play.disabled;
+    if (play.dataset.playing !== playing) {
+      play.dataset.playing = playing;
+      if (navigator.mediaSession) navigator.mediaSession.playbackState=source ? "playing" : "paused";
+    }
+  }
   function paint() {
-    hair.draw(sample);
-    const gesture=performer?.at(1000*sample/take.rate);
-    const tracked=gesture && lens==="player" ? showDigit(gesture) : undefined;
     const note = prelude?.at(sample);
     if (note) {
       score!(note,sample);
@@ -626,6 +676,25 @@ async function start() {
       pressed(el("follow"),follow);
       for (const button of strings) pressed(button,Number(button.dataset.string) === string);
     }
+    seek.value = String(sample);
+    el("time").textContent = music ? clock(sample/take.rate)+" / "+clock(take.count/take.rate)
+      : ((sample+1)/take.rate).toFixed(3) + " s";
+    if (note) seek.setAttribute("aria-valuetext","Bar "+note.bar+", "+clock(sample/take.rate));
+    el("sample").textContent = (sample+1).toLocaleString("en-US");
+    const mic=listener===pairOfMics ? 1 : listener;
+    wave(envelopes[mic]!,pressurePeak,sample,false,take.count);
+    // Half a minute ahead. The rest too for a visitor who can spare it.
+    // While another take is on its way, the line belongs to that one.
+    if(!change)coming?.follow(sample,ample ? take.count/take.rate : 30,ample || looping);
+    hold(!!prelude && !prelude.here(sample));
+    if(missing){
+      hair.draw(sample,false);
+      transport();
+      return;
+    }
+    hair.draw(sample);
+    const gesture=performer?.at(1000*sample/take.rate);
+    const tracked=gesture && lens==="player" ? showDigit(gesture) : undefined;
     const at=prelude?.inspect(sample) ?? sample;
     const bow = take.traction[at]!;
     const normal=quantity.value==="normal" ? ribbon : undefined;
@@ -633,11 +702,6 @@ async function start() {
     const force=forces[string]![at]!;
     const combined=!!ribbon && lens==="whole" && !normal && resultant.getAttribute("aria-pressed")==="true";
     const maxForce=(combined ? both : normal ? normalPeaks! : linkPeaks)[string]!;
-    seek.value = String(sample);
-    el("time").textContent = music ? clock(sample/take.rate)+" / "+clock(take.count/take.rate)
-      : ((sample+1)/take.rate).toFixed(3) + " s";
-    if (note) seek.setAttribute("aria-valuetext","Bar "+note.bar+", "+clock(sample/take.rate));
-    el("sample").textContent = (sample+1).toLocaleString("en-US");
     buttonLabel(el("contact"),take.contact(sample));
     el("normal").textContent = take.load[at]!.toFixed(2) + " N";
     el("station").textContent = note ? (1000*note.station).toFixed(0)+" mm" : "—";
@@ -670,14 +734,12 @@ async function start() {
     const rows=heat ? (quantity.value==="near" ? heat.bridgeRise : heat.rise) : velocity ? velocity.velocities : forces;
     el("reaction").textContent = heat ? signed(rows[string]![at]!,1)+" °C" : velocity
       ? signed(rows[string]![at]!*1000,2)+" mm/s" : signed(force,4) + " N";
-    const mic=listener===pairOfMics ? 1 : listener;
     const signal = positions[mic]!;
     el("pressure").textContent = signed(signal[sample]! * 1000,2) + " mPa";
     pull(take.traction,bowPeak,at);
     if (heat) thermal(rows[string]!,temperaturePeak!,at,true);
     else link(rows[string]!,velocity ? velocityPeaks![string]! : maxForce,at);
     sound(signal,pressurePeak,sample);
-    wave(signal,pressurePeak,sample);
     const {start,n} = visibleRange(take.load.length,at,take.rate);
     const rmsWindow = (data:Float32Array) => {
       let sum = 0;
@@ -731,18 +793,13 @@ async function start() {
        rise:heat ? rows.map(row=>row[at]!) : undefined, bridgeSide:quantity.value==="near",
        mean:average ? reactions.map(row=>row.subarray(start,start+n).reduce((sum,x)=>sum+x,0)/n) : undefined,
        moment:average ? secondMoment(reactions,start,n) : undefined},note);
-    buttonLabel(slow,scanning ? "Pause motion" : "Slow motion");
-    pressed(slow,scanning);
     el("distance").textContent=scanning ? "Silent · 1/400×" : lens==="air"
       ? (source ? "1 ms RMS · direct" : "Instant · direct") : take.contact(sample);
-    buttonLabel(play,source ? "Pause" : music && loading.has(edition) ? "Loading" :
-      sample === take.count-1 ? "Replay" : "Play");
-    const playing = String(Boolean(source));
-    leadIn.disabled=play.disabled;
-    if (play.dataset.playing !== playing) play.dataset.playing = playing;
+    transport();
   }
 
   let request = 0;
+  const unready="The sound is still arriving…";
   function pause() {
     request++;
     scanning=false;
@@ -750,10 +807,13 @@ async function start() {
     if (source) {
       // A slow or suspended animation frame can trail the audio clock.
       sample=playbackSample();
-      source.onended = null;
-      if(source instanceof HTMLMediaElement)source.pause();
-      else {source.stop();source.disconnect();}
-      source = undefined;
+      if("onended" in source){
+        source.onended=null;
+        source.disconnect();
+      }
+      source.stop();
+      source=undefined;
+      if(status.textContent===unready)say("");
     }
   }
   slow.onclick=()=>{
@@ -779,51 +839,71 @@ async function start() {
     advance(start);
   };
   function playbackSample() {
-    if (!context) return sample;
-    if(source instanceof HTMLMediaElement){
-      if(source.readyState<1)return origin;
-      return Math.min(take.count-1,Math.floor(source.currentTime*take.rate+1e-5));
-    }
+    if (!context || !source) return sample;
+    // What leaves the loudspeaker now, not what is computed now.
     const now = context.getOutputTimestamp?.().contextTime || context.currentTime;
+    if("at" in source)return Math.min(take.count-1,Math.floor(source.at(now)*take.rate/soundRate+1e-5));
     const elapsed = Math.max(0,now-started);
     const i = origin + Math.floor(elapsed * speed * take.rate);
     return looping ? i % take.count : Math.min(i,take.count-1);
   }
   function tick() {
-    if (!source) return;
+    if (!source || !context) return;
     sample=playbackSample();
+    if("dry" in source){
+      const dry=source.dry(context.currentTime)>.7;
+      if(dry && [hint,""].includes(status.textContent!))say(unready);
+      else if(!dry && status.textContent===unready)say("");
+    }
     paint();
     animation = requestAnimationFrame(tick);
   }
-  // The audio element gets its file as soon as the recording is in. WebKit
-  // starts a file that it first sees at the press of Play .4 s later.
+  // Fetch the sound of the moment on show, so that Play can answer at once.
+  // Dragging through the piece passes many moments. Only the last one counts.
+  let resting=0;
   function cue() {
-    const recording=recorded(edition), key=edition+"/"+recordingOf(listener);
-    if(!recording || source || player?.dataset.track===key)return;
-    if(!player){
-      const made=player=new Audio();
-      made.preload="auto";
-      // The browser stops and restarts this element by itself, for a media
-      // key, unplugged headphones or another program. The page goes along.
-      made.onpause=()=>{
-        if(source!==made || !made.paused || made.ended)return;
+    clearTimeout(resting);
+    if(!music || source)return;
+    only(tapeOf(edition)).cue(sample*soundRate/take.rate);
+  }
+  /** What the other recordings still wanted is not wanted any more. */
+  function only(tape:Tape){
+    for(const other of tapes.values())if(other!==tape)other.rest();
+    return tape;
+  }
+  const interrupted="The sound was interrupted. Press Play to go on.";
+  let starting=0;
+  function openSound(){
+    if(!context){
+      playAsMusic();
+      const opened=context=new AudioContext({sampleRate:soundRate});
+      // A call or another device can take the sound away.
+      opened.onstatechange=()=>{
+        if(!source || context!==opened || opened.state==="running")return;
         pause();
         paint();
+        say(interrupted);
       };
-      made.onplay=()=>{
-        if(source || made.paused)return;
-        made.pause();
-        if(!play.disabled)play.click();
-      };
+      opened.addEventListener("error",()=>{if(context===opened)close(interrupted);});
     }
-    const old=player.src;
-    player.src=URL.createObjectURL(recording);
-    if(old)URL.revokeObjectURL(old);
-    player.dataset.track=key;
+    return context;
+  }
+  /** A device that fails takes the audio graph with it. The next Play builds
+   * another one. */
+  function close(text:string){
+    clearInterval(starting);
+    pause();
+    paint();
+    const old=context;
+    context=undefined;
+    gains.length=0;
+    inputs=[];
+    old?.close().catch(()=>{});
+    say(text);
   }
   function run() {
     if (!context || (!buffer && !music)) return;
-    if (music && !recorded(edition)) { void readyAudio(edition); return; }
+    request++;
     airTime=undefined;
     // A material switch can reuse the graph with a different Pa per code.
     gains.forEach((gain,i)=>{
@@ -837,49 +917,17 @@ async function start() {
       paint();
     };
     if(music){
-      // A single media clock follows the selected, hash-verified recording.
-      // The browser streams from the compressed blob. Never materialize 279 s
-      // of three-channel PCM, or a second copy during a material swap.
-      cue();
-      if(!player)return;
-      if(!stream){
-        stream=context.createMediaElementSource(player);
-        streamSplit=context.createChannelSplitter(2);
-      }
-      const key=edition+"/"+recordingOf(listener);
-      if(routed!==key){
-        routed=key;
-        stream.disconnect();
-        streamSplit!.disconnect();
-        if(listener===1)stream.connect(gains[1]!);
-        else {
-          const [first,second]=listener===pairOfMics ? [pairOfMics,pairOfMics+1] : [0,2];
-          stream.connect(streamSplit!);
-          streamSplit!.connect(gains[first]!,0);
-          streamSplit!.connect(gains[second]!,1);
-        }
-      }
-      source=player;
-      player.onended=ended;
-      player.loop=looping;
-      player.preservesPitch=false;
-      player.defaultPlaybackRate=player.playbackRate=speed;
-      player.currentTime=origin/take.rate;
-      const ticket=++request;
-      const check=()=>{
-        if(ticket!==request)return;
-        if(Math.abs(player!.duration-take.count/take.rate)>.08){
-          pause();paint();status.textContent="Mismatched Prelude clocks";return;
-        }
-        player!.currentTime=origin/take.rate;
-      };
-      player.onloadedmetadata=check;
-      if(player.readyState>0)check();
-      if(ticket!==request)return;
-      void player.play().catch(error=>{
-        if(ticket!==request)return;
-        console.error(error);
-        pause();paint();status.textContent="Playback unavailable. Press Play to retry.";
+      source=reel(context,inputs[listener]!,only(tapeOf(edition)),{
+        from:origin*soundRate/take.rate,speed,loop:looping,
+        // Whoever can spare it gets the rest, too, before a line can fail.
+        reach:()=>ample || looping ? take.count/take.rate : 30,
+        ended,
+        failed(error){
+          console.error(error);
+          pause();
+          paint();
+          say("Could not read the sound. Press Play to retry.");
+        },
       });
     }else{
       source=context.createBufferSource();
@@ -895,37 +943,17 @@ async function start() {
     }
     tick();
   }
-  function readyAudio(key:Edition) {
-    const mic=listener;
-    const ready=()=>{
-      play.disabled=leadIn.disabled=guide.disabled=replay.disabled=false;
-      buttonLabel(play,sample===take.count-1 ? "Replay" : "Play");
-      cue();
-    };
-    if(!music)return;
-    if(recorded(key)){
-      // Another microphone's recording may still be on its way.
-      if(key===edition && !source)ready();
-      return;
-    }
-    play.disabled=leadIn.disabled=guide.disabled=replay.disabled=true;
-    buttonLabel(play,"Loading");
-    return loadRecording(key).catch(()=>{
-      if(key===edition && mic===listener)status.textContent="Could not load audio. Press Play to retry.";
-    }).finally(()=>{
-      if(key===edition && recordingOf(mic)===recordingOf(listener))ready();
-    });
+  function unplayable(error:unknown){
+    console.error(error);
+    close("Playback unavailable. Check browser audio permissions or drag through the waveform.");
   }
-  play.onclick = async () => {
+  play.onclick = () => {
     if (source) { pause(); paint(); return; }
-    if(music && !recorded(edition)){void readyAudio(edition);return;}
     if (scanning) pause();
     try {
-      const ticket = ++request;
       frame?.dispatchEvent(new Event("studio-play"));
-      context ??= new AudioContext();
-      play.disabled=leadIn.disabled=guide.disabled=replay.disabled=materialButton.disabled=bowButton.disabled=true;
-      const resumeAudio=context.resume();
+      const opened=context=openSound();
+      opened.resume().catch(error=>{if(context===opened)unplayable(error);});
       if (!gains.length) {
         if(!music)buffer = context.createBuffer(positions.length,take.count,take.rate);
         // A single gain for all microphones preserves level differences.
@@ -955,36 +983,67 @@ async function start() {
           gain.connect(ears,0,ear);
           gains.push(gain);
         }
+        inputs=[0,1,2,pairOfMics].map(mic=>{
+          // The pair has a channel for each ear. Of the original exports, one
+          // holds the microphones 0 and 2 as its two channels.
+          const ears=mic===pairOfMics ? [mic,mic+1] : !pages && mic===0 ? [0] : !pages && mic===2 ? [,2] : undefined;
+          if(!ears || !music)return gains[mic]!;
+          const split=opened.createChannelSplitter(2);
+          ears.forEach((gain,channel)=>split.connect(gains[gain!]!,channel));
+          return split;
+        });
       }
-      if (ticket !== request) { status.textContent = hint; return; }
       if (!preview.hidden || sample === take.count-1) sample = 0;
       preview.hidden=true;
-      status.textContent = hint;
+      say(hint);
+      // Whoever listens wants the rest, too, unless on a metered line.
+      ample=!!preload;
       run();
-      if(preload && goldAvailable && prelude?.material)void loadRecording(otherMaterial()).catch(()=>{});
-      await resumeAudio;
-    } catch (error) {
-      console.error(error);
-      pause();
-      status.textContent = "Playback unavailable. Check browser audio permissions or drag through the waveform.";
-    } finally { play.disabled=leadIn.disabled=guide.disabled=replay.disabled=false; materialButton.disabled=bowButton.disabled=!prelude?.material; }
+      // Some devices never start, and never say so. While the 3D view loads,
+      // a slow page misses many of these looks, which then count as one.
+      clearInterval(starting);
+      let looks=0;
+      starting=window.setInterval(()=>{
+        if(!source || context!==opened || opened.state==="running")clearInterval(starting);
+        else if(++looks===10)close("The sound does not start. Press Play to try again.");
+      },1000);
+    } catch (error) { unplayable(error); }
   };
+  // The keys on a keyboard or a headset, in browsers that offer them to sound
+  // without a media element.
+  for(const action of ["play","pause"] as const)
+    navigator.mediaSession?.setActionHandler(action,()=>{
+      if(change)change.playing=action==="play";
+      else if(!!source!==(action==="play"))play.click();
+    });
   materialButton.onclick=()=>goldAvailable ? switchTake(otherMaterial(),materialButton) : visitGold();
   bowButton.onclick=()=>switchTake(contacts ? "wood" : "shared",bowButton);
   async function switchTake(key:Edition,button:HTMLButtonElement){
     if(!prelude || button.disabled) return;
     const playing=!!source, focused=document.activeElement===button;
+    const metal=(edition==="gold")!==(key==="gold");
+    change={playing};
     pause();
     const ticket=request;
     const bench=document.querySelector<HTMLElement>(".bench")!;
     guide.inert=el("handoff").inert=bench.inert=materialButton.disabled=bowButton.disabled=true;
     button.setAttribute("aria-busy","true");
+    // The line belongs to the new take.
+    coming?.rest();
+    if(playing)only(tapeOf(key));
     el("comparison").textContent="Loading "+(key==="shared" ? "the shared bow" : "the "+key+" cello")+" at "+clock(sample/take.rate)+"…";
     try {
       // Keep the current take intact until all requested views can switch together.
-      const [[bytes,next,probe,actor],bridge]=await Promise.all([
-        loadPerformance(key),bridgeFor(key),scene.catch(()=>undefined),
-        playing ? loadRecording(key) : undefined]);
+      const [[bytes,next,probe,actor,parts],bridge]=await Promise.all([
+        loadPerformance(key).then(async take=>{
+          await take[4]?.arrive(sample,false);
+          return take;
+        }),
+        bridgeFor(key),
+        // Only another metal waits for the scene, and not on a line that is silent.
+        metal && !stage ? Promise.race([scene.catch(()=>undefined),
+          new Promise((_,fail)=>setTimeout(()=>fail(new Error("The scene did not arrive")),30000))]) : undefined,
+        playing ? tapeOf(key).late(sample*soundRate/take.rate,false) : undefined]);
       // The score strip and 3D geometry survive a switch. Refuse a take
       // that would put their stops or probe positions on the wrong wire.
       // The metals differ in thickness, never in length.
@@ -998,15 +1057,17 @@ async function start() {
         throw new Error("Mismatched Prelude geometry or score");
       const part=airView() ? section(key,airFrame()) : undefined;
       const probes=part ? await probesFor(bytes,part) : undefined;
-      if((edition==="gold")!==(key==="gold"))stage?.material(key==="gold",bridge,next.spans);
+      if(metal)stage?.material(key==="gold",bridge,next.spans);
       edition=key;
       performer=actor;
       contacts=probe;
       raw=bytes;
+      coming?.rest();
+      coming=parts;
+      envelopes=next.envelopes;
       take=prelude=ribbon=next;
       attachHair();
-      play.disabled=false;
-      void readyAudio(key);
+      cue();
       power=undefined;
       if(lens==="power")void powerData();
       modes=undefined;
@@ -1025,43 +1086,59 @@ async function start() {
       if(key==="gold") params.set("gold","1"); else params.delete("gold");
       if(key==="shared")params.set("bow","shared"); else params.delete("bow");
       history.replaceState(null,"",location.pathname+"?"+params+location.hash);
-      status.textContent=hint;
+      say(hint);
     } catch(error) {
       console.error(error);
       describeMaterial();
-      el("comparison").textContent="Could not load the comparison. Try again.";
+      el("comparison").textContent=outdated(error) ? unarrived(error) : "Could not load the comparison. Try again.";
     } finally {
       button.removeAttribute("aria-busy");
       guide.inert=false;
       el("handoff").inert=bench.inert=materialButton.disabled=bowButton.disabled=false;
       if(focused && document.activeElement===document.body) button.focus({preventScroll:true});
-      if(playing && ticket===request) run(); else paint();
+      const goes=change?.playing;
+      change=undefined;
+      if(!goes || ticket!==request || source)paint();
+      else if(playing)run();
+      else play.click();
     }
   }
-  // The music goes on through the old microphone until the new one's
-  // recording is here. The last microphone pressed wins.
+  // The music goes on through the old microphone until the sound of the new
+  // one is here, and passes to it without a gap. The last one pressed wins.
+  const deaf="Could not load this microphone. Press it again to retry.";
   async function listen(mic:number){
     wanted=mic;
-    while(music && source && !recorded(edition,mic)){
-      try { await loadRecording(edition,mic); }
-      catch(error){
-        console.error(error);
+    try{
+      while(source && "pass" in source && mic!==listener){
+        // Where the music will be when it passes over.
+        const other=tapeOf(edition,mic), next=source.at(context!.currentTime+.1);
+        const wait=other.late(next,false);
+        await (wait ?? other.part(context!,Math.floor(Math.min(next,other.length-1)/other.size)));
         if(wanted!==mic)return;
-        wanted=listener;
-        for(const button of document.querySelectorAll<HTMLButtonElement>("[data-listener]"))
-          pressed(button,Number(button.dataset.listener)===listener);
-        status.textContent="Could not load this microphone. Press it again to retry.";
-        return;
+        if(!wait)break;
       }
+    }catch(error){
+      console.error(error);
       if(wanted!==mic)return;
+      wanted=listener;
+      for(const button of document.querySelectorAll<HTMLButtonElement>("[data-listener]"))
+        pressed(button,Number(button.dataset.listener)===listener);
+      say(outdated(error) ? unarrived(error) : deaf);
+      return;
     }
-    const changeTrack=!!source && music && recordingOf(listener)!==recordingOf(mic);
-    if(changeTrack)pause();
+    let closing=0;
+    if(source && "pass" in source && mic!==listener){
+      source=source.pass(inputs[mic]!,only(tapeOf(edition,mic)));
+      closing=.1;
+    }
     listener=mic;
-    for (const [i,gain] of gains.entries())
-      gain.gain.setTargetAtTime(level(i),gain.context.currentTime,.004);
-    if(changeTrack)run();
-    else if(!source)void readyAudio(edition);
+    if(status.textContent===deaf)say(hint);
+    for (const [i,gain] of gains.entries()){
+      const now=gain.context.currentTime;
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setTargetAtTime(level(i),now+(level(i) ? 0 : closing),.004);
+    }
+    cue();
     paint();
   }
   function selectedCrossing(requireEdge=false){
@@ -1105,6 +1182,8 @@ async function start() {
     airTime=undefined;
     sample = Math.min(take.count-1,Math.max(0,i));
     paint();
+    clearTimeout(resting);
+    resting=window.setTimeout(cue,200);
   }
   seek.max = String(take.count-1);
   function jump(i:number) {
@@ -1156,11 +1235,11 @@ async function start() {
   };
   el("back").onclick = () => go(sample-1);
   el("next").onclick = () => go(sample+1);
-  el("contact").onclick = () => {
-    const state = take.contact(sample);
-    let i = sample+1;
-    while (i < take.count && take.contact(i) === state) i++;
-    go(i === take.count ? 0 : i);
+  el("contact").onclick = async () => {
+    if(missing)return;
+    const from=sample, owner=take, state=take.contact(from);
+    const i=await search(from+1,take.count,i=>owner.contact(i)!==state,late,()=>take===owner && sample===from);
+    if(i!==undefined)go(i === take.count ? 0 : i);
   };
   loop.onclick = () => {
     // Rebase the clock when leaving a loop after one or more wraps.
@@ -1215,8 +1294,9 @@ async function start() {
   play.disabled = seek.disabled = false;
   guide.disabled=false;
   materialButton.disabled=bowButton.disabled=!prelude?.material;
-  status.textContent = hint;
-  const audible=Promise.resolve(readyAudio(edition));
+  say(hint);
+  cue();
+  const audible=Promise.resolve(music ? tapeOf(edition).late(0) : undefined);
   if(prelude?.material && goldAvailable){
     const warm=()=>{const other=otherMaterial();void Promise.all([loadPerformance(other),bridgeFor(other)]).catch(()=>{});};
     materialButton.addEventListener("pointerenter",warm,{once:true});
@@ -1231,8 +1311,7 @@ async function start() {
       pressure.addEventListener("focus",warmPressure);
       warmPressure();
     }
-    // The other cello is another 15 MB. Fetched beside this recording, it
-    // kept Play waiting for both.
+    // The other cello waits until the first seconds of this one can sound.
     if(preload)void audible.then(()=>{warm();preloadComparison();});
     // Let the initial frame paint, then start warming the Pressure shaders.
     void scene.then(ready=>requestAnimationFrame(()=>window.setTimeout(()=>{
@@ -1243,5 +1322,5 @@ async function start() {
 
 start().catch(error => {
   console.error(error);
-  status.textContent = "Could not load the cello recording and force traces. Reload to retry.";
+  say("Could not load the cello recording and force traces. Reload to retry.");
 });

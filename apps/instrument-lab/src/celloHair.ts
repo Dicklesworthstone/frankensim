@@ -1,4 +1,5 @@
 import { readEdges, type decodePrelude } from "./celloPrelude";
+import { search } from "./arrivingParts";
 
 type Piece = ReturnType<typeof decodePrelude>;
 const states = ["Lift","Grip","Slip"];
@@ -15,6 +16,7 @@ export function hairScope(seek:(probe:number)=>void, refresh:()=>void) {
   const back=root.querySelector<HTMLButtonElement>("#less-hair")!;
   const forward=root.querySelector<HTMLButtonElement>("#more-hair")!;
   const change=root.querySelector<HTMLButtonElement>("#change-hair")!;
+  let late:(probe:number)=>Promise<unknown>|undefined=()=>undefined;
   let piece:Piece|undefined, tags:Uint8Array|undefined, probe=0, sub=0, first=0;
   let native=false, loading=false, failed=false;
   let generation=0;
@@ -23,12 +25,15 @@ export function hairScope(seek:(probe:number)=>void, refresh:()=>void) {
   const width=()=>native ? 192 : 72;
   const at=(i:number)=>native ? tags![i]! : piece!.edgeStates(i);
   const bearing=()=>native ? tags![cursor()]!>>4 : piece?.bearingAt(probe) ?? 0;
-  function draw(sample:number) {
+  // The strip keeps its last picture while a moment is not here yet, but its
+  // buttons already count from there.
+  function draw(sample:number,here=true) {
     if(!piece)return;
     if(sample!==probe)sub=0;
     probe=sample;
     const index=cursor(), n=width(), end=piece.count*stride();
     first=Math.max(0,Math.min(index-n/2,end-n));
+    if(!here)return;
     const dpr=Math.min(2,devicePixelRatio);
     const w=Math.max(n,Math.round(canvas.clientWidth*dpr)), h=Math.round(canvas.clientHeight*dpr);
     if(canvas.width!==w || canvas.height!==h){canvas.width=w;canvas.height=h;}
@@ -72,11 +77,14 @@ export function hairScope(seek:(probe:number)=>void, refresh:()=>void) {
   };
   back.onclick=()=>move(cursor()-1);
   forward.onclick=()=>move(cursor()+1);
-  change.onclick=()=>{
-    const tag=at(cursor()), end=piece!.count*stride();
-    let i=cursor()+1;
-    while(i<end && at(i)===tag)i++;
-    move(i);
+  change.onclick=async()=>{
+    const owner=piece!, from=cursor(), step=stride(), end=owner.count*step;
+    const still=()=>piece===owner && cursor()===from && stride()===step;
+    await late(probe);
+    if(!still() || late(probe))return;
+    const tag=at(from);
+    const i=await search(from+1,end,i=>at(i)!==tag,i=>i%step ? undefined : late(i/step),still);
+    if(i!==undefined)move(i);
   };
   return {
     draw,
@@ -85,7 +93,9 @@ export function hairScope(seek:(probe:number)=>void, refresh:()=>void) {
       return wire ? wire<<4 | (at(cursor())&15) : undefined;
     },
     reset(){sub=0;},
-    attach(next:Piece|undefined,load:()=>Promise<ArrayBuffer>){
+    /** arriving: undefined for a probe that is here, else settles once it is. */
+    attach(next:Piece|undefined,load:()=>Promise<ArrayBuffer>,arriving:typeof late){
+      late=arriving;
       const token=++generation;
       piece=next;
       root.hidden=!next;

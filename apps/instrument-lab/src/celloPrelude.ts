@@ -1,4 +1,6 @@
 import type { Hall, Room } from "./hallStage";
+import { envelope } from "./celloTrace.ts";
+import { digestOf, hex, type Owner } from "./arrivingParts.ts";
 
 // Read the compact performance export from tools/cello_prelude.py.
 // The audio stays at 48 kHz. Each probe spans 16 audio frames.
@@ -17,6 +19,18 @@ type Header = {
   nut?:[number,number,number][];
   spans:[number,number,number][];
 };
+/** What the page needs of the whole piece before the piece has arrived. */
+export type Outline = {
+  /** The largest code of each column. */
+  peaks:number[];
+  /** The largest pull of each string on the bridge, both axes together. */
+  resultant:number[];
+  /** The waveform of the three microphones: see envelope(). */
+  envelope:Int8Array<ArrayBuffer>;
+  /** How many probes one part of a hosted take holds. */
+  probes?:number;
+};
+export type Crossing = {ms:number; from:number; to:number; target:number; last:number; edge:number|undefined};
 const order = [2,1,0,3];
 const open = [36,43,50,57];
 const goldOpen = [36,43,50,52];
@@ -36,16 +50,16 @@ export async function verifyRecording(h:Header, file:Recording, bytes:ArrayBuffe
 
 // BOW1 contains normal-force shares in native C G D A order. Use only
 // observed simultaneous contact, even when it outlasts the hand gesture.
-export async function readContacts(buffer:ArrayBuffer,take:ArrayBuffer,h:ReturnType<typeof decodePrelude>) {
+// The builder finds the crossings of a hosted take, which needs all of it.
+export async function readContacts(buffer:ArrayBuffer,take:Owner,h:ReturnType<typeof decodePrelude>,known?:Crossing[]) {
   if (buffer.byteLength!==36+4*h.count || new DataView(buffer).getUint32(0)!==0x424f5731 ||
       h.sharedBowOffsetsM?.length!==4 || h.sharedBowRollM?.length!==3)
     throw new Error("Invalid bow contact probes");
-  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",take));
-  const stored=new Uint8Array(buffer,4,32);
-  if (digest.some((b,i)=>b!==stored[i])) throw new Error("Contacts belong to another performance");
+  if (await digestOf(take)!==hex(new Uint8Array(buffer,4,32))) throw new Error("Contacts belong to another performance");
   const data=new Uint8Array(buffer,36);
   const shares=(sample:number)=>order.map(i=>data[4*sample+i]!/255);
-  const crossings=[];
+  if(known)return {shares,crossings:known};
+  const crossings:Crossing[]=[];
   for (const ms of h.transfers ?? []) {
     // Seek to the most evenly shared sample in each slur. The roll starts
     // before the score mark. Stay with it until the outgoing string is free.
@@ -71,7 +85,9 @@ export async function readContacts(buffer:ArrayBuffer,take:ArrayBuffer,h:ReturnT
   return {shares,crossings};
 }
 
-export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
+/** With an outline, the codes of the probes may still be missing. admit()
+ * says which have been filled in. */
+export function decodePrelude(bytes:ArrayBuffer, windowed=false, known?:Outline) {
   const raw = new DataView(bytes);
   // BWV6 exports tangential reactions and velocities. BWV8 adds the
   // other polarization and independent probes across the bow ribbon.
@@ -127,27 +143,42 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
   }));
   const fields=h.scales.map((_,j)=>new Float32Array(j>=7 && j<10 ? h.count : span));
   const peaks=new Map<Float32Array,number>();
-  const combined=[0,0,0,0];
+  const combined=known?.resultant ?? [0,0,0,0];
+  const largest=known?.peaks ?? h.scales.map(()=>0);
+  if(largest.length!==width || combined.length!==4)throw new Error("Invalid outline");
   if(split && h.scales[27]!==1)throw new Error("Invalid ribbon load fraction");
   for(let j=0;j<width;j++){
     const data=fields[j]!, table=values[j]!;
-    let max=0;
-    for(let i=0,k=j;i<h.count;i++,k+=width){
+    let max=largest[j]!;
+    if(!known)for(let i=0,k=j;i<h.count;i++,k+=width){
       const code=codes[k]!;
       if(j===27 && code<0)throw new Error("Invalid ribbon load fraction");
       if(i<data.length)data[i]=table[128+code]!;
       max=Math.max(max,Math.abs(code));
     }
+    largest[j]=max;
     peaks.set(data,Math.abs(table[128-max]!) || 1);
   }
-  if(ribbon)for(let j=0;j<4;j++){
+  if(ribbon && !known)for(let j=0;j<4;j++){
     let max=0;
     const x=values[3+j]!,y=values[14+j]!;
     for(let k=3+j;k<codes.length;k+=width)
       max=Math.max(max,x[codes[k]!+128]!**2+y[codes[k+11]!+128]!**2);
     combined[j]=Math.sqrt(max);
   }
-  let first=0;
+  let first=0, stale=false;
+  // A moment is there once the 24 ms on either side of it are.
+  const there=new Set<number>(), probes=known?.probes;
+  const part=(sample:number)=>Math.floor(Math.max(0,Math.min(h.count-1,sample))/probes!);
+  const here=(sample:number)=>!probes || there.has(part(sample-72)) && there.has(part(sample+72));
+  function admit(from:number,to:number){
+    for(let j=7;j<10;j++){
+      const data=fields[j]!,table=values[j]!;
+      for(let i=from,k=from*width+j;i<to;i++,k+=width)data[i]=table[128+codes[k]!]!;
+    }
+    if(from<first+span && to>first)stale=true;
+    if(probes)there.add(from/probes);
+  }
   // Where the hair crosses the strings at a moment of the piece.
   const path=h.bowPath;
   if(path && (path.length<h.count/300 || path.some(x=>!(x>0) || x>=.2)))
@@ -158,7 +189,8 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
     return path[i]!+(x-i)*(path[i+1]!-path[i]!);
   }
   function inspect(sample:number){
-    if((sample<first+72 && first>0) || (sample>=first+span-72 && first+span<h.count)){
+    if(stale || (sample<first+72 && first>0) || (sample>=first+span-72 && first+span<h.count)){
+      stale=false;
       first=Math.max(0,Math.min(h.count-span,sample-(span>>1)));
       for(let j=0;j<width;j++){
         if(j>=7 && j<10)continue;
@@ -169,6 +201,13 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
     return sample-first;
   }
   const positions = fields.slice(7,10);
+  // The same outline serves the picture whether the piece is there or not.
+  const outline:Outline={peaks:largest,resultant:combined,
+    envelope:known?.envelope ?? envelope(codes,h.count,width,[7,8,9])};
+  const envelopes=positions.map((_,i)=>{
+    const n=outline.envelope.length/3, table=values[7+i]!;
+    return Float32Array.from(outline.envelope.subarray(i*n,(i+1)*n),code=>table[128+code]!);
+  });
   const strings=(base:number)=>order.map(i=>fields[base+i]!);
   const velocities = strings(10);
   const normalLinks = ribbon ? strings(14) : [];
@@ -260,6 +299,7 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
     // Undo the independent file scales and use a single 4 Pa full-scale
     // microphone for the material experiment. Preserve legacy playback.
     micGain:h.material ? h.scalePa/4 : 1,
+    outline, envelopes, here, admit,
     positions, velocities, normalLinks, rise, bridgeRise, bridgeSlip, bridgeShare, oneEdge, edgeStates, bearingAt, at, inspect,
     peak:(data:Float32Array)=>peaks.get(data)!,
     resultant:order.map(i=>combined[i]!),
@@ -278,8 +318,8 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
 export type PerformanceFrame = ReturnType<ReturnType<typeof decodePrelude>["at"]>;
 
 // The high nibble names the most heavily loaded string in C G D A order.
-// Compare the native and display clocks at every common sample so a
-// shifted export cannot silently contradict the traction probe.
+// Compare the native and display clocks at every common sample that has
+// arrived, so a shifted export cannot silently contradict the traction probe.
 export async function readEdges(bytes:ArrayBuffer, piece:ReturnType<typeof decodePrelude>) {
   if (!piece.edges || bytes.byteLength!==piece.count*16)throw new Error("Incomplete bow history");
   const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
@@ -290,7 +330,7 @@ export async function readEdges(bytes:ArrayBuffer, piece:ReturnType<typeof decod
     const tag=tags[i]!;
     if(tag && (tag<16 || tag>=80 || !(tag&15) || (tag&3)===3 || (tag&12)===12))
       throw new Error("Invalid bow edge state");
-    if(i%16===0 && ((tag&15)!==piece.edgeStates(i/16) ||
+    if(i%16===0 && piece.here(i/16) && ((tag&15)!==piece.edgeStates(i/16) ||
         piece.bearing && tag>>4!==piece.bearingAt(i/16)))
       throw new Error("Ribbon and traction are out of step");
   }

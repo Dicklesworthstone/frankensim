@@ -72,6 +72,22 @@ export function peak(data: Float32Array) {
   return max || 1;
 }
 
+/** The lowest and highest value of each of 4,096 equal stretches of a column,
+ * one column after the other. It draws a waveform that has not arrived yet. */
+export function envelope<T extends Int8Array|Float32Array>(rows:T,count:number,width:number,columns:number[],stretches=4096) {
+  const n=columns.length*2*stretches;
+  const out=(rows instanceof Int8Array ? new Int8Array(n) : new Float32Array(n)) as T;
+  columns.forEach((column,n)=>{
+    const base=2*stretches*n;
+    for(let i=0,k=column;i<count;i++,k+=width){
+      const j=base+2*Math.floor(i*stretches/count), x=rows[k]!;
+      if(x<out[j]!)out[j]=x;
+      else if(x>out[j+1]!)out[j+1]=x;
+    }
+  });
+  return out;
+}
+
 export function visibleRange(count: number, sample: number, rate = 48000) {
   const n = Math.min(Math.round(rate*.024),count);
   const start = Math.max(0,Math.min(sample-Math.floor(n/2),count-n));
@@ -80,23 +96,27 @@ export function visibleRange(count: number, sample: number, rate = 48000) {
 
 // Include every sample in each pixel. Point sampling at screen refresh
 // frequency would turn the fundamental into a misleading slow oscillation.
+// An overview draws the envelope of count samples: see envelope().
 export function scope(canvas: HTMLCanvasElement, color: string, overview = false, rate = 48000) {
   const ctx = canvas.getContext("2d")!;
   let last:Float32Array|undefined;
   let bins:Float32Array = new Float32Array(0);
-  return (data: Float32Array, scale: number, sample: number, positive=false) => {
+  return (data: Float32Array, scale: number, sample: number, positive=false, count=data.length) => {
     const dpr = Math.min(devicePixelRatio,2);
     const w = Math.round(canvas.clientWidth*dpr), h = Math.round(canvas.clientHeight*dpr);
     if (!w || !h) return;
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     ctx.clearRect(0,0,w,h);
-    const { n, start } = overview ? { n:data.length, start:0 } : visibleRange(data.length,sample,rate);
+    const { n, start } = overview ? { n:count, start:0 } : visibleRange(data.length,sample,rate);
     if (overview && (last !== data || bins.length !== w*2)) {
       bins = new Float32Array(w*2);
-      for (let i=0; i<data.length; i++) {
-        const j = 2*Math.floor(i*w/data.length);
-        bins[j] = Math.min(bins[j]!,data[i]!);
-        bins[j+1] = Math.max(bins[j+1]!,data[i]!);
+      const stretches=data.length/2;
+      for (let x=0; x<w; x++) {
+        const end=Math.ceil((x+1)*stretches/w);
+        for (let i=Math.floor(x*stretches/w); i<end; i++) {
+          bins[2*x] = Math.min(bins[2*x]!,data[2*i]!);
+          bins[2*x+1] = Math.max(bins[2*x+1]!,data[2*i+1]!);
+        }
       }
       last = data;
     }

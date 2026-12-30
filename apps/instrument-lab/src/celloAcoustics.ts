@@ -1,19 +1,18 @@
 /** Read the performance's signed probes and bind them to the display. */
 import { portWork, type PlateModes } from "./plateMotion.ts";
 import type { Air } from "./acousticProbes.ts";
+import { digestOf, hex, type Owner } from "./arrivingParts.ts";
 import { peakFrequency, pressureLines } from "./pressureSpectrum.ts";
 export { secondMoment, alongGrain, plateVelocity, type PlateModes } from "./plateMotion.ts";
 export { paths, pressureGrid, type Air } from "./acousticProbes.ts";
 
 // PWR1 stores the mean watts over each 48-sample interval. One watt
 // sustained for one millisecond contributes one millijoule of work.
-export async function readPower(buffer:ArrayBuffer,take:ArrayBuffer,ms:number){
+export async function readPower(buffer:ArrayBuffer,take:Owner,ms:number){
   const header=36;
   if(!Number.isSafeInteger(ms) || ms<=0 || buffer.byteLength!==header+16*ms ||
      new DataView(buffer).getUint32(0)!==0x50575231)throw new Error("Invalid bridge power");
-  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",take));
-  const stored=new Uint8Array(buffer,4,32);
-  if(digest.some((b,i)=>b!==stored[i]))throw new Error("Bridge power belongs to another performance");
+  if(await digestOf(take)!==hex(new Uint8Array(buffer,4,32)))throw new Error("Bridge power belongs to another performance");
   const watts=new Float32Array(buffer,header);
   // C G D A in the solver, D G C A in the scene. Three scene samples per record.
   const sample=portWork(watts,[2,1,0,3],.001,144);
@@ -23,12 +22,11 @@ export async function readPower(buffer:ArrayBuffer,take:ArrayBuffer,ms:number){
 export type BridgePower=ReturnType<Awaited<ReturnType<typeof readPower>>>;
 
 /** plates: how many nodes the drawn top and back have. */
-export async function readModes(buffer:ArrayBuffer,take:ArrayBuffer,seconds:number,plates:number[]):Promise<PlateModes>{
+export async function readModes(buffer:ArrayBuffer,take:Owner,seconds:number,plates:number[]):Promise<PlateModes>{
   const view=new DataView(buffer);
   const start=8+view.getUint32(4,true);
   const meta=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,8,start-8)));
-  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",take));
-  if(Array.from(digest,v=>v.toString(16).padStart(2,"0")).join("")!==meta.take)
+  if(await digestOf(take)!==meta.take)
     throw new Error("The plates belong to another performance");
   const {sizes,hz,rate,count}=meta;
   const nodes=sizes[0]+sizes[1];
@@ -41,19 +39,12 @@ export async function readModes(buffer:ArrayBuffer,take:ArrayBuffer,seconds:numb
   return {sizes,hz,rate,count,shapes,codes:new Int8Array(buffer,start+shapes.byteLength)};
 }
 
-const fingerprints=new WeakMap<ArrayBuffer,Promise<ArrayBuffer>>();
-export async function readAir(buffer:ArrayBuffer, take:ArrayBuffer, seconds:number, first=0):Promise<Air> {
+export async function readAir(buffer:ArrayBuffer, take:Owner, seconds:number, first=0):Promise<Air> {
   const view = new DataView(buffer);
   const size = view.getUint32(4,true);
   const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,8,size)));
   const {rate,count,gap,speed,scales} = meta;
-  let hash=fingerprints.get(take);
-  if(!hash){
-    hash=crypto.subtle.digest("SHA-256",take);
-    fingerprints.set(take,hash);
-  }
-  const digest = new Uint8Array(await hash);
-  if (Array.from(digest, v=>v.toString(16).padStart(2,"0")).join("") !== meta.take)
+  if (await digestOf(take) !== meta.take)
     throw new Error("The air field belongs to another performance");
   const shell = view.getUint32(0)===0x41434633;
   if ((!shell && view.getUint32(0)!==0x41434632) || rate !== 12000 || count!==Math.round(seconds*rate) ||

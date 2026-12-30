@@ -244,7 +244,11 @@ output, .figures { font: 13px var(--mono); }
 .track canvas { height: 46px; }
 #seek { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; }
 .track:focus-within { outline: 1px solid var(--gold); }
-#status { margin: 12px 0 20px; font-size: 13px; }
+#status { margin: 12px 0 20px; font-size: 13px; min-height: 1.5em; }
+#status[data-alert] {
+  position: sticky; bottom: 12px; z-index: 5; width: fit-content; padding: 9px 14px;
+  color: #ffe2b0; background: #0e1822f2; border: 1px solid var(--line); border-radius: 9px;
+}
 details { border-top: 1px solid var(--line); }
 summary { padding-top: 16px; font: 420 20px var(--serif); }
 summary::marker { color: var(--gold); }
@@ -678,6 +682,13 @@ summary::marker { color: var(--gold); }
 #tune { margin: 0; width: 100%; accent-color: var(--gold); }
 #isolate { grid-column: 2; grid-row: 3/5; }
 #field-status:not([hidden]) { position: absolute; inset: 35% 5% auto; background: #0e1822ed; text-align: center; padding: 14px; }
+#arriving:not([hidden]) {
+  position: absolute; inset: auto 10% 16%; text-align: center; color: #ffe2b0; font-size: 14px;
+  pointer-events: none; animation: arriving .2s .25s both;
+}
+@keyframes arriving { from { opacity: 0; } }
+.stage > canvas, .traces { transition: opacity .2s; }
+[data-arriving] :is(.stage > canvas, .traces) { opacity: .45; transition-delay: .25s; }
 details + details { margin-top: 16px; }
 @media(max-width: 1020px) {
   .visual nav button { font-size: 12px; }
