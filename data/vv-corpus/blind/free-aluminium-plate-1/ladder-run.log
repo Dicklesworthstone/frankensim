@@ -1,0 +1,8 @@
+14x16x1: 1721 nodes, 0.8 s, in-plane among the first 34: 0; modes 1, 13, 26: 47.1713 385.0890 859.9962 Hz
+21x24x1: 3756 nodes, 2.8 s, in-plane among the first 34: 0; modes 1, 13, 26: 47.1407 383.1542 839.6059 Hz
+28x32x1: 6575 nodes, 6.8 s, in-plane among the first 34: 0; modes 1, 13, 26: 47.1259 382.4806 832.9553 Hz
+35x40x1: 10178 nodes, 15.0 s, in-plane among the first 34: 0; modes 1, 13, 26: 47.1155 382.1560 830.0940 Hz
+42x48x1: 14565 nodes, 67.0 s, in-plane among the first 34: 0; modes 1, 13, 26: 47.1076 381.9689 828.6683 Hz
+56x64x1: 25691 nodes, 64.0 s, in-plane among the first 34: 0; modes 1, 13, 26: 47.0956 381.7613 827.4256 Hz
+28x32x2: 10341 nodes, 10.9 s, in-plane among the first 34: 0; modes 1, 13, 26: 47.1229 382.4385 832.7968 Hz
+(42, 48, 1) at nu = 0.34 done

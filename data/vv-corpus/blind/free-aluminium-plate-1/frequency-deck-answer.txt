@@ -1,0 +1,41 @@
+Natural frequencies of plate-42x48x1.inp by FrankenSim, on its 14565 nodes and 2016 C3D20 hexahedra
+  material ALUMINIUM: Young's modulus 70000000000, Poisson's ratio 0.3, density 2700, in 2016 elements
+  34 modes above 1, numbered from the part's lowest by Sylvester inertia:
+  mode 7: 4.710759e1 (between 4.707658e1 and 4.713857e1); effective mass along x 6.053e-21, y 1.035e-20, z 7.454e-17; largest motion at node 14560
+  mode 8: 6.431498e1 (between 6.428702e1 and 6.434293e1); effective mass along x 1.131e-19, y 3.523e-20, z 1.822e-17; largest motion at node 7398
+  mode 9: 9.075460e1 (between 9.075093e1 and 9.075828e1); effective mass along x 2.088e-22, y 2.095e-21, z 8.304e-18; largest motion at node 5
+  mode 10: 1.163692e2 (between 1.163608e2 and 1.163776e2); effective mass along x 8.702e-21, y 1.463e-21, z 4.337e-19; largest motion at node 14559
+  mode 11: 1.282674e2 (between 1.282645e2 and 1.282703e2); effective mass along x 3.793e-22, y 2.197e-21, z 2.209e-19; largest motion at node 576
+  mode 12: 1.879254e2 (between 1.879245e2 and 1.879263e2); effective mass along x 3.451e-22, y 2.812e-22, z 4.859e-21; largest motion at node 576
+  mode 13: 2.236835e2 (between 2.236806e2 and 2.236864e2); effective mass along x 1.544e-22, y 9.104e-22, z 3.784e-20; largest motion at node 14227
+  mode 14: 2.310651e2 (between 2.310649e2 and 2.310653e2); effective mass along x 1.177e-22, y 4.147e-22, z 8.546e-22; largest motion at node 12516
+  mode 15: 2.443110e2 (between 2.443092e2 and 2.443128e2); effective mass along x 1.927e-22, y 5.083e-25, z 5.151e-21; largest motion at node 14267
+  mode 16: 2.858299e2 (between 2.858291e2 and 2.858306e2); effective mass along x 6.073e-24, y 2.060e-24, z 4.563e-20; largest motion at node 14560
+  mode 17: 3.576760e2 (between 3.576744e2 and 3.576776e2); effective mass along x 9.630e-24, y 1.014e-23, z 8.803e-22; largest motion at node 14227
+  mode 18: 3.666648e2 (between 3.666643e2 and 3.666653e2); effective mass along x 4.173e-23, y 1.713e-25, z 5.090e-21; largest motion at node 2283
+  mode 19: 3.819688e2 (between 3.819673e2 and 3.819704e2); effective mass along x 1.638e-22, y 1.179e-24, z 4.059e-22; largest motion at node 14391
+  mode 20: 4.173937e2 (between 4.173932e2 and 4.173942e2); effective mass along x 5.896e-25, y 7.457e-25, z 6.574e-22; largest motion at node 14560
+  mode 21: 4.800720e2 (between 4.800708e2 and 4.800732e2); effective mass along x 4.731e-24, y 1.848e-25, z 4.459e-21; largest motion at node 7074
+  mode 22: 5.138527e2 (between 5.138524e2 and 5.138530e2); effective mass along x 2.717e-24, y 1.467e-23, z 7.837e-22; largest motion at node 14542
+  mode 23: 5.373801e2 (between 5.373790e2 and 5.373811e2); effective mass along x 6.720e-24, y 5.568e-26, z 5.940e-22; largest motion at node 574
+  mode 24: 5.415715e2 (between 5.415714e2 and 5.415717e2); effective mass along x 7.499e-24, y 8.948e-24, z 5.083e-22; largest motion at node 14392
+  mode 25: 6.098866e2 (between 6.098864e2 and 6.098868e2); effective mass along x 8.237e-25, y 2.724e-24, z 5.435e-25; largest motion at node 1
+  mode 26: 6.226823e2 (between 6.226816e2 and 6.226829e2); effective mass along x 1.243e-24, y 6.215e-25, z 4.233e-22; largest motion at node 14225
+  mode 27: 6.501382e2 (between 6.501378e2 and 6.501385e2); effective mass along x 5.094e-24, y 2.550e-24, z 8.749e-24; largest motion at node 13550
+  mode 28: 7.341377e2 (between 7.341375e2 and 7.341378e2); effective mass along x 5.541e-24, y 3.149e-26, z 6.270e-23; largest motion at node 5012
+  mode 29: 7.703548e2 (between 7.703545e2 and 7.703552e2); effective mass along x 2.195e-24, y 4.876e-24, z 1.019e-22; largest motion at node 7064
+  mode 30: 7.939066e2 (between 7.939063e2 and 7.939070e2); effective mass along x 6.253e-25, y 3.478e-25, z 3.260e-22; largest motion at node 14225
+  mode 31: 7.964419e2 (between 7.964419e2 and 7.964419e2); effective mass along x 2.412e-24, y 3.927e-26, z 8.212e-24; largest motion at node 39
+  mode 32: 8.286677e2 (between 8.286673e2 and 8.286681e2); effective mass along x 2.452e-26, y 1.200e-24, z 9.881e-24; largest motion at node 562
+  mode 33: 9.102092e2 (between 9.102090e2 and 9.102093e2); effective mass along x 5.859e-26, y 5.181e-25, z 5.768e-22; largest motion at node 1608
+  mode 34: 9.242272e2 (between 9.242272e2 and 9.242272e2); effective mass along x 7.087e-28, y 4.637e-26, z 1.724e-23; largest motion at node 11840
+  mode 35: 9.606809e2 (between 9.606809e2 and 9.606809e2); effective mass along x 7.604e-25, y 4.018e-24, z 3.040e-25; largest motion at node 1
+  mode 36: 9.835580e2 (between 9.835580e2 and 9.835580e2); effective mass along x 1.000e-26, y 5.653e-25, z 4.705e-22; largest motion at node 14225
+  mode 37: 9.907427e2 (between 9.907427e2 and 9.907428e2); effective mass along x 4.281e-27, y 1.652e-26, z 6.384e-23; largest motion at node 7064
+  mode 38: 1.080850e3 (between 1.080850e3 and 1.080851e3); effective mass along x 1.436e-27, y 1.076e-25, z 2.169e-23; largest motion at node 13886
+  mode 39: 1.097643e3 (between 1.097643e3 and 1.097643e3); effective mass along x 5.190e-26, y 1.018e-24, z 3.418e-24; largest motion at node 5
+  mode 40: 1.193484e3 (between 1.193484e3 and 1.193484e3); effective mass along x 9.859e-27, y 7.626e-26, z 5.016e-23; largest motion at node 14227
+  together the modes carry 0.0 % of the movable mass along x, 0.0 % along y and 0.0 % along z; the movable mass is 0.7560000000000302, of a total 0.7560000000000111
+  not read, without effect on natural frequencies: *HEADING, *NODE FILE
+  The deck's numbers are used as they stand, in its own units, which must agree with one another: frequencies are cycles per unit of its time, hertz when its units are metres, kilograms and seconds, or millimetres, tonnes and seconds, and effective masses are in its unit of mass.
+  FrankenSim's own modal analysis of the deck, for small vibrations of linear elastic materials about the unloaded part, with a consistent mass, not the answer of the program the deck was written for. Each interval holds an eigenvalue of the discrete model by a residual bound computed in floating point, not by interval arithmetic. The error of the mesh is not estimated, and the mode shapes carry no error bound.
