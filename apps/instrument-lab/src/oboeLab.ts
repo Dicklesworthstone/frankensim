@@ -1,14 +1,6 @@
-// DBR2. All offsets refer to one second of a single solve, in floats.
-// There are two coincident display frames in every microscope aperture.
-export const rate = 48000,
-  width = 132,
-  traceCount = 240,
-  quarter = 253 * width;
-const aperture = 1 + 6 * 48;
-// Each decoded page contains the selected seat only. For a mono
-// receiver the second channel is unused. Probe offsets stay constant.
-const channels = 2;
-export const stride = channels * rate + 4 * quarter + 3000 + 4 * aperture;
+import { aperture, channels, quarter, rate, stride, traceCount, width } from "./oboePage";
+export { rate, stride, traceCount, width };
+
 export function capture(page: Float32Array, second: number, tick: number, slow: number, mic: number) {
   const offset = second * stride,
     t = Math.floor(tick / 15),
@@ -316,12 +308,13 @@ export function createBench(holes: number[][], length: number, pick: (k: number)
       const peak = Math.max(...rms);
       rms.forEach((n, i) => {
         rms[i] = Math.sqrt(n / 240) * 1e6;
-        ports[i]!.bar.style.height = 1 + 17 * Math.sqrt(n / Math.max(peak, 240e-16)) + "px";
+        // Less than 0.1 mL/s at every outlet is a rest, not a pattern.
+        ports[i]!.bar.style.height = 1 + 17 * Math.sqrt(n / Math.max(peak, 240e-14)) + "px";
       });
       spec = spectrum(sound);
     }
     const auto = rms.indexOf(Math.max(...rms));
-    const k = pin >= 0 ? pin : view === "octave" ? 2 : rms[auto]! > 0.01 ? auto : 7;
+    const k = pin >= 0 ? pin : view === "octave" ? 2 : rms[auto]! > 0.1 ? auto : 7;
     for (const [i, { b }] of ports.entries()) {
       const active = i === k;
       if (active !== (b.getAttribute("aria-pressed") === "true"))
@@ -523,9 +516,8 @@ export function createBench(holes: number[][], length: number, pick: (k: number)
       history(c, w, h, frame, pageStart);
       meter(
         "20 ms · dB re 1 Pa",
-        "Strongest bin " +
-          Math.round((peak * rate) / 2048) +
-          " Hz · Inlet frequency " +
+        (spec[peak]! > 10 ** (-72 / 20) ? "Strongest bin " + Math.round((peak * rate) / 2048) + " Hz" : "Nothing above −72 dB") +
+          " · Inlet frequency " +
           (q[0]! ? q[0]!.toFixed(1) + " Hz" : "unclear") +
           ". Select a harmonic to see where it radiates.",
       );

@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { shareTags } from "../cloudflare/studios.mjs";
 import { build as buildCards } from "./studios-build.mjs";
+import { flac16 } from "./flac.mjs";
 const site = process.argv.includes("--site"), args = process.argv.slice(2).filter((x) => x !== "--site");
 const root = fileURLToPath(new URL("../", import.meta.url));
 const pages = resolve(args[0], "pages"),
@@ -151,11 +152,60 @@ function save(bytes) {
   }
   return hash;
 }
-// Deliver the field plus just the selected seat. Keep the receiver's
-// original float bytes, including both channels at the stereo position.
-// Byte planes put like exponents together without changing any sample.
+// Deliver the measurements plus just the selected seat. The native take keeps
+// every float the solver wrote. What a visitor downloads is a third of that.
 const mic = 48000 * 4;
 const stride = mic * 6 + (4 * 253 * 132 + 3000 + 4 * 289) * 4;
+// The receiver's pressure as 16-bit FLAC, full scale at the seat's data.fs.
+function recording(raw, seconds, row, seat, channels) {
+  const pcm = new Int16Array(seconds * data.rate * channels);
+  for (let s = 0; s < seconds; s++) for (let ch = 0; ch < channels; ch++) {
+    const from = s * row + (seat + ch) * mic, to = s * data.rate * channels + ch;
+    for (let i = 0; i < data.rate; i++) {
+      const x = Math.round(raw.readFloatLE(from + 4 * i) / data.fs[seat + ch] * 32768);
+      pcm[to + channels * i] = Math.max(-32768, Math.min(32767, x));
+    }
+  }
+  return save(flac16(pcm, channels, data.rate));
+}
+// Everything the page draws. Each column of a page is stored in 16-bit steps
+// of its own largest value. A reading that is not zero never becomes zero, and
+// none but the largest gets the last step, so "no force" and "fully open" stay
+// exact. The steps are differences in time, those of the 64 taps along the bore
+// also against their neighbour, low bytes before high bytes. The power ledger
+// and the jet spectra keep their floats, in byte planes.
+function measurements(raw, seconds, row, contacts) {
+  const values = new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
+  const rows = seconds * 4 * 253, columns = 132 + contacts, count = rows * columns;
+  const largest = new Float32Array(columns), steps = Buffer.allocUnsafe(2 * count);
+  let near = new Int16Array(rows), here = new Int16Array(rows), j = 0;
+  for (let c = 0; c < columns; c++) {
+    const at = (r) => (Math.floor(r / 1012) * row + (c < 132 ? mic * 6 : stride)) / 4 +
+      (r % 1012) * (c < 132 ? 132 : contacts) + (c < 132 ? c : c - 132);
+    for (let r = 0; r < rows; r++) {
+      const x = values[at(r)];
+      assert(Number.isFinite(x), "Reading " + c + " is not finite");
+      largest[c] = Math.max(largest[c], Math.abs(x));
+    }
+    let before = 0;
+    for (let r = 0; r < rows; r++) {
+      const x = values[at(r)], size = Math.abs(x);
+      const k = size === largest[c] ? 32767 : Math.min(32766, Math.max(1, Math.round(size / largest[c] * 32767)));
+      here[r] = size ? Math.sign(x) * k : 0;
+      const step = c > 51 && c < 115 ? here[r] - near[r] : here[r];
+      const change = (step - before) << 16 >> 16, folded = (change << 1) ^ (change >> 31);
+      before = step;
+      steps[j] = folded;
+      steps[count + j++] = folded >> 8;
+    }
+    [near, here] = [here, near];
+  }
+  const start = mic * 6 + 4 * 4 * 253 * 132;
+  for (let s = 0; s < seconds; s++)
+    assert(values.subarray((s * row + start) / 4, (s * row + stride) / 4).every(Number.isFinite), "A ledger entry is not finite");
+  return save(gzipSync(Buffer.concat([Buffer.from(largest.buffer), steps,
+    planes(raw, seconds, start, stride - start, row)])));
+}
 // Preserve all three warm cuts together in a small, optional comparison
 // for each page. Each record holds the 240 signed gaps, mean jet flow,
 // and six receiver RMS levels over the same 20 ms.
@@ -207,21 +257,22 @@ function compare(raw, seconds, index, cut, motion) {
     }
   }
 }
-function stream(raw, seconds, start, size, level = 2, row = stride) {
+// Byte planes put like exponents together without changing any number.
+function planes(raw, seconds, start, size, row) {
   const count = seconds * size / 4;
-  const planes = Buffer.allocUnsafe(count * 4);
+  const out = Buffer.allocUnsafe(count * 4);
   let j = 0;
   for (let s = 0; s < seconds; s++) {
     const offset = s * row + start;
     for (let k = offset; k < offset + size; k += 4, j++) {
-      planes[j] = raw[k];
-      planes[count + j] = raw[k + 1];
-      planes[2 * count + j] = raw[k + 2];
-      planes[3 * count + j] = raw[k + 3];
+      out[j] = raw[k];
+      out[count + j] = raw[k + 1];
+      out[2 * count + j] = raw[k + 2];
+      out[3 * count + j] = raw[k + 3];
     }
   }
   assert.equal(j, count);
-  return save(gzipSync(planes, { level }));
+  return out;
 }
 // A longer tongue contact can straddle either edge of the 20 ms
 // microscope. Keep the observed part of that stroke. A null endpoint
@@ -372,7 +423,7 @@ function player(dir, take, seconds) {
     });
   });
   assert.equal(frames, seconds * data.rate);
-  const packed = stream(words, 1, 0, words.length, 6);
+  const packed = save(gzipSync(planes(words, 1, 0, words.length, words.length)));
   players.set(hash, { seconds, packed });
   return packed;
 }
@@ -409,12 +460,12 @@ for (const take of [...data.takes, ...data.studies]) {
     if (take.player === "phrased") keyMoments(raw, seconds, index * data.step, row, take, phrasedNotes, travels);
     if (!index && microscope && data.takes.includes(take)) take.tip = tip(dir, take.reed ?? take.gas, raw);
     if (extra.length && cuts.includes(take)) compare(raw, seconds, index, cuts.indexOf(take), motion);
-    return [stream(raw, seconds, mic * 6, row - mic * 6, 2, row),
-      ...[0, 1, 2, 3, 4].map((i) => stream(raw, seconds, mic * i, i === 4 ? mic * 2 : mic, 2, row))];
+    return [measurements(raw, seconds, row, take.contacts ?? 0),
+      ...[0, 1, 2, 3, 4].map((i) => recording(raw, seconds, row, i, i === 4 ? 2 : 1))];
   });
   if (strokes.size) take.strokes = Array.from(strokes.values()).sort((a, b) => a[0] - b[0]);
 }
-data.format = 4;
+data.format = 5;
 data.comparisons = comparisons.map((v) => save(gzipSync(Buffer.from(v.buffer))));
 if (extra.length) {
   // Serve exactly the density, elastic proxy and dimensions used by

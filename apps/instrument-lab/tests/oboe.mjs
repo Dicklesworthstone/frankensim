@@ -12,6 +12,13 @@ const [, , root, folder, engine, prefix, gold, foil, line, soaked] = process.arg
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const index = JSON.parse(readFileSync(resolve(folder, "pages/index.json")));
 const block = (hash) => gunzipSync(readFileSync(resolve(folder, "pages", hash + ".bin")));
+// A visitor hears the solver's pressure in 16-bit steps of the seat's full
+// scale: never more than half a step from the number in the native take.
+const heard = (pressure, fullScale) => {
+  const sample = Math.round(pressure / fullScale * 32768) / 32768 + 0;
+  assert(Math.abs(sample) < 1 && Math.abs(sample - pressure / fullScale) <= 2 ** -16);
+  return sample;
+};
 const audioWidth = 6 * 48000,
   stride = audioWidth + 4 * 253 * 132 + 3000 + 4 * 289;
 assert.equal(index.format, 2);
@@ -177,7 +184,7 @@ try {
     const expected = Float32Array.from({ length: 8 * 48000 }, (_, i) => {
       const record = i < 4 * 48000 ? opening : second;
       const sec = Math.floor(i / 48000) % 4;
-      return record.readFloatLE(4 * (sec * playedStride + 4 * 48000 + i % 48000)) / index.fs[4];
+      return heard(record.readFloatLE(4 * (sec * playedStride + 4 * 48000 + i % 48000)), index.fs[4]);
     });
     assert.deepEqual(scheduled.digest, Array.from(createHash("sha256").update(expected).digest()));
   }
@@ -185,7 +192,7 @@ try {
   assert.deepEqual(
     played,
     Array.from({ length: 2000 }, (_, i) =>
-      Math.fround(opening.readFloatLE((4 * 48000 + i + 40000) * 4) / index.fs[4])),
+      heard(opening.readFloatLE((4 * 48000 + i + 40000) * 4), index.fs[4])),
   );
   // Allow leading silence from scheduling. Check every subsequent frame,
   // including transitions between callbacks, before the pause can enter the tap.
@@ -209,6 +216,11 @@ try {
     await page.locator("#seek").fill("0");
     await page.waitForFunction(() => !document.querySelector("#load").textContent &&
       parseFloat(document.querySelector("#stamp").textContent) === 0);
+    // Before the first sound there is no loudest pitch and no loudest outlet.
+    await page.click('[data-mode="spectrum"]');
+    await page.waitForFunction(() => document.querySelector("#reading").textContent.startsWith("Nothing above −72 dB"));
+    assert.match(await page.textContent("#portLabel"), /^Auto · Hole 8 ·/);
+    await page.click('[data-mode="wave"]');
     if (contacts === 63 || contacts === 67) {
       const track = trial.takes[0];
       assert(track.breaths.length);
@@ -313,7 +325,7 @@ try {
     [buffers[n].samples, buffers[n].right].map((x) => Array.from(x.slice(40000, 42000))), stereo);
   for (const [i, actual] of [left, right].entries())
     assert.deepEqual(actual, Array.from({ length: 2000 }, (_, j) =>
-      Math.fround(raw.readFloatLE(((4 + i) * 48000 + j + 40000) * 4) / index.fs[4 + i])));
+      heard(raw.readFloatLE(((4 + i) * 48000 + j + 40000) * 4), index.fs[4 + i])));
   assert.notDeepEqual(right, left);
   await page.click("#slow");
   await page.waitForSelector('#oboe[data-ready="reed"]');
@@ -343,7 +355,8 @@ try {
       const bin = Math.floor((measured - sec) * 50);
       const start = sec * stride + 2 * 48000 + bin * 960;
       let energy = 0;
-      for (let i = 0; i < 960; i++) energy += raw.readFloatLE(4 * (start + i)) ** 2;
+      for (let i = 0; i < 960; i++)
+        energy += (index.fs[2] * heard(raw.readFloatLE(4 * (start + i)), index.fs[2])) ** 2;
       const level = (1000 * Math.sqrt(energy / 960)).toFixed(2);
       assert((await page.textContent("#reading")).includes(level + " mPa RMS"));
     }
@@ -409,7 +422,7 @@ try {
   const club = await page.evaluate((i) => Array.from(buffers[i].samples.slice(52000, 54000)), firstClub);
   assert.deepEqual(
     club,
-    Array.from({ length: 2000 }, (_, i) => Math.fround(raw.readFloatLE((stride + 96000 + 4000 + i) * 4) / index.fs[2])),
+    Array.from({ length: 2000 }, (_, i) => heard(raw.readFloatLE((stride + 96000 + 4000 + i) * 4), index.fs[2])),
   );
   await page.click("#play");
   await page.selectOption("#room", { index: 1 });
@@ -417,7 +430,7 @@ try {
   const hall = await page.evaluate((i) => Array.from(buffers[i].samples.slice(52000, 54000)), firstHall);
   assert.deepEqual(
     hall,
-    Array.from({ length: 2000 }, (_, i) => Math.fround(raw.readFloatLE((stride + 48000 + 4000 + i) * 4) / index.fs[1])),
+    Array.from({ length: 2000 }, (_, i) => heard(raw.readFloatLE((stride + 48000 + 4000 + i) * 4), index.fs[1])),
   );
   await page.click("#play");
   for (const channel of [3, 0]) {
@@ -427,7 +440,7 @@ try {
     assert.deepEqual(
       sample,
       Array.from({ length: 2000 }, (_, i) =>
-        Math.fround(raw.readFloatLE((stride + channel * 48000 + 4000 + i) * 4) / index.fs[channel]),
+        heard(raw.readFloatLE((stride + channel * 48000 + 4000 + i) * 4), index.fs[channel]),
       ),
     );
     await page.click("#play");
@@ -642,7 +655,7 @@ try {
       for (const [key, mic] of [["samples", 4], ["right", 5]]) {
         const samples = await page.evaluate(([n, k]) => Array.from(buffers[n][k].slice(28800, 30800)), [first, key]);
         assert.deepEqual(samples, Array.from({ length: 2000 }, (_, i) =>
-          Math.fround(data.readFloatLE(4 * (mic * 48000 + 28800 + i)) / recording.fs[mic])));
+          heard(data.readFloatLE(4 * (mic * 48000 + 28800 + i)), recording.fs[mic])));
       }
       await page.click("#listenGold");
       await inspected(cut);
@@ -695,7 +708,7 @@ try {
       for (const [key, mic] of [["samples", 4], ["right", 5]]) {
         const played = await page.evaluate(([n, k]) => Array.from(buffers[n][k].slice(28800, 30800)), [first, key]);
         assert.deepEqual(played, Array.from({ length: 2000 }, (_, i) =>
-          Math.fround(secondReading.readFloatLE(4 * (mic * 48000 + 28800 + i)) / index.fs[mic])));
+          heard(secondReading.readFloatLE(4 * (mic * 48000 + 28800 + i)), index.fs[mic])));
       }
       console.log("PASS Cantabile clock and stereo microphones");
       await page.selectOption("#room", { index: 0 });
@@ -1243,8 +1256,8 @@ try {
         // G3. Late in the same A, over the keys.
         // The low component should survive even as the pressure recedes.
         assert.deepEqual(pcm, Array.from({ length: 7200 }, (_, i) =>
-          Math.fround(phrase.readFloatLE(4 * ((take === trial ? playedStride : stride) *
-            Math.floor((late + i) / 48000) + (late + i) % 48000)) / 20)));
+          heard(phrase.readFloatLE(4 * ((take === trial ? playedStride : stride) *
+            Math.floor((late + i) / 48000) + (late + i) % 48000)), 20)));
         const windowed = pcm.map((v, i) => v * (1 - Math.cos(2 * Math.PI * i / (pcm.length - 1))) / 2);
         const band = (lo, hi) => {
           let power = 0;
@@ -1503,9 +1516,10 @@ try {
               if (Number(time) * 48000 >= trial.notes[highA][0])
                 assert.equal(await page.textContent("#score .written"), "A6");
               assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
-              // Compare both meters against the same 960 native samples.
+              // Compare both meters against the same 960 samples, as they are heard.
               const start = Math.floor(Number(time) * 50) * 960;
-              const samples = windowAt(highA, (start - trial.notes[highA][0]) / 48, 960, false);
+              const samples = windowAt(highA, (start - trial.notes[highA][0]) / 48, 960, false)
+                .map(x => trial.fs[0] * heard(x, trial.fs[0]));
               const level = (1000 * Math.sqrt(samples.reduce((s, x) => s + x * x, 0) / 960)).toFixed(2);
               assert.equal(await page.textContent("#ventLevel"), "Mic " + level + " mPa");
               assert((await page.textContent("#reading")).includes(level + " mPa RMS"));

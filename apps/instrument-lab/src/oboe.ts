@@ -5,6 +5,9 @@ import type { createOboeStage } from "./oboeStage";
 import { fingerPorts, thumbRest } from "./oboeContacts";
 import { contactForce } from "./windContacts";
 import { playAsMusic } from "./live/liveAudio";
+import Unpacker from "./oboePageWorker.ts?worker&inline";
+import { asking } from "./askWorker";
+import type { Files, readPage } from "./oboePage";
 import { saveTransfer } from "./openPerformance";
 import { createScore } from "./oboeScore";
 import { tipStudy } from "./oboeTip";
@@ -269,7 +272,7 @@ class Lost extends Error {}
 class Replaced extends Error {}
 const reason = (e: unknown) => e instanceof Error ? e.message : String(e);
 const weights = new Map<string, number>();
-async function unpack(hash: string) {
+async function receive(hash: string) {
   // Give up on a line that says nothing for eight seconds. A slow one that
   // still delivers may take as long as it needs.
   const line = new AbortController();
@@ -301,7 +304,10 @@ async function unpack(hash: string) {
   const hex = Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, "0")).join("");
   if (hex !== hash) throw Error("Take verification failed");
   weights.set(hash, bytes.byteLength);
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return bytes;
+}
+async function unpack(hash: string) {
+  const stream = new Blob([await receive(hash)]).stream().pipeThrough(new DecompressionStream("gzip"));
   return new Response(stream).arrayBuffer();
 }
 // The probes are identical at every seat. Share the verified request even
@@ -319,50 +325,21 @@ function loadProbes(hash: string) {
   probes.set(hash, request);
   return request;
 }
-// Lossless inverse of build-oboe's byte planes. The clock uses fixed
-// offsets even on a seat change partway through the last, short page.
-// The main take carries one anatomical observation per acoustic row.
-// Keep it with that verified page, independent of the current camera.
+// The clock uses fixed offsets even on a seat change partway through the
+// last, short page. The main take carries one anatomical observation per
+// acoustic row. Keep it with that verified page, independent of the current
+// camera.
 const poses = new WeakMap<Float32Array, Float32Array>();
 const bodyWords = 61;
-async function fetchPage(hashes: string[], size: number, seat: number, contacts = 0) {
-  const [fields, audio] = await Promise.all([loadProbes(hashes[0]!), unpack(hashes[seat + 1]!)]);
+const unpackPage = asking<Files, ReturnType<typeof readPage>>(new Unpacker());
+async function fetchPage(hashes: string[], seconds: number, seat: number, contacts = 0) {
   if (![0, bodyWords, bodyWords + 2, bodyWords + 6].includes(contacts))
     throw Error("Unexpected contact layout");
-  const values = new Float32Array(size * stride);
-  const out = new Uint8Array(values.buffer);
-  function write(buffer: ArrayBuffer, start: number, width: number, extra = 0) {
-    const bytes = new Uint8Array(buffer);
-    const n = size * (width + extra);
-    if (bytes.length !== 4 * n) throw Error("Damaged performance data");
-    const body = extra ? new Float32Array(size * extra) : undefined;
-    const tail = body && new Uint8Array(body.buffer);
-    let j = 0;
-    function copy(dest: Uint8Array, a: number, count: number) {
-      for (let i = a; i < a + 4 * count; i += 4, j++) {
-        dest[i] = bytes[j]!;
-        dest[i+1] = bytes[n+j]!;
-        dest[i+2] = bytes[2*n+j]!;
-        dest[i+3] = bytes[3*n+j]!;
-      }
-    }
-    for (let s = 0; s < size; s++) {
-      copy(out, 4 * (s * stride + start), width);
-      if (tail) copy(tail, 4 * s * extra, extra);
-    }
-    if (body) {
-      for (let i = 0; i < body.length; i++)
-        if (!Number.isFinite(body[i])) throw Error("Invalid contact reading");
-      poses.set(values, body);
-    }
-  }
-  write(fields, 2 * rate, stride - 2 * rate, contacts * 4 * 253);
-  write(audio, 0, (seat === 4 ? 2 : 1) * rate);
-  // Nearly a million floats per page. Keep the integrity check in the
-  // typed loop instead of invoking a callback for every sample.
-  for (let i = 0; i < values.length; i++) {
-    if (!Number.isFinite(values[i])) throw Error("Damaged performance data");
-  }
+  const [fields, audio] = await Promise.all([loadProbes(hashes[0]!), receive(hashes[seat + 1]!)]);
+  const files: Files = { fields, audio, seconds, contacts, fullScale: recital.fs.slice(seat, seat === 4 ? 6 : seat + 1) };
+  // The readings are the same at every seat and are kept. The sound can go.
+  const { values, body } = await unpackPage(files, [audio]);
+  if (contacts) poses.set(values, body);
   return values;
 }
 const chart = performanceChart(),
