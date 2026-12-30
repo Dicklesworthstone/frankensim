@@ -4,6 +4,8 @@ import { frequency } from "../tools/oboe-pitch.mjs";
 import type { createOboeStage } from "./oboeStage";
 import { fingerPorts, thumbRest } from "./oboeContacts";
 import { contactForce } from "./windContacts";
+import { playAsMusic } from "./live/liveAudio";
+import { saveTransfer } from "./openPerformance";
 import { createScore } from "./oboeScore";
 import { tipStudy } from "./oboeTip";
 import {
@@ -91,8 +93,8 @@ const slow = el("slow"),
 const roll = el<HTMLCanvasElement>("roll"),
   notice = el("notice"),
   loading = el("load");
-const harmonic = el<HTMLSelectElement>("harmonic"),
-  warning = notice.textContent!;
+const harmonic = el<HTMLSelectElement>("harmonic");
+let warning = notice.textContent!;
 const stamp = (t: number) => Math.floor(t / 60) + ":" + String(Math.floor(t) % 60).padStart(2, "0");
 const buttons = (name: string) =>
   Array.from(document.querySelectorAll<HTMLButtonElement>("[data-" + name + "]"));
@@ -181,6 +183,7 @@ let context: AudioContext | undefined,
   token = 0,
   playing = false,
   waiting = false,
+  opening = false, // the page under the cursor is on its way
   fetching = false;
 let inspecting = false,
   sliceStart = 0,
@@ -248,6 +251,11 @@ function barIndex(time: number, schedule = bars) {
   while (i + 1 < schedule.length && schedule[i + 1]!.start <= time + 0.000001) i++;
   return i;
 }
+const spoken = (t: number) => {
+  if (study) return t.toFixed(1) + " seconds";
+  const { name, label } = bars[barIndex(t)]!;
+  return stamp(t) + ", " + name + ", " + label.toLowerCase();
+};
 const score = createScore(el("score"), notes, (t) => void start(t, true), (i) => take().joined?.[i]);
 const bench = createBench(geometry.holes, geometry.bore.at(-1)![0]!, (k) => {
   if (view === "player" || anatomy(view)) choose(k === 23 ? "instrument" : "keys");
@@ -256,13 +264,43 @@ const bench = createBench(geometry.holes, geometry.bore.at(-1)![0]!, (k) => {
   paint();
 });
 
+// A lost line comes back. A take that has been replaced does not.
+class Lost extends Error {}
+class Replaced extends Error {}
+const reason = (e: unknown) => e instanceof Error ? e.message : String(e);
+const weights = new Map<string, number>();
 async function unpack(hash: string) {
-  const response = await fetch("./" + hash + ".bin");
-  if (!response.ok) throw Error("Missing performance data");
-  const bytes = await response.arrayBuffer();
+  // Give up on a line that says nothing for eight seconds. A slow one that
+  // still delivers may take as long as it needs.
+  const line = new AbortController();
+  let silence = 0;
+  const heard = () => {
+    clearTimeout(silence);
+    silence = window.setTimeout(() => line.abort(), 8000);
+  };
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  heard();
+  try {
+    const response = await fetch("./" + hash + ".bin", { signal: line.signal });
+    if (response.status === 404) throw new Replaced("This performance has been replaced. Reload the page to hear the new one.");
+    if (!response.ok) throw Error("HTTP " + response.status);
+    const reader = response.body!.getReader();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      heard();
+    }
+  } catch (e) {
+    throw e instanceof Replaced ? e : new Lost("The performance data did not arrive");
+  } finally {
+    clearTimeout(silence);
+  }
+  const bytes = await new Blob(parts).arrayBuffer();
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   const hex = Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, "0")).join("");
   if (hex !== hash) throw Error("Take verification failed");
+  weights.set(hash, bytes.byteLength);
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
   return new Response(stream).arrayBuffer();
 }
@@ -409,6 +447,10 @@ function showPlay(busy: boolean) {
   play.querySelector("span")!.textContent = name;
   el("icon").setAttribute("d", busy ? "M5 4H10V20H5ZM14 4H19V20H14Z" : "M6 3L21 12L6 21Z");
 }
+// A live region is read out whenever it is written, also with the same words.
+function say(text: string) {
+  if (notice.textContent !== text) notice.textContent = text;
+}
 function stop() {
   position = now();
   if (requestedChoice || handoff) {
@@ -417,18 +459,31 @@ function stop() {
     loading.textContent = "";
   }
   token++;
-  playing = waiting = fetching = false;
+  playing = waiting = fetching = opening = dry = false;
+  retryAt = tries = 0;
   for (const node of active) node.stop();
   active.clear();
   queue.length = 0;
   showPlay(false);
+}
+// Stand still here. A page or a comparison still on its way arrives first.
+function pause() {
+  const at = now();
+  if (waiting || opening || requestedChoice || handoff || pageAt(at) !== onPage) {
+    void start(at, false);
+    return;
+  }
+  stop();
+  looping = false;
+  loading.textContent = "";
+  paint();
 }
 function fail(e: unknown) {
   stop();
   // A failed seat change or seek must not relabel the last page's
   // pressures and field as belonging to the requested seat or time.
   el("console").toggleAttribute("data-loading", !display || onPage !== pageAt(position));
-  notice.textContent = String(e) + " · Playback stopped. Press play to retry.";
+  say(reason(e) + (e instanceof Replaced ? "" : " · Playback stopped. Press play to retry."));
   loading.textContent = "Performance unavailable";
 }
 // The decoded page belongs to one seat. Repeated bars and paused/resumed
@@ -473,12 +528,20 @@ function enqueue(data: Float32Array, page: number, at: number, seat = room, to =
   node.start(when, at - page * step, end - at);
   queue.push({ when, until: when + (end - at) / ratio, at, end, speed: ratio, page, data, node });
 }
+// A page that fails to arrive is asked for again while the queued sound plays
+// on. If the queue runs dry first, the music waits here for the line.
+let dry = false, cutOff = false, retryAt = 0, tries = 0;
 async function ahead() {
-  if (!playing || fetching) return;
+  if (!playing) return;
   // A background tab can stop receiving animation frames while Web Audio
   // continues. Retire elapsed segments here too, or the queue fills and stalls.
   now();
-  if (handoff) return;
+  const last = queue.at(-1)!;
+  if (!dry && context!.currentTime >= last.until && (repeatBar || last.end < limit)) {
+    dry = true;
+    loading.textContent = "Waiting for the connection…";
+  }
+  if (fetching || handoff || performance.now() < retryAt) return;
   const own = token;
   fetching = true;
   try {
@@ -492,10 +555,22 @@ async function ahead() {
         data = await load(page);
       if (own !== token) return;
       enqueue(data, page, at);
+      tries = 0;
+      if (dry) {
+        dry = false;
+        loading.textContent = requestedChoice ? "Loading comparison…" : "";
+      }
     }
     fetching = false;
   } catch (e) {
-    if (own === token) fail(e);
+    if (own !== token) return;
+    // Data that is wrong three times stays wrong. Play what is here first.
+    if (dry && tries >= 2 && !(e instanceof Lost)) {
+      fail(e);
+      return;
+    }
+    fetching = false;
+    retryAt = performance.now() + Math.min(8000, 500 * 2 ** tries++);
   }
 }
 function microscope(on: boolean) {
@@ -544,31 +619,64 @@ function inspectMoment(mark: Landmark, data: Float32Array, page: number) {
   scrub.focus({ preventScroll: true });
 }
 async function start(at: number, run: boolean, frame: number | Landmark = -1, animate = false) {
+  now();
+  const choice = requestedChoice ?? handoff?.choice;
   stop();
+  if (choice) {
+    // A seek, a new speed or a pause takes a comparison still on its way along.
+    if (!study) at = align(at, gas, choice.index);
+    room = venue.selectedIndex = choice.seat;
+    comparing = choice.gold;
+    onPage = -1;
+    display = undefined;
+    el("console").setAttribute("data-loading", "");
+    selectTake(study, choice.index);
+  }
   if (view === "player") preparePlayer();
   const own = token;
   position = Math.max(0, Math.min(Math.round(at * rate) / rate, seconds));
+  seek.setAttribute("aria-valuetext", spoken(position));
   microscope(false);
   const i = barIndex(position);
   repeatFrom = study ? 0 : bars[i]!.start;
   limit = repeatBar && !study ? Math.min(seconds, bars[i + 1]?.start ?? seconds) : seconds;
   const page = pageAt(position);
   waiting = run;
+  opening = true;
   showPlay(run);
-  notice.textContent = warning;
+  say(warning);
   loading.textContent = "Loading performance…";
   try {
     if (run) {
-      context ??= new AudioContext({ sampleRate: rate });
+      if (!context) {
+        playAsMusic();
+        context = new AudioContext({ sampleRate: rate });
+        // A call or another device can take the sound away.
+        context.onstatechange = () => {
+          if (!playing || context!.state === "running") return;
+          pause();
+          say("The sound was interrupted. Press play to go on.");
+        };
+      }
       await context.resume();
       if (own !== token) return;
     }
     const data = await load(page);
     if (own !== token) return;
+    opening = false;
     display = data;
     onPage = page;
     el("console").removeAttribute("data-loading");
     loading.textContent = "";
+    if (saveTransfer && !study && !warning.startsWith("Playing")) {
+      // A phone hears what playing costs before it presses play. The pages
+      // are nearly equal, so the first one is the measure.
+      const hashes = take().pages[page]!;
+      const bytes = weights.get(hashes[0]!)! + weights.get(hashes[room + 1]!)!;
+      const megabytes = bytes * 60 / Math.min(step, seconds - page * step) / 1e6;
+      warning = "Playing uses about " + Math.round(megabytes) + " MB a minute · " + warning;
+      say(warning);
+    }
     if (run && position < seconds) {
       host?.dispatchEvent(new Event("studio-play"));
       playing = true;
@@ -587,6 +695,12 @@ async function start(at: number, run: boolean, frame: number | Landmark = -1, an
   }
 }
 function freeze(frame: number, animate = false) {
+  // There is nothing to look into before its page is here.
+  if (opening) return;
+  if (requestedChoice || handoff) {
+    void start(now(), false, frame, animate);
+    return;
+  }
   stop();
   loading.textContent = "";
   microscope(true);
@@ -597,15 +711,8 @@ function freeze(frame: number, animate = false) {
   paint();
 }
 function toggle() {
-  if (waiting) {
-    // A seat or material switch has already invalidated the displayed page.
-    // Finish fetching the new one while paused, even on a second quick tap.
-    void start(position, false);
-  } else if (playing) {
-    stop();
-    loading.textContent = "";
-    paint();
-  } else void start(position >= seconds ? 0 : position, true);
+  if (running()) pause();
+  else void start(position >= seconds ? 0 : position, true);
 }
 const grip = el<HTMLSelectElement>("grip"), section = el("bodySection");
 const strokeSteps = buttons("stroke-frame");
@@ -1129,7 +1236,9 @@ function selectTake(newStudy: boolean, index: number) {
 function alternate(newStudy: boolean, index: number, at: number, run: boolean, lens?: "keep" | Landmark) {
   const frame = lens === "keep" ? (inspecting ? slowFrame : -1) : (lens ?? -1),
     animate = lens === "keep" && looping;
+  const seat = (requestedChoice ?? handoff?.choice)?.seat ?? room;
   stop();
+  room = venue.selectedIndex = seat;
   onPage = -1;
   display = undefined;
   el("console").setAttribute("data-loading","");
@@ -1148,7 +1257,7 @@ function changeListening(choice: Choice) {
     void alternate(study, choice.index, study ? at : align(at, gas, choice.index), waiting, "keep");
     return;
   }
-  notice.textContent = warning;
+  say(warning);
   const target = handoff?.choice ?? { index: study ? trial : gas, seat: room, gold: comparing };
   if (choice.index === target.index && choice.seat === target.seat && choice.gold === target.gold) {
     requestedChoice = undefined;
@@ -1219,7 +1328,7 @@ async function switchWhenReady() {
     requestedChoice = undefined;
     venue.selectedIndex = room;
     loading.textContent = "";
-    notice.textContent = String(error) + " · Still playing the previous selection. Try again.";
+    say(reason(error) + " · Still playing the previous selection. Try again.");
   } finally {
     if (preparingChoice === choice) preparingChoice = undefined;
   }
@@ -1402,13 +1511,7 @@ function init() {
   }
   if (takes.every((take) => take.tip)) {
     tipStudy(takes.map((take) => take.tip!), unpack, () => {
-      if (waiting) void start(position, false);
-      else {
-        stop();
-        looping = false;
-        loading.textContent = "";
-        paint();
-      }
+      pause();
       return gas;
     });
   }
@@ -1852,6 +1955,16 @@ function init() {
     dragging = false;
     void start(seek.valueAsNumber, running());
   };
+  seek.onfocus = () => seek.setAttribute("aria-valuetext", spoken(now()));
+  // The slider's own step is a millisecond, for the pointer.
+  seek.onkeydown = (e) => {
+    const moves: Record<string, number> =
+      { ArrowRight: 5, ArrowUp: 5, ArrowLeft: -5, ArrowDown: -5, PageUp: 30, PageDown: -30 };
+    const move = moves[e.key];
+    if (!move || e.altKey || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    void start(now() + (study ? move / 50 : move), running());
+  };
   slow.onclick = () => {
     if (inspecting) {
       void start(position, false);
@@ -1873,8 +1986,9 @@ function init() {
       !play.disabled &&
       !(
         e.target instanceof HTMLButtonElement ||
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLSelectElement
+        (e.target instanceof HTMLInputElement && e.target.type !== "range") ||
+        e.target instanceof HTMLSelectElement ||
+        (e.target instanceof Element && e.target.closest("summary, a"))
       )
     ) {
       e.preventDefault();
@@ -1895,20 +2009,17 @@ function init() {
   });
   resize.observe(el("field"));
   resize.observe(plot);
-  host?.addEventListener("studio-pause", () => {
-    if (waiting) {
-      void start(position, false);
-      return;
-    }
-    stop();
-    looping = false;
-    loading.textContent = "";
-    paint();
-  });
+  host?.addEventListener("studio-pause", pause);
+  // The Back button can bring this page back as it was left. A download cut
+  // off by leaving starts again then.
   window.addEventListener("pagehide", () => {
-    stop();
-    looping = false;
+    cutOff = opening || !!requestedChoice || !!handoff;
+    pause();
   });
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted && (cutOff || !display)) void start(position, false);
+  });
+  window.addEventListener("online", () => { retryAt = 0; });
   // If a lost WebGPU device needs a fresh WebGL canvas, keep listening on
   // the enclosing frame.
   canvas.parentElement!.addEventListener("oboe-frame", overlay);
@@ -1937,5 +2048,9 @@ Promise.all([import("./oboeStage"), import("./anatomy/valve")])
   })
   .catch((e) => {
     el("renderer").textContent = "3D unavailable · Check WebGPU or WebGL 2 support";
-    notice.textContent = "3D view unavailable · " + String(e);
+    // The gauges, sections and plots need no 3D. They wait on this flag.
+    canvas.removeAttribute("aria-busy");
+    warning = "3D view unavailable · " + reason(e) + " · " + warning;
+    say(warning);
+    paint();
   });

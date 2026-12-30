@@ -1813,11 +1813,14 @@ try {
     const slow = await retry.waiting;
     await page.click("#play");
     await slow.continue();
+    // A pause stops the sound. The oboe asked for just before still comes.
+    await page.waitForSelector('#material[aria-pressed="true"]');
+    await page.waitForSelector('[data-cut="2"][aria-pressed="true"]');
     assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
-    assert.equal(await page.getAttribute("#material", "aria-pressed"), "false");
     await page.click("#play");
     await page.click("#material");
-    await page.waitForSelector('[data-cut="2"][aria-pressed="true"]');
+    await page.waitForSelector('[data-gas="5"][aria-pressed="true"]');
+    assert.equal(await page.getAttribute("#material", "aria-pressed"), "false");
     assert.equal(await page.getAttribute("#play", "aria-label"), "Pause");
     await page.click("#play");
     console.log("PASS same-sample microphone switch, failed comparison, pause and retry");

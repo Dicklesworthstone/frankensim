@@ -144,7 +144,9 @@ try {
   page.on("console", (m) => { if (m.text().startsWith("Audio buffer")) console.log(m.text()); });
   await page.evaluate(() => {
     const status = document.querySelector("#status");
+    window.dry = 0;
     new MutationObserver(() => {
+      if (status.textContent.startsWith("Audio buffer")) window.dry++;
       if (status.classList.contains("warn"))
         console.log(status.textContent, window.testContext?.currentTime, document.querySelector("#note").textContent,
           document.querySelector("#device").textContent, document.querySelector("#pa").textContent);
@@ -904,6 +906,34 @@ try {
   assert.equal(await note(), "—");
   await send([0xbf, 1, 90]);
   assert.equal(await note(), "—");
+  // Stopping ends the notes. A pedal still held down stays held.
+  await send([0xb0, 67, 127], [0x90, 69, 64]);
+  await pressure("5.81 kPa");
+  await page.keyboard.press("Escape");
+  assert.equal(await note(), "—");
+  await send([0x90, 69, 64]);
+  await pressure("5.81 kPa");
+  await send([0x80, 69, 0], [0xb0, 67, 0]);
+  assert.equal(await note(), "—");
+  // A Mac reports no key coming up while Command is down.
+  await page.keyboard.down("n");
+  assert.equal(await note(), "A4");
+  await page.keyboard.down("Meta");
+  assert.equal(await note(), "—", "Command left a note sounding");
+  await page.keyboard.up("Meta");
+  await page.keyboard.up("n");
+  // The sound taken away, a refused return, then the next key.
+  await page.evaluate(() => testContext.suspend());
+  await page.waitForFunction(() => document.querySelector("#status").textContent.startsWith("Audio paused"));
+  assert(await page.isVisible("#enable"));
+  await page.evaluate(() => { testContext.resume = () => Promise.reject(Error("Not now")); });
+  await page.keyboard.press("n");
+  await page.waitForTimeout(100);
+  assert.match(await page.textContent("#status"), /^Audio paused/);
+  assert(await page.isHidden("#retry"));
+  await page.evaluate(() => { delete testContext.resume; });
+  await page.keyboard.press("n");
+  await page.waitForFunction(() => document.querySelector("#status").textContent === "Live · 48 kHz");
   console.log("PASS MIDI connection, MPE, RPN, note ownership, pedals, measured breath and hotplug");
   const key = (i) => page.locator('[data-key="' + i + '"]');
   const a = await key(0).boundingBox(),
@@ -936,6 +966,7 @@ try {
   await key(12).tap();
   await page.waitForFunction(() => document.querySelector("#note").textContent === "—");
   assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  assert.equal(await page.evaluate(() => dry), 0, "The audio buffer ran dry");
   assert.equal(await page.textContent("#status"), "Live · 48 kHz");
   assert(
     assets.some((u) => u.endsWith(".wasm")) &&

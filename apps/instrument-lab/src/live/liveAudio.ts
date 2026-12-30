@@ -84,10 +84,24 @@ export interface LiveSink {
 }
 
 /**
+ * With its ring switch off an iPhone silences what a page computes and still
+ * plays music. Say that this is music. Call before creating a context.
+ */
+export function playAsMusic(): void {
+  const { audioSession } = navigator as Navigator & { audioSession?: { type: string } };
+  try {
+    if (audioSession?.type === 'auto') audioSession.type = 'playback';
+  } catch {
+    // The browser keeps its own choice.
+  }
+}
+
+/**
  * Create the 48 kHz context the live engines need. Call from a user gesture.
  * A context at any other rate is refused by the engines rather than resampled.
  */
 export function createLiveAudioContext(): AudioContext {
+  playAsMusic();
   return new AudioContext({ sampleRate: LIVE_SAMPLE_RATE, latencyHint: 'interactive' });
 }
 

@@ -4,6 +4,7 @@ import wasm from "./oboeLive.wasm?url";
 import type { createOboeStage, PickupGeometry } from "./oboeStage";
 import { fingerPorts, thumbRest } from "./oboeContacts";
 import { contactForce } from "./windContacts";
+import { createLiveAudioContext } from "./live/liveAudio";
 import { midiPermission } from "./live/midiInput";
 import { listenToMidi } from "./live/midiPorts";
 import { monophonicMidi, type Held } from "./live/monophonicMidi";
@@ -52,7 +53,7 @@ function clearSignal() {
   el("hz").textContent = "— Hz";
   repaint();
 }
-function fail() {
+function fail(why?: unknown) {
   if (failed) return;
   failed = true;
   worker.terminate();
@@ -66,7 +67,8 @@ function fail() {
   midi.setAttribute("aria-pressed", "false");
   el("retry").hidden = false;
   clearSignal();
-  status.textContent = "Audio unavailable · Use HTTPS or localhost";
+  status.textContent = "Audio unavailable · " + (!window.isSecureContext ? "Use HTTPS or localhost"
+    : typeof why === "string" ? why : "The oboe did not load. Check the connection");
   status.className = "warn";
 }
 el("retry").onclick = () => location.reload();
@@ -525,20 +527,37 @@ el("neutral").onclick = () => {
 };
 mix();
 expression();
+// A call, a locked phone or a refused start leaves the clock standing. The
+// instrument stays loaded and goes on from the next touch.
+function follow() {
+  if (!connected || failed) return;
+  const paused = context?.state !== "running";
+  if (paused) {
+    stop();
+    clearSignal();
+  }
+  el("enable").hidden = !paused;
+  status.textContent = paused ? "Audio paused · Play a key to go on" : "Live · 48 kHz";
+  status.className = paused ? "" : "live";
+}
+let clean = 0;
 async function connect(ctx: AudioContext) {
   const [{ impulse: ir, module, prime, ring }] = await Promise.all([
     ready,
     ctx.audioWorklet.addModule(audioCode),
-    ctx.resume(),
+    ctx.resume().catch(() => {}),
   ]);
   if (failed) return;
-  if (ctx.sampleRate !== 48000) throw Error("Unsupported rate");
+  if (ctx.sampleRate !== 48000) {
+    fail("This device does not play at 48 kHz");
+    return;
+  }
   const node = new AudioWorkletNode(ctx, "live-oboe", {
     numberOfInputs: 0,
     outputChannelCount: [1],
     processorOptions: { module, prime, ring },
   });
-  node.onprocessorerror = fail;
+  node.onprocessorerror = () => fail("The sound engine stopped");
   if (module || ring) {
     if (ring) pendingGestures = new Int32Array(ring, 0, 2);
     else worker.terminate();
@@ -549,6 +568,11 @@ async function connect(ctx: AudioContext) {
     if (data === "underrun") {
       status.textContent = "Audio buffer ran dry × " + ++gaps;
       status.className = "warn";
+      clearTimeout(clean);
+      clean = window.setTimeout(() => {
+        gaps = 0;
+        follow();
+      }, 6000);
       return;
     }
     signal = data.trace.subarray(0, 1024);
@@ -594,10 +618,8 @@ async function connect(ctx: AudioContext) {
   node.connect(space).connect(wet).connect(monitor);
   monitor.connect(ctx.destination);
   connected = module ? node.port : worker;
-  status.textContent = "Live · 48 kHz";
-  status.className = "live";
-  el("enable").hidden = true;
   device.textContent = "";
+  follow();
   // A download or a permission dialog can outlast several taps. Start
   // from the keys still held, without replaying earlier movements.
   active = undefined;
@@ -609,22 +631,13 @@ async function connect(ctx: AudioContext) {
 function start() {
   if (failed) return false;
   if (context) {
-    if (context.state !== "running") void context.resume().catch(fail);
+    if (context.state !== "running") void context.resume().catch(follow);
     return true;
   }
   try {
-    context = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+    context = createLiveAudioContext();
     status.textContent = "Starting audio…";
-    context.onstatechange = () => {
-      if (!connected || failed) return;
-      const paused = context?.state !== "running";
-      if (paused) {
-        stop();
-        clearSignal();
-      }
-      el("enable").hidden = !paused;
-      status.textContent = paused ? "Audio paused" : "Live · 48 kHz";
-    };
+    context.onstatechange = follow;
     void connect(context).catch(fail);
     return true;
   } catch {
@@ -701,7 +714,9 @@ function stop() {
   // new press before a drag can play again, even after leaving the keys.
   drags.clear();
   resetting = true;
-  subscription?.reset();
+  // Every note ends. A controller's wheels, pedals and zones are still
+  // where they were, and it will not send them again.
+  attach.clear();
   resetting = false;
   previousOwner = "";
   active = undefined;
@@ -857,6 +872,8 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) stop();
 });
 window.addEventListener("keydown", (e) => {
+  // While Command is down a Mac never reports that another key came up.
+  if (e.key === "Meta") for (const id of [...held.keys()]) if (mapping.has(id)) release(id);
   if (e.ctrlKey || e.altKey || e.metaKey) return;
   if (e.code === "Escape") {
     stop();
@@ -904,7 +921,7 @@ function endDrag(e: PointerEvent) {
 keyboard.onlostpointercapture = keyboard.onpointercancel = endDrag;
 keyboard.onpointerup = (e) => {
   // Some touch browsers grant transient audio activation on lift.
-  if (context?.state === "suspended") void context.resume().catch(fail);
+  if (context && context.state !== "running" && !failed) void context.resume().catch(follow);
   endDrag(e);
 };
 keyboard.oncontextmenu = (e) => e.preventDefault();
