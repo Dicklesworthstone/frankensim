@@ -210,8 +210,19 @@ try{
     assert.equal(await page.isHidden('#midi'),true)
     assert.equal(await page.isHidden('#midiHelp'),true)
     assert.equal(await page.isVisible('#noMidi'),true)
+    // A phone asks for the acoustic paths with the first sound, not on
+    // arrival. A download that fails can be tried again.
+    const asked=[]
+    page.on('request',r=>{if(/\/model-\w+\.bin$/.test(r.url()))asked.push(r.url())})
+    await settle(1500)
+    assert.equal(await page.evaluate(()=>performance.getEntriesByType('resource').filter(r=>/\/model-/.test(r.name)).length),0)
+    await page.route('**/model-*.bin',r=>r.abort(),{times:1})
+    await page.tap('#start')
+    await page.waitForFunction(()=>document.querySelector('#start').textContent==='Retry sound')
+    assert.match(await text('#message'),/Audio unavailable/)
     await page.tap('#start')
     await page.waitForFunction(()=>document.querySelector('#start').textContent==='Sound on')
+    assert.equal(asked.length,2)
     assert.match(await text('#message'),/Hold a note/)
     // A tap can start and finish between two force readouts. The
     // analyser keeps 341 ms of the actual output, including the attack.

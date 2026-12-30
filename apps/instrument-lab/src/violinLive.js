@@ -140,7 +140,22 @@ function bytes(id){
   for(let i=0;i<raw.length;i++)data[i]=raw.charCodeAt(i)
   return data
 }
-const model=bytes('model'),binary=bytes('wasm')
+const binary=bytes('wasm')
+// The hosted page keeps its two large parts beside it, so the keys work
+// before either has arrived. A saved page carries both inside.
+const beside=id=>$(id).dataset.src&&new URL($(id).dataset.src,document.baseURI).href
+let soundModel
+function loadModel(){
+  return soundModel??=(async()=>{
+    const url=beside('model')
+    if(!url)return bytes('model')
+    const answer=await fetch(url,{priority:'low'})
+    if(!answer.ok)throw Error('The strings and room did not load.')
+    return new Uint8Array(await answer.arrayBuffer())
+  })().catch(error=>{soundModel=undefined;throw error})
+}
+// Have the first note ready, except where the download may cost money.
+if(!touch.matches&&!navigator.connection?.saveData)loadModel().catch(()=>{})
 const startupTaps=new Map()
 const post=m=>node.port.postMessage(m)
 let shownDynamics,shownPressure,shownVibrato
@@ -503,13 +518,13 @@ function fail(error){
   message('Audio unavailable. '+error.message,true)
 }
 async function boot(ctx){
-  const card=model.slice(0,setup.cardBytes)
   // A file: page has an opaque origin. Use a data module so the browser
   // can load the worklet even with file-to-file access disabled.
   const url='data:text/javascript;charset=utf-8,'+encodeURIComponent($('worklet').textContent)
   if(!ctx.audioWorklet)throw Error('AudioWorklet is unavailable. Try a secure browser window.')
-  const [module]=await Promise.all([WebAssembly.compile(binary),ctx.audioWorklet.addModule(url)])
+  const [model,module]=await Promise.all([loadModel(),WebAssembly.compile(binary),ctx.audioWorklet.addModule(url)])
   if(ctx!==context)return
+  const card=model.slice(0,setup.cardBytes)
   const unit=new AudioWorkletNode(ctx,'moving-contact',{numberOfInputs:0,numberOfOutputs:8,
     outputChannelCount:Array(8).fill(1),
     processorOptions:{module,card,ringFrames:setup.ringFrames,grip:setup.grip,crossing:setup.crossing,suspension:setup.suspension}})
@@ -1053,6 +1068,8 @@ function updateStage(p,lane,stops){
   requestStage()
 }
 async function openStage(){
+  const file=beside('stageCode')
+  if(file)return (await import(file)).start(instrument,setup,state3d,requestStage)
   // Decode directly into a byte array. Expanding a multi-megabyte string
   // into individual JS characters needlessly spikes Safari's heap.
   const stream=new Blob([bytes('stageCode')]).stream().pipeThrough(new DecompressionStream('gzip'))

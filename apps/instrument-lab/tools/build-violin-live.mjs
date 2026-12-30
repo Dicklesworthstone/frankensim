@@ -1,4 +1,7 @@
-// Produce one self-contained page. No audio samples, CDN or local server needed.
+// Produce the playable violin, with no audio samples or CDN. index.html is the
+// hosted page and keeps its 3D code and acoustic paths in files beside it, so
+// that it answers before they arrive. Any other name gives one self-contained
+// file that needs no server.
 import fs from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {basename,dirname,resolve} from 'node:path'
@@ -66,19 +69,27 @@ for(let k=0;k<16;k++){
   if(!(omitted/total<0.000003))throw Error('Unresolved acoustic tail')
   kernels.push(Buffer.from(h.buffer,h.byteOffset,keep*4))
 }
+const hosted=basename(out)==='index.html'
+// The digest in the name keeps an open page on the files it was built with.
+function beside(name,extension,data){
+  const file=name+'-'+createHash('sha256').update(data).digest('hex').slice(0,12)+'.'+extension
+  if(hosted){
+    const path=resolve(dirname(out),file)
+    if(!fs.existsSync(path))fs.writeFileSync(path,data,{flag:'wx'})
+    else if(!fs.readFileSync(path).equals(data))throw Error('Mismatched '+file)
+  }
+  return file
+}
+// The rest of a script tag: a file to ask for, or the content itself.
+const part=(name,extension,data,pack=x=>x)=>hosted?' data-src="'+beside(name,extension,data)+'">'
+  :'>'+pack(data).toString('base64')
 // Only the hosted build needs the two social previews. Their URLs always
 // point at the public route, so a portable HTML file still plays on its own.
 const preview=JSON.parse(read('share/violin/live/meta.json'))
 for(const [kind,height] of [['opengraph',630],['twitter',600]]){
   const png=fs.readFileSync(resolve(root,'share/violin/live',kind+'-image.png'))
   if(png.readUInt32BE(16)!==1200||png.readUInt32BE(20)!==height)throw Error('Wrong '+kind+' dimensions')
-  const name=kind+'-image-'+createHash('sha256').update(png).digest('hex').slice(0,12)+'.png'
-  preview[kind]=name
-  if(basename(out)==='index.html'){
-    const path=resolve(dirname(out),name)
-    if(!fs.existsSync(path))fs.writeFileSync(path,png,{flag:'wx'})
-    else if(!fs.readFileSync(path).equals(png))throw Error('Mismatched '+name)
-  }
+  preview[kind]=beside(kind+'-image','png',png)
 }
 const html=read('violin-live.html').replace('</title>','</title>\n'+shareTags('violin/live',preview))
 // Keep the player portable. Decode the stage only on demand, outside
@@ -163,7 +174,7 @@ const vars={
   ORIGIN:study?'Il Cannone · lighter plates':'Guarneri del Gesù, 1743',
   PLATES:study?'This study keeps the outline of Guarneri’s 1743 Il Cannone. It uses the wood densities and plate thickness ranges reported for the 1704 Betts Stradivari. The shape of each thickness zone follows the Guarneri scan. '+
     (study.seated?'The body vibrates against two yielding supports, estimates of the player’s jaw and shoulder. ':''):'',
-  STAGE:gzipSync(chunk.code).toString('base64'),SETUP:JSON.stringify(setup),
+  STAGE:part('stage','js',Buffer.from(chunk.code),gzipSync),SETUP:JSON.stringify(setup),
   LENGTHS:JSON.stringify([card[0],card[10],card[20],card[30]]),
   BONES:JSON.stringify(bones),
   REST:JSON.stringify([...new Float32Array(v.memory.buffer,v.pose(),48)]),
@@ -171,7 +182,7 @@ const vars={
   PLAYER:read('src/violinLive.js'),
   WORKLET:read('src/violin.worklet.js'), MIDI:midiCode,
   BODY:fs.readFileSync(resolve(root,'src/violinBody.webp')).toString('base64'),
-  WASM:bytes.toString('base64'), MODEL:Buffer.concat([Buffer.from(assembly.buffer),...kernels]).toString('base64'),
+  WASM:bytes.toString('base64'), MODEL:part('model','bin',Buffer.concat([Buffer.from(assembly.buffer),...kernels])),
   STUDIO:(process.env.VIOLIN_STUDIO||'https://frankensim.org/violin/')
     .replaceAll('&','&amp;').replaceAll('"','&quot;')
 }

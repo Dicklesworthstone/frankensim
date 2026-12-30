@@ -1,6 +1,7 @@
 // VIOLIN_LIVE_PAGE=... node --test tests/violin-live.test.mjs
 // G0/G3/G5 on the shipping WebAssembly instance and its actual physical cards.
 import {readFileSync} from 'node:fs'
+import {dirname,resolve} from 'node:path'
 import {test as run} from 'node:test'
 import {runInNewContext} from 'node:vm'
 import assert from 'node:assert/strict'
@@ -15,10 +16,11 @@ const path=process.env.VIOLIN_LIVE_PAGE
 const test=(name,body)=>run(name,{skip:path?false:'Set VIOLIN_LIVE_PAGE to a built Play-Violin.html'},body)
 const html=path&&readFileSync(path,'utf8')
 function bytes(id,page=html){
-  const tag='<script id="'+id+'" type="application/octet-stream">'
-  const begin=page.indexOf(tag)
-  assert(begin>=0)
-  return Buffer.from(page.slice(begin+tag.length,page.indexOf('</script>',begin)),'base64')
+  // The hosted page names a file beside it. A saved page carries the bytes.
+  const tag=page.match(new RegExp('<script id="'+id+'" type="application/octet-stream"(?: data-src="([^"]+)")?>([^<]*)</script>'))
+  assert(tag)
+  if(!tag[1])return Buffer.from(tag[2],'base64')
+  return readFileSync(resolve(dirname(page===html?path:process.env.VIOLIN_REFERENCE_PAGE),tag[1]))
 }
 const module=path&&new WebAssembly.Module(bytes('wasm'))
 const model=path&&bytes('model')
