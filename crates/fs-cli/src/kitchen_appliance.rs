@@ -6214,7 +6214,7 @@ pub struct OvenSpec {
 }
 
 impl OvenSpec {
-    /// Refuse a set point above what the liner's card says is safe (PTFE: 260 C).
+    /// Refuse a set point above the limit on the liner's card (PTFE: 260 C).
     pub(crate) fn check_liner(&self, setpoint_k: f64) -> ApplianceResult<()> {
         if let Some(s) = self
             .food_face_split
@@ -6224,7 +6224,7 @@ impl OvenSpec {
                 .check_temperature_k(setpoint_k)
                 .map_err(|e| {
                     format!(
-                        "oven set point {:.2} C is above the {} C its liner is safe at: {e}",
+                        "oven set point {:.2} C is above the {} C limit of its liner's card: {e}",
                         setpoint_k - 273.15,
                         surface_limit_c(s.liner_max_k)
                     )

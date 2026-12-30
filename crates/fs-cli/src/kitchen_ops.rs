@@ -6183,7 +6183,7 @@ mod tests {
         ] {
             let err = err.expect_err("PTFE at 267 C");
             assert!(
-                err.contains("above the 260 C its liner is safe at"),
+                err.contains("above the 260 C limit of its liner's card"),
                 "{err}"
             );
         }
