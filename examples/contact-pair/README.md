@@ -39,5 +39,5 @@ is exactly −0.5 K = −5 W × 0.1 m² K/W / 1 m², whatever the mesh. MEASURED
 2026-09-29: `heat_rate_a_to_b_w` −5.0000000037, `mean_jump_k` −0.5000000004,
 energy closure 7.5e-10, seven stages. The G1 test
 `g1_the_contact_pair_imports_two_sources_and_conducts_through_the_declared_joint`
-checks these numbers. The interface card is fixture data (its provenance says
+checks these numbers, and that `frankensim explain` shows the step and the heat. The interface card is fixture data (its provenance says
 so), not a measured material pair.

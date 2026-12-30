@@ -239,6 +239,21 @@ pub struct MaterialReportItem {
     pub source_pack: String,
 }
 
+/// What a thermal joint between two parts costs, copied from the solver's receipt.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JointReportItem {
+    /// Name of the joint in the project.
+    pub name: String,
+    /// Mean temperature of its side `a` less that of its side `b`, in kelvin.
+    pub mean_step_k: f64,
+    /// Heat that crosses it from side `a` to side `b`, in watts.
+    pub heat_w: f64,
+    /// Area of the joint in square metres.
+    pub area_m2: f64,
+    /// The values are those at the end of a run in time, not of a steady state.
+    pub at_the_end: bool,
+}
+
 /// Known gap or no-claim boundary item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoClaimItem {
@@ -437,6 +452,8 @@ pub struct EngineeringReport {
     pub uncertainty: Option<UqResult>,
     /// Material cards and physical region properties.
     pub materials: Vec<MaterialReportItem>,
+    /// Temperature steps across the thermal joints. A report without joints does not mention them.
+    pub joints: Vec<JointReportItem>,
     /// Explicit known gaps and no-claim boundaries.
     pub no_claims: Vec<NoClaimItem>,
     /// Deterministic command to replay this exact run.
@@ -525,6 +542,7 @@ impl EngineeringReport {
             convergence: None,
             uncertainty: None,
             materials: Vec::new(),
+            joints: Vec::new(),
             no_claims: Vec::new(),
             replay_command: String::new(),
             requirements: Vec::new(),
@@ -604,6 +622,13 @@ impl EngineeringReport {
     #[must_use]
     pub fn with_material(mut self, item: MaterialReportItem) -> Self {
         self.materials.push(item);
+        self
+    }
+
+    /// Add the temperature step of a thermal joint.
+    #[must_use]
+    pub fn with_joint(mut self, item: JointReportItem) -> Self {
+        self.joints.push(item);
         self
     }
 
@@ -1024,6 +1049,26 @@ impl EngineeringReport {
             html.push_str("</table>\n");
         }
 
+        if !self.joints.is_empty() {
+            html.push_str("<h3>What the joints cost</h3>\n<table>\n<tr><th>Joint</th><th>Mean temperature step</th><th>Heat through it</th><th>Area</th></tr>\n");
+            for joint in &self.joints {
+                let when = if joint.at_the_end {
+                    ", at the end of the run"
+                } else {
+                    ""
+                };
+                let _ = write!(
+                    html,
+                    "<tr><td><strong>{}</strong></td><td>{:.4} K{when}</td><td>{:.4} W</td><td>{:.4} cm²</td></tr>\n",
+                    escape_html(&joint.name),
+                    joint.mean_step_k.abs(),
+                    joint.heat_w.abs(),
+                    joint.area_m2 * 1e4
+                );
+            }
+            html.push_str("</table>\n");
+        }
+
         // 5b. Retained stage receipts
         if !self.stages.is_empty() {
             heading(&mut html, "5b", "Retained Stage Receipts");
@@ -1415,6 +1460,26 @@ impl EngineeringReport {
             json.push('}');
         }
         json.push_str("\n  ],\n");
+
+        // Joints
+        if !self.joints.is_empty() {
+            json.push_str("  \"joints\": [\n");
+            for (i, joint) in self.joints.iter().enumerate() {
+                if i > 0 {
+                    json.push_str(",\n");
+                }
+                let _ = write!(
+                    json,
+                    "    {{\"name\": \"{}\", \"mean_step_k\": {:?}, \"heat_a_to_b_w\": {:?}, \"area_m2\": {:?}, \"at_the_end\": {}}}",
+                    escape_json(&joint.name),
+                    joint.mean_step_k,
+                    joint.heat_w,
+                    joint.area_m2,
+                    joint.at_the_end
+                );
+            }
+            json.push_str("\n  ],\n");
+        }
 
         // Convergence
         if let Some(conv) = &self.convergence {

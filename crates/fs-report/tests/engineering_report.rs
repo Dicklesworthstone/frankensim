@@ -118,6 +118,32 @@ fn test_engineering_report_html_rendering() {
 }
 
 #[test]
+fn a_joint_is_shown_with_its_step_and_a_report_without_one_does_not_mention_joints() {
+    let without = EngineeringReport::new("run", "two bodies");
+    assert!(!without.render_json().contains("joint"));
+    assert!(!without.render_html().to_lowercase().contains("joint"));
+    let with = without.with_joint(fs_report::JointReportItem {
+        name: "pad <1>".to_string(),
+        mean_step_k: -10.0,
+        heat_w: -0.12,
+        area_m2: 1.2e-3,
+        at_the_end: false,
+    });
+    let json = with.render_json();
+    assert!(
+        json.contains(
+            "{\"name\": \"pad <1>\", \"mean_step_k\": -10.0, \"heat_a_to_b_w\": -0.12, \"area_m2\": 0.0012, \"at_the_end\": false}"
+        ),
+        "{json}"
+    );
+    let html = with.render_html();
+    assert!(
+        html.contains("<strong>pad &lt;1&gt;</strong></td><td>10.0000 K</td><td>0.1200 W</td><td>12.0000 cm²</td>"),
+        "{html}"
+    );
+}
+
+#[test]
 fn test_engineering_report_determinism() {
     let mut r1 = EngineeringReport::new("run_001", "Deterministic Test");
     r1 = r1.with_qoi(QoiReportItem {

@@ -1223,6 +1223,19 @@ fn g1_the_contact_pair_imports_two_sources_and_conducts_through_the_declared_joi
     assert!((field("heat_rate_a_to_b_w") + 5.0).abs() < 2e-5, "{text}");
     assert!((field("mean_jump_k") + 0.5).abs() < 2e-6, "{text}");
     assert!(field("relative_closure") < 1e-6, "{text}");
+    // The person who asks sees it too.
+    let explained = run(args(&[
+        "explain",
+        run_id,
+        dir.join("pair.db").to_string_lossy().as_ref(),
+    ]));
+    assert!(
+        explained
+            .stdout
+            .contains("  joint cold-hot-joint: 0.5 K between its two faces, with 5 W through it\n"),
+        "{}",
+        explained.stdout
+    );
 
     // f85xj.6.8: `report` exports the published field as VTU, byte-for-byte
     // the artifact the conduction receipt names; the independent checker
@@ -3117,6 +3130,18 @@ fn g1_pcb_slab_corpus_body_conducts_exact_heat_and_jump_across_declared_joint() 
     assert!((field("heat_rate_a_to_b_w") + 0.12).abs() < 2e-5, "{text}");
     assert!((field("mean_jump_k") + 10.0).abs() < 2e-4, "{text}");
     assert!(field("relative_closure") < 1e-6, "{text}");
+    let explained = run(args(&[
+        "explain",
+        run_id,
+        ledger_path.to_string_lossy().as_ref(),
+    ]));
+    assert!(
+        explained.stdout.contains(
+            "  joint substrate-spreader-joint: 10 K between its two faces, with 0.12 W through it\n"
+        ),
+        "{}",
+        explained.stdout
+    );
 }
 
 /// An STL box of two triangles a side, as a drawing program writes it.

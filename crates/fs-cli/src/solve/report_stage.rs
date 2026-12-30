@@ -28,8 +28,8 @@ use fs_project::spec::{DefaultReceipt, ProjectSpec, audit_default_receipts};
 use fs_project::{CONTACT_RESISTANCE_PROPERTY, THERMAL_CONDUCTIVITY_PROPERTY};
 use fs_report::{
     BudgetAttributionItem, BudgetTermItem, ConvergenceResult, ConvergenceStatus,
-    DefaultAppliedItem, EngineeringReport, LineageItem, MaterialReportItem, MeshRung,
-    NextActionItem, NoClaimItem, QoiReportItem, ReportProvenance, RequirementReportItem,
+    DefaultAppliedItem, EngineeringReport, JointReportItem, LineageItem, MaterialReportItem,
+    MeshRung, NextActionItem, NoClaimItem, QoiReportItem, ReportProvenance, RequirementReportItem,
     StageReceiptItem,
 };
 
@@ -371,6 +371,25 @@ fn stage_summary(stage: SolveStage, receipt: &JsonValue) -> Vec<(String, String)
         SolveStage::Report => {}
     }
     summary
+}
+
+/// The step across every thermal joint, as the solver stored it.
+fn joint_rows(conduction: &JsonValue, at_the_end: bool) -> Vec<JointReportItem> {
+    conduction
+        .path(&["interfaces", "fluxes"])
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|flux| {
+            Some(JointReportItem {
+                name: flux.str_field("interface")?.to_string(),
+                mean_step_k: flux.f64_field("mean_jump_k")?,
+                heat_w: flux.f64_field("heat_rate_a_to_b_w")?,
+                area_m2: flux.f64_field("area_m2")?,
+                at_the_end,
+            })
+        })
+        .collect()
 }
 
 /// Show the readings at both ends of the binding's range, even for a steady solve.
@@ -1155,6 +1174,9 @@ pub(super) fn report_receipt(
     }
     for material in material_rows(&materials.value) {
         report = report.with_material(material);
+    }
+    for joint in joint_rows(&conduction.value, transient.is_some()) {
+        report = report.with_joint(joint);
     }
     for (label, hash) in [
         ("project canonical source", project_hash.to_hex()),

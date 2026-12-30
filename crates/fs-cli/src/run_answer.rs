@@ -61,6 +61,8 @@ struct Answer {
     probes: Vec<Probe>,
     quantities: Vec<Quantity>,
     requirements: Vec<Requirement>,
+    /// What each thermal joint of a cooling run costs, the largest step first.
+    joints: Vec<String>,
     /// The requirements of the file that this run did not look at: the name, and the analysis that does.
     elsewhere: Vec<(String, &'static str)>,
 }
@@ -716,6 +718,38 @@ pub(crate) fn gap(value: f64, unit: &str) -> String {
     }
 }
 
+/// One line for every thermal joint of a cooling report, the largest temperature step first.
+fn joint_lines(report: &JsonValue) -> Vec<String> {
+    let mut joints: Vec<(&str, f64, f64, bool)> = list(report, &["joints"])
+        .iter()
+        .filter_map(|row| {
+            Some((
+                row.str_field("name")?,
+                row.f64_field("mean_step_k")?.abs(),
+                row.f64_field("heat_a_to_b_w")?.abs(),
+                matches!(row.get("at_the_end"), Some(JsonValue::Bool(true))),
+            ))
+        })
+        .collect();
+    joints.sort_by(|left, right| right.1.total_cmp(&left.1));
+    joints
+        .iter()
+        .map(|(name, step, heat, at_the_end)| {
+            format!(
+                "joint {}: {} between its two faces, with {} through it{}",
+                escape_text(name),
+                gap(*step, "K"),
+                amount(*heat, "W"),
+                if *at_the_end {
+                    ", at the end of the run"
+                } else {
+                    ""
+                }
+            )
+        })
+        .collect()
+}
+
 impl Probe {
     fn read(row: &JsonValue) -> Option<Self> {
         let word = |key: &str| row.str_field(key).map(str::to_owned);
@@ -1102,6 +1136,7 @@ impl Answer {
         Some(Self {
             quantities,
             requirements,
+            joints: joint_lines(&report),
             ..Self::default()
         })
     }
@@ -1116,6 +1151,7 @@ impl Answer {
             OutputMode::Text => {
                 out.stdout.push_str("result\n");
                 let lines = self.values(MOST).into_iter().chain(self.verdicts());
+                let lines = lines.chain(self.joints.iter().take(MOST).cloned());
                 for line in lines.chain(self.not_looked_at()) {
                     let _ = writeln!(out.stdout, "  {line}");
                 }
@@ -1146,7 +1182,7 @@ impl Answer {
             }
             before = of;
         }
-        for line in self.not_looked_at() {
+        for line in self.joints.iter().cloned().chain(self.not_looked_at()) {
             let _ = writeln!(out, "  {line}");
         }
         out
@@ -1403,6 +1439,25 @@ mod tests {
         assert!(
             last(-24.54, "violated").contains("shortfall including the required margin is 29.54 K")
         );
+    }
+
+    #[test]
+    fn a_cooling_run_says_what_each_joint_costs() {
+        let report = r#"{"qois":[{"name":"temperature-max","value":303.15,"unit":"kelvin"}],"requirements":[],
+            "joints":[{"name":"glue","mean_step_k":0.5,"heat_a_to_b_w":5.0,"area_m2":1.0,"at_the_end":false},
+                      {"name":"pad","mean_step_k":-10.00000000002788,"heat_a_to_b_w":-0.12000000000033463,"area_m2":0.0012,"at_the_end":true}]}"#;
+        let text = explained_cooling(report);
+        let lines: Vec<&str> = text.lines().skip(2).collect();
+        assert_eq!(
+            lines,
+            [
+                "  joint pad: 10 K between its two faces, with 0.12 W through it, at the end of the run",
+                "  joint glue: 0.5 K between its two faces, with 5 W through it",
+            ],
+            "{text}"
+        );
+        let without = r#"{"qois":[{"name":"temperature-max","value":303.15,"unit":"kelvin"}],"requirements":[]}"#;
+        assert!(!explained_cooling(without).contains("joint"));
     }
 
     #[test]

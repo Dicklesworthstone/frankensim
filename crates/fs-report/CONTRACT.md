@@ -229,6 +229,10 @@ render determinism, and caller-order row rendering.
   per finite value. The page plots up to four readings per horizontal pixel
   in time order. Constant histories need only the table. The probe artifact
   retains the full series.
+- `joints` lists each thermal joint with its mean temperature step, the heat
+  through it and its area, copied from the solver's receipt. The JSON keeps the
+  receipt's signs (from side `a` to side `b`); the page shows sizes. A report
+  without joints has neither the key nor the table.
 - Material entries record individual property values and their sources.
   The report adds no authority to a reference value or a held input.
 - Conformance tests: `tests/engineering_report.rs::{g0_evidence_scalar_no_naked_scalars_and_no_plus_minus_no_data,

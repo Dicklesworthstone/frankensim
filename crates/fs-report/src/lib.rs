@@ -64,8 +64,8 @@ pub use evidence_scalar::{
 };
 
 pub use engineering_report::{
-    BudgetAttributionItem, BudgetTermItem, DefaultAppliedItem, EngineeringReport, LineageItem,
-    MaterialReportItem, NextActionItem, NoClaimItem, QoiReportItem, ReportProvenance,
+    BudgetAttributionItem, BudgetTermItem, DefaultAppliedItem, EngineeringReport, JointReportItem,
+    LineageItem, MaterialReportItem, NextActionItem, NoClaimItem, QoiReportItem, ReportProvenance,
     RequirementReportItem, StageReceiptItem, unmeasured_to_overturn,
 };
 

@@ -34,6 +34,10 @@ card data), fixing independently of the mesh:
 - `heat_rate_a_to_b_w = -0.12 W` (spreader → substrate is negative in `a→b`),
 - `mean_jump_k = -0.12 * 0.1 / 1.2e-3 = -10.0 K`.
 
+`frankensim explain <run> "${WORK}/pcb.db"` and the report say it in words:
+`joint substrate-spreader-joint: 10 K between its two faces, with 0.12 W through
+it`.
+
 Swapping the two STL sources at `import` refuses on the pinned `source-hash`
 values (`d9cac1b46d41ac6e` / `9a20a8eb8b6885d2`) with
 `cli-import-source-hash-mismatch`.
