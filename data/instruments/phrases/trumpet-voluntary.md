@@ -123,17 +123,17 @@ was solved for this bell in open air and taken out of the recorded notes, for a 
 stated, but the recorded notes carry the marks of the beam as it is within about 10 degrees of the axis.
 
 Each of the 53 held notes of the tune was then set beside the recorded note of the same name, at the loudness that comes nearest. In the
-middle case that is louder than the recorded fortissimo, by half the step that leads there from mezzo-forte. Over the first twelve
-harmonics they differ by 2.0 dB (rms, in the middle case; harmonics more than 45 dB under the strongest count a fifth). The recorded
-trumpet's own notes differ by 1.3 dB from one semitone to the next, and by 2.1 dB over three semitones.
+middle case that is louder than the recorded fortissimo, by a little more than the whole step that leads there from mezzo-forte. Over the
+first twelve harmonics they differ by 2.0 dB (rms, in the middle case; harmonics more than 45 dB under the strongest count a fifth). The
+recorded trumpet's own notes differ by 1.3 dB from one semitone to the next, and by 2.1 dB over three semitones.
 
-What is left has nearly the same shape on every note. The first harmonic is about 3 dB too strong, and the third and fourth are about
-2 dB too weak. Other mouthpieces, lips of other masses and forms, other shapes of the mouth and a tube a few per cent wider in any one
-place were tried, and none of them takes this away. In gold the difference is the same, 2.0 dB.
+What is left has much the same shape on most notes. The third harmonic is about 3 dB too weak and the fourth 2 dB. The first is about 2 dB
+too strong and the ninth 3 dB. Other mouthpieces, lips of other masses and forms, other shapes of the mouth and a tube a few per cent wider
+in any one place were tried, and none of them takes this away. In gold the difference is 2.1 dB.
 
 The page draws this in **Tone**, there as it was recorded, with the beam in both. Its films keep eleven harmonics of each note. Over
-those the solved trumpet and the real one differ by 2.0 dB in brass and in gold, and so do notes of the real one three semitones apart.
-In the air that cannot steepen the difference is 7.3 dB. The levels used are in
+those the solved trumpet and the real one differ by 2.2 dB in brass and by 2.3 dB in gold, and notes of the real one three semitones apart
+by 2.0 dB. In the air that cannot steepen the difference is 7.3 dB. The levels used are in
 `data/instruments/measured-tones/trumpet-bach37-iowa.json`, and a test of the page repeats the comparison.
 
 These recordings enter the performance in four places only: how loud the notes are against each other (Lung pressure, in the table
