@@ -15,12 +15,16 @@
 //! The same section is solved on a ladder of meshes, each with half the edge
 //! length of the one before and its new vertices on the true curves. The change
 //! between the last two meshes is reported with every temperature.
+//!
+//! Where no conductivity depends on temperature, temperatures are linear in the
+//! heat. [`Section::prepare`] then solves for one conductor at a time, and every
+//! later distribution of heat only adds those solutions up.
 
 use core::f64::consts::PI;
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
-use fs_conduction::material::{ElementMaterials, MaterialId, MaterialTable};
+use fs_conduction::material::{ElementMaterials, MaterialId, MaterialTable, TemperatureSpan};
 use fs_conduction::power::PowerMap;
 use fs_conduction::{
     ConductionError, ConductionMesh, ConductionProblem, ConductivityModel, ConductivityTable,
@@ -29,6 +33,8 @@ use fs_conduction::{
 };
 use fs_exec::Cx;
 use fs_math::det;
+
+use crate::cable::scaled;
 use fs_mesh::planar::{
     CurveSegment, ExtrudedLayer, Interface, LayerFace, Loop, PlanarBudget, PlanarCurve,
     PlanarError, PlanarOptions, PlanarOutline, RegionMesh, RegionOutline, RegionSeed, mesh_regions,
@@ -56,6 +62,21 @@ const MINIMUM_ANGLE_DEG: f64 = 20.0;
 const GROWTH: f64 = 0.5;
 /// The largest part of a covering's thickness that room for its neighbours may take.
 const MOST_THINNING: f64 = 0.25;
+const TWICE_OR_NEGATIVE: &str = "a part's heat is given once, finite and not negative";
+/// The heat a prepared solution is made with, W/m.
+const PROBE_W_PER_M: f64 = 10.0;
+
+impl SectionProblem {
+    /// The warmest surroundings a face lets heat pass to, K.
+    #[must_use]
+    pub fn warmest_ambient_k(&self) -> f64 {
+        [self.lower, self.upper]
+            .iter()
+            .filter(|face| face.coefficient_w_m2_k > 0.0)
+            .map(|face| face.ambient_k)
+            .fold(0.0, f64::max)
+    }
+}
 
 /// Why no temperature is reported.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,6 +113,11 @@ pub enum SectionError {
         /// The name.
         name: String,
     },
+    /// An upper limit needs a row that was left out.
+    MissingInput {
+        /// The row.
+        name: &'static str,
+    },
     /// The mesher refused.
     Mesh(PlanarError),
     /// The conduction solver refused.
@@ -112,6 +138,7 @@ impl fmt::Display for SectionError {
                 write!(f, "the parts of {cable} lack {short_m} m inside its jacket")
             }
             Self::NoSuchPart { name } => write!(f, "the section has no part {name}"),
+            Self::MissingInput { name } => write!(f, "cable section needs {name}"),
             Self::Mesh(source) => write!(f, "cable section: {source}"),
             Self::Conduction(source) => write!(f, "cable section: {source}"),
         }
@@ -119,6 +146,62 @@ impl fmt::Display for SectionError {
 }
 
 impl core::error::Error for SectionError {}
+
+impl SectionError {
+    /// Whether the request was cancelled, by the mesher or the solver.
+    #[must_use]
+    pub const fn is_cancelled(&self) -> bool {
+        matches!(
+            self,
+            Self::Mesh(PlanarError::Cancelled)
+                | Self::Conduction(ConductionError::Cancelled { .. })
+        )
+    }
+
+    /// Whether a solution needed a conductivity beyond its stated table.
+    #[must_use]
+    pub const fn leaves_table(&self) -> bool {
+        matches!(
+            self,
+            Self::Conduction(ConductionError::OutsideTemperatureSpan { .. })
+        )
+    }
+}
+
+/// How far a section's inputs may be from their values, relative to each. An
+/// upper limit needs every row. Dimensions and surroundings have none: they are
+/// taken as stated.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SectionUncertainty {
+    /// Every thermal conductivity, the insulation's and the parts' alike.
+    pub conductivity_rel: Option<f64>,
+    /// The coefficient of either face.
+    pub film_rel: Option<f64>,
+    /// Every conductor's resistance. A section has none: whoever turns currents
+    /// into heat applies this row.
+    pub resistance_rel: Option<f64>,
+}
+
+impl SectionUncertainty {
+    /// The rows for conductivity, films and resistance.
+    ///
+    /// # Errors
+    /// `MissingInput`, and `Invalid` for a row that is negative or not below 1.
+    pub fn rows(&self) -> Result<[f64; 3], SectionError> {
+        let row = |value: Option<f64>, name| match value {
+            None => Err(SectionError::MissingInput { name }),
+            Some(v) if (0.0..1.0).contains(&v) => Ok(v),
+            Some(_) => Err(invalid(
+                "an uncertainty must be at least zero and less than one",
+            )),
+        };
+        Ok([
+            row(self.conductivity_rel, "uncertainty.conductivity_rel")?,
+            row(self.film_rel, "uncertainty.film_rel")?,
+            row(self.resistance_rel, "uncertainty.resistance_rel")?,
+        ])
+    }
+}
 
 impl From<PlanarError> for SectionError {
     fn from(source: PlanarError) -> Self {
@@ -674,8 +757,41 @@ impl Wall {
     }
 }
 
+/// The temperatures on one mesh, and the heat through the lower and the upper
+/// face in W/m.
+struct Field {
+    temperature: Vec<f64>,
+    through: [f64; 2],
+}
+
+impl Field {
+    /// Add `share` of what `other` has above `base`.
+    fn add(&mut self, share: f64, other: &Self, base: &Self) {
+        let pairs = other.temperature.iter().zip(&base.temperature);
+        for (t, (a, b)) in self.temperature.iter_mut().zip(pairs) {
+            *t += share * (a - b);
+        }
+        for (q, (a, b)) in self
+            .through
+            .iter_mut()
+            .zip(other.through.iter().zip(&base.through))
+        {
+            *q += share * (a - b);
+        }
+    }
+}
+
+/// Solutions of a section whose conductivities are plain numbers, by mesh.
+struct Responses {
+    /// Without heat.
+    base: Vec<Field>,
+    /// With [`PROBE_W_PER_M`] in one part.
+    parts: Vec<(usize, Vec<Field>)>,
+}
+
 /// One mesh of the ladder, ready to be solved.
 struct Rung {
+    mesh: RegionMesh,
     solid: ConductionMesh,
     boundary: ThermalBoundary,
     materials: ElementMaterials,
@@ -690,7 +806,7 @@ struct Rung {
 impl Rung {
     fn new(
         problem: &SectionProblem,
-        mesh: &RegionMesh,
+        mesh: RegionMesh,
         thickness_m: f64,
         cx: &Cx<'_>,
     ) -> Result<Self, SectionError> {
@@ -738,6 +854,7 @@ impl Rung {
                 triangles: mesh.mesh.triangles.len(),
                 minimum_angle_deg: mesh.mesh.receipt.minimum_angle_deg,
             },
+            mesh,
         })
     }
 
@@ -763,6 +880,7 @@ pub struct Section {
     /// Each part's area from its outline, without the parts inside it.
     outline_area_m2: Vec<f64>,
     rungs: Vec<Rung>,
+    responses: Option<Responses>,
 }
 
 impl fmt::Debug for Section {
@@ -818,19 +936,182 @@ impl Section {
         let outline_area_m2 = (0..problem.parts.len())
             .map(|i| area(i) - layout.inside(i).map(area).sum::<f64>())
             .collect();
-        let mut mesh = layout.mesh(budget, cx)?;
-        let mut rungs = vec![Rung::new(problem, &mesh, thickness_m, cx)?];
-        for _ in 0..controls.refinements {
-            mesh = layout.halve(&mesh, budget, cx)?;
-            rungs.push(Rung::new(problem, &mesh, thickness_m, cx)?);
+        let mut meshes = vec![layout.mesh(budget, cx)?];
+        for i in 0..controls.refinements {
+            meshes.push(layout.halve(&meshes[i], budget, cx)?);
         }
+        Self::on_meshes(cx, problem.clone(), meshes, thickness_m, outline_area_m2)
+    }
+
+    fn on_meshes(
+        cx: &Cx<'_>,
+        problem: SectionProblem,
+        meshes: Vec<RegionMesh>,
+        thickness_m: f64,
+        outline_area_m2: Vec<f64>,
+    ) -> Result<Self, SectionError> {
+        let rungs = meshes
+            .into_iter()
+            .map(|mesh| Rung::new(&problem, mesh, thickness_m, cx))
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             fallback: ConductivityModel::isotropic(problem.insulation.clone()),
-            problem: problem.clone(),
+            problem,
             thickness_m,
             outline_area_m2,
             rungs,
+            responses: None,
         })
+    }
+
+    /// This section with its uncertain inputs at their ends, on its own meshes.
+    /// The highest temperature any of them gives a part is the part's upper
+    /// limit within the stated rows.
+    ///
+    /// Lower conductivities and coefficients leave a heated part warmer while
+    /// both faces look at one temperature, so there is one section then. Between
+    /// two temperatures heat also passes through the layer, a better film on the
+    /// warmer side warms the parts, and the conductivities may act either way.
+    /// So there are four: both ends of the conductivities with both ends of the
+    /// warmer side's coefficient, the cooler side's being at its low end.
+    ///
+    /// # Errors
+    /// Those of [`SectionUncertainty::rows`], and what [`Section::new`] refuses.
+    pub fn ends(
+        &self,
+        cx: &Cx<'_>,
+        uncertainty: &SectionUncertainty,
+    ) -> Result<Vec<Self>, SectionError> {
+        let [conductivity, film, _] = uncertainty.rows()?;
+        let (low, high) = (1.0 - film, 1.0 + film);
+        let faces = [self.problem.lower, self.problem.upper];
+        let through = faces.iter().all(|face| face.coefficient_w_m2_k > 0.0)
+            && (faces[0].ambient_k - faces[1].ambient_k).abs() > 0.0;
+        let cases = if through {
+            let warmer = usize::from(faces[1].ambient_k > faces[0].ambient_k);
+            let mut better = [low; 2];
+            better[warmer] = high;
+            [1.0 - conductivity, 1.0 + conductivity]
+                .into_iter()
+                .flat_map(|k| [(k, [low; 2]), (k, better)])
+                .collect()
+        } else {
+            vec![(1.0 - conductivity, [low; 2])]
+        };
+        cases
+            .into_iter()
+            .map(|(k, films)| {
+                let mut problem = self.problem.clone();
+                problem.insulation = scaled(&problem.insulation, k)?;
+                for part in &mut problem.parts {
+                    part.conductivity = scaled(&part.conductivity, k)?;
+                }
+                problem.lower.coefficient_w_m2_k *= films[0];
+                problem.upper.coefficient_w_m2_k *= films[1];
+                let meshes = self.rungs.iter().map(|rung| rung.mesh.clone()).collect();
+                let areas = self.outline_area_m2.clone();
+                Self::on_meshes(cx, problem, meshes, self.thickness_m, areas)
+            })
+            .collect()
+    }
+
+    /// Solve for each of these parts now, so that [`Section::solve`] only adds
+    /// solutions up as long as no other part has heat. Does nothing where a
+    /// conductivity is a table over temperatures: solutions do not add up where
+    /// it varies, and a sum would not notice that it leaves the table.
+    ///
+    /// # Errors
+    /// `NoSuchPart` and `Conduction`.
+    pub fn prepare(&mut self, cx: &Cx<'_>, parts: &[&str]) -> Result<(), SectionError> {
+        let tables = self.problem.parts.iter().map(|part| &part.conductivity);
+        if core::iter::once(&self.problem.insulation)
+            .chain(tables)
+            .any(|table| table.span() != TemperatureSpan::Unbounded)
+        {
+            return Ok(());
+        }
+        let mut heat = vec![0.0; self.problem.parts.len()];
+        let base = self.fields(cx, &heat)?;
+        let mut found: Vec<(usize, Vec<Field>)> = Vec::with_capacity(parts.len());
+        for name in parts {
+            let part = self.part(name)?;
+            if found.iter().any(|(other, _)| *other == part) {
+                continue;
+            }
+            heat[part] = PROBE_W_PER_M;
+            found.push((part, self.fields(cx, &heat)?));
+            heat[part] = 0.0;
+        }
+        self.responses = Some(Responses { base, parts: found });
+        Ok(())
+    }
+
+    fn part(&self, name: &str) -> Result<usize, SectionError> {
+        let position = self.problem.parts.iter().position(|part| part.name == name);
+        position.ok_or_else(|| SectionError::NoSuchPart {
+            name: name.to_owned(),
+        })
+    }
+
+    /// The solution on every mesh for the heat in each part, W/m.
+    fn fields(&self, cx: &Cx<'_>, heat: &[f64]) -> Result<Vec<Field>, SectionError> {
+        let start = self.problem.warmest_ambient_k();
+        self.rungs
+            .iter()
+            .map(|rung| {
+                let mut density = BTreeMap::from([(LAYER, 0.0)]);
+                density.extend(
+                    (heat.iter().zip(&rung.area_m2).enumerate())
+                        .map(|(i, (watts, area))| (label(i), watts / area)),
+                );
+                let source = PowerMap::regional_volumetric_source(
+                    &rung.solid,
+                    &rung.region_of_tet,
+                    &density,
+                )?;
+                let problem = ConductionProblem {
+                    mesh: &rung.solid,
+                    boundary: &rung.boundary,
+                    material: &self.fallback,
+                    element_materials: Some(&rung.materials),
+                    source: &source,
+                };
+                let answer = solve(cx, problem, config(start))?;
+                let through = [Wall::Lower, Wall::Upper].map(|wall| {
+                    let fluxes = answer.report.robin_fluxes.iter();
+                    let watts: f64 = fluxes
+                        .filter(|flux| flux.region == wall.name())
+                        .map(|flux| flux.heat_rate_w)
+                        .sum();
+                    watts / self.thickness_m
+                });
+                Ok(Field {
+                    temperature: answer.temperature,
+                    through,
+                })
+            })
+            .collect()
+    }
+
+    /// The same from the prepared solutions, where they cover every heated part.
+    fn combined(&self, heat: &[f64]) -> Option<Vec<Field>> {
+        let responses = self.responses.as_ref()?;
+        let mut shares = Vec::new();
+        for (i, watts) in heat.iter().enumerate().filter(|(_, watts)| **watts != 0.0) {
+            let (_, fields) = responses.parts.iter().find(|(part, _)| *part == i)?;
+            shares.push((watts / PROBE_W_PER_M, fields));
+        }
+        let sum = |(mesh, base): (usize, &Field)| {
+            let mut field = Field {
+                temperature: base.temperature.clone(),
+                through: base.through,
+            };
+            for (share, fields) in &shares {
+                field.add(*share, &fields[mesh], base);
+            }
+            field
+        };
+        Some(responses.base.iter().enumerate().map(sum).collect())
     }
 
     /// The temperatures with this heat, in W/m, in the named parts and none in
@@ -848,52 +1129,44 @@ impl Section {
         cx: &Cx<'_>,
         heat_w_per_m: &[(&str, f64)],
     ) -> Result<SectionReport, SectionError> {
+        if heat_w_per_m.iter().any(|&(_, watts)| watts < 0.0) {
+            return Err(invalid(TWICE_OR_NEGATIVE));
+        }
+        self.solve_signed(cx, heat_w_per_m)
+    }
+
+    /// The same where a part may also take heat out of the section, as a search
+    /// over temperatures asks for a wire that its neighbours warm.
+    ///
+    /// # Errors
+    /// Those of [`Section::solve`] but the one for negative heat.
+    pub fn solve_signed(
+        &self,
+        cx: &Cx<'_>,
+        heat_w_per_m: &[(&str, f64)],
+    ) -> Result<SectionReport, SectionError> {
         let parts = &self.problem.parts;
         let mut heat = vec![None; parts.len()];
         for &(name, watts) in heat_w_per_m {
-            let Some(i) = parts.iter().position(|part| part.name == name) else {
-                let name = name.to_owned();
-                return Err(SectionError::NoSuchPart { name });
-            };
-            if !watts.is_finite() || watts < 0.0 || heat[i].is_some() {
-                return Err(invalid(
-                    "a part's heat is given once, finite and not negative",
-                ));
+            let i = self.part(name)?;
+            if !watts.is_finite() || heat[i].is_some() {
+                return Err(invalid(TWICE_OR_NEGATIVE));
             }
             heat[i] = Some(watts);
         }
         let heat: Vec<f64> = heat.into_iter().map(Option::unwrap_or_default).collect();
+        let fields = match self.combined(&heat) {
+            Some(fields) => fields,
+            None => self.fields(cx, &heat)?,
+        };
 
-        let films = [self.problem.lower, self.problem.upper];
-        let open = films.iter().filter(|film| film.coefficient_w_m2_k > 0.0);
-        let start = open.map(|film| film.ambient_k).fold(0.0, f64::max);
         let mut earlier: Vec<f64> = Vec::new();
         let mut report = None;
-        for rung in &self.rungs {
-            let mut density = BTreeMap::from([(LAYER, 0.0)]);
-            density.extend((0..parts.len()).map(|i| (label(i), heat[i] / rung.area_m2[i])));
-            let source =
-                PowerMap::regional_volumetric_source(&rung.solid, &rung.region_of_tet, &density)?;
-            let problem = ConductionProblem {
-                mesh: &rung.solid,
-                boundary: &rung.boundary,
-                material: &self.fallback,
-                element_materials: Some(&rung.materials),
-                source: &source,
-            };
-            let answer = solve(cx, problem, config(start))?;
+        for (rung, field) in self.rungs.iter().zip(&fields) {
             let found: Vec<_> = (0..parts.len())
-                .map(|i| rung.temperature(i, &answer.temperature))
+                .map(|i| rung.temperature(i, &field.temperature))
                 .collect();
-            let through = |wall: Wall| {
-                let fluxes = answer.report.robin_fluxes.iter();
-                let watts: f64 = fluxes
-                    .filter(|flux| flux.region == wall.name())
-                    .map(|flux| flux.heat_rate_w)
-                    .sum();
-                watts / self.thickness_m
-            };
-            let (lower, upper) = (through(Wall::Lower), through(Wall::Upper));
+            let [lower, upper] = field.through;
             if !earlier.is_empty() {
                 report = Some(SectionReport {
                     parts: parts

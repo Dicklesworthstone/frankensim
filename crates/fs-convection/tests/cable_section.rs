@@ -7,7 +7,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use fs_conduction::ConductivityTable;
 use fs_convection::cable_section::{
     FlatCable, Section, SectionControls, SectionError, SectionFace, SectionPart, SectionProblem,
-    SectionReport, SectionShape,
+    SectionReport, SectionShape, SectionUncertainty,
 };
 use fs_exec::Cx;
 
@@ -385,5 +385,183 @@ fn sections_that_mean_nothing_are_refused() {
         ] {
             assert!(matches!(heat(wrong), SectionError::Invalid { .. }));
         }
+    });
+}
+
+/// The coarsest ladder. Each comparison below holds on any mesh.
+const COARSE: SectionControls = SectionControls {
+    chords: 8,
+    ..CONTROLS
+};
+
+#[test]
+fn prepared_solutions_add_up() {
+    let wire = |name: &str, y: f64| round(name, [0.0, y], 0.004, 400.0);
+    let wires = vec![wire("a", 0.04), wire("b", 0.05), wire("c", 0.06)];
+    let mut problem = layer(0.1, wires);
+    problem.upper.ambient_k += 30.0;
+    let heat = [("a", 6.0), ("b", 0.7)];
+    with_cx(|cx| {
+        let mut section = Section::new(cx, &problem, &COARSE).expect("the section meshes");
+        let direct = section.solve(cx, &heat).expect("solved at once");
+        let names = heat.map(|(name, _)| name);
+        section.prepare(cx, &names).expect("solved one by one");
+        let added = section.solve(cx, &heat).expect("added up");
+        let mut largest: f64 = 0.0;
+        for (a, b) in added.parts.iter().zip(&direct.parts) {
+            assert_eq!(a.name, b.name);
+            largest = largest
+                .max((a.mean_k - b.mean_k).abs())
+                .max((a.hottest_k - b.hottest_k).abs())
+                .max((a.mesh_change_k - b.mesh_change_k).abs());
+        }
+        let faces = (added.lower_w_per_m - direct.lower_w_per_m)
+            .abs()
+            .max((added.upper_w_per_m - direct.upper_w_per_m).abs());
+        println!(
+            "{{\"suite\":\"fs-convection/cable_section\",\"case\":\"prepared\",\
+             \"largest_difference_k\":{largest},\"faces_w_per_m\":{faces},\"rise_k\":{}}}",
+            rise(&direct, "a")
+        );
+        assert!(rise(&direct, "a") > 20.0);
+        assert!(largest < 1e-6 && faces < 1e-6, "{largest} K, {faces} W/m");
+
+        // Heat may also be taken out of a part, where that is asked for.
+        let out = [("a", 6.0), ("b", -2.0)];
+        assert!(matches!(
+            section.solve(cx, &out),
+            Err(SectionError::Invalid { .. })
+        ));
+        let cooled = section.solve_signed(cx, &out).expect("heat taken out");
+        let alone = section.solve(cx, &out[..1]).expect("one part");
+        let own = section
+            .solve(cx, &[("a", 6.0), ("b", 2.0)])
+            .expect("two parts");
+        let [cooled, alone, own] = [&cooled, &alone, &own].map(|report| rise(report, "a"));
+        assert!(cooled < alone - 1.0, "{cooled} {alone}");
+        assert!((own + cooled - 2.0 * alone).abs() < 1e-6, "{own} {cooled}");
+
+        // Heat in a part that was not prepared is solved for as before.
+        let other = [("c", 3.0)];
+        let answer = section.solve(cx, &other).expect("not prepared");
+        assert!(rise(&answer, "c") > rise(&answer, "a"));
+        assert!(matches!(
+            section.prepare(cx, &["d"]),
+            Err(SectionError::NoSuchPart { .. })
+        ));
+
+        // Solutions do not add up where a conductivity follows the temperature.
+        let knots = vec![(AIR_K - 20.0, 0.03), (AIR_K + 200.0, 0.09)];
+        problem.insulation = ConductivityTable::declared_curve(knots).expect("a curve");
+        let mut section = Section::new(cx, &problem, &COARSE).expect("the section meshes");
+        let before = section.solve(cx, &heat).expect("solved at once");
+        section.prepare(cx, &names).expect("nothing to prepare");
+        assert_eq!(section.solve(cx, &heat).expect("solved again"), before);
+    });
+}
+
+/// One value over a stated range of temperatures is still a table: heat that
+/// stays in it is solved for and heat that leaves it is refused, prepared or
+/// not. The first range ends below what a trial heat of 10 W/m would reach, the
+/// second above it.
+#[test]
+fn a_prepared_section_keeps_to_its_table() {
+    let mut problem = layer(0.1, vec![round("wire", [0.0, 0.05], 0.004, 400.0)]);
+    with_cx(|cx| {
+        for (above_k, fits, leaves) in [(30.0, 1.0, 4.0), (200.0, 10.0, 20.0)] {
+            let knots = vec![(AIR_K - 10.0, 0.04), (AIR_K + above_k, 0.04)];
+            problem.insulation = ConductivityTable::declared_curve(knots).expect("a curve");
+            let mut section = Section::new(cx, &problem, &COARSE).expect("the section meshes");
+            let before = section.solve(cx, &[("wire", fits)]).expect("in the table");
+            assert!(rise(&before, "wire") < above_k && rise(&before, "wire") > 0.2 * above_k);
+            section.prepare(cx, &["wire"]).expect("in the table");
+            let after = section.solve(cx, &[("wire", fits)]).expect("in the table");
+            assert_eq!(after, before);
+            let refusal = section
+                .solve(cx, &[("wire", leaves)])
+                .expect_err("beyond the table");
+            assert!(refusal.leaves_table(), "{refusal}");
+        }
+    });
+}
+
+#[test]
+fn the_ends_hold_every_value_within_the_rows() {
+    let rows = |conductivity, film| SectionUncertainty {
+        conductivity_rel: Some(conductivity),
+        film_rel: Some(film),
+        resistance_rel: Some(0.0),
+    };
+    // Close to the cooler of two surroundings, where a better conducting layer
+    // brings an unloaded wire heat from the warmer side.
+    let mut problem = layer(0.1, vec![round("wire", [0.0, 0.02], 0.004, 400.0)]);
+    problem.upper.ambient_k += 35.0;
+    let hottest = |section: &mut Section, watts: f64, cx: &Cx<'_>| {
+        section.prepare(cx, &["wire"]).expect("the wire");
+        let report = section.solve(cx, &[("wire", watts)]).expect("solved");
+        report.part("wire").expect("the wire").hottest_k
+    };
+    with_cx(|cx| {
+        let section = Section::new(cx, &problem, &COARSE).expect("the section meshes");
+        let mut ends = section.ends(cx, &rows(0.2, 0.3)).expect("the ends");
+        assert_eq!(ends.len(), 4);
+        let mut inside = Vec::new();
+        for k_share in [0.8, 1.0, 1.2] {
+            for lower in [0.7, 1.0, 1.3] {
+                for upper in [0.7, 1.0, 1.3] {
+                    let mut other = problem.clone();
+                    other.insulation = k(0.04 * k_share);
+                    other.parts[0].conductivity = k(400.0 * k_share);
+                    other.lower.coefficient_w_m2_k *= lower;
+                    other.upper.coefficient_w_m2_k *= upper;
+                    inside.push(Section::new(cx, &other, &COARSE).expect("the section meshes"));
+                }
+            }
+        }
+        for watts in [0.0, 4.0] {
+            let at_ends: Vec<f64> = (ends.iter_mut())
+                .map(|end| hottest(end, watts, cx))
+                .collect();
+            let limit = at_ends.iter().copied().fold(0.0, f64::max);
+            let most = (inside.iter_mut())
+                .map(|section| hottest(section, watts, cx))
+                .fold(0.0, f64::max);
+            println!(
+                "{{\"suite\":\"fs-convection/cable_section\",\"case\":\"ends\",\
+                 \"heat_w_per_m\":{watts},\"at_ends_k\":{at_ends:?},\"most_inside_k\":{most}}}"
+            );
+            assert!(most <= limit + 1e-6, "{most} K above {limit} K");
+            // Both limits are reached, so they are no wider than they need be.
+            assert!(limit - most < 1e-6, "{limit} K, reached {most} K");
+            // Poor conduction and poor films alone would not hold the wire
+            // without heat.
+            if watts == 0.0 {
+                assert!(at_ends[0] < limit - 0.1, "{at_ends:?}");
+            }
+        }
+
+        // One surrounding temperature: a single end, and the rise in proportion.
+        problem.upper.ambient_k = AIR_K;
+        let mut section = Section::new(cx, &problem, &COARSE).expect("the section meshes");
+        let mut ends = section.ends(cx, &rows(0.2, 0.2)).expect("the end");
+        assert_eq!(ends.len(), 1);
+        let ratio =
+            (hottest(&mut ends[0], 4.0, cx) - AIR_K) / (hottest(&mut section, 4.0, cx) - AIR_K);
+        assert!((ratio / 1.25 - 1.0).abs() < 1e-8, "{ratio}");
+
+        let mut silent = rows(0.2, 0.3);
+        silent.film_rel = None;
+        assert!(matches!(
+            section.ends(cx, &silent).expect_err("a row is missing"),
+            SectionError::MissingInput {
+                name: "uncertainty.film_rel"
+            }
+        ));
+        assert!(matches!(
+            section
+                .ends(cx, &rows(1.0, 0.3))
+                .expect_err("no conductivity is left"),
+            SectionError::Invalid { .. }
+        ));
     });
 }

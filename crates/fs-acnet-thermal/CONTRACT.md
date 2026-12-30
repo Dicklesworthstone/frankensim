@@ -9,7 +9,8 @@ with its resistance and current, and the currents depend on every resistance in
 the network.
 
 It holds the iteration and the stability search. The currents are `fs-acnet`'s
-and the temperatures `fs_convection::cable`'s. `fs-acnet` keeps no dependency on
+and the temperatures `fs_convection::cable`'s, or `fs_convection::cable_section`'s
+for cables in insulation. `fs-acnet` keeps no dependency on
 material models, `fs-convection` none on networks, and a command-line verb that
 needs both calls this crate instead of iterating itself.
 
@@ -18,11 +19,13 @@ Runtime dependencies: `fs-acnet`, `fs-convection`, `fs-exec`, `fs-la`,
 
 ## Public types and semantics
 
-- `Installation`: cables in one place (`CableProblem`, with its raceway and
-  surroundings), their `CableUncertainty`, and one `ConductorRun` for each
-  cable: the network element, its conductor and the length in that place. Every
-  `current_a` in the request is zero, since the network gives the currents;
-  `added_w_per_m` stays.
+- `Installation`: cables in one place, and one `ConductorRun` for each of their
+  conductors: the network element, its conductor and the length in that place.
+  `Cables::Air` holds round cables with their raceway, surroundings and
+  `CableUncertainty`. `Cables::Insulation` holds a cross-section
+  (`SectionProblem`), the parts of it that are conductors, and its
+  `SectionUncertainty`. Every `current_a` in the request is zero, since the
+  network gives the currents; `added_w_per_m` stays.
 - `solve_electrothermal(spec, installations, controls, cx)` settles both
   problems from the surrounding air's temperature. A bound conductor's
   resistance is the sum over its runs of the cable's resistance per metre times
@@ -32,7 +35,8 @@ Runtime dependencies: `fs-acnet`, `fs-convection`, `fs-exec`, `fs-la`,
 - `ElectrothermalReport::estimate` is at the stated values. `upper` takes every
   cable's uncertain inputs at the end that leaves it warmer for its current and
   solves the network again at those temperatures. The network keeps the stated
-  resistances in both.
+  resistances in both. A conductor in insulation has the highest temperature of
+  `Section::ends`, with the last change between two meshes added.
 - `ElectrothermalReport::gain` is the spectral radius of the undamped map's
   Jacobian at the estimate, by power iteration with central differences. It
   describes the iteration: above 1 the undamped iteration drifts away from the
@@ -50,7 +54,8 @@ Runtime dependencies: `fs-acnet`, `fs-convection`, `fs-exec`, `fs-la`,
   - `RunawayDemonstrated`: a trajectory along which a conductor passed its limit
     while it only warmed, at a stated least rate.
   - `CardDomainExhausted`: a stated table ended first. Neither runaway nor the
-    absence of an equilibrium beyond the table.
+    absence of an equilibrium beyond the table. The trajectory stops where a step
+    that would warm by a tenth of `transient_tolerance_k` still leaves the table.
 - `stability::march` is the transient alone, from a declared start.
 
 ## Invariants
@@ -73,8 +78,8 @@ Runtime dependencies: `fs-acnet`, `fs-convection`, `fs-exec`, `fs-la`,
 ## Error model
 
 - `Invalid`: the request states a quantity twice, not at all, or out of range.
-- `Network`, `Cable`: a refusal of the solver that made it. A missing
-  uncertainty row is `CableError::MissingInput`, by name.
+- `Network`, `Cable`, `Section`: a refusal of the solver that made it. A missing
+  uncertainty row is that solver's `MissingInput`, by name.
 - `CurrentNotComputed`: the network leaves a bound conductor's current
   undetermined.
 - `OutsideResistance`: an iterate left a conductor's resistance table. An
@@ -112,7 +117,9 @@ None.
 `tests/fixed_point.rs`. The reference side has its own film, radiation and
 conduction laws and its own circuit equations, and finds each state by
 bisection: one conductor with a resistive load, one with a constant-power load,
-both conductors of a series branch, and one conductor through two places. The
+both conductors of a series branch, and one conductor through two places. A wire
+in insulation settles where Kennelly's closed form puts it, and at the upper
+state where the form with the rows applied does. The
 gain is compared with a finite-difference Jacobian built from the two public
 solvers on three cables in one raceway. The diverging iteration is the planted
 case.

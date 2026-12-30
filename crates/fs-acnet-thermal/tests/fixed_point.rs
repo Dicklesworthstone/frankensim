@@ -11,8 +11,8 @@ use fs_acnet_thermal::stability::{
     march,
 };
 use fs_acnet_thermal::{
-    ConductorRun, ElectrothermalControls, ElectrothermalError, ElectrothermalReport, Installation,
-    solve_electrothermal,
+    Cables, ConductorRun, ElectrothermalControls, ElectrothermalError, ElectrothermalReport,
+    Installation, ModelBasis, PartConductor, Temperatures, solve_electrothermal,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_conduction::ConductivityTable;
@@ -20,6 +20,10 @@ use fs_convection::cable::{
     AirGapLaw, AirPoint, AirTable, CableControls, CableError, CableLayer, CableProblem,
     CableSurroundings, CableUncertainty, ConductorHeat, Exposure, Raceway, RoundCable,
     solve_cables,
+};
+use fs_convection::cable_section::{
+    SectionControls, SectionError, SectionFace, SectionPart, SectionProblem, SectionShape,
+    SectionUncertainty,
 };
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_math::c64::C64;
@@ -138,18 +142,31 @@ fn exact() -> CableUncertainty {
 fn in_air(id: &str, element: &str, length_m: f64) -> Installation {
     Installation {
         id: id.to_string(),
-        cables: CableProblem {
-            cables: vec![cable("cable")],
-            raceway: None,
-            emissivity: EMISSIVITY,
-            surroundings: surroundings(),
+        cables: Cables::Air {
+            problem: CableProblem {
+                cables: vec![cable("cable")],
+                raceway: None,
+                emissivity: EMISSIVITY,
+                surroundings: surroundings(),
+            },
+            uncertainty: exact(),
         },
-        uncertainty: exact(),
         runs: vec![ConductorRun {
             element: element.to_string(),
             conductor: 0,
             length_m,
         }],
+    }
+}
+
+/// The parts of an installation in air.
+fn air(installation: &mut Installation) -> (&mut CableProblem, &mut CableUncertainty) {
+    match &mut installation.cables {
+        Cables::Air {
+            problem,
+            uncertainty,
+        } => (problem, uncertainty),
+        Cables::Insulation { .. } => panic!("not in air"),
     }
 }
 
@@ -162,17 +179,20 @@ fn in_raceway(length_m: f64) -> Installation {
         reference_k: 293.15,
     };
     Installation {
-        cables: CableProblem {
-            cables: (0..3).map(|i| cable(&format!("cable-{i}"))).collect(),
-            raceway: Some(Raceway {
-                inner_diameter_m: 20.9e-3,
-                wall: vec![layer("wall", 2.1e-3, 50.0)],
-                cable_to_air: gap(0.6),
-                air_to_wall: gap(0.3),
-                shared_diameter_m: 10.45e-3,
-            }),
-            emissivity: 0.8,
-            surroundings: surroundings(),
+        cables: Cables::Air {
+            problem: CableProblem {
+                cables: (0..3).map(|i| cable(&format!("cable-{i}"))).collect(),
+                raceway: Some(Raceway {
+                    inner_diameter_m: 20.9e-3,
+                    wall: vec![layer("wall", 2.1e-3, 50.0)],
+                    cable_to_air: gap(0.6),
+                    air_to_wall: gap(0.3),
+                    shared_diameter_m: 10.45e-3,
+                }),
+                emissivity: 0.8,
+                surroundings: surroundings(),
+            },
+            uncertainty: exact(),
         },
         runs: (0..3)
             .map(|i| ConductorRun {
@@ -349,8 +369,16 @@ fn a_single_conductor_settles_where_the_hand_balance_does() {
         1e-6,
         "upper current",
     );
-    assert_eq!(report.bases[0].film_uncertainty.len(), 1);
-    assert!(report.bases[0].film.is_some());
+    let ModelBasis::Air {
+        film,
+        film_uncertainty,
+        ..
+    } = &report.bases[0].model
+    else {
+        panic!("in air");
+    };
+    assert_eq!(film_uncertainty.len(), 1);
+    assert!(film.is_some());
 }
 
 /// Three circuits of one source, one run each in the shared raceway.
@@ -393,7 +421,7 @@ fn the_gain_matches_a_finite_difference_jacobian_on_three_cables() {
                 }
             }
         }
-        let mut problem = installation.cables.clone();
+        let mut problem = air(&mut installation.clone()).0.clone();
         with_cx(&CancelGate::new(), |cx| {
             let network = solve(&spec, cx).unwrap();
             for (i, cable) in problem.cables.iter_mut().enumerate() {
@@ -476,7 +504,7 @@ fn an_iteration_that_diverges_is_no_statement_about_the_state() {
         ],
     );
     let mut installation = in_air("air", "run", length);
-    installation.cables.cables[0].heat.resistance =
+    air(&mut installation).0.cables[0].heat.resistance =
         [250.0, 330.0, 350.0, 540.0].map(|t| (t, steep(t))).to_vec();
     let installations = [installation];
     match run(&spec, &installations, &controls()) {
@@ -518,8 +546,9 @@ fn a_conductor_through_two_places_adds_its_two_resistances() {
         ],
     );
     let mut hot = in_air("hot", "run-0", 10.0);
-    hot.cables.surroundings.air_k = 325.0;
-    hot.cables.surroundings.exposure = Exposure::Enclosed {
+    let around = &mut air(&mut hot).0.surroundings;
+    around.air_k = 325.0;
+    around.exposure = Exposure::Enclosed {
         surroundings_k: 325.0,
     };
     let report = run(&spec, &[in_air("cool", "run-0", 20.0), hot], &controls()).unwrap();
@@ -645,7 +674,7 @@ fn requests_that_state_a_quantity_twice_or_not_at_all_are_refused() {
     assert!(refused(&|i, _| i.runs[0].conductor = 1).contains("series branch"));
     assert!(refused(&|i, _| i.runs[0].length_m = 0.0).contains("length"));
     assert!(refused(&|i, _| i.runs.clear()).contains("exactly one"));
-    assert!(refused(&|i, _| i.cables.cables[0].heat.current_a = 9.0).contains("the network"));
+    assert!(refused(&|i, _| air(i).0.cables[0].heat.current_a = 9.0).contains("the network"));
     assert!(refused(&|_, c| c.damping = 0.0).contains("damping"));
     assert!(refused(&|_, c| c.max_iterations = 0).contains("iteration limit"));
     assert!(refused(&|_, c| c.temperature_tolerance_k = 1e-7).contains("ten times"));
@@ -656,7 +685,7 @@ fn requests_that_state_a_quantity_twice_or_not_at_all_are_refused() {
 
     // A row left out of an installation's uncertainty.
     let mut silent = base.clone();
-    silent.uncertainty.resistance_rel = None;
+    air(&mut silent).1.resistance_rel = None;
     match run(&spec, &[silent], &controls()) {
         Err(ElectrothermalError::Cable {
             source: CableError::MissingInput { name },
@@ -700,10 +729,18 @@ fn outcome(
     limit_k: f64,
     near_k: Option<&[f64]>,
 ) -> Outcome {
+    searched(spec, installations, limit_k, near_k, &search())
+}
+
+fn searched(
+    spec: &NetworkSpec,
+    installations: &[Installation],
+    limit_k: f64,
+    near_k: Option<&[f64]>,
+    search: &StabilityControls,
+) -> Outcome {
     let runs: usize = installations.iter().map(|i| i.runs.len()).sum();
     let controls = controls();
-    let balance =
-        ConductorBalance::new(spec, installations, &controls, vec![CAPACITY; runs]).unwrap();
     let limits_k = vec![limit_k; runs];
     let question = Question {
         limits_k: &limits_k,
@@ -711,7 +748,9 @@ fn outcome(
         near_k,
     };
     with_cx(&CancelGate::new(), |cx| {
-        classify(&balance, &question, &search(), cx)
+        let capacity = vec![CAPACITY; runs];
+        let balance = ConductorBalance::new(spec, installations, &controls, capacity, cx)?;
+        classify(&balance, &question, search, cx)
     })
     .unwrap()
 }
@@ -726,7 +765,7 @@ fn within(outcome: Outcome) -> Equilibrium {
 /// A cable in still air whose conductor has the steep resistance.
 fn steep_cable(length_m: f64) -> Installation {
     let mut installation = in_air("air", "run", length_m);
-    installation.cables.cables[0].heat.resistance =
+    air(&mut installation).0.cables[0].heat.resistance =
         [250.0, 330.0, 350.0, 540.0].map(|t| (t, steep(t))).to_vec();
     installation
 }
@@ -875,9 +914,9 @@ fn three_cables_settle_where_an_independent_integration_does() {
         assert!(stability.stable && stability.largest_real_part_per_s < -0.018);
 
         let controls = controls();
-        let balance =
-            ConductorBalance::new(&spec, &installations, &controls, vec![CAPACITY; 3]).unwrap();
         let transient = with_cx(&CancelGate::new(), |cx| {
+            let capacity = vec![CAPACITY; 3];
+            let balance = ConductorBalance::new(&spec, &installations, &controls, capacity, cx)?;
             march(&balance, &[348.15; 3], None, &search(), cx)
         })
         .unwrap();
@@ -921,9 +960,226 @@ fn each_run_needs_its_own_heat_capacity() {
     let spec = three_circuits([4.0, 5.0, 8.0]);
     let installations = [in_raceway(25.0)];
     let settings = controls();
-    let refused = ConductorBalance::new(&spec, &installations, &settings, vec![CAPACITY; 2]);
-    assert!(matches!(
-        refused.err(),
-        Some(ElectrothermalError::Invalid { .. })
-    ));
+    with_cx(&CancelGate::new(), |cx| {
+        let capacity = vec![CAPACITY; 2];
+        let refused = ConductorBalance::new(&spec, &installations, &settings, capacity, cx);
+        assert!(matches!(
+            refused.err(),
+            Some(ElectrothermalError::Invalid { .. })
+        ));
+    });
+}
+
+const LAYER_K: f64 = 0.04;
+/// How far the wire lies from the one open face, m.
+const COVER_M: f64 = 0.1;
+/// arccosh(d / r) / (2 pi k): Kennelly's cylinder near an isothermal plane, K m/W.
+fn kennelly() -> f64 {
+    (COVER_M / (0.5 * WIRE_M)).acosh() / (2.0 * PI * LAYER_K)
+}
+
+/// The bare wire of `run-0` in a thick layer. The film of its one open face is
+/// so good that the face has the surroundings' temperature.
+fn in_insulation(length_m: f64) -> Installation {
+    let table = |k| ConductivityTable::declared(k).unwrap();
+    let face = |coefficient_w_m2_k| SectionFace {
+        ambient_k: AIR_K,
+        coefficient_w_m2_k,
+    };
+    Installation {
+        id: "attic".to_string(),
+        cables: Cables::Insulation {
+            problem: SectionProblem {
+                depth_m: 1.6,
+                insulation: table(LAYER_K),
+                lower: face(1_000.0),
+                upper: face(0.0),
+                margin_m: 1.6,
+                parts: vec![SectionPart {
+                    name: "wire".to_string(),
+                    shape: SectionShape::Round {
+                        centre_m: [0.0, COVER_M],
+                        diameter_m: WIRE_M,
+                    },
+                    conductivity: table(COPPER_K),
+                }],
+            },
+            controls: SectionControls {
+                chords: 16,
+                refinements: 1,
+                max_vertices: 60_000,
+            },
+            conductors: vec![PartConductor {
+                part: "wire".to_string(),
+                heat: ConductorHeat {
+                    current_a: 0.0,
+                    resistance: [250.0, 540.0].map(|t| (t, copper(t))).to_vec(),
+                    added_w_per_m: 0.0,
+                },
+            }],
+            uncertainty: SectionUncertainty {
+                conductivity_rel: Some(0.1),
+                film_rel: Some(0.1),
+                resistance_rel: Some(0.05),
+            },
+        },
+        runs: vec![ConductorRun {
+            element: "run-0".to_string(),
+            conductor: 0,
+            length_m,
+        }],
+    }
+}
+
+#[test]
+fn a_wire_in_insulation_settles_on_kennellys_balance() {
+    let spec = network(
+        120.0,
+        &["end"],
+        vec![
+            impedance("run-0", "bus", "end", 0.0, 0.004),
+            impedance("load", "end", "gnd", 6.0, 0.0),
+        ],
+    );
+    // The first part of the same wire lies in air.
+    let installations = [in_air("room", "run-0", 20.0), in_insulation(15.0)];
+    let report = run(&spec, &installations, &controls()).unwrap();
+    let mut rises = Vec::new();
+    for (state, resistance, heat) in [
+        (&report.estimate, kennelly(), 1.0),
+        (&report.upper, kennelly() / 0.9, 1.05),
+    ] {
+        let [room, attic] = &state.conductors[..] else {
+            panic!("two parts");
+        };
+        assert_eq!((attic.cable.as_str(), attic.conductor), ("wire", 0));
+        // T - T_air = R I^2 r(T), with r linear in T.
+        let slope = 1.7241e-8 * 0.003_93 / 3.31e-6;
+        let drive = resistance * heat * attic.current_a * attic.current_a;
+        let hand = drive * copper(AIR_K) / (1.0 - drive * slope);
+        let own = attic.temperature_k - AIR_K;
+        println!(
+            "{{\"suite\":\"fs-acnet-thermal/fixed_point\",\"case\":\"in_insulation\",\
+             \"rise_k\":{own},\"by_hand_k\":{hand},\"current_a\":{}}}",
+            attic.current_a
+        );
+        assert!(
+            own > 20.0 && (own / hand - 1.0).abs() < 1.5e-2,
+            "{own} {hand}"
+        );
+        assert_near(room.current_a, attic.current_a, 0.0, "one current");
+        let series = room.resistance_ohm + 15.0 * copper(attic.temperature_k) + 6.0;
+        assert_near(
+            attic.current_a,
+            120.0 / series.hypot(0.004),
+            1e-6,
+            "current",
+        );
+        rises.push(own);
+    }
+    assert!(rises[1] > 1.1 * rises[0], "{rises:?}");
+    let [Temperatures::Air(_), Temperatures::Insulation(sections)] =
+        &report.estimate.installations[..]
+    else {
+        panic!("one in air and one in insulation");
+    };
+    assert_eq!(sections.len(), 1);
+    assert!(sections[0].heat_balance_w_per_m.abs() < 1e-6);
+
+    // The energy balance behind the stability question is of the same section.
+    let state = within(outcome(&spec, &installations, 500.0, None));
+    for (t, conductor) in state.temperatures_k.iter().zip(&report.estimate.conductors) {
+        assert_near(*t, conductor.temperature_k, 1e-3, "equilibrium");
+    }
+    assert!(state.stability.stable);
+}
+
+#[test]
+fn an_installation_in_insulation_is_refused_by_its_own_rule() {
+    let spec = network(
+        120.0,
+        &["end"],
+        vec![
+            impedance("run-0", "bus", "end", 0.0, 0.004),
+            impedance("load", "end", "gnd", 6.0, 0.0),
+        ],
+    );
+    let refused = |change: &dyn Fn(&mut PartConductor, &mut SectionUncertainty)| {
+        let mut installation = in_insulation(15.0);
+        let Cables::Insulation {
+            conductors,
+            uncertainty,
+            ..
+        } = &mut installation.cables
+        else {
+            panic!("in insulation");
+        };
+        change(&mut conductors[0], uncertainty);
+        run(&spec, &[installation], &controls()).unwrap_err()
+    };
+    let section = |e: ElectrothermalError| match e {
+        ElectrothermalError::Section {
+            installation,
+            source,
+        } => {
+            assert_eq!(installation, "attic");
+            *source
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        section(refused(&|_, rows| rows.film_rel = None)),
+        SectionError::MissingInput {
+            name: "uncertainty.film_rel"
+        }
+    );
+    let gone = section(refused(&|c, _| c.part = "wires".to_string()));
+    assert!(matches!(gone, SectionError::NoSuchPart { .. }), "{gone}");
+    let own = refused(&|c, _| c.heat.current_a = 9.0);
+    assert!(own.to_string().contains("the network"), "{own}");
+    let falling = refused(&|c, _| c.heat.resistance.reverse());
+    assert!(matches!(falling, ElectrothermalError::Cable { .. }));
+    // The table ends below the temperature the current needs.
+    let short = refused(&|c, _| c.heat.resistance[1] = (AIR_K + 5.0, copper(AIR_K + 5.0)));
+    assert!(
+        matches!(short, ElectrothermalError::OutsideResistance { ref cable, .. } if cable == "wire")
+    );
+}
+
+#[test]
+fn a_layer_whose_table_ends_first_shows_neither_a_state_nor_runaway() {
+    let spec = network(
+        120.0,
+        &["end"],
+        vec![
+            impedance("run-0", "bus", "end", 0.0, 0.004),
+            impedance("load", "end", "gnd", 2.0, 0.0),
+        ],
+    );
+    let mut installation = in_insulation(15.0);
+    let Cables::Insulation {
+        problem, controls, ..
+    } = &mut installation.cables
+    else {
+        panic!("in insulation");
+    };
+    problem.depth_m = 0.2;
+    problem.margin_m = 0.3;
+    controls.chords = 8;
+    let table = vec![(AIR_K - 20.0, LAYER_K), (AIR_K + 15.0, LAYER_K)];
+    problem.insulation = ConductivityTable::declared_curve(table).unwrap();
+    // Each step solves the section, so the search is a coarse one.
+    let search = StabilityControls {
+        least_current_step: 0.1,
+        transient_tolerance_k: 0.2,
+        ..search()
+    };
+    match searched(&spec, &[installation], 500.0, None, &search) {
+        Outcome::CardDomainExhausted { end, trajectory } => {
+            assert!(matches!(end, ElectrothermalError::Section { .. }), "{end}");
+            let last = trajectory.last().unwrap().temperatures_k[0];
+            assert!(last > AIR_K + 14.5 && last < AIR_K + 15.1, "{last}");
+        }
+        other => panic!("{other:?}"),
+    }
 }

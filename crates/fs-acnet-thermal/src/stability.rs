@@ -16,15 +16,13 @@
 use core::fmt;
 
 use fs_acnet::NetworkSpec;
-use fs_convection::cable::{CableError, cable_temperatures};
+use fs_convection::cable::CableError;
 use fs_exec::Cx;
 use fs_la::eigen_complex::eig;
 use fs_la::factor::{cholesky, lu};
 use fs_math::c64::C64;
 
-use crate::{
-    ElectrothermalControls, ElectrothermalError, Installation, Map, admit, invalid, refused,
-};
+use crate::{ElectrothermalControls, ElectrothermalError, Installation, Map, invalid};
 
 /// The most conductors in one stability question.
 pub const MAX_STABILITY_CONDUCTORS: usize = 64;
@@ -238,14 +236,15 @@ impl From<ElectrothermalError> for StabilityError {
 
 /// Whether a refusal means that the temperatures left a stated table.
 fn leaves_tables(e: &ElectrothermalError) -> bool {
-    matches!(
-        e,
+    match e {
         ElectrothermalError::OutsideResistance { .. }
-            | ElectrothermalError::Cable {
-                source: CableError::OutsideRange { .. },
-                ..
-            }
-    )
+        | ElectrothermalError::Cable {
+            source: CableError::OutsideRange { .. },
+            ..
+        } => true,
+        ElectrothermalError::Section { source, .. } => source.leaves_table(),
+        _ => false,
+    }
 }
 
 const NEWTON: StabilityError = StabilityError::NumericalNonconvergence {
@@ -689,6 +688,9 @@ impl<'a, 'cx, B: EnergyBalance> Search<'a, 'cx, B> {
             .map(|(q, c)| c / q.abs().max(1e-6))
             .fold(self.controls.end_time_s, f64::min);
         let shortest = 1e-9 * seconds;
+        // Kelvin per second: at first the one of the first step, then the last.
+        let first = 1.0 / seconds;
+        let mut pace = first;
         let mut time_s = 0.0;
         while trajectory.len() <= self.controls.max_time_steps {
             if time_s >= self.controls.end_time_s {
@@ -702,7 +704,15 @@ impl<'a, 'cx, B: EnergyBalance> Search<'a, 'cx, B> {
                 Ok(tried) => tried,
                 Err(StabilityError::Cancelled) => return Err(StabilityError::Cancelled),
                 Err(e) => {
-                    if seconds > shortest {
+                    // The end of a table is met once a step that would warm by
+                    // less than the transient's own error still leaves it.
+                    let least = match &e {
+                        StabilityError::Balance(end) if leaves_tables(end) => {
+                            (0.1 * tolerance / pace.max(first)).max(shortest)
+                        }
+                        _ => shortest,
+                    };
+                    if seconds > least {
                         seconds *= 0.25;
                         continue;
                     }
@@ -739,6 +749,7 @@ impl<'a, 'cx, B: EnergyBalance> Search<'a, 'cx, B> {
             }
             let change = distance(&next, &now);
             time_s += seconds;
+            pace = change / seconds;
             (now, leaving) = (next, heat);
             trajectory.push(TrajectoryPoint {
                 time_s,
@@ -798,27 +809,23 @@ impl<'a> ConductorBalance<'a> {
     /// with each run's heat capacity, J/(m K).
     ///
     /// # Errors
-    /// `Invalid`.
+    /// `Invalid`, and for cables in insulation `Cable`, `Section` and `Cancelled`.
     pub fn new(
         spec: &'a NetworkSpec,
         installations: &'a [Installation],
         controls: &'a ElectrothermalControls,
         capacity_j_per_m_k: Vec<f64>,
+        cx: &Cx<'_>,
     ) -> Result<Self, ElectrothermalError> {
-        let elements = admit(spec, installations, controls)?;
-        if capacity_j_per_m_k.len() != elements.len() {
+        let map = Map::new(spec, installations, controls, cx)?;
+        if capacity_j_per_m_k.len() != map.elements.len() {
             return Err(invalid(
                 "a heat capacity is needed for each conductor run",
                 "request",
             ));
         }
         Ok(Self {
-            map: Map {
-                spec,
-                installations,
-                controls,
-                elements,
-            },
+            map,
             capacity: capacity_j_per_m_k,
         })
     }
@@ -840,20 +847,7 @@ impl EnergyBalance for ConductorBalance<'_> {
         heat_w_per_m: &[f64],
         cx: &Cx<'_>,
     ) -> Result<Vec<f64>, ElectrothermalError> {
-        let mut all = Vec::with_capacity(heat_w_per_m.len());
-        for installation in self.map.installations {
-            let cables = &installation.cables.cables;
-            let heats: Vec<f64> = cables
-                .iter()
-                .zip(&heat_w_per_m[all.len()..])
-                .map(|(cable, q)| q + cable.heat.added_w_per_m)
-                .collect();
-            let state =
-                cable_temperatures(cx, &installation.cables, &self.map.controls.cable, &heats)
-                    .map_err(|source| refused(installation, source))?;
-            all.extend(state.cables.iter().map(|cable| cable.conductor_k));
-        }
-        Ok(all)
+        self.map.temperatures(heat_w_per_m, cx)
     }
 
     fn capacity(&self) -> &[f64] {

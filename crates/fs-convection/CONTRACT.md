@@ -642,6 +642,18 @@ insulation from one cross-section that holds all of them.
 - **Mesh.** `fs_mesh::planar::mesh_regions`, halved one to three times with new
   vertices on the true curves, and extruded by one layer. A section keeps its
   meshes, so several distributions of heat are solved with one operator.
+- **Prepared solutions.** Where every conductivity is a plain number, not a
+  table over temperatures (a sum would not notice that it leaves one),
+  `Section::prepare` solves once for each named part, and `solve` then adds those
+  solutions up. The answer is the same to the solver's tolerance.
+  `solve_signed` also takes heat out of a part, which a search over temperatures
+  asks for; `solve` refuses that.
+- **Upper limit.** `Section::ends` gives the section at the ends of its uncertain
+  conductivities and film coefficients (`SectionUncertainty`), on the same
+  meshes; the highest temperature among them is the limit within the rows. One
+  section is enough while both faces look at one temperature. Between two there
+  are four, since a wire with little heat is warmer behind a better film on the
+  warm side. Dimensions and surroundings have no row: they are as stated.
 - **Mesh error.** Every temperature comes with its change from the mesh before.
   The meshes approach the limit at second order. With heat in one part and
   conductivities that do not depend on temperature, that part's mean is too low
@@ -653,7 +665,9 @@ insulation from one cross-section that holds all of them.
 - **Tests** (`tests/cable_section.rs`): Kennelly's resistance of a buried
   cylinder; areas by hand; deeper insulation; one, two and three loaded cables of
   one bundle; equal effect of two conductors on each other; a conductivity that
-  rises with temperature between its two constant ends; refusals.
+  rises with temperature between its two constant ends; refusals; prepared
+  solutions against direct ones, and refusal beyond a stated range with or
+  without them; 27 sections within the rows, none warmer than the ends.
 - **No claim:** steady state only; long, straight, parallel cables; one uniform
   layer without framing; films as the caller states them; nothing about a rating.
 

@@ -9,11 +9,15 @@
 //!
 //! An iteration that does not settle is `acnet.numerical_nonconvergence`: a
 //! numerical outcome, and no statement about the cables.
+//!
+//! An installation with an `insulation` layer is read and written by
+//! `insulation`; the others are round cables in air.
 
 use fs_acnet::{AcNetError, NetworkSpec, NonlinearControls};
 use fs_acnet_thermal::{
-    ConductorRun, ConductorState, ElectrothermalControls, ElectrothermalError,
-    ElectrothermalReport, ElectrothermalState, Installation, InstallationBasis,
+    Cables, ConductorRun, ConductorState, ElectrothermalControls, ElectrothermalError,
+    ElectrothermalReport, ElectrothermalState, Installation, InstallationBasis, ModelBasis,
+    Temperatures,
 };
 use fs_conduction::ConductivityTable;
 use fs_convection::DiscrepancyBasis;
@@ -28,6 +32,9 @@ use super::prepare::Refusal;
 use super::{Failure, bad, field, in_cx, num, object, quote, refused, solve_failure, string};
 use crate::exit;
 use crate::json_read::JsonValue as J;
+
+mod insulation;
+mod stability;
 
 /// The request blocks that move the network away from the state whose
 /// temperatures are found, or that settle something of their own.
@@ -48,6 +55,7 @@ const ANOTHER_STATE: [&str; 10] = [
 pub(super) struct Thermal {
     installations: Vec<Installation>,
     controls: ElectrothermalControls,
+    stability: Option<stability::Asked>,
 }
 
 /// The block, when the request has one. `loads` is its `nonlinear` controls,
@@ -68,6 +76,7 @@ pub(super) fn parse(
         "cable",
         "air_properties",
         "installations",
+        "stability",
     ];
     object(block, &keys, "thermal")?;
     if !matches!(field(block, "enabled", "thermal")?, J::Bool(true)) {
@@ -110,15 +119,34 @@ pub(super) fn parse(
         },
         loads,
     };
-    let air = air_table(block)?;
-    let installations = items(block, "installations", "thermal")?
+    // Cables in insulation meet no air of their own, so a request with no others
+    // may leave the table out.
+    let places = items(block, "installations", "thermal")?;
+    let buried = |place: &J| place.get("insulation").is_some();
+    let air = if block.get("air_properties").is_none() && places.iter().all(buried) {
+        None
+    } else {
+        Some(air_table(block)?)
+    };
+    let installations = places
         .iter()
         .enumerate()
-        .map(|(i, value)| installation(value, &format!("thermal.installations[{i}]"), &air))
-        .collect::<Result<_, _>>()?;
+        .map(|(i, value)| {
+            let path = format!("thermal.installations[{i}]");
+            match &air {
+                Some(air) if !buried(value) => installation(value, &path, air),
+                _ => insulation::installation(value, &path),
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let stability = block
+        .get("stability")
+        .map(|asked| stability::parse(asked, &installations))
+        .transpose()?;
     Ok(Some(Thermal {
         installations,
         controls,
+        stability,
     }))
 }
 
@@ -195,24 +223,29 @@ fn installation(value: &J, path: &str, air: &AirTable) -> Result<Installation, F
         .collect::<Result<(Vec<_>, Vec<_>), _>>()?;
     Ok(Installation {
         id: string(value, "id", path)?,
-        cables: CableProblem {
-            cables,
-            raceway: value
-                .get("raceway")
-                .map(|r| raceway(r, &format!("{path}.raceway")))
-                .transpose()?,
-            emissivity: number(value, "emissivity", path)?,
-            surroundings: CableSurroundings {
-                properties: air.clone(),
-                air_k: number(value, "air_k", path)?,
-                gravity_m_s2: number(value, "gravity_m_s2", path)?,
-                exposure: exposure(field(value, "exposure", path)?, &format!("{path}.exposure"))?,
+        cables: Cables::Air {
+            problem: CableProblem {
+                cables,
+                raceway: value
+                    .get("raceway")
+                    .map(|r| raceway(r, &format!("{path}.raceway")))
+                    .transpose()?,
+                emissivity: number(value, "emissivity", path)?,
+                surroundings: CableSurroundings {
+                    properties: air.clone(),
+                    air_k: number(value, "air_k", path)?,
+                    gravity_m_s2: number(value, "gravity_m_s2", path)?,
+                    exposure: exposure(
+                        field(value, "exposure", path)?,
+                        &format!("{path}.exposure"),
+                    )?,
+                },
             },
+            uncertainty: uncertainty(
+                field(value, "uncertainty", path)?,
+                &format!("{path}.uncertainty"),
+            )?,
         },
-        uncertainty: uncertainty(
-            field(value, "uncertainty", path)?,
-            &format!("{path}.uncertainty"),
-        )?,
         runs,
     })
 }
@@ -406,11 +439,27 @@ pub(super) fn settle(
     spec: &NetworkSpec,
     thermal: &Thermal,
 ) -> Result<(NetworkSpec, String), Refusal> {
+    // The question first: where it finds no operating point, or the iteration
+    // does not settle at the one it finds, the refusal says what it found.
+    let answer = match &thermal.stability {
+        Some(asked) => Some(asked.answer(spec, thermal)?),
+        None => None,
+    };
     let report = in_cx(|cx| {
         fs_acnet_thermal::solve_electrothermal(spec, &thermal.installations, &thermal.controls, cx)
     })
-    .map_err(|e| refusal(&e))?;
-    let fields = render(&report, thermal)?;
+    .map_err(|e| {
+        let mut refusal = refusal(&e);
+        if let Some(answer) = &answer {
+            refusal.fields.push_str(&answer.fields);
+        }
+        refusal
+    })?;
+    if let Some(answer) = &answer {
+        answer.is_of(&report.estimate)?;
+    }
+    let answered = answer.map(|answer| answer.fields).unwrap_or_default();
+    let fields = render(&report, thermal, &answered)?;
     Ok((report.estimate.spec, fields))
 }
 
@@ -487,6 +536,10 @@ fn refusal(e: &ElectrothermalError) -> Refusal {
             ),
             source => because(cable_code(source), String::new()),
         },
+        ElectrothermalError::Section {
+            installation,
+            source,
+        } => insulation::refusal(installation, source, e.to_string()),
     }
 }
 
@@ -514,7 +567,12 @@ fn cable_failure(e: &CableError, path: &str) -> Failure {
     }
 }
 
-fn render(report: &ElectrothermalReport, thermal: &Thermal) -> Result<String, Failure> {
+/// `answered` is the stability question's own member, after a comma, or empty.
+fn render(
+    report: &ElectrothermalReport,
+    thermal: &Thermal,
+    answered: &str,
+) -> Result<String, Failure> {
     let c = &thermal.controls;
     let gain = match &report.gain {
         None => "null".to_string(),
@@ -535,7 +593,7 @@ fn render(report: &ElectrothermalReport, thermal: &Thermal) -> Result<String, Fa
         .map(|(i, basis)| self::basis(basis, &format!("thermal.bases[{i}]")))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(format!(
-        "\"thermal\":{{\"estimate\":{},\"upper\":{},\"bases\":[{}],\"iteration_gain\":{gain},\"controls\":{{\"temperature_tolerance_k\":{},\"max_iterations\":{},\"damping\":{},\"cable\":{{\"temperature_tolerance_k\":{},\"max_solves\":{},\"temperature_range_k\":[{},{}]}}}},\"no_claim\":{}}},",
+        "\"thermal\":{{\"estimate\":{},\"upper\":{},\"bases\":[{}],\"iteration_gain\":{gain},\"controls\":{{\"temperature_tolerance_k\":{},\"max_iterations\":{},\"damping\":{},\"cable\":{{\"temperature_tolerance_k\":{},\"max_solves\":{},\"temperature_range_k\":[{},{}]}}}},\"no_claim\":{}{}}},",
         state(&report.estimate, thermal, "thermal.estimate")?,
         state(&report.upper, thermal, "thermal.upper")?,
         bases.join(","),
@@ -547,6 +605,7 @@ fn render(report: &ElectrothermalReport, thermal: &Thermal) -> Result<String, Fa
         num(c.cable.temperature_range_k[0], "thermal.controls")?,
         num(c.cable.temperature_range_k[1], "thermal.controls")?,
         quote(report.no_claim),
+        answered,
     ))
 }
 
@@ -563,7 +622,13 @@ fn state(state: &ElectrothermalState, thermal: &Thermal, path: &str) -> Result<S
         .zip(&state.installations)
         .enumerate()
         .map(|(i, (at, temperatures))| {
-            installed(&at.id, temperatures, &format!("{path}.installations[{i}]"))
+            let path = format!("{path}.installations[{i}]");
+            match temperatures {
+                Temperatures::Air(cables) => installed(&at.id, cables, &path),
+                Temperatures::Insulation(sections) => {
+                    insulation::installed(&at.id, sections, &path)
+                }
+            }
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(format!(
@@ -613,7 +678,17 @@ fn installed(id: &str, t: &CableTemperatures, path: &str) -> Result<String, Fail
 }
 
 fn basis(basis: &InstallationBasis, path: &str) -> Result<String, Failure> {
-    let film = match &basis.film {
+    let (film, film_uncertainty, u) = match &basis.model {
+        ModelBasis::Air {
+            film,
+            film_uncertainty,
+            uncertainty,
+        } => (film, film_uncertainty, uncertainty),
+        ModelBasis::Insulation { uncertainty } => {
+            return insulation::basis(&basis.id, uncertainty, path);
+        }
+    };
+    let film = match film {
         None => "null".to_string(),
         Some(film) => {
             let (driver, name, value) = match film.driver {
@@ -631,8 +706,7 @@ fn basis(basis: &InstallationBasis, path: &str) -> Result<String, Failure> {
             )
         }
     };
-    let correlations = basis
-        .film_uncertainty
+    let correlations = film_uncertainty
         .iter()
         .map(|row| {
             let basis = match row.basis {
@@ -647,7 +721,6 @@ fn basis(basis: &InstallationBasis, path: &str) -> Result<String, Failure> {
             ))
         })
         .collect::<Result<Vec<_>, Failure>>()?;
-    let u = &basis.uncertainty;
     let rows = [
         ("air_properties_rel", u.air_properties_rel),
         ("emissivity_abs", u.emissivity_abs),

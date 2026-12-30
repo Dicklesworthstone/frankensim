@@ -372,6 +372,32 @@ impl ConductorHeat {
         let (a, b) = (pair[0], pair[1]);
         Some(((temperature_k - a.0) / (b.0 - a.0)).mul_add(b.1 - a.1, a.1))
     }
+
+    /// Whether these numbers can belong to a conductor.
+    ///
+    /// # Errors
+    /// `Invalid` for a negative current or heat, and for a resistance without
+    /// two points in rising temperature that are positive and do not fall.
+    pub fn check(&self) -> Result<(), CableError> {
+        if !not_negative(self.current_a) || !not_negative(self.added_w_per_m) {
+            return Err(invalid("a current and added heat must not be negative"));
+        }
+        if self.resistance.len() < 2
+            || !self
+                .resistance
+                .iter()
+                .all(|&(t, r)| positive(t) && positive(r))
+            || !self
+                .resistance
+                .windows(2)
+                .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 <= pair[1].1)
+        {
+            return Err(invalid(
+                "a conductor's resistance needs two or more points in rising temperature, positive and not falling",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// A solid round conductor in concentric layers. No layers means a bare one.
@@ -794,25 +820,7 @@ fn admit_cable(cable: &RoundCable) -> Result<(), CableError> {
     if !cable.layers.iter().all(|layer| positive(layer.thickness_m)) {
         return Err(invalid("a layer's thickness must be finite and positive"));
     }
-    let heat = &cable.heat;
-    if !not_negative(heat.current_a) || !not_negative(heat.added_w_per_m) {
-        return Err(invalid("a current and added heat must not be negative"));
-    }
-    if heat.resistance.len() < 2
-        || !heat
-            .resistance
-            .iter()
-            .all(|&(t, r)| positive(t) && positive(r))
-        || !heat
-            .resistance
-            .windows(2)
-            .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 <= pair[1].1)
-    {
-        return Err(invalid(
-            "a conductor's resistance needs two or more points in rising temperature, positive and not falling",
-        ));
-    }
-    Ok(())
+    cable.heat.check()
 }
 
 fn admit_raceway(
@@ -1090,7 +1098,10 @@ impl Cylinder {
     }
 }
 
-fn scaled(table: &ConductivityTable, factor: f64) -> Result<ConductivityTable, ConductionError> {
+pub(crate) fn scaled(
+    table: &ConductivityTable,
+    factor: f64,
+) -> Result<ConductivityTable, ConductionError> {
     match table.knots() {
         [(_, value)] => ConductivityTable::declared(value * factor),
         knots => {
