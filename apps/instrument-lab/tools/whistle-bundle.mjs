@@ -26,7 +26,7 @@ import {specimen,ratio,observe,centre} from "../src/tin-whistle/concert.ts";
 const root=fileURLToPath(new URL("../",import.meta.url));
 const publish=process.argv[1].endsWith("build-whistle.mjs");
 // Edition 24. Blind listeners preferred it to edition 25 (maid-on-the-green.md, Measurements and listening).
-const reviewed="5fd78ee221cadd717d967fd15af73b9a227547b04e29b34340822381aed4b059";
+const reviewed="ad9373ab14d31946eb590c6466cf723a68bda3ac5a318534dba65e332e3f85ee";
 const cache=resolve(process.env.BIG_SCRATCH||tmpdir(),"frankensim-whistle",reviewed);
 const [mode,input,output,transport="local"]=publish?
   ["page",process.env.WHISTLE_LIBRARY||cache,process.argv[2],"web"]:process.argv.slice(2);
@@ -99,10 +99,10 @@ function pack(id) {
   if(stereo && (stereo.length!==n*1024||!floats(stereo).every(x=>Math.abs(x)<2.5)))
     throw Error("Bad pair");
   const digest=hash(Buffer.concat([geometry,direct,frames,envelope,...stereo?[stereo]:[]]));
-  function asset(tag,data,binding=digest) {
+  function asset(tag,data,binding=digest,level=2) {
     const raw=Buffer.concat([Buffer.from("AIR1"+binding),data]);
     const sha=hash(raw);
-    const zipped=gzipSync(raw,{level:2});
+    const zipped=gzipSync(raw,{level});
     if(transport==="web"){
       const path=id+"/"+tag+"-"+sha+".bin";
       if(zipped.length>=25*1024*1024)throw Error("Split "+tag);
@@ -212,9 +212,9 @@ function pack(id) {
   if(gold&&wall.hoopRatio*peakPa>=wall.tube.proof)throw Error("Exceeded hoop proof stress");
   if(!common.has(size)){
     const mesh=heads(base,g),meshTag=hash(mesh);
-    const compressed=meshBytes(Uint8Array.from(mesh).buffer,false);
-    if(hash(new Uint8Array(meshBytes(compressed.slice(0),true)))!==meshTag)throw Error("Lossy mesh");
-    common.set(size,{meshTag,head:asset("mesh",new Uint8Array(compressed),meshTag)});
+    const packed=meshBytes(Uint8Array.from(mesh).buffer,false);
+    if(hash(new Uint8Array(meshBytes(packed,true)))!==meshTag)throw Error("Lossy mesh");
+    common.set(size,{meshTag,head:asset("mesh",new Uint8Array(packed),meshTag,9)});
   }
   if(!common.has("device"))common.set("device",asset("device",wasm,src.solver));
   const rays=room?pages.map((_,j)=>asset("rays"+j,Buffer.concat([

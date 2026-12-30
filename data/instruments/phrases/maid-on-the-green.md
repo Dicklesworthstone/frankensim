@@ -826,7 +826,8 @@ To hear edition 25 or a new solve, use `pack` without the trailing
 `web` argument and then `node tools/whistle-bundle.mjs page LIBRARY NEW_PREVIEW`.
 This file-based preview uses scripts to transport the compressed data.
 The web builder accepts only the manifest of edition 24, whose digest
-begins `5fd78ee2`. It refuses the edition 25 library packed above.
+begins `ad9373ab`. It refuses the edition 25 library packed above.
+On 30 December 2026 only the packing of its two meshes changed.
 
 ### Edition 25 replay identities
 
@@ -915,7 +916,7 @@ JS
 | Gold E♭ performance | `6f6a6e6446291dc2e4b2c09823ca811635dddd90c2e7e177711b94e00307577b` |
 | Standard interleaved stereo float32, Pa / 2.5 | `73b07b641700dedada1421211c39bee22dbc7e67366a48e4f7ff55929e744591` |
 | Gold interleaved stereo float32, Pa / 2.5 | `6819340a3ed706fcb8b37268c37546ad1755ad52c475d484008bf60e7775ff79` |
-| Web library manifest | `5fd78ee221cadd717d967fd15af73b9a227547b04e29b34340822381aed4b059` |
+| Web library manifest | `ad9373ab14d31946eb590c6466cf723a68bda3ac5a318534dba65e332e3f85ee` |
 | Live duct before adding the player | `97021e3340d34889e49d84003845718ac247e178e813a31c91fb0b90f3b987e2` |
 | Independent-finger player | `85421d3e13a9a0a357da6a9a9d0afd22095753d36e8ab2741e639ed4144c81c5` |
 | Live device with player | `bf1a26b8169efb38d6a87a471065a72af1f612298011bca3123e137b0c3bdb37` |

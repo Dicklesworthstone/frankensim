@@ -288,9 +288,11 @@ test("the median cut and the ramp meet along a sharp, continuous edge",()=>{
   }
 });
 
-test("mesh predictors preserve signed zeros, arbitrary floats and decreasing indices",()=>{
-  const part=[9,3,0x80000000,1,2,3,0xffffffff,0,42,51,62,2,0,1];
-  const data=Uint32Array.from([...part,...part]);
+test("mesh packing preserves signed zeros, arbitrary floats and leaping indices",()=>{
+  const data=Uint32Array.from([
+    9,3,0x80000000,1,2,3,0xffffffff,0,42,51,62,2,0,1,
+    12,6,0,0x7fffffff,0xff800000,0x80000000,0x80000001,0x7f800000,1,0xffffffff,0x3f800000,0xbf800000,0,0,
+    0xffffffff,0,0x80000000,0x7fffffff,3,4]);
   const wires=meshBytes(data.buffer.slice(0),false);
   assert.notDeepEqual(new Uint32Array(wires),data);
   assert.deepEqual(new Uint32Array(meshBytes(wires,true)),data);
