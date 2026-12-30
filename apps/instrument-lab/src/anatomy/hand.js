@@ -1023,7 +1023,10 @@ const arcEnds=[0,HALF-WEB,2*HALF-3*WEB,3*HALF-5*WEB,WING];
 // the thumb that faces it: column `face` of the thumb meets the border `lag`
 // columns further on. The web reaches `rise` mm along the index around
 // column `volar`. `bound` is the freedom of the skin over the carpus.
-const webbing=[{face:18.5,lag:8,volar:-13,rise:14,bound:.5},{face:22,lag:-3,volar:-10,rise:20,bound:.6}];
+// The short muscles of the thumb arise from the wrist crease and across the
+// radial half of the palm: the opening starts there, `heel` columns farther
+// into the palm, and the muscle stands `full` mm out towards the little finger.
+const webbing=[{face:18.5,lag:8,volar:-13,rise:14,bound:.8,heel:18,full:8},{face:22,lag:-3,volar:-10,rise:20,bound:.6,heel:6,full:0}];
 
 // The transverse profile is fixed in its own section plane. Transport
 // that plane with the radial twist before the web and skin relax.
@@ -1067,10 +1070,11 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus,sewn){
   // opening and thenar pad across the wrist on the second hand.
   const mirrored=wraps&&!left&&!open;
   if(open)thumb.space=firstSpace(thumb,rays[1]);
-  const cols=open?28:24;
-  const start=open?(left?WING-15:RIM-13):left?WING:mirrored?RIM-cols:RIM-13;
+  const heel=open&&sewn?sewn.heel:0;
+  const cols=open?28+heel:24;
+  const start=open?(left?WING-15:RIM-13-heel):left?WING:mirrored?RIM-cols:RIM-13;
   const volar=(left||mirrored)&&!open;
-  const first=volar?5:7,last=first+8;
+  const first=volar||heel?5:7,last=volar?13:15;
   // Draw the end of the opening out towards the knuckle of the index.
   const glide=(rim,u)=>rim.forEach((k,i)=>{
     const column=left?WING-i:i>WING?i-RIM:i;
@@ -1178,6 +1182,10 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus,sewn){
         pt.lerp(inset,1-t);
         pt.addScaledVector(normal,bridge*(dorsal*6.4-2.2*max(0,-radial.dot(normal))));
         pt.addScaledVector(span,(left?-1:1)*bridge*(3.5+2*dorsal));
+        if(heel){
+          const ulnar=left?1:-1,w=t**.6;
+          pt.addScaledVector(span,ulnar*sewn.full*4*w*(1-w)*smooth(ulnar*radial.dot(span)));
+        }
       }else if(!wraps){
         pt.lerp(outline[j],1-t);
         // Arch the web before it meets the index. Lofting it straight
