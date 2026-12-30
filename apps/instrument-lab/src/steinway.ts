@@ -106,6 +106,7 @@ async function changeEdition(kind:Edition,mic:Mic){
   const pos=old?.position()??0;
   old?.pause();loading=true;listeningControls();clearError();report();
   byId("recital").inert=byId("score").inert=button("perform").disabled=true;
+  if(!old){write("state","Opening the score…");status("Preparing the instrument…");}
   let next:Recital|undefined;
   try{
     const model=old?.model.meta.kind===kind?old.model:await readModel(kind);
@@ -150,7 +151,10 @@ async function changeEdition(kind:Edition,mic:Mic){
   }catch(e){
     next?.dispose();onError(e);
     if(old){select("edition").value=old.model.meta.kind;select("mic").value=old.mic;if(continuePlaying)old.play();}
-    else status("The score could not load. Reload to try again.");
+    else{
+      status("The score could not load.");
+      control("loading","Try again",()=>void changeEdition(kind,mic));
+    }
   }finally{
     if(id===version){
       loading=false;listeningControls();
@@ -581,7 +585,11 @@ window.addEventListener("keydown",e=>{
   }
 });
 window.addEventListener("resize",invalidate);
-window.addEventListener("online",()=>{if(error&&recital){clearError();report();}});
+window.addEventListener("online",()=>{
+  if(!error)return;
+  if(recital){clearError();report();}
+  else void changeEdition("grand","hall");
+});
 document.addEventListener("visibilitychange",()=>{
   if(!document.hidden&&recital?.playing&&recital.rate===1&&output().state!=="running")void output().resume().catch(()=>{});
 });
