@@ -33,6 +33,8 @@ const sliders=[$('dynamic'),$('pressure'),$('vibrato')]
 const tremoloRate=$('tremoloRate')
 const contactPoint=$('contactPoint'),autoContact=$('autoContact')
 let automatic=true
+// These numbers move with every stroke. Nobody wants each of them read out.
+for(const o of document.querySelectorAll('output'))o.setAttribute('aria-live','off')
 function showDistance(mm){
   const value=mm.toFixed(1)+' mm'
   if($('distance').value!==value)$('distance').value=value
@@ -149,11 +151,23 @@ function loadModel(){
   return soundModel??=(async()=>{
     const url=beside('model')
     if(!url)return bytes('model')
-    const answer=await fetch(url,{priority:'low'})
-    if(!answer.ok)throw Error('The strings and room did not load.')
-    return new Uint8Array(await answer.arrayBuffer())
+    // A lost line is waited out. The file's name carries its digest.
+    return line.insistOn(url,async file=>{
+      if(!url.includes('-'+(await line.sha256(file)).slice(0,12)+'.'))throw Error('The strings and room arrived damaged.')
+      return new Uint8Array(file)
+    })
   })().catch(error=>{soundModel=undefined;throw error})
 }
+let lost=false
+function sayPreparing(){
+  message(lost?'The connection was lost. The violin will be ready as soon as it is back.':'Preparing strings and room…')
+}
+line.onLine(gone=>{
+  lost=gone
+  // A tap must not sound long after it was made.
+  if(lost)startupTaps.clear()
+  if(opening&&!ready)sayPreparing()
+})
 // Have the first note ready, except where the download may cost money.
 if(!touch.matches&&!navigator.connection?.saveData)loadModel().catch(()=>{})
 const startupTaps=new Map()
@@ -287,7 +301,7 @@ function release(id,cancelled=false,releaseFrames=0){
   // a touch during startup must not add a second bow to the first chord.
   // Melody has one voice. Releasing an underlying key on a different
   // string must not replace the most recent completed tap.
-  if(!ready&&!cancelled&&playing.get(h.string)===h&&!(melody?startupTaps.size:startupTaps.has(h.string))){
+  if(!ready&&!lost&&!cancelled&&playing.get(h.string)===h&&!(melody?startupTaps.size:startupTaps.has(h.string))){
     startupTaps.set(h.string,{...h,bow:melody?bowCommand():undefined})
   }
   sync(cancelled?h.string:undefined,true,undefined,undefined,releaseFrames)
@@ -623,7 +637,7 @@ function enable(){
       if(!running){stop();resetMeters()}
     }
     const awake=ctx.resume()
-    if(!ready)message('Preparing strings and room…')
+    if(!ready)sayPreparing()
     opening=Promise.all([awake,ready?null:boot(ctx)]).then(()=>{
       if(ctx!==context)return
       if(ctx.state!=='running'){
@@ -988,6 +1002,8 @@ if(offerMidi){
 $('stop').onclick=stop
 window.addEventListener('keydown',e=>{
   if(e.code==='Escape')stop()
+  // While Command is down a Mac does not report that a letter was let go.
+  if(e.key==='Meta')for(const id of [...held.keys()])if(map.has(id))release(id)
   if(e.metaKey||e.ctrlKey||e.altKey)return
   if(held.size&&e.code.startsWith('Arrow')&&!['INPUT','SELECT'].includes(e.target.tagName)){
     e.preventDefault()
@@ -1069,7 +1085,7 @@ function updateStage(p,lane,stops){
 }
 async function openStage(){
   const file=beside('stageCode')
-  if(file)return (await import(file)).start(instrument,setup,state3d,requestStage)
+  if(file)return (await line.program(()=>import(file))).start(instrument,setup,state3d,requestStage)
   // Decode directly into a byte array. Expanding a multi-megabyte string
   // into individual JS characters needlessly spikes Safari's heap.
   const stream=new Blob([bytes('stageCode')]).stream().pipeThrough(new DecompressionStream('gzip'))
@@ -1113,7 +1129,8 @@ function chooseStage(next){
     view=-1
     showStage()
     state3d.hidden=false
-    state3d.textContent='3D unavailable · Play still works'
+    state3d.textContent=error instanceof line.LineError?'The 3D view did not arrive. Choose it again to retry.'
+      :'3D unavailable · Play still works'
   }).finally(()=>{preparing=undefined})
 }
 for(const button of angles)button.onclick=()=>chooseStage(+button.dataset.view)

@@ -105,11 +105,15 @@ const style=output.find(file=>file.type==='asset'&&file.fileName.endsWith('.css'
 if(output.length!==2||!chunk||!style||!chunk.exports.includes('start')||
   !Object.keys(chunk.modules).some(k=>k.endsWith('/franken_threed/tools/ingest/three_renderer.mjs')))
   throw Error('Expected the self-contained FrankenThreeD stage')
-// The page is one classic script. Carry the shared MIDI modules beside it.
-const midi=await build({root,configFile:false,publicDir:false,logLevel:'warn',
-  build:{write:false,lib:{entry:resolve(root,'src/violinMidi.ts'),formats:['iife'],name:'violinMidi'}}})
-const midiCode=(Array.isArray(midi)?midi[0]:midi).output[0].code
-if(midiCode.includes('</script'))throw Error('MIDI code would close its own script tag')
+// The page is one classic script. Carry the shared modules beside it.
+async function shared(entry,name){
+  const made=await build({root,configFile:false,publicDir:false,logLevel:'warn',
+    build:{write:false,lib:{entry:resolve(root,'src',entry),formats:['iife'],name}}})
+  const {code}=(Array.isArray(made)?made[0]:made).output[0]
+  if(code.includes('</script'))throw Error(entry+' would close its own script tag')
+  return code
+}
+const modules=await shared('violinMidi.ts','violinMidi')+await shared('insist.ts','line')
 // Concert geometry in metres from cello_shell.setup and violin_fields.
 // The acoustic card supplies the four bow stations and speaking lengths.
 const setup={
@@ -180,7 +184,7 @@ const vars={
   REST:JSON.stringify([...new Float32Array(v.memory.buffer,v.pose(),48)]),
   STYLE:read('src/violinLive.css')+read('src/violinInsets.css')+Buffer.from(style.source).toString('utf8'),
   PLAYER:read('src/violinLive.js'),
-  WORKLET:read('src/violin.worklet.js'), MIDI:midiCode,
+  WORKLET:read('src/violin.worklet.js'), MODULES:modules,
   BODY:fs.readFileSync(resolve(root,'src/violinBody.webp')).toString('base64'),
   WASM:bytes.toString('base64'), MODEL:part('model','bin',Buffer.concat([Buffer.from(assembly.buffer),...kernels])),
   STUDIO:(process.env.VIOLIN_STUDIO||'https://frankensim.org/violin/')

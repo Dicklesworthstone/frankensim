@@ -100,7 +100,7 @@
 <label for="pressure">Pressure <output id="pval"></output><input id="pressure" type="range" min="65" max="130" value="100"></label>
 <label for="vibrato">Vibrato <output id="vval"></output><input id="vibrato" type="range" value="64"></label>
 <div id="contactControl">
-<div><label for="contactPoint">From bridge</label><output id="distance" for="contactPoint" aria-live="off">26 mm</output><button id="autoContact" aria-pressed="true" title="Follow the natural path of the bow">Auto</button></div>
+<div><label for="contactPoint">From bridge</label><output id="distance" for="contactPoint">26 mm</output><button id="autoContact" aria-pressed="true" title="Follow the natural path of the bow">Auto</button></div>
 <input id="contactPoint" type="range" min="20" max="42" value="26" aria-describedby="pointHelp">
 </div>
 <div class="row"><span>Slide between notes</span><button class="switch" id="glide" aria-label="Slide between notes" aria-pressed="false">Off</button></div>
@@ -197,6 +197,6 @@
 <script id="wasm" type="application/octet-stream">@@WASM@@</script>
 <script id="worklet" type="text/plain">@@WORKLET@@</script>
 <script id="stageCode" type="application/octet-stream"@@STAGE@@</script>
-<script>@@MIDI@@</script>
+<script>@@MODULES@@</script>
 <script>@@PLAYER@@</script>
 </body></html>

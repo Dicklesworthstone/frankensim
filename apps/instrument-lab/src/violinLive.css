@@ -93,6 +93,8 @@ button:hover{border-color:var(--sun)}
 }
 #picture{position:relative;height:clamp(200px,29vh,316px);background:radial-gradient(ellipse at 40% 45%,#58342370,transparent 62%),linear-gradient(116deg,#151919,#0a1418 78%)}
 #picture{touch-action:none;user-select:none;-webkit-user-select:none;cursor:crosshair;overflow:hidden}
+/* In 3D a sideways drag turns the view and an upward one scrolls the page. */
+#picture:has(#instrument:not([hidden])){touch-action:pan-y}
 #picture svg{width:100%;height:100%;pointer-events:none;filter:drop-shadow(0 9px 9px #0008)}
 #fingers circle:not([cx]){visibility:hidden}
 #gesture{position:absolute;width:25px;height:25px;border-radius:50%;transform:translate(-50%,-50%);border:2px solid var(--sea);box-shadow:0 0 12px #70ffee80;pointer-events:none}
@@ -209,7 +211,6 @@ summary{cursor:pointer;color:var(--cream)}details p{margin:12px 0 0;max-width:90
  #meter{margin-top:14px}#bowTrail{border-top:0}
  #controls{order:2;border-radius:13px;margin-top:12px}
  #player,main>details,main>footer{order:3}
- #stageLeft:has(#instrument:not([hidden])) #picture{touch-action:pan-y}
  header{height:40px}header a span,#stop kbd,.hints,.caption{display:none}
  #heading{margin:9px 0 6px;flex-wrap:wrap;gap:8px}
  h1{font-size:29px}.eyebrow{font-size:10px;margin-bottom:3px}

@@ -84,7 +84,7 @@ try{
   page.setDefaultTimeout(20000)
   await page.goto(url||'http://127.0.0.1:'+server.httpServer.address().port+'/violin/live/')
   const text=id=>page.innerText(id)
-  const settle=ms=>page.waitForTimeout(ms)
+  const settle=ms=>page.waitForTimeout(ms),lost=route=>route.abort()
   const wide=()=>page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)
   const loadAt=loaded=>page.waitForFunction(loaded=>{
     const n=parseFloat(document.querySelector('#load').textContent)
@@ -211,19 +211,17 @@ try{
     assert.equal(await page.isHidden('#midiHelp'),true)
     assert.equal(await page.isVisible('#noMidi'),true)
     // A phone asks for the acoustic paths with the first sound, not on
-    // arrival. A download that fails can be tried again.
-    const asked=[]
-    page.on('request',r=>{if(/\/model-\w+\.bin$/.test(r.url()))asked.push(r.url())})
+    // arrival. A line that is down is waited out. A tap from before the
+    // wait does not sound after it.
     await settle(1500)
     assert.equal(await page.evaluate(()=>performance.getEntriesByType('resource').filter(r=>/\/model-/.test(r.name)).length),0)
-    await page.route('**/model-*.bin',r=>r.abort(),{times:1})
-    await page.tap('#start')
-    await page.waitForFunction(()=>document.querySelector('#start').textContent==='Retry sound')
-    assert.match(await text('#message'),/Audio unavailable/)
-    await page.tap('#start')
+    await page.route('**/model-*.bin',lost)
+    await page.tap('#melody button[data-midi="57"]')
+    await page.waitForFunction(()=>document.querySelector('#message').textContent.startsWith('The connection was lost'))
+    await page.unroute('**/model-*.bin',lost)
     await page.waitForFunction(()=>document.querySelector('#start').textContent==='Sound on')
-    assert.equal(asked.length,2)
     assert.match(await text('#message'),/Hold a note/)
+    await settle(400)
     // A tap can start and finish between two force readouts. The
     // analyser keeps 341 ms of the actual output, including the attack.
     assert.equal(await page.evaluate(()=>level()),0)
@@ -233,9 +231,29 @@ try{
     await page.keyboard.down('KeyB')
     await settle(900)
     assert(await page.evaluate(()=>level())>1e-4)
-    await page.keyboard.up('KeyB')
+    // A Mac does not report the key-up of a letter while Command is down.
+    await page.keyboard.down('Meta')
     await loadAt(false)
+    await page.keyboard.up('Meta')
+    await page.keyboard.up('KeyB')
+    assert.equal(await page.locator('output:not([aria-live=off])').count(),0)
     await heldStrokes()
+    // The 3D code did not arrive. The same button asks for it again, and
+    // the picture lets a thumb scroll the page.
+    const second=await browser.newPage({viewport:{width:844,height:390},hasTouch:true,isMobile:true})
+    second.setDefaultTimeout(60000)
+    second.on('pageerror',e=>errors.push(e.message))
+    await second.route('**/stage-*.js',lost)
+    await second.goto(page.url())
+    await second.tap('[data-view="0"]')
+    await second.waitForFunction(()=>document.querySelector('#renderState').textContent.startsWith('The 3D view did not arrive'))
+    await second.unroute('**/stage-*.js',lost)
+    await second.tap('[data-view="0"]')
+    await second.waitForSelector('#instrument[data-ready]')
+    for(const id of ['#instrument','#picture'])
+      assert.equal(await second.locator(id).evaluate(e=>getComputedStyle(e).touchAction),'pan-y')
+    await second.screenshot({path:prefix+'-side.png'})
+    await second.close()
   }else{
     const midi=(...a)=>page.evaluate(a=>window.midi(...a),a)
     const pitch=async hz=>{
