@@ -127,7 +127,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   };
 
   let head:ReturnType<typeof airway>|undefined,trunk:ReturnType<typeof lungs>|undefined,skeleton:ReturnType<typeof xray>|undefined;
-  let horn:Trumpet|undefined,who:Player|undefined,focus:Focus="whole",zoom=1,yaw=0,pitch=0,open=false,bent=false,shown="",posed="",covered=0,below=0,above=0;
+  let horn:Trumpet|undefined,coat:Finish="silver",who:Player|undefined,focus:Focus="whole",zoom=1,yaw=0,pitch=0,open=false,bent=false,shown="",posed="",covered=0,below=0,above=0;
   const target=v(),drift=v();
   const places=():Record<Focus,View>=>{
     const l=horn!.layout,m=mouth();
@@ -158,7 +158,8 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     const kept=horn&&{target:target.clone(),drift:drift.clone(),zoom,yaw,pitch};
     if(horn){scene.remove(horn.root);horn.dispose();}
     if(who){scene.remove(who.root);who.dispose();who=undefined;}
-    horn=trumpet(bore,finish);horn.cut(open);scene.add(horn.root);shown=posed="";
+    if(finish!==coat)head?.plate(finish);
+    coat=finish;horn=trumpet(bore,finish);horn.cut(open);scene.add(horn.root);shown=posed="";
     if(kept){target.copy(kept.target);drift.copy(kept.drift);({zoom,yaw,pitch}=kept);}else reset();
     dirty=true;
   }
@@ -166,7 +167,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   /** Build the player, the mouth, the chest or the opened player and compile its materials before a view asks for it, one at a call, at moments when the page has nothing else to do. False once nothing is left. */
   function foresee(){
     if(!horn||!fast)return false;
-    const next=!who?who=player(horn):!head?head=airway(horn.bore):!trunk?trunk=lungs():undefined;
+    const next=!who?who=player(horn):!head?head=airway(horn.bore,coat):!trunk?trunk=lungs():undefined;
     if(next){next.root.visible=false;scene.add(next.root);}
     const made=next?.root??who!.open();
     if(!made)return false;
@@ -259,7 +260,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
       posed=near;dirty=true;
     }
     if(show==="inside"&&who!.breathe(body!))dirty=true;
-    if(show==="mouth"&&!head){head=airway(horn.bore);scene.add(head.root);dirty=true;}
+    if(show==="mouth"&&!head){head=airway(horn.bore,coat);scene.add(head.root);dirty=true;}
     if(show==="chest"&&!trunk){trunk=lungs();scene.add(trunk.root);dirty=true;}
     for(const [part,on] of [[head,show==="mouth"&&!!body&&!!f.lips],[trunk,show==="chest"&&!!body]] as const)if(part&&part.root.visible!==on){part.root.visible=on;dirty=true;}
     if(head?.root.visible&&head.pose(body!,f.lips!,(p,out)=>{const [r,g,b]=shade(p,16000);return out.setRGB(r/255,g/255,b/255,T.SRGBColorSpace);}))dirty=true;

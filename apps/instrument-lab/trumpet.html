@@ -42,8 +42,8 @@
       <button data-view="trumpet" aria-pressed="true">Trumpet</button><button data-view="player">Player</button><button data-view="chest">Lungs</button><button data-view="mouth">Mouth</button><button data-view="lips">Lips</button><button data-view="hands">Hands</button><button data-view="valves">Valves</button><button data-view="wave">Tube</button><button data-view="slots">Resonances</button><button data-view="colour">Tone</button><button data-view="wall">Metal</button><button data-view="air">Air</button><button data-view="power">Power</button>
     </nav>
     <div id="scene">
-      <canvas id="space" tabindex="0" aria-label="Trumpet in three dimensions. Drag or use the arrow keys to turn. Scroll, or press plus and minus, to zoom. Home resets the view."></canvas>
-      <canvas id="ink" aria-hidden="true"></canvas>
+      <canvas id="space" tabindex="0" role="application" aria-label="Trumpet in three dimensions. Drag or use the arrow keys to turn. Scroll, or press plus and minus, to zoom. Home resets the view."></canvas>
+      <canvas id="ink" role="img" aria-hidden="true"></canvas>
       <div id="headline"><strong id="lens"></strong><div id="hint" aria-live="polite"></div></div>
       <div id="renderStatus" role="status">Preparing 3D…</div>
       <div class="feedback"><div id="notice" role="status"></div><button id="retry" hidden>Try again</button></div>
@@ -66,10 +66,10 @@
   </div>
   <aside>
     <div class="now"><span id="noteName">—</span><span id="noteHz"></span></div>
-    <canvas id="detail" aria-label="The two lips in section, to scale"></canvas>
+    <canvas id="detail" role="img" aria-label="The two lips in section, to scale"></canvas>
     <div class="readings"><div>Opening <b id="gap">—</b> mm</div><div>Jet <b id="jet">—</b> l/min</div></div>
-    <canvas id="trace" aria-label="Opening of the lips and pressure in the cup over the last vibrations"></canvas>
-    <div class="pistons" id="pistons" aria-label="Valves"><i><b></b><span>1</span></i><i><b></b><span>2</span></i><i><b></b><span>3</span></i><p id="lock"></p></div>
+    <canvas id="trace" role="img" aria-label="Opening of the lips and pressure in the cup over the last vibrations"></canvas>
+    <div class="pistons" id="pistons" role="group" aria-label="Valves"><i aria-hidden="true"><b></b><span>1</span></i><i aria-hidden="true"><b></b><span>2</span></i><i aria-hidden="true"><b></b><span>3</span></i><p id="lock"></p></div>
     <div class="jump"><button id="closing">Next closing</button><button id="valve">Next valve</button><button id="hear">Hear this moment</button></div>
   </aside>
 </div>
@@ -88,7 +88,7 @@
   </div>
   <input id="back" type="range" min="-4.9" max="0" step="0.0005" value="0" aria-label="Seconds back from where the picture stopped" hidden>
   <div class="board"><button id="lower" aria-label="Lower keys">‹</button><div id="keys" role="group" aria-label="Keys from E3 to B♭5"></div><button id="higher" aria-label="Higher keys">›</button></div>
-  <div class="tiny"><span><span id="liveStatus" role="status"></span> <span id="liveLoad"></span></span><span id="midiStatus"></span></div>
+  <div class="tiny"><span><span id="liveStatus" role="status"></span> <span id="liveLoad"></span></span><span id="midiStatus" role="status"></span></div>
 </section>
 <section id="transport">
   <div class="controls">
@@ -104,7 +104,7 @@
   <div class="tiny"><span id="sample"></span><span id="phraseName"></span></div>
 </section>
 <footer><span id="caption">Opening the take…</span><a href="https://www.youtube.com/watch?v=1GewxjuyAmM" target="_blank" rel="noopener">Reference recording</a></footer>
-<dialog id="method"><button id="close" aria-label="Close">×</button><h2>From breath to brass</h2>
+<dialog id="method" aria-labelledby="methodName"><button id="close" aria-label="Close">×</button><h2 id="methodName">From breath to brass</h2>
 <p>Nothing on this page is a recording of a trumpet. A computer solves the motion of two lips and the air around them 192,000 times a second. The player supplies breath, tongue, lip tension and fingers. Pitch, tone and loudness come out.</p>
 <h3>What makes the note</h3>
 <p>Breath pushes the lips open and the air rushes through. The pressure in the cup rises, the drive on the lips drops and they swing shut. The tube sends an echo back from the bell. When the echo returns in step with the lips, the note holds. Open <strong>Lips</strong>, set the speed to 1/400 and watch one opening after another.</p>

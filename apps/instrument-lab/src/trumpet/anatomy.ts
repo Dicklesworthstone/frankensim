@@ -10,7 +10,7 @@ import {jawDrop,rimSeal} from "../anatomy/rimSeal";
 import {quickNormals,softNormals} from "../anatomy/softNormals";
 import {voiceBox} from "../anatomy/standingPlayer";
 import {armStudy,chest,oralFrame,Part} from "../windAnatomy";
-import {finishes,mouthpiece,turned,type Bore} from "./model";
+import {finishes,mouthpiece,turned,type Bore,type Finish} from "./model";
 import {BODY} from "./take";
 
 type V=T.Vector3;
@@ -32,7 +32,7 @@ const TEETH=7.4,CLOSED=3.4;
 const closing=(b:Float32Array)=>CLOSED/95-b[BODY.jaw]!;
 
 /** Mouth, teeth, tongue, lips and the front of the mouthpiece in section. Breath runs towards +x; the rim is at 0. */
-export function airway(bore:Bore){
+export function airway(bore:Bore,finish:Finish){
   const root=new T.Group();root.name="Mouth in section";
   const frame=oralFrame(4);frame.root.position.set(-1.2,0,0);root.add(frame.root);
   // The shared sections are extruded face by face: shade them as the round tissue they stand for, with a sharp cut.
@@ -42,11 +42,11 @@ export function airway(bore:Bore){
   const shadeTongue=softNormals(tongue.geometry);
   const seal=rimSeal(root,{inside:bore.chain[0]![1],outside:13.6,teeth:TEETH,...bore.slit});
   // The half of the mouthpiece on the far side of the cut.
-  const metal=finishes("silver"),piece=new T.Group(),{blank,faces,cone}=mouthpiece(bore),x=v(1,0,0);
+  let metal=finishes(finish);
+  const piece=new T.Group(),{blank,faces,cone}=mouthpiece(bore),x=v(1,0,0);
   piece.rotation.x=PI;root.add(piece);
   const mesh=(g:T.BufferGeometry,m:T.Material,name:string)=>{const o=new T.Mesh(g,m);o.name=name;o.castShadow=o.receiveShadow=true;piece.add(o);return o;};
-  mesh(turned(blank,v(),x,96,true,true),metal.trim,"Mouthpiece, half");
-  for(const f of faces)mesh(f,metal.section,"Mouthpiece, section");
+  const outside=mesh(turned(blank,v(),x,96,true,true),metal.trim,"Mouthpiece, half"),section=faces.map(f=>mesh(f,metal.section,"Mouthpiece, section"));
   const lining=new T.MeshPhysicalMaterial({color:0xffffff,roughness:.42,metalness:.15,side:T.DoubleSide,clearcoat:.3});
   mesh(turned(cone.map(([s,r])=>[s,r-.02] as const),v(),x,96,false,true),lining,"Cup, half").castShadow=false;
   // The jet between the lips: as thick as the slit where it leaves them, as bright as its flow.
@@ -64,6 +64,11 @@ export function airway(bore:Bore){
   air.name="Air of the mouth";air.position.z=-15.4;root.add(air);
   let gap=NaN,drop=NaN,flow=NaN,shown="";
   return{root,
+    /** The mouthpiece in the metal of the trumpet that is heard. */
+    plate(next:Finish){
+      const old=metal;metal=finishes(next);outside.material=metal.trim;for(const o of section)o.material=metal.section;
+      for(const m of Object.values(old))m.dispose();
+    },
     pose(b:Float32Array,q:Lips,tint:Tint){
       let moved=false;
       const fall=jawDrop(b[BODY.jaw]!);

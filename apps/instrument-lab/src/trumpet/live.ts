@@ -38,6 +38,8 @@ const CODES=["KeyZ","KeyX","KeyD","KeyC","KeyF","KeyV","KeyG","KeyB","KeyN","Key
   "Digit1","KeyQ","Digit2","KeyW","KeyE","Digit4","KeyR","Digit5","KeyT","KeyY","Digit7","KeyU","Digit8","KeyI","Digit9"];
 const CAPS:Record<string,string>={Comma:",",Period:".",Semicolon:";",Slash:"/"};
 const cap=(code:string)=>CAPS[code]??code.replace(/^Key|^Digit/,"");
+/** What a browser knows of the letters printed on this keyboard. Only some of them tell. */
+type Printed={getLayoutMap():Promise<{get(code:string):string|undefined}>};
 const clamp=(x:number,a=0,b=1)=>Math.max(a,Math.min(b,x));
 
 /** With its ring switch off an iPhone silences what a page computes, and still plays music. This is music, like the piece. */
@@ -55,6 +57,8 @@ export async function playLive(o:Setup){
   let clock={frame:0,time:0,load:0,slowest_ms:0,queue_ms:0,gaps:0},sounding=-1,lit=-1,frozen=-1;
   let pending:{key:Held;until:number;up:boolean}|undefined;
   const told={strength:-1,bend:0,vibrato:0,open:0};
+  /** The line about MIDI. The name of a note that is played is not read aloud, everything else is. */
+  const midiSays=(text:string,aloud=true)=>{o.midiStatus.ariaLive=aloud?"polite":"off";o.midiStatus.textContent=text;};
   // One room at a time. A new seat fades in while the old one rings out.
   const inlet=context.createGain();
   let room:{answer:ConvolverNode;out:GainNode}|undefined,seats=0,seat=o.seat;
@@ -114,7 +118,7 @@ export async function playLive(o:Setup){
     const key=[...held.values()].at(-1);
     if(cancel&&pending&&![...held.values()].includes(pending.key))pending=undefined;
     light(key?.note??-1);
-    if(key?.device)o.midiStatus.textContent=`${nameOf(key.note)} · ${key.device}`;
+    if(key?.device)midiSays(`${nameOf(key.note)} · ${key.device}`,false);
     if(!ready||context.state!=="running"){
       // A tap can end while the engine still loads. The last one is kept for half a second, never an old row of them.
       if(key)pending={key,until:performance.now()+500,up:false};else if(pending)pending.up=true;
@@ -152,10 +156,10 @@ export async function playLive(o:Setup){
     available(){
       if(done||failed||document.hidden||document.querySelector("dialog[open]"))return false;
       if(context.state==="running")return true;
-      o.midiStatus.textContent="Press a key on this page once to allow sound.";return false;
+      midiSays("Press a key on this page once to allow sound.");return false;
     },
     supports:note=>NOTES.includes(note),
-    outside(name,note){o.midiStatus.textContent=`${nameOf(note)} is outside E3 to B♭5 · ${name}`;},
+    outside(name,note){midiSays(`${nameOf(note)} is outside E3 to B♭5 · ${name}`);},
     changed,
   });
   function connect(){
@@ -163,17 +167,17 @@ export async function playLive(o:Setup){
     o.midi.textContent="Disconnect MIDI";
     ports=listenToMidi(attach,(message,denied)=>{
       if(done||failed)return;
-      o.midiStatus.textContent=message;
+      midiSays(message);
       if(denied){ports?.dispose();ports=undefined;o.midi.textContent="Try MIDI again";}
     });
   }
   const supported=typeof navigator.requestMIDIAccess==="function";
   o.midi.hidden=!supported;o.midi.textContent="Connect MIDI";
-  o.midiStatus.textContent=supported?"":"This browser has no MIDI. Play with keys or touch.";
+  midiSays(supported?"":"This browser has no MIDI. Play with keys or touch.");
   const byButton=o.midi.onclick=()=>{
     byHand=true;
     if(!ports){connect();return;}
-    ports.dispose();ports=undefined;o.midi.textContent="Connect MIDI";o.midiStatus.textContent="";
+    ports.dispose();ports=undefined;o.midi.textContent="Connect MIDI";midiSays("");
   };
   if(supported)void midiPermission().then(p=>{if(!byHand&&p==="granted")connect();});
 
@@ -200,6 +204,13 @@ export async function playLive(o:Setup){
     o.keys.append(b);lights.set(note,b);
   });
   o.keys.style.setProperty("--whites",String(whites));
+  /** The letter on a key of the page is the one printed on this keyboard at that place. The names of `CODES` are those of a US one: a
+   *  browser that knows better says so now, and in any other the first press does. */
+  const letter=(code:string,s:string|undefined)=>{
+    const note=NOTES[CODES.indexOf(code)],b=note===undefined?undefined:lights.get(note);
+    if(b&&s&&s.trim().length===1){const big=s.toUpperCase();b.lastElementChild!.textContent=big.length===1?big:s;}
+  };
+  void (navigator as Navigator&{keyboard?:Printed}).keyboard?.getLayoutMap?.().then(m=>{for(const c of CODES)letter(c,m.get(c));},()=>{});
   // A long touch or a press with Ctrl would open the browser's menu over the keys, and the end of the press might never be told.
   o.keys.oncontextmenu=e=>e.preventDefault();
   const busy=(e:KeyboardEvent)=>e.ctrlKey||e.altKey||e.metaKey||!!document.querySelector("dialog[open]");
@@ -223,6 +234,7 @@ export async function playLive(o:Setup){
       e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)tongue(e.timeStamp);return;
     }
     const i=CODES.indexOf(e.code);if(i<0)return;
+    if(!e.shiftKey&&!e.getModifierState("CapsLock"))letter(e.code,e.key);
     e.preventDefault();if(!e.repeat)press("k"+e.code,NOTES[i]!,e.timeStamp);
   };
   const hidden=()=>{if(document.hidden)rest();};

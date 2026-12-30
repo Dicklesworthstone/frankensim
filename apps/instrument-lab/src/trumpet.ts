@@ -14,7 +14,8 @@ const put=(id:string,s:string)=>{const e=el(id);if(e.textContent!==s)e.textConte
 const RATE=48000;
 
 type View="trumpet"|"player"|"chest"|"mouth"|"lips"|"hands"|"valves"|"wave"|"slots"|"colour"|"wall"|"air"|"power";
-const VIEWS:Record<View,{title:string;hint:string;solid?:Focus}>={
+/** `instead`: what a view says in the gold trumpet or in the other air, where its own line would not be true. */
+const VIEWS:Record<View,{title:string;hint:string;instead?:Partial<Record<string,string>>;solid?:Focus}>={
   trumpet:{title:"Trumpet",hint:"With the valves up, the air runs through 1.38 m of tube.",solid:"whole"},
   player:{title:"Player",hint:"Lips, breath, tongue and three fingers. Each finger moves with its valve.",solid:"player"},
   hands:{title:"Hands",hint:"The right hand plays the valves. The left hand holds the trumpet.",solid:"hands"},
@@ -22,7 +23,8 @@ const VIEWS:Record<View,{title:string;hint:string;solid?:Focus}>={
   mouth:{title:"Mouth",hint:"The tongue holds the breath back behind the teeth. A note starts when it lets go.",solid:"mouth"},
   lips:{title:"Lips",hint:"One opening for each vibration. Slow the piece down to follow it."},
   valves:{title:"Valves",hint:"A pressed piston sends the air round an extra loop. Colour shows the pressure.",solid:"valves"},
-  wave:{title:"Pressure along the tube",hint:"Crests run faster than troughs, so the front is still sharp at the bell."},
+  wave:{title:"Pressure along the tube",hint:"Crests run faster than troughs, so the front is still sharp at the bell.",
+    instead:{linear:"In this air crests run no faster than troughs, so nothing sharpens the front on its way."}},
   slots:{title:"Resonances",hint:"The tube answers at these pitches. The lips choose which one sounds."},
   colour:{title:"Tone",hint:"The bell keeps the low harmonics in and lets the high ones out."},
   wall:{title:"Metal of the bell",hint:"The sound inside shakes the bell on its braces. It moves most when the note meets the pitch of the metal."},
@@ -95,7 +97,9 @@ const finish=()=>model==="gold"?"gold" as const:"silver" as const;
 /** The recorded trumpet's note at this pitch. The recordings run from C4 to B5; outside them, and while nothing sounds, there is nothing to show. */
 const SILENT:plot.Recorded={mf:[],ff:[]};
 const realNote=(hz:number)=>(recorded as Record<string,plot.Recorded>)[Math.round(69+12*Math.log2(hz/440))]??SILENT;
-function nameCompare(){put("compareName",`Compare with ${model==="linear"?"real air":other()==="linear"?"air that cannot steepen":model==="gold"?"brass":"14K gold"}`);}
+/** What a view is compared with, in words. */
+const against=()=>model==="linear"?"real air":other()==="linear"?"air that cannot steepen":model==="gold"?"brass":"14K gold";
+function nameCompare(){put("compareName","Compare with "+against());}
 
 async function takeOf(id:string):Promise<Pages>{
   const have=kept.get(id);if(have)return have;
@@ -186,7 +190,7 @@ function visit(m:Moment){
   const {top,bottom}=el("scene").getBoundingClientRect();
   if(top<0||bottom>innerHeight)document.querySelector(".stage")!.scrollIntoView({block:"start",behavior:glide()});
 }
-function stop(){act++;wanted=false;slowRun=false;audio.pause();showPlay();}
+function stop(){act++;wanted=false;slowRun=false;audio.pause();showPlay();refresh();}
 
 /** Load what `model` and the seat ask for. The picture and the sound stay on the same instant. */
 async function open(){
@@ -196,7 +200,7 @@ async function open(){
     const p=await takeOf(id);if(mine!==edition)return;
     if(model!==id){const was=finish();model=id;if(finish()!==was){plot.plate(finish());el("pistons").dataset.metal=finish();scene?.build(bore,finish());}}
     el("caption").textContent=MODELS[id]!;nameCompare();
-    if(pick("guide").value)put("hint",words(MOMENTS[Number(pick("guide").value)]!));
+    if(pick("guide").value)put("hint",words(MOMENTS[Number(pick("guide").value)]!));else remark();
     p.want(cursor,false);refresh();progress();
     const sha=p.take.audio[seat],file=`${id}/${seat}.mp4`;
     // The public server checks the file against its digest before it answers a range.
@@ -299,13 +303,23 @@ function hold(on:boolean){
 const flat=(v:View)=>!VIEWS[v].solid||!scene;
 /** The browser has said whether it can draw in three dimensions. */
 let asked=false;
-/** No moment is chosen any more: the words over the picture are the view's own, and Again means the phrase. */
-function plain(){
-  const {hint,solid}=VIEWS[view];
-  pick("guide").value="";btn("again").ariaLabel="This phrase again";
+/** The box that changes what a view shows, and what the view says while it is ticked. */
+const TICKED:Partial<Record<View,[id:string,line:string]>>={
+  trumpet:["shake",`The bell shakes with the sound inside it. Its motion is drawn ${plot.SWELL.toLocaleString("en-US")} times too large.`],
+  player:["inside","One breath, from the lungs past the tongue to the lips."],
+  hands:["bones","Red tendons pull a finger down and hold the valve. The blue-green ones lift the finger again."],
+  wave:["ways","The bell turns the low harmonics back, and they hold the note. The high ones leave."],
+  colour:["real","Yellow marks: the same note of a real Bach 37 in a room without echo, from mezzo-forte to fortissimo."],
+};
+/** The line under the view's name. */
+function remark(){
+  const {hint,instead,solid}=VIEWS[view],[id,line]=TICKED[view]??[];
   put("hint",solid&&!scene&&asked?`This view ${unloaded?"did not load":"needs WebGL or WebGPU"}. Lips and the views from Tube to Power work without it.`:
-    playsLive&&view==="lips"?"One opening for each vibration. Hold still to step through it.":hint);
+    playsLive&&view==="lips"?"One opening for each vibration. Hold still to step through it.":
+    id&&line&&(!solid||scene)&&box(id).checked?line:instead?.[pick("model").value]??hint);
 }
+/** No moment is chosen any more: the words over the picture are the view's own, and Again means the phrase. */
+function plain(){pick("guide").value="";btn("again").ariaLabel="This phrase again";remark();}
 function change(next:View){
   view=next;refresh();plain();
   for(const b of document.querySelectorAll<HTMLButtonElement>("[data-view]")){
@@ -320,10 +334,8 @@ function change(next:View){
   pick("frame").hidden=next!=="trumpet"||two;
   for(const id of ["reset","turn"])el(id).hidden=two;
   el("cutLabel").hidden=el("shakeLabel").hidden=next!=="trumpet"||two;el("nameLabel").hidden=two;el("waysLabel").hidden=next!=="wave";el("realLabel").hidden=next!=="colour";
-  if(next==="trumpet"&&!two)showShake();if(next==="wave")showWays();if(next==="colour")showReal();
   el("boneLabel").hidden=next!=="hands"||two;el("insideLabel").hidden=next!=="player"||two;
   offerMoment();
-  if(next==="hands"&&!two)showBones();if(next==="player"&&!two)showInside();
   el("forceLabel").hidden=next!=="lips";el("compareLabel").hidden=!COMPARED.includes(next)||playsLive;
   nameCompare();if(box("compare").checked&&COMPARED.includes(next)&&bore)void takeOf(other()).then(refresh).catch(fail);
   if(solid&&scene){scene.reset(next==="trumpet"?pick("frame").value as Focus:next==="hands"&&box("bones").checked?"bones":next==="player"&&box("inside").checked?"inside":solid);}
@@ -339,11 +351,6 @@ const MOMENT:Record<Limbs,{text:string;find:(p:Pages,t:number)=>number|undefined
   hands:{text:"Next press",find:(p,t)=>{const all=[0,1,2].map(i=>p.bodyEdge(BODY.finger+6*i+1,.6,t)).filter(x=>x!==undefined);return all.length?Math.min(...all):undefined;}},
 };
 const offerMoment=()=>{el("moment").hidden=!limb(view)||playsLive;if(limb(view))put("moment",MOMENT[view].text);};
-const showInside=()=>put("hint",box("inside").checked?"One breath, from the lungs past the tongue to the lips.":VIEWS.player.hint);
-const showBones=()=>put("hint",box("bones").checked?"Red tendons pull a finger down and hold the valve. The blue-green ones lift the finger again.":VIEWS.hands.hint);
-const showShake=()=>put("hint",box("shake").checked?`The bell shakes with the sound inside it. Its motion is drawn ${plot.SWELL.toLocaleString("en-US")} times too large.`:VIEWS.trumpet.hint);
-const showReal=()=>put("hint",box("real").checked?"Yellow marks: the same note of a real Bach 37 in a room without echo, from mezzo-forte to fortissimo.":VIEWS.colour.hint);
-const showWays=()=>put("hint",box("ways").checked?"The bell turns the low harmonics back, and they hold the note. The high ones leave.":VIEWS.wave.hint);
 const FINGERS=[["Index","#ffb15c"],["Middle","#ff7d5e"],["Ring","#c79bff"]] as const;
 /** What the body does around the cursor, drawn beside the solid view. Tops are the largest values in the piece, rounded up. While the keys play, nothing lies ahead of the cursor. */
 function bodyCourses(p:Source,which:Limbs,t:number){
@@ -428,6 +435,14 @@ function solidLabels(c:CanvasRenderingContext2D,w:number,h:number,p:readonly num
   }
 }
 
+/** Width of the curves beside a picture: a third of a wide window, and more of the low one of a phone on its side. Elsewhere they stand below it. */
+const column=(w:number,h:number)=>w>=700?Math.min(330,.32*w):h<plot.SLIM?Math.min(260,.42*w):0;
+/** A picture in words, for who does not see it. Its numbers are given while it stands still: a text that follows the sound could not be read. */
+function describe(told:(()=>string)|undefined,still:boolean){
+  const c=sheet("ink"),words=told?VIEWS[view].title+(still?": "+told():`. ${playsLive?"Hold still":"Pause"} to read its numbers.`):"";
+  if((c.getAttribute("aria-label")??"")===words)return;
+  c.setAttribute("aria-label",words);c.ariaHidden=words?null:"true";
+}
 /** At full speed a vibration is far too fast for a screen, so it is shown like a stroboscope would, slower than one a second. */
 function draw(ms:number){
   requestAnimationFrame(draw);attend(ms);
@@ -464,7 +479,8 @@ function draw(ms:number){
   const sounding=hi-lo>.03&&(!!recent||v.peak>150),t=cursor/RATE,note=take.score.find(n=>t>=n[0]&&t<n[1]+.02);
   aside(p,d,v,phase,lips,down,key,sounding,fine,note);
   const inner=limb(view);if(inner)p.wantBody();
-  const [c,w,h]=plot.pen(sheet("ink")),seat=pick(playsLive?"liveSeat":"seat").value,body=inner?p.body(cursor):undefined,traced=inner&&(view!=="hands"||box("bones").checked),panel=traced&&w>=700?Math.min(330,.32*w):0,legend=view==="hands"?20:0,floor=traced&&w<700?Math.min(158,.38*h)+legend:0;
+  const [c,w,h]=plot.pen(sheet("ink")),seat=pick(playsLive?"liveSeat":"seat").value,body=inner?p.body(cursor):undefined,traced=inner&&(view!=="hands"||box("bones").checked),panel=traced?column(w,h):0,legend=view==="hands"?20:0,floor=traced&&!panel?Math.min(158,.38*h)+legend:0;
+  let told:(()=>string)|undefined;
   const player=view==="player"?inner?"inside":"body":view==="hands"?box("bones").checked&&body?"bones":"hands":view==="mouth"||view==="chest"?view:"none";
   if(!flat(view)){
     if(!el("notice").textContent&&scene!.lacks({player,body})){say(BUILDING);refresh();return;}
@@ -475,7 +491,7 @@ function draw(ms:number){
     const {from,to,rows}=bodyCourses(p,view,t);
     const shade=c.createLinearGradient(w-panel-26,0,w-panel,0);shade.addColorStop(0,"rgba(23,18,26,0)");shade.addColorStop(1,"rgba(23,18,26,.96)");c.fillStyle=shade;c.fillRect(w-panel-26,0,panel+26,h);
     const low=legend;
-    plot.courses(c,{x:w-panel+18,y:14+low,w:panel-40,h:h-46-low},rows,from,to);
+    told=plot.courses(c,{x:w-panel+18,y:14+low,w:panel-40,h:h-46-low},rows,from,to);
     if(view==="hands")fingerNames(c,w-panel+18,14);
   }
   if(floor&&body&&limb(view)){
@@ -483,29 +499,35 @@ function draw(ms:number){
     const {from,to,rows}=bodyCourses(p,view,t),shade=c.createLinearGradient(0,h-floor-22,0,h-floor);
     shade.addColorStop(0,"rgba(23,18,26,0)");shade.addColorStop(1,"rgba(23,18,26,.96)");c.fillStyle=shade;c.fillRect(0,h-floor-22,w,floor+22);
     if(view==="hands")fingerNames(c,14,h-floor-12);
-    plot.courses(c,{x:14,y:h-floor-12+legend,w:w-28,h:floor-20-legend},(view==="chest"||view==="player"?[0,1]:[0,2]).map(i=>rows[i]!),from,to);
+    told=plot.courses(c,{x:14,y:h-floor-12+legend,w:w-28,h:floor-20-legend},(view==="chest"||view==="player"?[0,1]:[0,2]).map(i=>rows[i]!),from,to);
   }
   // The title and its line stand on a dark veil where the picture behind them is light.
   const veiled=(width:number)=>{
-    const veil=c.createLinearGradient(0,0,0,104);veil.addColorStop(0,"rgba(23,18,26,.94)");veil.addColorStop(.62,"rgba(23,18,26,.8)");veil.addColorStop(1,"rgba(23,18,26,0)");
-    c.fillStyle=veil;c.fillRect(0,0,width,104);
+    const tall=h<plot.SLIM?52:104,veil=c.createLinearGradient(0,0,0,tall);veil.addColorStop(0,"rgba(23,18,26,.94)");veil.addColorStop(.62,"rgba(23,18,26,.8)");veil.addColorStop(1,"rgba(23,18,26,0)");
+    c.fillStyle=veil;c.fillRect(0,0,width,tall);
   };
   if(!flat(view)){if(view==="mouth"||view==="valves"||view==="hands"&&panel)veiled(w-panel);solidLabels(c,w-panel,h-floor,down);}
-  else if(view==="lips"){lipsView(c,w,h,p,lips,v,phase,fine);veiled(w);}
-  else if(view==="wave"){const r=plot.route(take,bore,down);plot.tubeView(c,w,h,r,v,phase,compare?.vibration(cursor),box("ways").checked&&sounding?plot.bothWays(r,v,RATE/v.period):undefined);}
-  else if(view==="air")plot.airView(c,w,h,v,take,lobes,bore,phase,Object.entries(SEATS).map(([id,s])=>({...s,on:id===seat})));
-  else if(view==="slots")plot.slotView(c,w,h,slots,slots.z[key]?key:"0",v,take,Math.sqrt(d[DRIVE.stiffness]!/d[DRIVE.mass]!)/(2*Math.PI),sounding);
-  else if(view==="colour")plot.colourView(c,w,h,v,take,lobes,sounding,compare?.vibration(cursor),NAMES[other()],box("real").checked?sounding?realNote(RATE/v.period):SILENT:undefined);
+  else if(view==="lips"){
+    lipsView(c,w,h,p,lips,v,phase,fine,()=>veiled(w));
+    told=()=>`${Math.max(0,2*lips.gap).toFixed(2)} mm between the lips, ${plot.kpa(lips.mouth)} behind them and ${plot.kpa(lips.cup)} in the cup. ${Math.round(lips.jet*.06)||0} litres a minute run through.`;
+  }
+  else if(view==="wave"){const r=plot.route(take,bore,down);told=plot.tubeView(c,w,h,r,v,phase,compare?.vibration(cursor),against(),box("ways").checked&&sounding?plot.bothWays(r,v,RATE/v.period):undefined);}
+  else if(view==="air"){const leaves=plot.airView(c,w,h,v,take,lobes,bore,phase,Object.entries(SEATS).map(([id,s])=>({...s,on:id===seat})));told=sounding?leaves:()=>"No note sounds.";}
+  else if(view==="slots")told=plot.slotView(c,w,h,slots,slots.z[key]?key:"0",v,take,Math.sqrt(d[DRIVE.stiffness]!/d[DRIVE.mass]!)/(2*Math.PI),sounding);
+  else if(view==="colour")told=plot.colourView(c,w,h,v,take,lobes,sounding,compare?.vibration(cursor),against(),box("real").checked?sounding?realNote(RATE/v.period):SILENT:undefined);
   else if(view==="wall"){
-    const wall=(id:string,q:Source|undefined):plot.Wall|undefined=>{const u=q?.vibration(cursor);return q&&u?{take:q.take,v:u,name:NAMES[id]!,color:metal(id)}:undefined;};
-    plot.wallView(c,w,h,bore,wall(model,p)!,phase,sounding,wall(other(),compare));
+    const wall=(q:Source|undefined,name:string,color:string):plot.Wall|undefined=>{const u=q?.vibration(cursor);return q&&u?{take:q.take,v:u,name,color}:undefined;};
+    // Two airs round the same metal are told apart by colour and by name.
+    const same=metal(other())===metal(model);
+    told=plot.wallView(c,w,h,bore,wall(p,NAMES[model]!,metal(model))!,phase,sounding,wall(compare,same?"Brass, real air":NAMES[other()]!,same?plot.ink.ghost:metal(other())));
   }
   else if(view==="power"){
     const past=new Float32Array(160);for(let i=0;i<160;i++){const q=cursor-(159-i)*RATE/40;past[i]=q>0?p.controls(q)?.[DRIVE.lungs]??0:0;}
     // The lungs at the time of the vibration that is counted, which lies up to 40 ms before the cursor: on a falling breath that is a lot.
     const then=p.controls(v.start+v.period/2)?.[DRIVE.lungs]??d[DRIVE.lungs]!;
-    plot.powerView(c,w,h,sounding?plot.budget(v,take,lobes,then):undefined,d,past);
+    told=plot.powerView(c,w,h,sounding?plot.budget(v,take,lobes,then):undefined,d,past);
   }
+  describe(told,!strobe&&(playsLive||divisor===1||!slowRun));
   if(playsLive)return;
   const [r,rw,rh]=plot.pen(sheet("roll"));
   plot.rollView(r,rw,rh,take,t,PHRASES,{line:"#d9cab0",now:"#691c2a",past:"#b98f86",next:"#a8741a",text:"#6f5c58"});
@@ -522,13 +544,13 @@ function strobed(v:Vibration,phase:number,span:number):plot.Trace[]{
   const n=180,at=(k:number,f:(x:number)=>number)=>Float32Array.from({length:n},(_,i)=>f(v.tip(phase-span*(1-i/(n-1)),k)));
   return[{name:"Opening between the lips",unit:"mm",color:plot.ink.flesh,data:at(TIP.gap,g=>Math.max(0,2*g)),fill:true,digits:2,rest:[0,.4]},{name:"Pressure in the cup",unit:"kPa",color:plot.ink.high,data:at(TIP.cup,x=>x/1000),digits:2,rest:[-.1,.1]}];
 }
-function lipsView(c:CanvasRenderingContext2D,w:number,h:number,p:Source,q:plot.Lips,v:Vibration,phase:number,fine:boolean){
-  const wide=w>=700,side=wide?Math.min(330,.32*w):0,low=wide?0:130;
-  plot.lipSection(c,bore,q,{x:0,y:0,w:w-side,h:h-low},wide?10.5:9.5,box("force").checked);
+function lipsView(c:CanvasRenderingContext2D,w:number,h:number,p:Source,q:plot.Lips,v:Vibration,phase:number,fine:boolean,veil:()=>void){
+  const side=column(w,h),wide=side>0,low=wide?0:130,top=h<plot.SLIM?20:84;
+  plot.lipSection(c,bore,q,{x:0,y:0,w:w-side,h:h-low},wide?10.5:9.5,box("force").checked);veil();
   const span=3,s:plot.Trace[]=(fine?strips(p,v,span):undefined)??strobed(v,phase,span);
   const jet=fine?p.history(TIP.jet,Math.round(cursor),Math.max(64,Math.round(span*v.period))):undefined;
   s.push({name:"Air through the lips",unit:"l/min",color:plot.ink.flow,data:(jet??Float32Array.from({length:180},(_,i)=>v.tip(phase-span*(1-i/179),TIP.jet))).map(x=>x*.06),digits:0,rest:[0,2]});
-  if(wide)plot.traces(c,{x:w-side+18,y:84,w:side-44,h:h-116},s,span*v.period/48);
+  if(wide)plot.traces(c,{x:w-side+18,y:top,w:side-44,h:h-32-top},s,span*v.period/48);
   else plot.traces(c,{x:16,y:h-low+8,w:w-32,h:low-24},s.slice(0,2),span*v.period/48);
 }
 function aside(p:Source,d:Float32Array,v:Vibration,phase:number,q:plot.Lips,down:number[],key:string,sounding:boolean,fine:boolean,note:Take["score"][number]|undefined){
@@ -543,7 +565,9 @@ function aside(p:Source,d:Float32Array,v:Vibration,phase:number,q:plot.Lips,down
   // A filled window hides this panel on a narrow screen; a sheet without a size has nothing to draw on.
   const shown=sheet("detail").clientWidth>0,[c,w,h]=plot.pen(sheet("detail"));if(shown)plot.lipSection(c,bore,q,{x:0,y:0,w,h},4.2,false);
   const [t,tw,th]=plot.pen(sheet("trace"));if(shown)plot.traces(t,{x:2,y:2,w:tw-10,h:th-14},(fine||!sounding?strips(p,v,3):undefined)??strobed(v,phase,3),3*v.period/48);
-  [...el("pistons").querySelectorAll("b")].forEach((b,i)=>{b.style.transform=`translateY(${(20*down[i]!).toFixed(2)}px)`;});
+  [...el("pistons").querySelectorAll("b")].forEach((b,i)=>{b.style.transform=`translateY(${(20*down[i]!).toFixed(2)}px)`;b.parentElement!.classList.toggle("down",down[i]!>.5);});
+  const pressed=key==="0"?"No valve down":`Valve${key.length>1?"s":""} ${plot.listed([...key])} down`;
+  if(el("pistons").ariaLabel!==pressed)el("pistons").ariaLabel=pressed;
   if(!sounding){
     const chest=playsLive?p.body(cursor):undefined,air=chest?(chest[BODY.left]!+chest[BODY.right]!)/1000:Infinity;
     put("lock",!note?"The lips are at rest.":q.tongue<.1?"The tongue holds the breath back.":air<.3?"The lungs are empty. The player breathes in when you let go of the key.":"The lips are not swinging.");
@@ -598,14 +622,16 @@ function wire(){
   pick("frame").onchange=()=>{scene?.reset(pick("frame").value as Focus);refresh();};
   btn("reset").onclick=()=>{scene?.reset();refresh();};btn("turn").onclick=()=>{scene?.turn();refresh();};
   for(const id of ["cut","names","force"])box(id).onchange=refresh;
-  box("ways").onchange=()=>{showWays();refresh();};
-  box("real").onchange=()=>{showReal();refresh();};
-  box("shake").onchange=()=>{showShake();refresh();};
-  box("inside").onchange=()=>{showInside();offerMoment();scene?.reset(box("inside").checked?"inside":"player");refresh();};
-  box("bones").onchange=()=>{showBones();scene?.reset(box("bones").checked?"bones":"hands");refresh();};
+  for(const id of ["ways","real","shake"])box(id).onchange=()=>{remark();refresh();};
+  box("inside").onchange=()=>{remark();offerMoment();scene?.reset(box("inside").checked?"inside":"player");refresh();};
+  box("bones").onchange=()=>{remark();scene?.reset(box("bones").checked?"bones":"hands");refresh();};
   btn("moment").onclick=()=>{const p=pages();if(!p||!limb(view))return;const at=MOMENT[view].find(p,cursor/RATE);if(at!==undefined){stop();seekTo(Math.round(at*RATE),true);}};
   box("compare").onchange=()=>{refresh();if(box("compare").checked)void takeOf(other()).then(refresh).catch(fail);};
-  btn("expand").onclick=()=>press(btn("expand"),document.querySelector("main")!.classList.toggle("large"));
+  btn("expand").onclick=()=>{
+    const on=document.querySelector("main")!.classList.toggle("large");press(btn("expand"),on);
+    // What stands behind the picture then is out of sight, and out of reach of the Tab key.
+    for(const e of document.querySelectorAll<HTMLElement>("header,.heading,footer"))e.inert=on;
+  };
   btn("begin").onclick=btn("play").onclick=()=>{if(playsLive){leaveLive();start();}else if(going()||slowRun)stop();else{if(leadTo<0)giveBack();start();}};
   audio.onplay=audio.onpause=()=>{
     // A media key or a headset knows only the piece. It stays silent under someone who plays.

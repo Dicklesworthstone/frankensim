@@ -1,7 +1,7 @@
 // The flat pictures. Each reads the solved take through take.ts and draws it to scale where a scale is named.
-import {radiusAt,smoothRadius,type Bore} from "./model";
-import {DRIVE,TIP,nameOf,type Bell,type Take,type Vibration} from "./take";
-import {at,harmonic,size,splitWaves,type Complex} from "../ductWaves";
+import {radiusAt,smoothRadius,type Bore} from "./model.ts";
+import {DRIVE,TIP,nameOf,type Bell,type Take,type Vibration} from "./take.ts";
+import {at,harmonic,size,splitWaves,type Complex} from "../ductWaves.ts";
 
 const {PI,abs,cos,exp,hypot,log10,max,min,round,sin,sqrt}=Math,TAU=2*PI;
 export const ink={text:"#f3ead8",dim:"#b8ab97",faint:"rgba(243,234,216,.16)",hair:"rgba(243,234,216,.08)",brass:"#f0c36a",high:"#ff7d5e",low:"#62adff",
@@ -13,6 +13,8 @@ export function plate(metal:keyof typeof SHEEN){sheen=SHEEN[metal];ink.metal=she
 const SANS="'Inter Variable',sans-serif",MONO="'JetBrains Mono',monospace";
 /** Below this height, CSS px, a picture stands above the keys of the playable trumpet, and its plots keep small margins. */
 const SHORT=360;
+/** Below this one the page fills a phone that lies on its side. There is room for one plot, and the smaller ones are left out. */
+export const SLIM=290;
 type C=CanvasRenderingContext2D;
 
 export function pen(canvas:HTMLCanvasElement):[C,number,number]{
@@ -132,9 +134,11 @@ export function traces(c:C,box:{x:number;y:number;w:number;h:number},rows:Trace[
 
 /** `low`: the foot of the scale, where a quantity can be negative. */
 export type Course={name:string;unit:string;digits:number;top:number;low?:number;lines:{color:string;data:Float32Array;label?:string}[]};
-/** Slow quantities of the player's body from `from` to `to` seconds beside the cursor. Each row keeps one scale for the whole piece. */
-export function courses(c:C,box:{x:number;y:number;w:number;h:number},rows:Course[],from:number,to:number){
-  const each=(box.h-16)/rows.length,share=-from/(to-from),mid=box.x+box.w*share;
+/** Slow quantities of the player's body from `from` to `to` seconds beside the cursor. Each row keeps one scale for the whole piece.
+ *  Every picture here that is flat hands back what it shows in words, for who does not see it. */
+export function courses(c:C,box:{x:number;y:number;w:number;h:number},all:Course[],from:number,to:number){
+  // Where the rows would come too low to read, the last ones are left out.
+  const rows=all.slice(0,max(1,Math.floor((box.h-16)/46))),each=(box.h-16)/rows.length,share=-from/(to-from),mid=box.x+box.w*share;
   rows.forEach((r,i)=>{
     const top=box.y+i*each+18,h=each-32,low=r.low??0,free=(v:number)=>top+h*(1-(v-low)/(r.top-low)),Y=(v:number)=>max(top-.03*h,min(top+1.02*h,free(v)));
     line(c,ink.faint,1,()=>{c.moveTo(box.x,Y(0));c.lineTo(box.x+box.w,Y(0));});
@@ -159,12 +163,14 @@ export function courses(c:C,box:{x:number;y:number;w:number;h:number},rows:Cours
   const y=box.y+box.h-4,s=(x:number)=>x>=1?`${x} s`:`${round(1000*x)} ms`;
   text(c,"−"+s(-from),box.x,y,ink.dim,10,"left",MONO);text(c,"now",mid,y,ink.dim,10,to?"center":"right",MONO);
   if(to)text(c,"+"+s(to),box.x+box.w,y,ink.dim,10,"right",MONO);
+  return()=>all.map(r=>`${r.name} ${r.lines.map(q=>fixed(q.data[round((q.data.length-1)*share)]!,r.digits)).join(", ")} ${r.unit}`).join("; ")+".";
 }
 
 // --- The unrolled tube --------------------------------------------------------------------------------------------------------
 export type Route={x:number;radius:number;place:number;loop:number}[];
-/** The way the air takes now, from the lips to the rim: the stored places in order with the loops of the pressed valves let in. */
-export function route(take:Take,bore:Bore,down:readonly[number,number,number]):{path:Route;length:number;loops:{valve:number;from:number;to:number}[]}{
+/** The way the air takes now, from the lips to the rim: the stored places in order with the loops of the pressed valves let in.
+ *  `behind`: 4 cm past the last valve, wherever the loops have moved it. */
+export function route(take:Take,bore:Bore,down:readonly[number,number,number]):{path:Route;length:number;behind:number;loops:{valve:number;from:number;to:number}[]}{
   const path:Route=[],loops:{valve:number;from:number;to:number}[]=[];
   let shift=0,cut=0;
   const chain=take.places.map(([n,x],i)=>({n,x,i})).filter(p=>p.n==="chain");
@@ -181,7 +187,7 @@ export function route(take:Take,bore:Bore,down:readonly[number,number,number]):{
     }
     path.push({x:p.x+shift,radius:radiusAt(bore.chain,p.x),place:p.i,loop:0});
   }
-  return{path,length:bore.total+shift,loops};
+  return{path,length:bore.total+shift,behind:bore.cuts[2]!+shift+40,loops};
 }
 
 const TUBE_AIR={density:1.17,speed:347.5}; // the warm air of the solved tube, on average
@@ -200,10 +206,11 @@ export function bothWays(r:ReturnType<typeof route>,v:Vibration,hz:number){
   return{kept,out:(i:number,phase:number)=>sum(out,i,phase),back:(i:number,phase:number)=>sum(back,i,phase)};
 }
 /** Pressure along the whole tube, with the range it covers during one vibration, and its course in time at three places. With `ways`
- *  the two waves stand in the place of the range, and what the bell sends back in the place of the courses. */
-export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibration,phase:number,ghost?:Vibration,ways?:ReturnType<typeof bothWays>){
-  const narrow=w<640,low=h<SHORT,m={l:narrow?18:34,r:narrow?16:34,t:low?58:92},small=low?80:narrow?96:min(150,.27*h),W=w-m.l-m.r;
-  const X=(x:number)=>m.l+W*x/r.length,tubeH=low?34:min(narrow?46:78,.17*h),ty=m.t+tubeH/2;
+ *  the two waves stand in the place of the range, and what the bell sends back in the place of the courses. `ghost` is the same
+ *  vibration of another take, and `versus` says which. */
+export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibration,phase:number,ghost?:Vibration,versus="",ways?:ReturnType<typeof bothWays>){
+  const narrow=w<640,low=h<SHORT,slim=h<SLIM,m={l:narrow?18:34,r:narrow?16:34,t:slim?46:low?58:92},small=slim?0:low?80:narrow?96:min(150,.27*h),W=w-m.l-m.r;
+  const X=(x:number)=>m.l+W*x/r.length,tubeH=slim?20:low?34:min(narrow?46:78,.17*h),ty=m.t+tubeH/2;
   // Tube: radius drawn eight tenths of the strip at the rim. Colour is the pressure now.
   const fat=(radius:number)=>max(3.2,tubeH/2*sqrt(radius/61.5));
   // One scale for the tube alone: the breath behind the lips is several times stronger.
@@ -222,18 +229,28 @@ export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibr
   });
   text(c,"Lips",m.l,ty+tubeH/2+12,ink.dim,11);text(c,`Bell rim, ${(r.length/1000).toFixed(2)} m`,w-m.r,ty+tubeH/2+12,ink.dim,11,"right");
   // Pressure against distance.
-  const top=ty+tubeH/2+(low?24:narrow?26:34),bottom=h-small-(low?ways?44:28:narrow?44:58),H=max(48,bottom-top),y0=top+H/2,Y=(p:number)=>y0-H/2*max(-1.05,min(1.05,p/scale));
+  const keyed=!!ways||!!ghost,room=slim?keyed?26:12:low?keyed?44:28:narrow?ways&&ghost?58:44:58;
+  const top=ty+tubeH/2+(slim?20:low?24:narrow?26:34),bottom=h-small-room,H=max(48,bottom-top),y0=top+H/2,Y=(p:number)=>y0-H/2*max(-1.05,min(1.05,p/scale));
   for(const u of [1,.5,0,-.5,-1])line(c,u?ink.hair:ink.faint,1,()=>{c.moveTo(m.l,Y(u*scale));c.lineTo(w-m.r,Y(u*scale));});
   if(!ways){c.beginPath();r.path.forEach((p,i)=>i?c.lineTo(X(p.x),Y(hi[i]!)):c.moveTo(X(p.x),Y(hi[i]!)));for(let i=r.path.length-1;i>=0;i--)c.lineTo(X(r.path[i]!.x),Y(lo[i]!));c.closePath();c.fillStyle="rgba(240,195,106,.11)";c.fill();}
   else for(const [q,color] of [[ways.back,ink.low],[ways.out,ink.brass]] as const)line(c,color,1.8,()=>r.path.forEach((p,i)=>{const y=Y(q(i,phase));if(i)c.lineTo(X(p.x),y);else c.moveTo(X(p.x),y);}));
   if(ghost)line(c,ink.ghost,1.5,()=>r.path.forEach((p,i)=>{const y=Y(ghost.air(phase,p.place));if(i)c.lineTo(X(p.x),y);else c.moveTo(X(p.x),y);}),[5,5]);
   line(c,ink.text,2.2,()=>r.path.forEach((p,i)=>{const y=Y(v.air(phase,p.place));if(i)c.lineTo(X(p.x),y);else c.moveTo(X(p.x),y);}));
   text(c,`+${(scale/1000).toFixed(1)} kPa`,w-m.r,Y(scale)+9,ink.dim,10,"right",MONO);text(c,`−${(scale/1000).toFixed(1)}`,w-m.r,Y(-scale)-9,ink.dim,10,"right",MONO);
+  // Under the plot: what is shaded and what each line is, on a second row where the first is full.
+  let under=Y(-scale)+12,start=m.l;
+  if(!ways&&!narrow&&!low){const s="Shaded: everywhere the pressure goes in one vibration";text(c,s,start,under,ink.dim,11);start+=c.measureText(s).width+22;}
+  const key:{name:string;color:string;dash?:number[]}[]=[...(ways?[{name:"Pressure",color:ink.text},{name:"To the bell",color:ink.brass},{name:"Back to the lips",color:ink.low}]:[]),
+    ...(ghost?[{name:"With "+versus,color:ink.ghost,dash:[5,4]}]:[])];
+  for(const s of key){
+    c.font=`11px ${SANS}`;const wide=c.measureText(s.name).width+34;
+    if(start>m.l&&start+wide-14>w-m.r){start=m.l;under+=14;}
+    line(c,s.color,s.dash?1.5:2.4,()=>{c.moveTo(start,under);c.lineTo(start+14,under);},s.dash);text(c,s.name,start+20,under,s.color,11);start+=wide;
+  }
+  const told=()=>`In one vibration the pressure goes from ${kpa(min(...lo))} to ${kpa(max(...hi))} along ${(r.length/1000).toFixed(2)} m of tube.${
+    ways?` The bell sends back ${ways.kept.map(k=>round(100*min(1,k))).join(", ")} percent of harmonics 1 to ${ways.kept.length}.`:""}`;
+  if(slim)return told;
   if(ways){
-    const under=Y(-scale)+12;let x=m.l;
-    for(const [s,color] of [["Pressure",ink.text],["To the bell",ink.brass],["Back to the lips",ink.low]] as const){
-      line(c,color,2.4,()=>{c.moveTo(x,under);c.lineTo(x+14,under);});text(c,s,x+20,under,color,11);x+=34+c.measureText(s).width;
-    }
     const n=ways.kept.length,base=h-28,tall=small-58,step=min(116,W/n);
     text(c,narrow?"Sent back by the bell":"How much of each harmonic the bell sends back",m.l,h-small-8,ink.text,narrow?11:12);
     ways.kept.forEach((k,i)=>{
@@ -241,11 +258,10 @@ export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibr
       c.fillStyle="rgba(240,195,106,.16)";c.fillRect(x,base-tall,step-8,tall);c.fillStyle=ink.low;c.fillRect(x,base-tall*u,step-8,tall*u);
       text(c,`${round(100*u)}${narrow?"":" %"}`,x+(step-8)/2,base-tall-9,ink.text,10,"center",MONO);text(c,String(i+1),x+(step-8)/2,base+11,ink.dim,10,"center",MONO);
     });
-    return;
+    return told;
   }
-  if(!narrow&&!low)text(c,"Shaded: everywhere the pressure goes in one vibration",m.l,Y(-scale)+12,ink.dim,11);
   // The same vibration in time, at the cup, after the valves and at the bell.
-  const spots=[["In the cup",4],["After the valves",.45*r.length],["Bell throat",r.length-130]] as const,gapX=narrow?14:30,sw=(W-2*gapX)/3,sy=h-small-14;
+  const spots=[["In the cup",4],["After the valves",r.behind],["Bell throat",r.length-130]] as const,gapX=narrow?14:30,sw=(W-2*gapX)/3,sy=h-small-14;
   spots.forEach(([name,x],i)=>{
     const q=r.path.reduce((a,b)=>abs(b.x-x)<abs(a.x-x)?b:a),left=m.l+i*(sw+gapX),N=120;let peak=20;
     for(let j=0;j<N;j++)peak=max(peak,abs(v.air(j/N,q.place)),ghost?abs(ghost.air(j/N,q.place)):0);
@@ -262,6 +278,7 @@ export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibr
     text(c,`front ${front(v).toFixed(2)} ms`,left+sw,narrow?sy+17:sy+4,ink.dim,10,"right",MONO);
     if(ghost&&!narrow)text(c,`${front(ghost).toFixed(2)} ms`,left+sw,sy+18,ink.ghost,10,"right",MONO);
   });
+  return told;
 }
 
 // --- Air in front of the bell -------------------------------------------------------------------------------------------------
@@ -335,13 +352,24 @@ export function airView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,bore
   c.beginPath();draw(1);for(let x=L;x>=L-520;x-=4)c.lineTo(x0+(x-L)/1000*k,y0+radiusAt(bore.chain,x)/1000*k);c.closePath();c.fillStyle="#241c28";c.fill();
   for(const g of [1,-1])line(c,ink.metal,3,()=>draw(g));
   // A seat too far to be shown stands at the edge, in its direction from the bell, with an arrow and its name beside it.
-  for(const z of seats){
+  const spots=seats.map(z=>{
     const C=cos(z.angle),S=sin(z.angle),r=min(z.r,(w-24-x0)/max(C*k,1e-6),(h-18-y0)/max(S*k,1e-6)),out=z.r>r*1.02,x=x0+r*C*k,y=y0+r*S*k,below=out&&S>.7,right=!below&&x+60>w,left=!below&&x<48;
+    return{on:z.on,name:z.name+(below?" ↓":out?" →":""),x,y,below,right,left};
+  });
+  c.font=`12px ${SANS}`;
+  const named:{from:number;to:number;y:number}[]=[];
+  for(const z of spots.sort((a,b)=>Number(a.below)-Number(b.below))){
+    // A name at the lower edge stands beside its place. Where it would cover another place or name there, it stands above, as high as it must.
+    const {x,y,right,left}=z,wide=c.measureText(z.name).width,free=(from:number,q:number)=>
+      !spots.some(o=>o!==z&&o.x+8>from&&o.x-8<from+wide&&abs(o.y-q)<13)&&!named.some(o=>o.to>from&&o.from<from+wide&&abs(o.y-q)<13);
+    const below=z.below&&free(x+13,y+4);let up=y-13;
+    if(z.below&&!below)while(up>20&&!free(x-wide/2,up))up-=14;
+    const from=below?x+13:right?x+8-wide:left?x-6:x-wide/2;named.push({from,to:from+wide,y:below?y+4:up});
     c.beginPath();c.arc(x,y,6,0,TAU);c.fillStyle=z.on?ink.brass:"#17121acc";c.fill();line(c,ink.brass,1.6,()=>c.arc(x,y,6,0,TAU));
-    c.shadowColor="#120d15";c.shadowBlur=5;text(c,z.name+(below?" ↓":out?" →":""),below?x+13:right?x+8:left?x-6:x,below?y+4:y-13,ink.text,12,below||left?"left":right?"right":"center");c.shadowBlur=0;
+    c.shadowColor="#120d15";c.shadowBlur=5;text(c,z.name,below?x+13:right?x+8:left?x-6:x,below?y+4:up,ink.text,12,below||left?"left":right?"right":"center");c.shadowBlur=0;
   }
   const ruler=.5*k;line(c,ink.text,1.5,()=>{c.moveTo(w-24-ruler,h-22);c.lineTo(w-24,h-22);});text(c,"50 cm",w-24-ruler/2,h-33,ink.text,11,"center");
-  return top;
+  return()=>`The note leaves the bell at ${f0.toFixed(0)} Hz. One metre away, where it is loudest, the pressure swings by ${Number(top.toPrecision(2))} Pa.`;
 }
 
 // --- Resonances ---------------------------------------------------------------------------------------------------------------
@@ -363,8 +391,8 @@ export function under(P:{hz:number;z:number}[],hz:number){
 }
 export const rungOf=(hz:number,key:string)=>max(1,round(hz/ladder(key)));
 export function slotView(c:C,w:number,h:number,s:Slots,key:string,v:Vibration|undefined,take:Take,own:number,sounding:boolean){
-  const m={l:w<640?16:86,r:w<640?16:36,t:h<SHORT?74:112,b:66},top=1500,Z=s.z[key]!,most=150;
-  if(w>=640){text(c,"Rung",m.l-18,h-m.b+33,ink.dim,11,"right");text(c,"Cents off",m.l-18,h-m.b+48,ink.dim,11,"right");}
+  const slim=h<SLIM,m={l:w<640?16:86,r:w<640?16:36,t:slim?58:h<SHORT?74:112,b:slim?50:66},top=1500,Z=s.z[key]!,most=150;
+  if(w>=640){text(c,"Rung",m.l-18,h-m.b+33,ink.dim,11,"right");if(!slim)text(c,"Cents off",m.l-18,h-m.b+48,ink.dim,11,"right");}
   const X=(f:number)=>m.l+(w-m.l-m.r)*(f-60)/(top-60),Y=(z:number)=>h-m.b-(h-m.b-m.t)*z/most;
   for(const f of [200,400,600,800,1000,1200,1400]){line(c,ink.hair,1,()=>{c.moveTo(X(f),m.t);c.lineTo(X(f),h-m.b);});text(c,f+(f===1400?" Hz":""),X(f),h-m.b+16,ink.dim,11,"center");}
   const P=peaks(s,key),f0=v&&sounding?take.rate/v.period:0;
@@ -383,13 +411,13 @@ export function slotView(c:C,w:number,h:number,s:Slots,key:string,v:Vibration|un
     const on=p===near,n=rungOf(p.hz,key),rung=n*ladder(key),off=round(1200*Math.log2(p.hz/rung));
     c.shadowColor="#120d15";c.shadowBlur=6;text(c,pitchName(n>1?rung:p.hz).name,X(p.hz),Y(p.z)-13,on?ink.text:ink.dim,on?16:12,"center");
     text(c,String(n),X(p.hz),h-m.b+33,on?ink.brass:ink.dim,on?14:11,"center",MONO);c.shadowBlur=0;
-    if(n>1&&w>=640)text(c,(off<0?"−":"+")+abs(off),X(p.hz),h-m.b+48,on?ink.text:ink.dim,10,"center",MONO);
+    if(n>1&&w>=640&&!slim)text(c,(off<0?"−":"+")+abs(off),X(p.hz),h-m.b+48,on?ink.text:ink.dim,10,"center",MONO);
   });
   if(sounding&&own>60&&own<top){
-    const x=X(own);line(c,ink.low,1.6,()=>{c.moveTo(x,m.t-2);c.lineTo(x,h-m.b);},[3,5]);
-    text(c,"the lips alone",x+(own>1000?-6:6),m.t-10,ink.low,11,own>1000?"right":"left");
+    const x=X(own),y=m.t-(slim?24:10);line(c,ink.low,1.6,()=>{c.moveTo(x,y+8);c.lineTo(x,h-m.b);},[3,5]);
+    text(c,"the lips alone",x+(own>1000?-6:6),y,ink.low,11,own>1000?"right":"left");
   }
-  return{near:near?P.indexOf(near)+1:0,hz:f0};
+  return()=>`The tube answers at ${listed(P.filter(p=>p.hz<=top).map(p=>p.hz.toFixed(0)))} Hz.${near?` The note, ${f0.toFixed(0)} Hz, stands on rung ${rungOf(near.hz,key)}.`:""}`;
 }
 
 // --- Colour of the sound ------------------------------------------------------------------------------------------------------
@@ -426,12 +454,16 @@ export function colourView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,s
     c.fillStyle="rgba(240,195,106,.34)";c.fillRect(x-r,top,2*r,low-top);
     for(const y of [top,low])line(c,ink.brass,2,()=>{c.moveTo(x-r,y);c.lineTo(x+r,y);});
   }
+  if(real&&sounding&&!real.mf.length)text(c,"The recorded notes run from C4 to B5",w-m.r,m.t-14,ink.brass,11,"right");
   for(let k=0;k<n;k++)if(w>=640||k%2===0)text(c,String(k+1),X(k),h-m.b+15,ink.dim,11,"center",MONO);
   text(c,sounding?`Harmonics of ${f0.toFixed(0)} Hz`:"No note sounds",m.l,h-14-foot,ink.dim,11);
   key.forEach((part,i)=>{
     const y=h-14-foot+18*i;let x=w-m.r;
     for(const s of [...part].reverse()){text(c,s.name,x,y,ink.text,11,"right");c.fillStyle=s.color;c.fillRect(x-wide(s)+16,y-4,9,9);x-=wide(s);}
   });
+  const list=(d:number[])=>d.slice(0,10).map(x=>round(-x)).join(", ");
+  return()=>sounding?`Harmonics 1 to 10 of ${f0.toFixed(0)} Hz in front of the bell, in decibels under the strongest: ${list(sets[1]!.d)}.${
+    ghost?` With ${versus}: ${list(db(levels(ghost,take,TIP.bell,l)))}.`:""}`:"No note sounds.";
 }
 
 // --- The metal of the bell ----------------------------------------------------------------------------------------------------
@@ -452,9 +484,10 @@ function fineBell(bore:Bore,bell:Bell){
 const rimAt=(q:Wall,phase:number)=>q.take.bell.modes.reduce((a,_,m)=>a+q.v.bell(phase,m),0);
 /** The solved motion of the bell: its section, the rim in time, and the rim's motion at each harmonic beside the metal's own rings. */
 export function wallView(c:C,w:number,h:number,bore:Bore,q:Wall,phase:number,sounding:boolean,ghost?:Wall){
-  const narrow=w<700,short=h<SHORT,low=(narrow?.34:short?.42:.3)*h,side=narrow?0:min(330,.3*w),bell=q.take.bell,L=bore.total,reach=bell.from_rim[0]!;
+  // On a phone on its side the metal stands beside its harmonics, everywhere else above them.
+  const slim=h<SLIM,narrow=w<700&&!slim,short=h<SHORT,edge=slim?.45*w:0,low=slim?h-28:(narrow?.34:short?.42:.3)*h,foot=slim?h-4:h-low,side=slim?w-edge:narrow?0:min(330,.3*w),bell=q.take.bell,L=bore.total,reach=bell.from_rim[0]!;
   // Section, to scale, with the motion enlarged.
-  const m={l:narrow?20:40,r:narrow?34:54,t:short?44:112},W=w-side-m.l-m.r,H=h-low-m.t-18,k=min(W/(reach+14),H/134),x1=m.l+W,y0=m.t+H/2,big=SWELL/1000*k;
+  const m={l:narrow?20:slim?24:40,r:narrow?34:slim?20:54,t:short?44:112},W=w-side-m.l-m.r,H=foot-m.t-18,k=min(W/(reach+14),H/134),x1=m.l+W,y0=m.t+H/2,big=SWELL/1000*k;
   const {from,radius,modes}=fineBell(bore,bell),shape=(p:number)=>{
     const a=modes.map((_,j)=>q.v.bell(p,j));
     return radius.map((r,i)=>{let along=0,out=0;modes.forEach((e,j)=>{along+=a[j]!*e.along[i]!;out+=a[j]!*e.out[i]!;});return[x1-from[i]!*k+along*big,r*k+out*big] as const;});
@@ -470,9 +503,9 @@ export function wallView(c:C,w:number,h:number,bore:Bore,q:Wall,phase:number,sou
     if(!narrow)text(c,"brace",x,y0+r+28,ink.dim,11,"center");
   }
   const peak=(g:Wall)=>{let a=0;for(let j=0;j<24;j++)a=max(a,abs(rimAt(g,j/24)));return a;},mine=peak(q),theirs=ghost?peak(ghost):0;
-  text(c,`Motion drawn ${SWELL.toLocaleString("en-US")} times too large`,m.l,h-low-(narrow?28:8),ink.dim,11);
+  text(c,`Motion drawn ${SWELL.toLocaleString("en-US")} times too large`,m.l,foot-(narrow?28:8),ink.dim,11);
   // The rim over two vibrations.
-  const box=narrow?undefined:{x:w-side+18,y:m.t+26,w:side-44,h:min(170,H-(short?60:100))},most=max(1,mine,theirs)*1.08;
+  const box=narrow||slim?undefined:{x:w-side+18,y:m.t+26,w:side-44,h:min(170,H-(short?60:100))},most=max(1,mine,theirs)*1.08;
   if(box){
     const N=160,mid=box.y+box.h/2,X=(u:number)=>box.x+box.w*u,Y=(a:number)=>mid-box.h/2*a/most,course=(g:Wall)=>()=>{for(let j=0;j<=N;j++){const y=Y(rimAt(g,phase+2*(j/N-1)));if(j)c.lineTo(X(j/N),y);else c.moveTo(X(0),y);}};
     text(c,"Rim, in and out",box.x,box.y-14,ink.text,12);text(c,`±${mine.toFixed(mine<1?2:1)} µm`,box.x+box.w,box.y-14,ink.text,12,"right",MONO);
@@ -486,8 +519,8 @@ export function wallView(c:C,w:number,h:number,bore:Bore,q:Wall,phase:number,sou
     }
   }
   // Each harmonic of the note, as far as it moves the rim. Triangles mark where the metal rings by itself.
-  const f0=q.take.rate/q.v.period,top=4400,base=h-34,crown=h-low+30,X=(f:number)=>m.l+34+(w-m.l-34-(narrow?16:40))*f/top,Y=(a:number)=>base-(base-crown)*max(0,min(1,(log10(max(a,1e-9))+3)/4.1));
-  for(const [a,name] of [[10,"10 µm"],[1,"1"],[.1,"0.1"],[.01,"0.01"]] as const){line(c,ink.hair,1,()=>{c.moveTo(m.l+34,Y(a));c.lineTo(X(top),Y(a));});text(c,name,m.l+28,Y(a),ink.dim,10,"right",MONO);}
+  const f0=q.take.rate/q.v.period,top=4400,base=h-34,crown=h-low+30,from0=edge+m.l+34,X=(f:number)=>from0+(w-from0-(narrow?16:40))*f/top,Y=(a:number)=>base-(base-crown)*max(0,min(1,(log10(max(a,1e-9))+3)/4.1));
+  for(const [a,name] of [[10,"10 µm"],[1,"1"],[.1,"0.1"],[.01,"0.01"]] as const){line(c,ink.hair,1,()=>{c.moveTo(from0,Y(a));c.lineTo(X(top),Y(a));});text(c,name,from0-6,Y(a),ink.dim,10,"right",MONO);}
   for(let f=1000;f<=4000;f+=1000)text(c,f+(f===4000?" Hz":""),X(f),base+15,ink.dim,11,"center");
   const sticks=(g:Wall,dx:number,width:number)=>{
     const f=g.take.rate/g.v.period;
@@ -501,9 +534,12 @@ export function wallView(c:C,w:number,h:number,bore:Bore,q:Wall,phase:number,sou
     const x=X(e.hz);c.beginPath();c.moveTo(x,crown-8);c.lineTo(x-6,crown-19);c.lineTo(x+6,crown-19);c.closePath();
     // A name stands on the side where the other metal has no triangle.
     const left=e.hz>.75*top||!!ghost?.take.bell.modes.some(o=>o.hz>e.hz&&X(o.hz)-x<90);
-    if(g===q){c.fillStyle=g.color;c.fill();if(!narrow||e===g.take.bell.modes[0]&&!left)text(c,`rings at ${e.hz.toFixed(0)} Hz`,x+(left?-11:11),crown-15,ink.text,11,left?"right":"left");}else line(c,g.color,1.5,()=>{c.moveTo(x,crown-8);c.lineTo(x-6,crown-19);c.lineTo(x+6,crown-19);c.closePath();});
+    if(g===q){c.fillStyle=g.color;c.fill();if(!narrow&&!slim||e===g.take.bell.modes[0]&&!left)text(c,`rings at ${e.hz.toFixed(0)} Hz`,x+(left?-11:11),crown-15,ink.text,11,left?"right":"left");}else line(c,g.color,1.5,()=>{c.moveTo(x,crown-8);c.lineTo(x-6,crown-19);c.lineTo(x+6,crown-19);c.closePath();});
   }
   text(c,sounding?`How far the rim moves at the harmonics of ${f0.toFixed(0)} Hz`:"No note sounds",narrow?m.l:X(top),h-low-8,ink.dim,11,narrow?"left":"right");
+  const far=(a:number)=>a.toFixed(a<1?2:1);
+  return()=>sounding?`At ${f0.toFixed(0)} Hz the rim moves ${far(mine)} micrometres each way${ghost?`, and ${far(theirs)} with ${ghost.name}`:""}. By itself this metal rings at ${
+    listed(bell.modes.filter(e=>e.hz<top).map(e=>e.hz.toFixed(0)))} Hz.`:"No note sounds.";
 }
 const hex=(s:string)=>[1,3,5].map(i=>parseInt(s.slice(i,i+2),16));
 
@@ -518,22 +554,26 @@ export function budget(v:Vibration,take:Take,l:Lobes,lungs:number){
 const two=(x:number)=>x>=99.5?String(Number(x.toPrecision(2))):x.toPrecision(2);
 const watts=(p:number)=>p>=1?`${two(p)} W`:p>=1e-3?`${two(1000*p)} mW`:`${two(1e6*p)} µW`;
 export function powerView(c:C,w:number,h:number,b:ReturnType<typeof budget>|undefined,drive:Float32Array,past:Float32Array){
-  const narrow=w<640,m={l:narrow?16:44,r:narrow?16:44,t:h>=SHORT?112:narrow?46:56},y1=h-26,H=min(78,h*.2);
+  const narrow=w<640,slim=h<SLIM,m={l:narrow?16:44,r:narrow?16:44,t:h>=SHORT?112:slim?54:narrow?46:56},y1=slim?h-8:h-26,H=slim?0:min(78,h*.2);
+  let told=()=>"No breath is moving.";
   if(b&&b.breath>1e-3){
     const names=["Breath from the lungs","Reaches the lips","Goes into the tube","Leaves as sound"],values=[b.breath,b.mouth,b.tube,b.sound],colors=[ink.low,ink.flesh,ink.brass,ink.high];
-    const each=min(58,(y1-H-24-m.t)/4),bar=max(3,each-27),W=w-m.l-m.r;
+    const each=min(58,(y1-H-(slim?0:24)-m.t)/4),bar=max(3,each-27),W=w-m.l-m.r;
     values.forEach((p,i)=>{
       const y=m.t+i*each,len=max(1.5,min(W,W*p/b.breath));
       c.fillStyle=ink.hair;c.fillRect(m.l,y+17,W,bar);c.fillStyle=colors[i]!;c.fillRect(m.l,y+17,len,bar);
       text(c,names[i]!,m.l,y+7,ink.text,12);text(c,`${watts(p)}  ·  ${two(100*p/b.breath)} %`,w-m.r,y+7,ink.text,12,"right",MONO);
     });
+    told=()=>names.map((s,i)=>`${s} ${watts(values[i]!)}, ${two(100*values[i]!/values[0]!)} percent`).join("; ")+".";
   }else text(c,"No breath is moving",m.l,m.t+20,ink.dim,13);
+  if(slim)return told;
   // Lung pressure over the last seconds.
   const most=max(4000,...past);
   line(c,ink.faint,1,()=>{c.moveTo(m.l,y1);c.lineTo(w-m.r,y1);});
   c.beginPath();c.moveTo(m.l,y1);past.forEach((p,i)=>c.lineTo(m.l+(w-m.l-m.r)*i/(past.length-1),y1-H*max(0,p)/most));c.lineTo(w-m.r,y1);c.closePath();c.fillStyle="rgba(98,173,255,.25)";c.fill();
   line(c,ink.low,1.8,()=>past.forEach((p,i)=>{const x=m.l+(w-m.l-m.r)*i/(past.length-1),y=y1-H*max(0,p)/most;if(i)c.lineTo(x,y);else c.moveTo(x,y);}));
   text(c,"Pressure in the lungs, last 4 s",m.l,y1-H-12,ink.dim,11);text(c,kpa(drive[DRIVE.lungs]!),w-m.r,y1-H-12,ink.text,11,"right",MONO);
+  return told;
 }
 
 // --- The piece ----------------------------------------------------------------------------------------------------------------

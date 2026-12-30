@@ -84,6 +84,8 @@ aside{display:flex;flex-direction:column;gap:14px;width:316px;flex-shrink:0;padd
 .pistons b{position:absolute;left:3px;right:3px;top:0;height:30px;border-radius:2px;background:linear-gradient(90deg,#8d95a3,#f1f3f7 38%,#8f97a5)}
 .pistons[data-metal=gold] b{background:linear-gradient(90deg,#a8742a,#ffe6a6 38%,#b07c2e)}
 .pistons span{position:absolute;inset:auto 0 3px;text-align:center;font:11px var(--mono);color:var(--stage-dim)}
+/* A pressed piston stands behind its number. */
+.pistons .down span{color:var(--stage)}
 .pistons p{flex:1;font-size:12.5px;line-height:1.4;color:var(--stage-dim)}
 .jump{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto}
 .jump button{flex:1 1 40%}

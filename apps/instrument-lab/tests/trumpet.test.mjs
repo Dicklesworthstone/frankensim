@@ -15,6 +15,7 @@ import { harmonic, size, splitWaves } from "../src/ductWaves.ts";
 import { DRIVES, hz, LIMBS, LivePlayer, NOTES, PAST, PICTURE, PROBES, RATE, ROW, SNAP, STILL } from "../src/trumpet/livePlayer.ts";
 import { KEPT, LiveTake, placesOf } from "../src/trumpet/liveTake.ts";
 import { radiusAt, readBore } from "../src/trumpet/model.ts";
+import { route } from "../src/trumpet/plots.ts";
 import { BODY, nameOf, Outdated, Pages, PHRASES, TIP, written } from "../src/trumpet/take.ts";
 
 test("G0 · the sound thread plays every frame that an engine wrote into shared memory, once and in order", () => {
@@ -321,6 +322,19 @@ test("G1 · the places shown reach both ends of every duct", () => {
       for (let k = 1; k < own.length; k++) assert.ok(own[k][0] > own[k - 1][0] && own[k][1][1] > own[k - 1][1][1]);
     }
   }
+});
+
+test("G0 · the place shown after the valves lies behind every loop, and equally far from the rim whichever valves are down", () => {
+  const bore = readBore(readFileSync(new URL("../../../data/instruments/descriptions/trumpet/recital.txt", import.meta.url), "utf8"));
+  const places = [...bore.parts.flat().map(([x]) => ["chain", x]), ...bore.loops.flatMap((loop, i) => loop.map(([x]) => ["loop" + (i + 1), x]))], rims = [];
+  for (let press = 0; press < 8; press++) {
+    const down = [press & 1, press >> 1 & 1, press >> 2], { path, length, behind, loops } = route({ places }, bore, down);
+    assert.deepEqual(loops.map((l) => l.valve), [3, 2, 1].filter((v) => down[v - 1]));
+    for (const l of loops) assert.ok(l.from < l.to && l.to < behind, `valve ${l.valve} of ${down} ends at ${l.to} mm, the place is at ${behind} mm`);
+    assert.ok(path.every((p, i) => i === 0 || p.x >= path[i - 1].x) && path.at(-1).x === length);
+    rims.push(length - behind);
+  }
+  for (const d of rims) assert.ok(Math.abs(d - rims[0]) < 1e-9 && d > 300, `${rims}`);
 });
 
 test("G1 · soft normals follow a round wall and keep the edge of its cut", () => {
