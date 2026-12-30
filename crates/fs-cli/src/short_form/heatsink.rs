@@ -196,6 +196,8 @@ struct Channel {
     across: f64,
     open: f64,
     long: f64,
+    /// The short side of each passage over its long one. None where the reader gives only the three sizes.
+    shape: Option<f64>,
 }
 
 /// What a published law gives for a whole part whose fins stand in each other's warm air.
@@ -786,6 +788,9 @@ fn channel_of(lines: &mut Lines, body: &Body) -> Result<Option<Channel>, Refused
             across: 2.0 * gap * fins.high / (gap + fins.high),
             open: (fins.count as f64 - 1.0) * gap * fins.high,
             long: fins.base[1],
+            // A slot slimmer than 1:100 counts as 1:100. There the law is within 6 % of the one between endless plates;
+            // for slimmer ones it drifts upwards, so its card ends there.
+            shape: Some((gap.min(fins.high) / gap.max(fins.high)).max(0.01)),
         }
     });
     let Some(line) = lines.take("channel")? else {
@@ -810,6 +815,7 @@ fn channel_of(lines: &mut Lines, body: &Body) -> Result<Option<Channel>, Refused
             across: positive(&line, across, "the size of the channel")?,
             open: positive(&line, open, "the opening of the channel")?,
             long: positive(&line, long, "the length of the channel")?,
+            shape: None,
         })),
         _ => Err(line.refused(
             "the channel needs three sizes: how far it is across (its hydraulic diameter), how much area is open to the air, and how long it is",
@@ -2275,10 +2281,14 @@ fn allows(law: CorrelationId) -> String {
     })
 }
 
-/// The law for the heat that air takes from a channel at this Reynolds number.
-fn law(reynolds: f64) -> Result<CorrelationId, (String, String)> {
+/// The law for the heat that air takes from a channel at this Reynolds number. The passages between fins are narrow
+/// slots that the air enters at one speed; the law of a round pipe with developed flow gives them too little.
+fn law(reynolds: f64, channel: &Channel) -> Result<CorrelationId, (String, String)> {
     if reynolds <= 2_300.0 {
-        Ok(CorrelationId::CircularDuctHausen)
+        Ok(match channel.shape {
+            Some(_) => CorrelationId::RectangularDuctLaminarCwtCombinedEntry,
+            None => CorrelationId::CircularDuctHausen,
+        })
     } else if reynolds >= 3_000.0 {
         Ok(CorrelationId::GnielinskiDeveloping)
     } else {
@@ -2398,16 +2408,23 @@ fn full_text(part: &Part, refined: bool) -> Result<String, (String, String)> {
                 across: 0.0,
                 open: 0.0,
                 long: 0.0,
+                shape: None,
             });
             let (_, reynolds) = draught(part, fan, &channel);
+            let law = law(reynolds, &channel)?;
+            let law = match channel.shape {
+                Some(shape) if law == CorrelationId::RectangularDuctLaminarCwtCombinedEntry => {
+                    format!(
+                        "(rectangular-channel :card {} :aspect-ratio {shape:?})",
+                        quote(law.name())
+                    )
+                }
+                _ => quote(law.name()),
+            };
             laws += &format!(
                 "(airflow-convection :target \"body\" :branch \"body\" :order 0 :inlet-temperature {:?}K \
-                 :hydraulic-diameter {:?}m :flow-area {:?}m^2 :channel-length {:?}m :correlation {})",
-                part.inlet,
-                channel.across,
-                channel.open,
-                channel.long,
-                quote(law(reynolds)?.name())
+                 :hydraulic-diameter {:?}m :flow-area {:?}m^2 :channel-length {:?}m :correlation {law})",
+                part.inlet, channel.across, channel.open, channel.long
             );
             format!(
                 "(fans) (vents (vent :region \"body\" :area {:?}m^2)) (leakage :watts 0.0W) \
@@ -2585,13 +2602,18 @@ fn assumptions(part: &Part, calm: Option<Calm>, assumed: &mut Vec<Assumed>) {
         });
         assumed.push(Assumed {
             what: "heat transfer law",
-            value: law(reynolds).map_or_else(
+            value: law(reynolds, channel).map_or_else(
                 |why| why.0,
                 |law| format!("{} at a Reynolds number of {reynolds:.0}", law.name()),
             ),
             source: format!(
-                "the published law that covers this flow{}",
-                law(reynolds).map_or_else(|_| String::new(), allows)
+                "the published law that covers this flow{}{}",
+                if channel.shape.is_none() && reynolds <= 2_300.0 {
+                    " in a round pipe, because the `channel` line gives no shape; in narrow slots between fins the air takes up a fifth to a half more heat"
+                } else {
+                    ""
+                },
+                law(reynolds, channel).map_or_else(|_| String::new(), allows)
             ),
             write: "`air 20 C, 25 W/m2K` when the heat transfer coefficient is known",
             effect: Effect::Budget("model-form"),
@@ -3815,9 +3837,22 @@ keep hottest point below 80 C, 5 C to spare
             let source = |row: &&Assumed| row.what == "heat transfer law";
             let source = &full.assumed.iter().find(source).unwrap().source;
             assert!(
-                source.ends_with("(15 percent for its error is an allowance, not a measurement)"),
+                source.ends_with("(20 percent for its error is an allowance, not a measurement)"),
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn the_law_between_the_fins_gets_the_shape_of_the_slot_and_at_most_one_to_a_hundred() {
+        let slim = "fins 20, 1 mm thick, 120 mm high, 1 mm apart, 20 mm from the edge";
+        for (text, shape) in [
+            (PART.to_owned(), ":aspect-ratio 0.6)"),
+            (with(PART, "fins", Some(slim)), ":aspect-ratio 0.01)"),
+        ] {
+            let full = whole(&text);
+            let project = std::str::from_utf8(content(&full, ".fsim")).unwrap();
+            assert!(project.contains(shape), "{shape}: {project}");
         }
     }
 

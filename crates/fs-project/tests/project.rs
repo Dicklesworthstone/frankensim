@@ -1506,6 +1506,52 @@ fn airflow_convection_law_round_trips_and_validates_clean() {
 }
 
 #[test]
+fn a_rectangular_channel_keeps_its_card_and_shape() {
+    let duct = print_sexpr(&with_airflow_laws(vec![airflow_convection_law(0)])).unwrap();
+    let slot = duct.replace(
+        "\"convection.circular-duct-laminar-cwt\"",
+        "(rectangular-channel :card \"convection.rectangular-duct-laminar-cwt-combined-entry\" :aspect-ratio 0.165)",
+    );
+    let decoded = parse_sexpr(&slot).unwrap();
+    assert!(decoded.findings().is_empty(), "{:?}", decoded.findings());
+    assert_eq!(print_sexpr(&decoded.spec).unwrap(), slot);
+    let json = fs_project::print_json(&decoded.spec).unwrap();
+    assert_eq!(fs_project::parse_json(&json).unwrap().spec, decoded.spec);
+    for (wrong, code) in [
+        (
+            slot.replace(":aspect-ratio 0.165", ":aspect-ratio 6.0"),
+            "project-conduction-airflow-channel-shape",
+        ),
+        (
+            slot.replace("-combined-entry", "-of-no-such-name"),
+            "project-conduction-airflow-correlation",
+        ),
+    ] {
+        let decoded = parse_sexpr(&wrong).unwrap();
+        let found = decoded.findings();
+        assert!(
+            found.iter().any(|finding| finding.code == code),
+            "{found:?}"
+        );
+    }
+    let old = slot
+        .replacen(
+            &format!("(fsim-project :version {FSIM_VERSION}"),
+            "(fsim-project :version 18",
+            1,
+        )
+        .replacen(
+            &format!("(versions :schema {FSIM_VERSION}"),
+            "(versions :schema 18",
+            1,
+        );
+    assert_eq!(
+        parse_sexpr_migrating(&old).unwrap_err().code,
+        "fsim-migration-payload"
+    );
+}
+
+#[test]
 fn g0_tube_bank_preserves_geometry_and_migrates_v18_catalog_rows_only() {
     let spec = with_airflow_laws(vec![airflow_convection_law(0)]);
     let duct = print_sexpr(&spec).unwrap();

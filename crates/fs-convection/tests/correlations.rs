@@ -92,9 +92,9 @@ fn assert_level_a_convection_limit(case_id: &str, observed: f64) {
 }
 
 #[test]
-fn catalog_has_twenty_six_sourced_cards_and_no_unlabeled_discrepancy() {
+fn catalog_has_twenty_seven_sourced_cards_and_no_unlabeled_discrepancy() {
     let catalog = correlation_catalog();
-    assert_eq!(catalog.len(), 26);
+    assert_eq!(catalog.len(), 27);
     assert_eq!(catalog.len(), CorrelationId::ALL.len());
 
     let mut names = std::collections::BTreeSet::new();
@@ -121,6 +121,92 @@ fn catalog_has_twenty_six_sourced_cards_and_no_unlabeled_discrepancy() {
                 assert!(card.model.discrepancy_rel > 0.0 && card.model.discrepancy_rel < 0.10);
             }
         }
+    }
+}
+
+fn combined_entry(reynolds: f64, prandtl: f64, length: f64, aspect: f64) -> f64 {
+    evaluate(
+        CorrelationId::RectangularDuctLaminarCwtCombinedEntry,
+        CorrelationInputs::forced(reynolds, prandtl)
+            .with_length_ratio(length)
+            .with_aspect_ratio(aspect),
+    )
+    .unwrap()
+    .evidence()
+    .value
+}
+
+/// A long channel against the exact developed values, a short one against the flat plate, and the
+/// range between them against the numerical solution at aspect ratio 0.5: three results that are no
+/// part of the relation.
+#[test]
+fn the_combined_entry_relation_keeps_its_allowance_at_every_known_limit() {
+    let card = correlation_catalog()
+        .into_iter()
+        .find(|card| card.id == CorrelationId::RectangularDuctLaminarCwtCombinedEntry)
+        .unwrap();
+    let allowance = card.model.discrepancy_rel;
+    // Shah and London (1978), Table 42, all four walls at one temperature.
+    for (aspect, exact) in [
+        (1.0, 2.976),
+        (0.5, 3.391),
+        (0.25, 4.439),
+        (0.125, 5.597),
+        (0.05, 6.686),
+    ] {
+        let off = combined_entry(100.0, 0.71, 1.0e5, aspect) / exact - 1.0;
+        assert!(off.abs() < 0.05, "developed, shape {aspect}: {off}");
+    }
+    // Table 52 of the same book.
+    for (graetz, table) in [(10.0, 4.20), (40.0, 5.61), (100.0, 7.42), (220.0, 10.00)] {
+        let off = combined_entry(1_000.0, 0.72, 720.0 / graetz, 0.5) / table - 1.0;
+        assert!(off.abs() < allowance, "Gz {graetz}: {off}");
+    }
+    // At the inlet edge every wall is a flat plate: Nu = 0.664 (Re Dh/L)^(1/2) Pr^(1/3).
+    for aspect in [0.05, 0.3, 1.0] {
+        let plate = 0.664 * (2_000.0_f64 / 0.05).sqrt() * 0.71_f64.cbrt();
+        let off = combined_entry(2_000.0, 0.71, 0.05, aspect) / plate - 1.0;
+        assert!(off.abs() < 0.05, "inlet edge, shape {aspect}: {off}");
+    }
+}
+
+/// Pires-Fonseca and co-workers (2024) measured flat aluminium fins 0.86 mm thick, 1.86 mm apart,
+/// 11.3 mm high and 90 mm long, tips against the duct: their Eq. (18), 1.9 V^-0.5 K/W, within 1.2
+/// percent. The same channels by the relation for a round pipe come out 16 to 24 percent too hot.
+#[test]
+fn the_combined_entry_relation_meets_a_measured_heatsink_and_the_round_pipe_does_not() {
+    const AIR: [f64; 4] = [0.71, 0.025_14, 1.516e-5, 1.204 * 1_007.0];
+    let (gap, high, thick, long, wide) = (1.86e-3, 11.3e-3, 0.86e-3, 0.09, 41.5e-3);
+    let across = 2.0 * gap * high / (gap + high);
+    let warms = |nusselt: f64, speed: f64| {
+        let film = nusselt * AIR[1] / across;
+        let slope = (2.0 * film / (200.0 * thick)).sqrt() * high;
+        let fins = slope.tanh() / slope * 32.0 * high * long;
+        let taken = film * (fins + (wide - 16.0 * thick) * long);
+        let stream = AIR[3] * speed * 17.0 * gap * high;
+        1.0 / (stream * (1.0 - (-taken / stream).exp()))
+    };
+    for reynolds in [820.0, 1_200.0, 1_600.0, 2_000.0] {
+        let speed: f64 = reynolds * AIR[2] / across;
+        let measured = 1.9 / speed.sqrt();
+        let slot = warms(
+            combined_entry(reynolds, AIR[0], long / across, gap / high),
+            speed,
+        );
+        let pipe = evaluate(
+            CorrelationId::CircularDuctHausen,
+            CorrelationInputs::forced(reynolds, AIR[0]).with_length_ratio(long / across),
+        )
+        .unwrap();
+        let pipe = warms(pipe.evidence().value, speed);
+        assert!(
+            (slot / measured - 1.0).abs() < 0.08,
+            "Re {reynolds}: {slot} against {measured}"
+        );
+        assert!(
+            pipe / measured > 1.15,
+            "Re {reynolds}: {pipe} against {measured}"
+        );
     }
 }
 

@@ -50,6 +50,7 @@ impl Law {
                 | CorrelationId::CircularDuctHausen
                 | CorrelationId::RectangularDuctLaminarCwt
                 | CorrelationId::RectangularDuctLaminarCwtDevelopingPr072
+                | CorrelationId::RectangularDuctLaminarCwtCombinedEntry
                 | CorrelationId::DittusBoelter
                 | CorrelationId::Gnielinski
         ) {
@@ -61,6 +62,7 @@ impl Law {
             card,
             CorrelationId::RectangularDuctLaminarCwt
                 | CorrelationId::RectangularDuctLaminarCwtDevelopingPr072
+                | CorrelationId::RectangularDuctLaminarCwtCombinedEntry
         );
         let aspect = value
             .get("aspect_ratio")

@@ -723,6 +723,13 @@ fn lower_conduction(setup: &ConductionSetup) -> Result<Node, ProjectError> {
                 kw("correlation"),
                 match correlation {
                     AirflowCorrelation::Catalog(name) => text(name),
+                    AirflowCorrelation::RectangularChannel { card, aspect_ratio } => list(vec![
+                        sym("rectangular-channel"),
+                        kw("card"),
+                        text(card),
+                        kw("aspect-ratio"),
+                        float(*aspect_ratio),
+                    ]),
                     AirflowCorrelation::TubeBank(bank) => list(vec![
                         sym("tube-bank"),
                         kw("layout"),
@@ -2977,6 +2984,17 @@ fn read_airflow_correlation(
     node: Option<&Node>,
     out: &mut Vec<Violation>,
 ) -> Option<AirflowCorrelation> {
+    if let Some(("rectangular-channel", body)) = node.and_then(section_name) {
+        let pairs = read_pairs(body, "rectangular-channel", &["card", "aspect-ratio"], out);
+        return Some(AirflowCorrelation::RectangularChannel {
+            card: expect_str(field(&pairs, "card"), "rectangular-channel.card", out),
+            aspect_ratio: expect_float(
+                field(&pairs, "aspect-ratio"),
+                "rectangular-channel.aspect-ratio",
+                out,
+            ),
+        });
+    }
     let Some(("tube-bank", body)) = node.and_then(section_name) else {
         return Some(expect_str(node, "conduction.boundary.correlation", out).into());
     };

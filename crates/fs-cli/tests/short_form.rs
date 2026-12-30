@@ -131,7 +131,8 @@ fn a_new_heatsink_runs_as_it_is_and_says_what_it_assumed() {
 
 /// The short file that says what `examples/heatsink-fan/heatsink-fan.fsim` says, printed whole and solved on the mesh
 /// of that example. The example names a card of 167 W/(m K), the short form one of 151 to 153 W/(m K) at these
-/// temperatures: 301.995 710 K there, 0.0013 K more here.
+/// temperatures: 301.995 710 K there, 0.0013 K more here. The example also names the law of a round pipe, which the
+/// short form does not write for the flat gaps between fins, so that law is put into its file here.
 #[test]
 fn the_shipped_heatsink_in_a_dozen_lines_has_the_shipped_answer() {
     let folder = folder("shipped");
@@ -161,6 +162,9 @@ fn the_shipped_heatsink_in_a_dozen_lines_has_the_shipped_answer() {
         .trim_end()
         .replace(":fidelity \"ladder\"", ":fidelity \"auto\"");
     assert_ne!(one_mesh, full.out.trim_end());
+    let flat = "(rectangular-channel :card \"convection.rectangular-duct-laminar-cwt-combined-entry\" :aspect-ratio 0.6)";
+    assert_eq!(one_mesh.matches(flat).count(), 1, "{one_mesh}");
+    let one_mesh = one_mesh.replace(flat, "\"convection.circular-duct-hausen-developing\"");
     std::fs::write(folder.join("full.fsim"), one_mesh).unwrap();
     std::fs::copy(
         root().join("examples/heatsink-fan/heatsink.stl"),

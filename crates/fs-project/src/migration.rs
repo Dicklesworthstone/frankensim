@@ -353,7 +353,8 @@ pub fn migrate_envelope(
                     matches!(
                         boundary.condition,
                         crate::ThermalBoundaryCondition::AirflowConvection {
-                            correlation: crate::AirflowCorrelation::TubeBank(_),
+                            correlation: crate::AirflowCorrelation::TubeBank(_)
+                                | crate::AirflowCorrelation::RectangularChannel { .. },
                             ..
                         }
                     )
@@ -362,8 +363,10 @@ pub fn migrate_envelope(
     {
         return Err(ProjectError {
             code: "fsim-migration-payload",
-            detail: format!("schema version {declared_version} predates tube-bank airflow laws"),
-            hint: "declare the bank geometry in a current-version project".into(),
+            detail: format!(
+                "schema version {declared_version} predates airflow laws that state the shape of a tube bank or a channel"
+            ),
+            hint: "declare the shape in a current-version project".into(),
         });
     }
     if (1..19).contains(&declared_version)

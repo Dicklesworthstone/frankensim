@@ -10206,6 +10206,18 @@ imported first, refusals, the examples on the help page) and
   measured greases (NREL/CP-5400-68014) would add. Without the line the answer is for the metal, and the output says what
   75 um of those greases would add. No claim: heat that enters unevenly, spreading inside the chip, a paste that dries out
   or is pumped away.
+- **The air of a fan between the fins** (`frankensim-kxrwi`) gets the law of Muzychka and Yovanovich for a rectangular channel
+  that the air enters at one speed and one temperature (`convection.rectangular-duct-laminar-cwt-combined-entry`, up to
+  Reynolds number 2300). The project states the shape of the passage beside the card,
+  `:correlation (rectangular-channel :card "…" :aspect-ratio 0.165)`: the short side over the long one. Until then the law
+  was the one for a round pipe with developed flow. On the plate fins that Pires-Fonseca and co-workers measured (2024, gaps of
+  1.86 mm, fins 11.3 mm high, Reynolds numbers 820 to 2000) that law gives a thermal resistance 16 to 24 % too high, more
+  than the 15 % its card allows; the new one is 3 to 6 % too high. The card allows 20 %: the authors state 15 %, but against
+  Shah and London's numbers for a channel twice as high as wide it is up to 18 % high, which is the unsafe side. The test
+  `the_combined_entry_relation_meets_a_measured_heatsink_and_the_round_pipe_does_not` of fs-convection holds the comparison.
+  A slot slimmer than 1:100 counts as 1:100, where the law is within 6 % of the one between endless plates.
+  A `channel` line gives three sizes and no shape, so a part of one's own keeps the law of the round pipe, and the output
+  says so. No claim: Reynolds numbers of 2300 to 3000, air that passes above or beside the fins, fins that are cut or wavy.
 - **Still air** (`air 20 C, still`) is the project's own `natural-convection` boundary with the law of one upright plate
   (`convection.churchill-chu-vertical-plate`, 20 % by its card) on every cooled face, over the length of the base: the part
   stands upright with its fins running up and down. The coefficient follows from the solved mean wall temperature. Fins

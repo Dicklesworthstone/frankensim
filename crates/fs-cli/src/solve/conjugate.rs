@@ -28,7 +28,7 @@ use fs_airflow::conjugate::{
 use fs_airflow::graph::thermal::{ConjugateBranchesSolution, solve_conjugate_branches_iqn};
 use fs_airflow::{AirflowError, OperatingPoint};
 use fs_convection::tube_bank::{self, TubeBankEvaluation, TubeBankGeometry, TubeBankLayout};
-use fs_convection::{CorrelationId, ThermalConductivity, evaluate};
+use fs_convection::{CorrelationId, CorrelationInputs, ThermalConductivity, evaluate};
 use fs_exec::Cx;
 use fs_project::{AirflowCorrelation, ConductionSetup, ThermalBoundaryCondition};
 use fs_qty::{Area, Density, DynViscosity, Length};
@@ -92,9 +92,20 @@ pub(super) struct AirflowLaw {
     pub flow_area_m2: f64,
     pub channel_length_m: f64,
     pub correlation: AirflowCard,
+    /// Short side over long side of a rectangular channel, where the project states it.
+    pub aspect_ratio: Option<f64>,
 }
 
 impl AirflowLaw {
+    /// These flow groups with the shape of the channel.
+    pub(super) fn in_channel(&self, inputs: CorrelationInputs) -> CorrelationInputs {
+        let inputs = inputs.with_length_ratio(self.channel_length_m / self.hydraulic_diameter_m);
+        match self.aspect_ratio {
+            Some(shape) => inputs.with_aspect_ratio(shape),
+            None => inputs,
+        }
+    }
+
     /// The characteristic length in the card's Reynolds and Nusselt numbers.
     pub(super) fn card_length_m(&self) -> f64 {
         match self.correlation {
@@ -127,7 +138,8 @@ pub(super) fn airflow_laws(setup: &ConductionSetup) -> Result<Vec<AirflowLaw>, S
         };
         let card = match correlation {
             AirflowCorrelation::TubeBank(bank) => AirflowCard::TubeBank(*bank),
-            AirflowCorrelation::Catalog(name) => AirflowCard::Catalog(correlation.catalog_id().ok_or_else(|| {
+            AirflowCorrelation::Catalog(name)
+            | AirflowCorrelation::RectangularChannel { card: name, .. } => AirflowCard::Catalog(correlation.catalog_id().ok_or_else(|| {
                 conduction_error(
                     "cli-solve-conduction-airflow-correlation",
                     format!(
@@ -147,6 +159,10 @@ pub(super) fn airflow_laws(setup: &ConductionSetup) -> Result<Vec<AirflowLaw>, S
             flow_area_m2: flow_area.value,
             channel_length_m: channel_length.value,
             correlation: card,
+            aspect_ratio: match correlation {
+                AirflowCorrelation::RectangularChannel { aspect_ratio, .. } => Some(*aspect_ratio),
+                AirflowCorrelation::Catalog(_) | AirflowCorrelation::TubeBank(_) => None,
+            },
         });
     }
     order_laws(&mut laws)?;
@@ -395,7 +411,7 @@ fn derive_branch(
                 )
             })?;
         let ratio = law.channel_length_m / law.hydraulic_diameter_m;
-        let inputs = handoff.correlation_inputs.with_length_ratio(ratio);
+        let inputs = law.in_channel(handoff.correlation_inputs);
         let outside_domain = |error: &dyn std::fmt::Display| {
             conduction_error(
                 "cli-solve-conduction-airflow-card-domain",

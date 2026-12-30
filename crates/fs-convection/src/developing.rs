@@ -12,6 +12,11 @@ use super::{
 };
 use fs_evidence::{Evidence, NumericalCertificate, ProvenanceHash, SensitivitySummary};
 
+mod combined;
+pub(super) use combined::{
+    card as combined_entry_card, mean_nusselt as combined_entry_mean_nusselt,
+    reynolds_elasticity as combined_entry_reynolds_elasticity,
+};
 mod flat_plate;
 pub(super) use flat_plate::{flat_plate_laminar_mean, flat_plate_turbulent_mean};
 mod rectangular;

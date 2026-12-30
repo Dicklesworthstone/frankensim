@@ -21,11 +21,13 @@ correlation.
 
 ## Public types and semantics
 
-- `CorrelationId` names twenty-six implemented relations: circular-duct 3.66 and
+- `CorrelationId` names twenty-seven implemented relations: circular-duct 3.66 and
   4.36 limits; a thermally developing circular-duct relation; rectangular-
   duct constant-temperature and constant-flux limits; one simultaneously
   developing constant-temperature rectangular-duct table slice at
-  `alpha*=0.5`, `Pr=0.72`; Dittus-Boelter; Gnielinski; a separate constant-property
+  `alpha*=0.5`, `Pr=0.72`; the Muzychka-Yovanovich relation for the same flow in a
+  rectangular duct of any shape (short side over long side 0.01 to 1), which is the
+  one for the channels between flat fins; Dittus-Boelter; Gnielinski; a separate constant-property
   Gnielinski (2013) developing turbulent tube; Sieder-Tate turbulent
   tube convection with explicit bulk/wall viscosity correction; the separate
   Sieder-Tate laminar thermal-entrance relation with its coupled entrance gate;

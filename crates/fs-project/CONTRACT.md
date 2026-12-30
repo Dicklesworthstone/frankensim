@@ -127,6 +127,8 @@ bindings; it runs no solves and admits no scenarios itself.
   area, and length, and a named `fs-convection` card. Version 19 also accepts
   a geometry-selected card in the same field, for example
   `:correlation (tube-bank :layout "inline" :rows 7 :diameter 0.007m :transverse-pitch 0.014m :longitudinal-pitch 0.011m)`.
+  A card for a rectangular channel takes the shape in the same field, short side over long side:
+  `:correlation (rectangular-channel :card "convection.rectangular-duct-laminar-cwt-combined-entry" :aspect-ratio 0.165)`.
   The layout is `"inline"` or `"staggered"`. The row count is streamwise
   and pitches are centre-to-centre lengths. The area is the unobstructed
   upstream section. `TubeBankGeometry` checks clearance, rows and pitch

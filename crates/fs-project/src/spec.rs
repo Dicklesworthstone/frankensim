@@ -634,6 +634,14 @@ pub enum AirflowCorrelation {
     /// Bare circular tubes in crossflow. Flow area is the unobstructed area
     /// upstream of the bank. The card computes the maximum inter-tube speed.
     TubeBank(fs_convection::tube_bank::TubeBankGeometry),
+    /// A catalog card for a rectangular channel with the shape it needs. The hydraulic diameter and
+    /// the flow area of the boundary cannot tell a narrow slot from a square duct.
+    RectangularChannel {
+        /// `fs-convection` card name.
+        card: String,
+        /// Short side over long side, above 0 and at most 1.
+        aspect_ratio: f64,
+    },
 }
 
 impl From<&str> for AirflowCorrelation {
@@ -653,7 +661,7 @@ impl AirflowCorrelation {
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
-            Self::Catalog(name) => name,
+            Self::Catalog(name) | Self::RectangularChannel { card: name, .. } => name,
             Self::TubeBank(geometry) => geometry.card_name(),
         }
     }
@@ -661,7 +669,7 @@ impl AirflowCorrelation {
     /// Only catalog cards accept the single-body or duct input groups.
     #[must_use]
     pub fn catalog_id(&self) -> Option<fs_convection::CorrelationId> {
-        let Self::Catalog(name) = self else {
+        let (Self::Catalog(name) | Self::RectangularChannel { card: name, .. }) = self else {
             return None;
         };
         fs_convection::CorrelationId::ALL
@@ -2528,7 +2536,19 @@ impl ProjectSpec {
                                     "declare an inlet temperature the operating envelope covers",
                                 ));
                             }
-                            if matches!(correlation, AirflowCorrelation::Catalog(_))
+                            if let AirflowCorrelation::RectangularChannel { aspect_ratio, .. } =
+                                correlation
+                                && !(*aspect_ratio > 0.0 && *aspect_ratio <= 1.0)
+                            {
+                                out.push(violation(
+                                    "project-conduction-airflow-channel-shape",
+                                    format!(
+                                        "the rectangular channel on `{target}` has aspect ratio {aspect_ratio}"
+                                    ),
+                                    "state the short side over the long side, above 0 and at most 1",
+                                ));
+                            }
+                            if !matches!(correlation, AirflowCorrelation::TubeBank(_))
                                 && correlation.catalog_id().is_none()
                             {
                                 let correlation = correlation.name();

@@ -185,6 +185,16 @@ fn input_elasticity(
             }
         }
         CorrelationId::RectangularDuctLaminarCwtDevelopingPr072 => return Ok(None),
+        // Re and the length enter through Gz alone. Pr also moves the blend of the limits, and the
+        // shape moves all of them: neither partial is offered.
+        CorrelationId::RectangularDuctLaminarCwtCombinedEntry => {
+            if axis != "L_over_Dh" {
+                return Ok(None);
+            }
+            -super::developing::combined_entry_reynolds_elasticity(
+                group("Pr"), group("Gz"), group("aspect_ratio"),
+            )
+        }
         CorrelationId::DittusBoelter => {
             if axis == "Pr" {
                 match direction {
@@ -419,6 +429,11 @@ impl NusseltEvaluation {
                 let b = 0.04*det::pow(gz, 2.0/3.0);
                 (0.0668*gz/(1.0+b))/nu*(1.0+b/3.0)/(1.0+b)
             }
+            CorrelationId::RectangularDuctLaminarCwtCombinedEntry => {
+                super::developing::combined_entry_reynolds_elasticity(
+                    group("Pr")?, group("Gz")?, group("aspect_ratio")?,
+                )
+            }
             CorrelationId::DittusBoelter | CorrelationId::SiederTateTurbulent => 0.8,
             CorrelationId::SiederTateLaminar => 1.0 / 3.0,
             CorrelationId::Gnielinski => {
@@ -597,6 +612,7 @@ mod tests {
             (CorrelationId::RectangularDuctLaminarChf,1000.0,0.72),
             (CorrelationId::CircularDuctHausen,100.0,0.72),
             (CorrelationId::CircularDuctHausen,1000.0,0.72),
+            (CorrelationId::RectangularDuctLaminarCwtCombinedEntry,1000.0,0.72),
             (CorrelationId::DittusBoelter,50_000.0,0.72),
             (CorrelationId::Gnielinski,20_000.0,0.72),
             (CorrelationId::Gnielinski,20_000.0,7.0),

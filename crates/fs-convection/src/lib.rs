@@ -73,6 +73,8 @@ pub enum CorrelationId {
     RectangularDuctLaminarChf,
     /// Rectangular duct, simultaneously developing laminar flow, Pr = 0.72.
     RectangularDuctLaminarCwtDevelopingPr072,
+    /// Rectangular duct of any shape, simultaneously developing laminar flow, Muzychka-Yovanovich.
+    RectangularDuctLaminarCwtCombinedEntry,
     /// Smooth turbulent tube, Dittus-Boelter relation.
     DittusBoelter,
     /// Smooth turbulent tube, Gnielinski relation.
@@ -118,7 +120,7 @@ pub enum CorrelationId {
 impl CorrelationId {
     /// Complete catalog order. This is stable audit order, not a selection
     /// preference.
-    pub const ALL: [CorrelationId; 26] = [
+    pub const ALL: [CorrelationId; 27] = [
         Self::CircularDuctLaminarCwt,
         Self::CircularDuctLaminarChf,
         Self::CircularDuctHausen,
@@ -145,6 +147,7 @@ impl CorrelationId {
         Self::GnielinskiDeveloping,
         Self::SiederTateLaminar,
         Self::WidePrandtlSphere,
+        Self::RectangularDuctLaminarCwtCombinedEntry,
     ];
 
     /// Stable model-card identifier.
@@ -158,6 +161,9 @@ impl CorrelationId {
             Self::RectangularDuctLaminarChf => "convection.rectangular-duct-laminar-chf",
             Self::RectangularDuctLaminarCwtDevelopingPr072 => {
                 "convection.rectangular-duct-laminar-cwt-developing-pr072"
+            }
+            Self::RectangularDuctLaminarCwtCombinedEntry => {
+                "convection.rectangular-duct-laminar-cwt-combined-entry"
             }
             Self::DittusBoelter => "convection.dittus-boelter",
             Self::Gnielinski => "convection.gnielinski",
@@ -203,6 +209,9 @@ impl CorrelationId {
             }
             Self::RectangularDuctLaminarCwtDevelopingPr072 => {
                 "piecewise-linear Nu_m,T(Gz) from Shah-London Ch. VII Table 52 at a=0.5, Pr=0.72; Gz=Re Pr/(L/Dh), anchored to the CWT limit at Gz=0"
+            }
+            Self::RectangularDuctLaminarCwtCombinedEntry => {
+                "Nu = s{(2f/z^0.5)^m + [(0.6135(F/z)^(1/3))^5 + (3.01F/(8pi^0.5 a^0.1))^5]^(m/5)}^(1/m); s=2a^0.5/(1+a), z=s^2/Gz, F=12/{a^0.5(1+a)[1-192a/pi^5 tanh(pi/(2a))]}, f=0.564/[1+(1.664Pr^(1/6))^4.5]^(2/9), m=2.27+1.65Pr^(1/3)"
             }
             Self::DittusBoelter => "Nu = 0.023 Re^0.8 Pr^n; n=0.4 heating, 0.3 cooling",
             Self::Gnielinski => {
@@ -971,6 +980,9 @@ fn evaluate_formula(
         CorrelationId::RectangularDuctLaminarCwtDevelopingPr072 => {
             rectangular_laminar_cwt_developing_pr072(group("Gz"))
         }
+        CorrelationId::RectangularDuctLaminarCwtCombinedEntry => {
+            developing::combined_entry_mean_nusselt(group("Pr"), group("Gz"), group("aspect_ratio"))
+        }
         CorrelationId::DittusBoelter => {
             let exponent = match inputs.direction {
                 ThermalDirection::HeatingFluid => 0.4,
@@ -1149,6 +1161,9 @@ fn card_for(id: CorrelationId) -> CorrelationCard {
         CorrelationId::HollandsInclinedAirLayer => return enclosed::inclined_card(),
         CorrelationId::WrightVerticalAirLayer => return enclosed::vertical::card(),
         CorrelationId::GnielinskiDeveloping => return developing::turbulent_card(),
+        CorrelationId::RectangularDuctLaminarCwtCombinedEntry => {
+            return developing::combined_entry_card();
+        }
         CorrelationId::CircularDuctLaminarCwt => (
             SHAH_LONDON,
             fully_developed(),

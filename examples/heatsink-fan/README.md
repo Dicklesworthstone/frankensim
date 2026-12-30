@@ -74,9 +74,17 @@ body is what the physics needs.
   air-side temperature are derived from the flow-network operating point;
   they are not declared anywhere in this file.
 - **Correlation**: `convection.circular-duct-hausen-developing` — laminar,
-  thermally developing duct flow. It is the one admitted card whose
-  validity domain covers a channel this short (L/Dh = 4; the developed-flow
-  cards require L/Dh ≥ 10) and it requires Re ≤ 2300. The receipt of the
+  thermally developing flow in a round pipe, taken here at the channel's
+  hydraulic diameter. Its validity domain covers a channel this short
+  (L/Dh = 4; the developed-flow cards require L/Dh ≥ 10) and it requires
+  Re ≤ 2300. The channel is a rectangle, though, and the air enters it with
+  no developed profile. A project can say so:
+  `:correlation (rectangular-channel :card "convection.rectangular-duct-laminar-cwt-combined-entry" :aspect-ratio 0.6)`.
+  At Re 1500 that card gives a mean Nusselt number of 12.8, this one 10.4,
+  so the temperatures of this file come out on the warm side. The file keeps
+  the older card, because its retained results and the projects derived from
+  it are pinned to it; `frankensim new heatsink` takes the newer one. The
+  receipt of the
   reference run records the operating point inside that domain
   (Re ≈ 1.5 × 10³ at 70 % speed; at full speed Re ≈ 2.2 × 10³, too close
   to the ceiling to teach with). The numbers in this paragraph describe the

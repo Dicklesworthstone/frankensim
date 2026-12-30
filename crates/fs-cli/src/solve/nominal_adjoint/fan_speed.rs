@@ -216,10 +216,7 @@ pub(in crate::solve) fn coupled_gradient(
             let re = finite(
                 (mass_flow / law.flow_area_m2) * law.card_length_m() / AIR_DYNAMIC_VISCOSITY_PA_S,
             )?;
-            let inputs = |r| {
-                CorrelationInputs::forced(r, AIR_PRANDTL)
-                    .with_length_ratio(law.channel_length_m / law.hydraulic_diameter_m)
-            };
+            let inputs = |r| law.in_channel(CorrelationInputs::forced(r, AIR_PRANDTL));
             let conjugate::AirflowCard::Catalog(card) = law.correlation else {
                 return Ok(unavailable(
                     "the tube-bank card has no admitted fan-speed differential",

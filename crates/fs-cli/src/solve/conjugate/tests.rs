@@ -54,6 +54,7 @@ fn law(target: &str, branch: &str, order: u32, inlet: f64) -> AirflowLaw {
         flow_area_m2: 0.001,
         channel_length_m: 0.1,
         correlation: AirflowCard::Catalog(card()),
+        aspect_ratio: None,
     }
 }
 
