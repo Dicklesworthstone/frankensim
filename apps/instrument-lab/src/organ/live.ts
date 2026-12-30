@@ -7,6 +7,7 @@ import type {Instrument} from "./take";
 import type {stage} from "./stage";
 import {LiveMidiInput} from "../live/midiInput";
 import {MidiGestures} from "../live/midiGestures";
+import {playAsMusic} from "../live/liveAudio";
 
 declare const __LIVE_BANK__:Instrument & {playable:string[]};
 declare const __LIVE_WASM__:string;
@@ -154,6 +155,7 @@ function failed(error:unknown){
   el("release").onclick=()=>location.reload();
 }
 async function prepare(){
+  playAsMusic();
   context=new AudioContext({sampleRate:48000,latencyHint:"interactive"});
   if(context.sampleRate!==48000)throw Error("Requires a 48 kHz audio context");
   const [module]=await Promise.all([

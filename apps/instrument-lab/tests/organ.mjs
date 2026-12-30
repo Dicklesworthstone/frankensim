@@ -12,11 +12,17 @@ const [dir,engine,prefix,url]=process.argv.slice(2);
 const pw=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || "playwright");
 const phone=engine==="webkit";
 const types={".js":"text/javascript",".css":"text/css",".html":"text/html",".woff2":"font/woff2",".flac":"audio/flac"};
+// The first 4 MB of these files arrive, the rest never does.
+const stuck=new Set(),dropped=[];
 const server=createServer((req,res)=>{
   const name=new URL(req.url,"http://localhost").pathname;
   const path=resolve(dir,"."+(name==="/"?"/index.html":name));
   if(!path.startsWith(resolve(dir)+sep)||!existsSync(path)) return res.writeHead(404).end();
   res.setHeader("Content-Type",types[extname(path)]||"application/octet-stream");
+  if(stuck.has(name)){
+    res.on("close",()=>dropped.push(name));
+    return createReadStream(path,{end:4e6}).pipe(res,{end:false});
+  }
   createReadStream(path).pipe(res);
 });
 if(!url)await new Promise(done=>server.listen(0,"127.0.0.1",done));
@@ -195,7 +201,7 @@ try {
       "-f","s16le","-"],{maxBuffer:40000000});
     const channels=/direct|chamber/.test(path)?1:2,size=2*channels;
     assert.equal(bytes.length,8736000*size);
-    let from;
+    let from,first;
     for(const s of parts){
       assert.ok(s.direct && s.rate===48000 && s.speed===1);
       assert.equal(s.channels,channels);
@@ -204,10 +210,13 @@ try {
         from=0;
       }else from??=bytes.indexOf(Buffer.from(Int16Array.from(s.begins).buffer));
       assert.ok(from>=0 && from%size===0,path);
+      first??=from/size;
       const to=from+s.samples*size;
       assert.equal(s.hash,createHash("sha256").update(bytes.subarray(from,to)).digest("hex"),path);
       from=to;
     }
+    // The frame of the recording that the first part begins with.
+    return first;
   }
   starts.forEach((s,i)=>{
     const at=pieces.indexOf(s),next=starts[i+1];
@@ -283,7 +292,12 @@ try {
     el.value=String(t);el.dispatchEvent(new Event("input"));
   },end-.9);
   await page.click("#play");
-  await page.waitForFunction(()=>window.starts.at(-1).repeat);
+  // A loop can play a copy of its bars. This is where in the piece it begins.
+  const copied=async()=>{
+    await page.waitForFunction(()=>starts.at(-1).repeat&&starts.at(-1).lead===undefined);
+    await page.evaluate(end=>{const s=starts.at(-1);s.lead=end-s.to;},end);
+  };
+  await copied();
   const transport=()=>page.evaluate(()=>[starts.length,stops,document.querySelector("#play").getAttribute("aria-label"),
     document.querySelector("#again").getAttribute("aria-pressed"),audioClock.state]);
   const running=await transport();
@@ -293,8 +307,8 @@ try {
     const tick=await page.getAttribute("#organ","data-tick");
     await page.waitForFunction(previous=>{
       const {tick,pipe}=document.querySelector("#organ").dataset;
-      const {from,to,when,offset}=starts.at(-1);
-      const expected=from+(audioClock.currentTime-when+offset-from)%(to-from);
+      const {from,to,when,offset,lead}=starts.at(-1);
+      const expected=lead+from+(audioClock.currentTime-when+offset-from)%(to-from);
       return pipe&&tick!==previous&&Math.abs(+tick/100-expected)<.15&&
         Math.abs(parseFloat(document.querySelector("#step").textContent)-expected)<.15;
     },tick);
@@ -332,6 +346,7 @@ try {
   await page.click("#study");
   await ready();
   await page.click("#play");
+  await copied();
   await live("jet");
   await page.click("#play");
   await page.click("#again");
@@ -507,10 +522,16 @@ try {
     await page.waitForFunction(n=>starts.filter(s=>s.head)[n]?.hash,before);
     await shown(take);
     const s=await page.evaluate(()=>starts.at(-1));
-    assert.ok(s.repeat&&s.from===gold.bars[6]/48000&&s.to===gold.bars[10]/48000);
+    // The whole recording repeats its bars, or a copy that holds these bars
+    // while the rest of it still arrives.
+    const base=match((take.stock??"warm")+"/"+id,s);
+    const frame=t=>base+Math.round(t*48000*1e4)/1e4;
+    assert.ok(s.repeat);
+    assert.equal(frame(s.from),gold.bars[6]);
+    assert.equal(frame(s.to),gold.bars[10]);
     assert.ok(s.offset>=s.from&&s.offset<s.to);
-    assert.equal(s.samples,8736000);
-    match((take.stock??"warm")+"/"+id,s);
+    assert.ok(base+s.samples>gold.bars[10]);
+    await page.evaluate(t=>{starts.at(-1).lead=t;},base/48000);
   };
   await loopSwitch(()=>page.click("#play"),original,"loft");
   for(const take of [gold,tin])await loopSwitch(()=>page.click("#gold"),take,"loft");
@@ -675,7 +696,47 @@ try {
     await page.click("#play");
     await page.waitForFunction(()=>starts.length&&audioClock.currentTime>starts.at(-1).when+.1);
     assert.doesNotMatch(await page.innerText("#status"),/did not arrive/);
+    // A call takes the sound away. Play goes on from the same place.
+    await page.evaluate(()=>audioClock.suspend());
+    await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("interrupted"));
+    assert.equal(await page.getAttribute("#play","aria-label"),"Play");
+    const rest=+await page.inputValue("#seek");
     await page.click("#play");
+    await page.waitForFunction(t=>+document.querySelector("#seek").value>t+.3,rest);
+    assert.ok(+await page.inputValue("#seek")<rest+5);
+    assert.doesNotMatch(await page.innerText("#status"),/interrupted/);
+    // The nave is only partly here. Its bars loop all the same, and it stops
+    // downloading once two other rooms have been chosen after it.
+    stuck.add("/tin/nave.flac");
+    const seat=async name=>{
+      await page.selectOption("#room",name);
+      await page.waitForFunction(()=>!document.querySelector("#gold").disabled);
+      assert.equal(await page.getAttribute("#play","aria-label"),"Pause");
+    };
+    await seat("nave");
+    await page.click("#again");
+    await page.waitForFunction(()=>starts.at(-1).repeat&&audioClock.currentTime>starts.at(-1).when+.1);
+    assert.doesNotMatch(await page.innerText("#status"),/Opening/);
+    await seat("chamber");
+    assert.deepEqual(dropped,[]);
+    await seat("direct");
+    for(let i=0;i<50&&!dropped.length;i++)await page.waitForTimeout(100);
+    assert.deepEqual(dropped,["/tin/nave.flac"]);
+    // The gold take never arrives as far as this place, so tin plays on. A
+    // pause ends the wait, and Play is free again.
+    stuck.add("/gold/direct.flac");
+    await page.locator("#seek").evaluate(el=>{el.value="165";el.dispatchEvent(new Event("input"));});
+    await page.waitForFunction(()=>+document.querySelector("#seek").value>165.2);
+    const asked=page.waitForResponse("**/gold/direct.flac");
+    await page.click("#gold");
+    await asked;
+    await page.waitForTimeout(1500);
+    assert.equal(await page.isDisabled("#gold"),true);
+    assert.equal(await page.getAttribute("#play","aria-label"),"Pause");
+    await page.click("#play");
+    await shown(gold);
+    assert.equal(await page.isEnabled("#play"),true);
+    assert.equal(await page.getAttribute("#play","aria-label"),"Play");
     assert.deepEqual(errors,[]);
   }
 } finally {await browser?.close();server.close();}

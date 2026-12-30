@@ -6,7 +6,8 @@ import {waterfall} from "./spectrum";
 import {readings} from "./readings";
 import {phrase} from "./phrase";
 import {openPerformance} from "../openPerformance";
-import {arrived,here,known,soon,voice,whole,type Voice} from "../arrivingSound";
+import {arrived,held,here,known,soon,voice,whole,type Voice} from "../arrivingSound";
+import {playAsMusic} from "../live/liveAudio";
 import {closeStudy,inMotion,lessons,motion,openStudy,paintStrip,reversal,samples,shift,stopMotion} from "./clock";
 
 type Data=Awaited<ReturnType<typeof performanceData>>;
@@ -75,7 +76,8 @@ const shares=colours.map((colour,d)=>{
   return bar;
 });
 let loadedAir="", loadedRoom="";
-const message=(s:string)=>{el("status").textContent=s;};
+// Screen readers speak this line, so the same words are not written again.
+const message=(s:string)=>{if(el("status").textContent!==s)el("status").textContent=s;};
 let repeat:{a:number;b:number}|undefined;
 const again=el("again");
 const bars=el("bars") as HTMLSelectElement;
@@ -264,9 +266,13 @@ function studyButton(){
   el("study").hidden=following&&!!node;
   el("study").textContent=node?"Follow the air jet ↗":"Inspect an attack on this pipe ↗";
 }
+// Ends the wait for a part of a new recording: after a pause it can join at
+// once, and after a jump another part is needed.
+let moved=()=>{};
 function pause() {
   offset=position();
   if(node){node.onended=null;node.stop();node.disconnect();node=undefined;}
+  moved();
   studyButton();
   play.disabled=loadingTake();
   play.setAttribute("aria-label","Play");
@@ -293,6 +299,8 @@ function begin() {
   if(offset>=duration)offset=0;
   if(window.frameElement)window.frameElement.dispatchEvent(new Event("studio-play"));
   startSource();
+  if(held(ctx))message(opens);
+  else if(!loading)describe();
   // Keep the chosen lens and invalidate any outstanding attack fetch.
   if(studying()&&!following)void view(lens);
   else studyButton();
@@ -328,11 +336,16 @@ function prepare(t:Take) {
       wake();
     });
 }
+/** Keeps the two last used and returns the one that had to go. */
 function remember<T>(cache:Map<string,T>,key:string,item:T){
   cache.delete(key);
-  if(cache.size>=2)cache.delete(cache.keys().next().value!);
+  const oldest=cache.size>=2?cache.keys().next().value!:"",gone=cache.get(oldest);
+  cache.delete(oldest);
   cache.set(key,item);
+  return gone;
 }
+// What fetches each recording, so that one nobody needs any more stops.
+const lines=new WeakMap<AudioBuffer,AbortController>();
 function showMetal(t:Take){
   const on=t.stock==="gold";
   gold.setAttribute("aria-pressed",String(on));
@@ -362,10 +375,16 @@ function describe(){
     " · "+air.selectedOptions[0]!.textContent);
 }
 // The audio clock stands still while a jump or a bar loop waits for its part
-// of the recording.
+// of the recording, and when a call or another app takes the sound away.
 function awaitSound(){
+  const still=!!node&&ctx.state!=="running";
+  if(still&&!held(ctx)){
+    stopPlayback();
+    if(!loading)message("The sound was interrupted. Press Play to go on.");
+    return;
+  }
   if(loading)return;
-  if(node&&ctx.state==="suspended")message(opens);
+  if(still)message(opens);
   else if(el("status").textContent===opens)describe();
 }
 function lost(key:string,sound:AudioBuffer,e:unknown){
@@ -378,8 +397,8 @@ function lost(key:string,sound:AudioBuffer,e:unknown){
 async function select() {
   const id=++ticket, temp=air.value, mic=room.value, key=temp+mic;
   loading?.abort();
-  loading=id===1&&opening?opening.controller:new AbortController();
-  const signal=loading.signal;
+  const line=loading=id===1&&opening?opening.controller:new AbortController();
+  const {signal}=line;
   request++;
   if(node)resume=true;
   // Leave a playing source running during a material download. Read
@@ -391,16 +410,22 @@ async function select() {
   el("retry").hidden=true;
   message("Checking audio and measurements…");
   try {
-    if(!ctx){ctx=new AudioContext({sampleRate:48000});ctx.onstatechange=awaitSound;}
+    if(!ctx){playAsMusic();ctx=new AudioContext({sampleRate:48000});ctx.onstatechange=awaitSound;}
     const [next,sound]=await Promise.all([takes.get(temp)??performanceData(temp,prepare,signal),
       sounds.get(key)??listen(temp,mic,signal)]);
     if(id!==ticket)return;
-    // Keep the old take playing until the new one has arrived up to this place.
-    for(let coming;continuous&&node&&(coming=arrived(sound,repeat?Infinity:position()+3));){
-      await coming;
+    // Keep the old take playing until the new one has arrived up to this
+    // place. A bar loop needs only its bars.
+    while(continuous&&node){
+      const coming=arrived(sound,repeat?repeat.b:position()+3);
+      if(!coming)break;
+      await Promise.race([coming,new Promise<void>(resolve=>{moved=resolve;})]);
       if(id!==ticket)return;
     }
-    if(!sounds.has(key))whole(sound)?.catch(e=>lost(key,sound,e));
+    if(!sounds.has(key)){
+      lines.set(sound,line);
+      whole(sound)?.catch(e=>lost(key,sound,e));
+    }
     if(continuous)resume=false;
     const canvas=el("organ");
     if(next.take.take!==canvas.dataset.take){
@@ -410,7 +435,8 @@ async function select() {
       delete canvas.dataset.shown;
     }
     remember(takes,temp,next);
-    remember(sounds,key,sound);
+    const gone=remember(sounds,key,sound);
+    if(gone)lines.get(gone)?.abort();
     data=next;buffer=sound;loadedAir=temp;loadedRoom=mic;
     if(continuous&&node)startSource();
     showMetal(next.take);
@@ -439,6 +465,7 @@ async function select() {
     if(resume)begin();
   } catch(e) {
     if(id!==ticket)return;
+    line.abort();
     console.error(e);message("Could not verify this take. Check the connection and try again.");
     if(loadedAir){
       air.value=loadedAir;room.value=loadedRoom;
