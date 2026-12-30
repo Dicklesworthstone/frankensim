@@ -1,0 +1,17 @@
+Zoghaib, Lionel; Mattei, Pierre-Olivier.
+"Damping analysis of a free aluminum plate."
+Journal of Vibration and Control, vol. 21, no. 11, pp. 2083-2098 (issue dated August 2015; published online first 1 October 2013).
+Publisher: SAGE Publications.
+DOI: 10.1177/1077546313507098 (https://doi.org/10.1177/1077546313507098)
+Affiliation stated: LMA, CNRS UPR 7051, Aix-Marseille Univ, Centrale Marseille, Marseille, France.
+
+Version read: the author manuscript deposited on HAL as hal-01024479v1 (deposited 2014-07-17)
+  Record: https://hal.science/hal-01024479v1
+  File:   https://hal.science/hal-01024479/document
+  Copy downloaded from: https://hal.archives-ouvertes.fr/hal-01024479/file/Article-JVC_HAL.pdf
+  Metadata confirmed through the HAL API (api.archives-ouvertes.fr) and Crossref (api.crossref.org) on 2026-12-28.
+
+Licence / access terms as stated:
+  - The HAL file is distributed under the "HAL Authorization" terms (https://about.hal.science/hal-authorisation-v1/). It is open to read, but not under a Creative Commons licence.
+  - For the published version, Crossref lists only the SAGE text-and-data-mining licence (https://journals.sagepub.com/page/policies/text-and-data-mining-license). The published article is a SAGE copyright work behind a paywall.
+  - Only facts and numbers (dimensions, measured frequencies) are reused in the sealed files. No text or figures are copied.
