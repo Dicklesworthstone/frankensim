@@ -5,6 +5,7 @@
 import * as T from "three";
 import adult from "../../../../data/anatomy/human/arm.json" with {type:"json"};
 import {playerTorso,run,type Seat} from "./playerTorso";
+import {wornTrouser} from "./wornTrouser";
 
 const height=adult.stature_mm*.001;
 const {PI,sin,cos}=Math;
@@ -65,8 +66,8 @@ function trousers(parent:T.Group,hip:Vec,direction:Vec,up:Vec,shin?:Vec){
   parent.add(cloth);
 }
 
-/** `shins` point from each knee to its ankle. Without them the shins hang straight down. */
-export function seatedPlayer(parent:T.Group,seat:Seat & {knees:[Vec,Vec];shins?:[Vec,Vec]}){
+/** `shins` point from each knee to its ankle. Without them the shins hang straight down. `worn` lays the trousers in folds. */
+export function seatedPlayer(parent:T.Group,seat:Seat & {knees:[Vec,Vec];shins?:[Vec,Vec];worn?:boolean}){
   const group=new T.Group();
   parent.add(group);
   const mid=seat.left.clone().lerp(seat.right,.5);
@@ -77,7 +78,11 @@ export function seatedPlayer(parent:T.Group,seat:Seat & {knees:[Vec,Vec];shins?:
   const legs=new T.Group();
   group.add(legs);
   for(const [i,k] of seat.knees.entries()){
-    trousers(legs,hips.clone().addScaledVector(right,i===0?-wide:wide),k,up,seat.shins?.[i]);
+    const out=right.clone().multiplyScalar(i===0?-1:1),hip=hips.clone().addScaledVector(out,wide);
+    if(seat.worn){
+      const knee=hip.clone().addScaledVector(k.clone().normalize(),.232*height),down=seat.shins?.[i]?.clone().normalize()??up.clone().negate();
+      wornTrouser(legs,{hip,knee,ankle:knee.clone().addScaledVector(down,.247*height),up,out,seed:2.3*i+.7});
+    }else trousers(legs,hip,k,up,seat.shins?.[i]);
   }
   // The upper body leans towards the raised knee. Let the shoulder
   // panels follow the two actual joint centres under the sleeves.

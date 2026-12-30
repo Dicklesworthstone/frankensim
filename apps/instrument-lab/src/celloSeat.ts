@@ -123,7 +123,7 @@ export function cellist(parent:T.Object3D,floor:number){
   // over the player's left hand.
   const sit=seatedPlayer(root,{left,right:other,up,throat:50,collar:{lean:.3,drop:38},hairline:true,
     jaw:mid.clone().add(offset(.050,.104,.147)),crown:offset(.10,.02,.99),look:offset(-.14,.92,-.36),
-    knees:knees as [V,V],shins:shins as [V,V],
+    knees:knees as [V,V],shins:shins as [V,V],worn:true,
     bearing:{point:mid.clone().addScaledVector(right,2),normal:front},hem:-590});
   const focus=v();
   return (pose?:Posture,layer:Layer="skin")=>{
