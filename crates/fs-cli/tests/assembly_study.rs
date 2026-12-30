@@ -3908,8 +3908,9 @@ fn independent_proof_of_constrained_optimum_forward_fd_kkt_residuals_and_fallbac
     let lb_t_star = lb_best.get("x").unwrap().as_array().unwrap()[0]
         .as_f64()
         .unwrap();
+    // On the allowed side here too, by at most twice the tolerance of the 5 W.
     assert!(
-        ((lb_t_star - 297.15) - 3.0).abs() < 1.0e-6,
+        (0.0..=1.0e-5).contains(&((lb_t_star - 297.15) - 3.0)),
         "at-least optimum expected Delta_T=3.0, got {}",
         lb_t_star - 297.15
     );
