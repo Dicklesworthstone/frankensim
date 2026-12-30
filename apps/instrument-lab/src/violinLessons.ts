@@ -46,6 +46,7 @@ export function compareD(m:Meta,inspect:(window:number,string:number)=>void){
       const text=document.createElement("span"),force=document.createElement("output");
       const wave=document.createElement("canvas"),ink=palette[k]!;
       text.style.color=ink;
+      force.setAttribute("aria-live","off");
       force.textContent=(1000*study.rms[k]!).toFixed(1)+" mN RMS";
       text.append(names[k]+" · "+study.load[k]!.toFixed(2)+" N bow",force);
       wave.width=2*series.length;wave.height=126;

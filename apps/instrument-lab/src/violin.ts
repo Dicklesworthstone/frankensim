@@ -5,6 +5,8 @@ import type {Gesture} from "./celloPlayer";
 import {barEnd,catalog,field,recording,palette,names,transferTime,volumeFlow,type Field,type Cycle,type Meta} from "./violinReplay";
 import {bandInspector,compareD,exchange,plan,score,scopes,tour} from "./violinLessons";
 import {resonances,powerText} from "./violinRadiation";
+import {timelineKeys} from "./handling";
+import {LineError,onLine,program} from "./insist";
 type Take=Field & {player:HTMLAudioElement;variant:number;mic:number};
 const el=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 const setup=el<HTMLSelectElement>("setup"), jump=el<HTMLSelectElement>("jump");
@@ -168,7 +170,7 @@ function showCycle(cycle:Cycle){
   if(view===6)chooseView(6,false);
 }
 async function study(index:number,offset=960){
-  take.player.pause();stopSlow();
+  halt();stopSlow();
   const intent=pendingStudy={index,offset};
   el("scene").setAttribute("aria-busy","true");
   try{
@@ -203,6 +205,45 @@ const time=(t:number)=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,
 const prepared=new WeakSet<HTMLAudioElement>();
 const sourced=new WeakSet<HTMLAudioElement>();
 const reading=new WeakMap<HTMLAudioElement,{stop:AbortController;done:Promise<void>}>();
+// The player to start as soon as its recording is there.
+let wanted:HTMLAudioElement|undefined;
+const sounding=()=>!take.player.paused||wanted===take.player;
+function halt(){wanted=undefined;take.player.pause()}
+
+// One line of text. A lost line comes first, then a sound that stands still.
+let note="Checking the performance…",lost=false,standing=false;
+function tell(){
+  const text=lost?"The connection was lost. Loading goes on as soon as it is back.":
+    standing?"Waiting for the sound…":note||"96 kHz · Offline simulation · Timeline shows bow force";
+  if(status.textContent!==text)status.textContent=text;
+}
+function say(text=""){note=text;tell()}
+onLine(gone=>{lost=gone;tell()});
+
+// A recording that plays can stand: for a moment on a slow line, for good on a
+// lost one. Browsers do not all ask again when the line is back, so open it
+// again after eight seconds without a byte. Count the looks and not the time,
+// which goes on while a computer sleeps.
+let heard=-1,still=0,quiet=0;
+function attend(){
+  if(!take)return;
+  const {player}=take,t=player.currentTime;
+  if(player.paused||player.ended||t!==heard)still=quiet=0;
+  else{still++;quiet++}
+  heard=t;
+  if(standing!==still>1){standing=still>1;tell()}
+  if(quiet>=16)reopen();
+}
+function reopen(){
+  const {player}=take;
+  quiet=0;wanted=player;
+  reading.get(player)?.stop.abort();
+  reading.delete(player);prepared.delete(player);sourced.delete(player);
+  arm();
+}
+setInterval(attend,500);
+addEventListener("online",()=>{if(standing)reopen()});
+
 function prepare({variant,mic,meta,player}:Take){
   if(prepared.has(player))return Promise.resolve();
   const pending=reading.get(player);
@@ -211,6 +252,7 @@ function prepare({variant,mic,meta,player}:Take){
   const done=recording(variant,mic,meta,player,stop.signal,()=>{
     if(stop.signal.aborted||closed)return;
     sourced.add(player);
+    if(player===wanted)player.play().catch(refused);
     if(player===take.player){
       symbol();
       play.disabled=stagePlay.disabled=false;
@@ -220,8 +262,15 @@ function prepare({variant,mic,meta,player}:Take){
     stop.signal.throwIfAborted();
     prepared.add(player);
     // A streamed recording can lose its connection long after it started.
-    // Reopen it at the same place and offer Play again.
-    player.onerror=()=>{prepared.delete(player);if(player===take.player)arm()};
+    // Reopen it at the same place and go on.
+    player.onerror=()=>{
+      if(player===take.player&&!player.paused)wanted=player;
+      prepared.delete(player);if(player===take.player)arm();
+    };
+    if(player===wanted){
+      wanted=undefined;
+      if(player.paused)player.play().catch(refused);
+    }
   }).catch(e=>{
     if(!stop.signal.aborted){
       const url=player.src,at=player.currentTime;
@@ -230,67 +279,87 @@ function prepare({variant,mic,meta,player}:Take){
       if(at)player.currentTime=at;
     }
     throw e;
-  }).finally(()=>{reading.delete(player);sourced.delete(player)});
+  }).finally(()=>{
+    // Another request may have taken the place of this one.
+    if(reading.get(player)?.stop!==stop)return;
+    reading.delete(player);sourced.delete(player);
+  });
   reading.set(player,{stop,done});
   return done;
 }
 function arm(){
   const {player}=take,ready=prepared.has(player);
-  play.disabled=stagePlay.disabled=!ready;
-  if(!ready&&sourced.has(player))play.disabled=stagePlay.disabled=false;
+  // A sound that is on its way again can still be stopped.
+  play.disabled=stagePlay.disabled=!ready&&!sourced.has(player)&&wanted!==player;
   if(play.disabled)stagePlay.textContent="Loading audio…";
   play.setAttribute("aria-busy",String(play.disabled));
   el<HTMLButtonElement>("hear").disabled=woodLoop.disabled=goldLoop.disabled=!ready||swapping;
   if(ready){
-    if(!swapping)status.textContent="96 kHz · Offline simulation · Timeline shows bow force";
+    if(!swapping)say();
     return;
   }
-  status.textContent="Loading audio · explore the violin while you wait";
-  play.setAttribute("aria-label","Loading audio");
-  void prepare(take).then(()=>{
+  say("Loading audio · explore the violin while you wait");
+  if(play.disabled)play.setAttribute("aria-label","Loading audio");
+  else symbol();
+  const mine=prepare(take);
+  void mine.then(()=>{
     if(closed||player!==take.player)return;
     if(stoppedProbe>=0)player.currentTime=stoppedProbe/take.scope.rate;
+    if(!player.paused)stoppedProbe=-1;
     player.playbackRate=Number(speed.value);
     symbol();arm();
   }).catch(e=>{
-    if(closed||player!==take.player)return;
+    if(closed||player!==take.player||reading.has(player))return;
+    console.error(e);
+    wanted=undefined;
     play.disabled=stagePlay.disabled=false;play.setAttribute("aria-busy","false");
     stagePlay.textContent="Retry audio";
     play.setAttribute("aria-label","Retry audio");
-    status.textContent=String(e)+" · Press play to retry";
+    say("The sound did not arrive. Press Play to try again.");
   });
 }
 function release(player:HTMLAudioElement){
   reading.get(player)?.stop.abort();
   prepared.delete(player);
   const url=player.src;
-  player.onplay=player.onpause=player.onended=player.onseeked=player.onerror=null;
+  player.onplay=player.onpause=player.onended=player.onseeked=player.onerror=player.onprogress=player.ontimeupdate=null;
   player.pause();player.removeAttribute("src");player.load();if(url)URL.revokeObjectURL(url);
 }
+function draw(meta:Meta){
+  const label=el("renderer"),again=el<HTMLButtonElement>("redraw");
+  again.hidden=true;label.textContent="Preparing violin…";
+  program(()=>import("./violinStage")).then(({start})=>start(canvas,meta,label,()=>paint(true))).then(model=>{
+    if(closed){model.dispose();return}
+    stage=model;paint(true);
+  }).catch(e=>{
+    console.error(e);
+    const late=e instanceof LineError;
+    label.textContent=late?"The 3D view did not arrive.":"3D unavailable · audio and probes active";
+    again.hidden=!late;again.onclick=()=>draw(meta);
+  });
+}
 async function load(i:number,mic:number):Promise<Take>{
+  const key=i*3+mic;
+  let player=tracks.get(key);
+  if(!player){
+    player=new Audio();
+    attach(player);
+    // Safari lets this element start later, outside the tap, if it was
+    // loaded inside it. Nothing may be awaited before this line.
+    player.load();
+  }
   let f=fields.get(i);
   if(!f){
     f=await field(i,()=>{if(take?.variant===i)paint(true)},failed,bar);
+    // Two choices can have asked for it.
+    const first=fields.get(i);
+    if(first){f.scope.dispose();f.detail.dispose();f.hands?.dispose();f=first}
     fields.set(i,f);
   }
   f.detail.focus((bar-1)>>1);
   if(take&&i!==take.variant)f.scope.focus(transferTime(take.meta,f.meta,
     sample<0?take.player.currentTime:sample/take.scope.rate,take.scope.cycle?.index));
-  const key=i*3+mic;
-  let player=tracks.get(key);
-  if(!player){
-    player=new Audio();
-    if(!take){
-      f.scope.focus(0);
-      void import("./violinStage").then(({start})=>start(canvas,f.meta,el("renderer"),()=>paint(true))).then(model=>{
-        if(closed){model.dispose();return}
-        stage=model;paint(true);
-      }).catch(e=>{
-        console.error(e);el("renderer").textContent="3D unavailable · audio and probes active";
-      });
-    }
-    attach(player);
-  }
+  if(!take){f.scope.focus(0);draw(f.meta)}
   return {...f,player,variant:i,mic};
 }
 function remember({variant,mic,player}:Take){
@@ -309,17 +378,20 @@ function attach(player:HTMLAudioElement){
     symbol();paint(true);
   };
   player.onseeked=()=>{if(player===take?.player)paint(true)};
+  player.onprogress=()=>{if(player===take?.player)quiet=0};
+  // No frame is drawn in a hidden tab, and the music goes on.
+  player.ontimeupdate=()=>{if(document.hidden&&player===take?.player)turned(player.currentTime)};
 }
 
 function symbol(){
-  const paused=take.player.paused;
+  const paused=!sounding();
   stagePlay.textContent=paused?"▶︎ Play Chaconne":"Ⅱ Pause";
   play.setAttribute("aria-label",paused?"Play":"Pause");
   el("glyph").setAttribute("d",paused?"M7 4v20l17-10z":"M6 4h6v20H6zM16 4h6v20h-6z");
   comparisonLabels();
 }
 function comparisonLabels(){
-  const live=take&&!take.player.paused&&pressed("loop");
+  const live=take&&sounding()&&pressed("loop");
   woodLoop.textContent=live&&take.variant!==2?"Pause wood":"Loop wood";
   goldLoop.textContent=live&&take.variant===2?"Pause gold":"Loop gold";
 }
@@ -373,28 +445,34 @@ function showSlip(i:number){
   g.strokeStyle="#ffc37e";g.lineWidth=2.6;g.stroke();
   el("peak").textContent=peak.toFixed(2)+" peak";
 }
+// The end of a short listen, or of the bar in a loop. True if the music turned.
+function turned(t:number){
+  const {player,scope,meta}=take;
+  if(audition&&(player.ended||(!player.paused&&player.currentTime>=audition.time+.5))){
+    const {time,window,offset}=audition;
+    audition=undefined;halt();
+    if(window>=0)void study(window,offset);
+    else seekTo(time);
+    return true;
+  }
+  if(!scope.cycle&&!audition&&pressed("loop")&&t>=barEnd(meta,loopAt)/1000){
+    const {ended}=player;
+    seekTo(meta.bars[loopAt-1]!/1000,false);
+    if(ended)playTake();
+    return true;
+  }
+  return false;
+}
 function paint(force=false){
   if(!take||pendingStudy)return;
   const slow=pressed("slow"),paused=take.player.paused;
   if(view===1&&(!paused||slow||!force))el("explain").textContent="Amber · bridge side     Blue · nut side";
   const {cycle,rate}=take.scope;
-  if(audition&&(take.player.ended||(!paused&&take.player.currentTime>=audition.time+.5))){
-    const {time,window,offset}=audition;
-    audition=undefined;take.player.pause();
-    if(window>=0)void study(window,offset);
-    else seekTo(time);
-    return;
-  }
   const clock=slow?slowTime:paused&&stoppedProbe>=0?stoppedProbe/rate:take.player.currentTime;
   const preview=initial&&!slow&&paused&&clock===0;
   const duration=take.meta.samples/take.meta.rate,t=preview?.19:Math.min(duration,clock);
   const at=Math.min(Math.floor(t*rate+1e-5),Math.floor(duration*rate)-1);
-  if(!cycle&&!audition&&pressed("loop")&&t>=barEnd(take.meta,loopAt)/1000){
-    const ended=take.player.ended;
-    seekTo(take.meta.bars[loopAt-1]!/1000,false);
-    if(ended)playTake();
-    return;
-  }
+  if(turned(t))return;
   if(force || at!==sample){
     const next=take.meta.bars.findIndex(n=>n>1000*t+1e-5);
     bar=next<0?take.meta.bars.length-1:Math.max(1,next);
@@ -421,7 +499,8 @@ function paint(force=false){
     const state=take.scope.contact(at);
     const k=selected>=0?selected:view===1&&state&&state.owner>=0?state.owner:weights.indexOf(Math.max(...weights));
     // Resonances uses a 2D plot. The other cameras share the playable stage.
-    const result=view===7?undefined:stage?.show(take,row,view>=8?view-1:view,Number(view===6?partial.value:mode.value),{
+    // A phone takes the graphics away from a page that draws in the background.
+    const result=view===7||document.hidden?undefined:stage?.show(take,row,view>=8?view-1:view,Number(view===6?partial.value:mode.value),{
       layer,gesture,digit:gesture&&view>=9?inspectPad(gesture,view===10):undefined,
       string:k,arrows:pressed("forces"),wire:pressed("mesh"),axes:pressed("axes"),isolate:pressed("isolate"),
       gain:pressed("bend")?100:0,sample,frame:i,playing:!force&&!paused&&!cycle&&!take.player.seeking,coordinates:pose?.q});
@@ -570,8 +649,20 @@ function seekTo(t:number,restart=true){
   }
   paint(true);
 }
-function failed(e:unknown){status.textContent=String(e);console.error(e)}
-function playTake(){leaveCycle();stopSlow();initial=false;stoppedProbe=-1;take.player.play().catch(failed)}
+function failed(e:unknown){say("This part of the performance did not arrive.");console.error(e)}
+// A pause or another source can take the place of a request to play, and a
+// source that fails is reported by arm(). Only a refusal is worth a word.
+function refused(e:unknown){
+  if(e instanceof DOMException&&e.name==="NotAllowedError")say("Press Play to go on.");
+  symbol();
+}
+function playTake(){
+  leaveCycle();stopSlow();initial=false;stoppedProbe=-1;
+  const {player}=take;
+  if(!prepared.has(player))wanted=player;
+  else if(!swapping)say();
+  player.play().catch(refused);
+}
 function modes(menu:HTMLSelectElement,frequencies:number[]){
   const previous=menu.selectedIndex;
   menu.length=1;
@@ -607,10 +698,10 @@ function select(next:Take,cycle?:Cycle){
     take?transferTime(take.meta,meta,clock,cycle?.index):0;
   cancelStudy();
   if(!take||take.meta.concert!==meta.concert)timeline(meta);
-  const playing=take&&!take.player.paused;
+  const playing=take&&sounding();
   if(take)take.scope.cycle=undefined;
   next.scope.cycle=cycle;
-  take?.player.pause();
+  if(take)halt();
   take=next;
   remember(next);
   seat.selectedIndex=mic;
@@ -663,37 +754,57 @@ function select(next:Take,cycle?:Cycle){
 }
 function available(){
   seat.disabled=false;setup.disabled=catalog.length<2||take.variant===2;
+  seat.selectedIndex=take.mic;
+  if(take.variant!==2)setup.value=String(take.variant);
   gold.disabled=false;press("gold",take.variant===2);
   bandMaterial.disabled=false;
   bandMaterial.textContent=take.variant===2?"14K gold → Wood":"Wood → 14K gold";
   gold.removeAttribute("aria-busy");
   el("action").textContent=take.variant===2?"Return to the wood violin":"What if the entire violin were made of 14K gold?";
-  if(prepared.has(take.player))status.textContent="96 kHz · Offline simulation · Timeline shows bow force";
+  if(prepared.has(take.player))say();
 }
+// A phone that saves data loads nothing but the source before play(). Hand
+// the clock over four seconds after the source is known, not never.
+async function soon(next:Take){
+  let looks=0,timer=0;
+  const known=new Promise<void>(resolve=>{
+    timer=window.setInterval(()=>{if(sourced.has(next.player)&&++looks===8)resolve()},500);
+  });
+  try{await Promise.race([prepare(next),known])}finally{clearInterval(timer)}
+}
+// The violin that plays carries on until the next one can sound. Until then
+// another choice, or the present one again, takes the place of this one.
+let turn=0,aim=0,arriving:Take|undefined;
 async function change(i:number,mic:number,playAfter=false){
-  if(swapping)return;
-  swapping=true;
-  bandMaterial.disabled=true;
-  seat.disabled=setup.disabled=gold.disabled=true;
-  woodLoop.disabled=goldLoop.disabled=true;
+  const mine=++turn,left=()=>closed||mine!==turn;
+  const forget=(t?:Take)=>{if(t&&tracks.get(t.variant*3+t.mic)!==t.player)release(t.player)};
+  forget(arriving);arriving=undefined;
+  if(i===take.variant&&mic===take.mic){
+    swapping=false;available();arm();
+    return;
+  }
+  const held=document.activeElement;
+  swapping=true;aim=i;
+  bandMaterial.disabled=woodLoop.disabled=goldLoop.disabled=true;
   gold.setAttribute("aria-busy","true");
-  const message=i===2?"Loading the gold violin…":"Loading the wood violin…";
-  status.textContent=el("action").textContent=message;
+  const message=i===2?"Loading the gold violin…":mic===take.mic?"Loading the wood violin…":"Moving to another seat…";
+  say(message);el("action").textContent=message+" Cancel";
   let next:Take|undefined;
   try{
     // Keep playback running during a cold read. Sample the clock at
     // handoff, so seeking or pausing during that read is respected.
     next=await load(i,mic);
-    // A loop or an active handoff must keep the old clock running until
-    // the new player can actually sound. Paused browsing needn't wait.
-    if(playAfter)await prepare(next);
+    if(left()){forget(next);return}
+    arriving=next;
     // The two materials have different mode counts. Resolve the right
     // 40 ms window before switching the clock, even if the user steps
     // or selects another window while the new recording loads.
-    let cycle:Cycle|undefined;
-    while(!closed){
-      if(!take.player.paused&&!prepared.has(next.player)){
-        await prepare(next);
+    let cycle:Cycle|undefined,ready=false;
+    while(!left()){
+      // A loop or an active handoff must keep the old clock running until
+      // the new player can actually sound. Paused browsing needn't wait.
+      if(!ready&&(playAfter||sounding())){
+        await soon(next);ready=true;
         continue;
       }
       const active=take.scope.cycle;
@@ -702,19 +813,24 @@ async function change(i:number,mic:number,playAfter=false){
       const loaded=take.variant===i&&active?.index===index?active:await next.scope.magnify(index);
       if(index===(pendingStudy?.index??take.scope.cycle?.index)){cycle=loaded;break}
     }
-    if(closed){release(next.player);return}
+    if(left()){forget(next);return}
+    arriving=undefined;
     select(next,cycle);available();
   }catch(e){
-    if(next&&!tracks.has(i*3+mic))release(next.player);
-    seat.selectedIndex=take.mic;
-    if(take.variant!==2)setup.value=String(take.variant);
+    // The choice that took over has let go of this one.
+    if(left())return;
+    arriving=undefined;forget(next);
     available();failed(e);
-  }finally{
-    swapping=false;
-    woodLoop.disabled=goldLoop.disabled=el<HTMLButtonElement>("hear").disabled=!prepared.has(take.player);
   }
+  swapping=false;
+  woodLoop.disabled=goldLoop.disabled=el<HTMLButtonElement>("hear").disabled=!prepared.has(take.player);
+  // A button that was out of use for a moment has lost the keyboard.
+  if(document.activeElement===document.body&&held instanceof HTMLElement)held.focus({preventScroll:true});
 }
 async function main(){
+  // These numbers follow the music. Nobody wants each of them read out. The
+  // one at the frequency slider changes only when asked.
+  for(const o of document.querySelectorAll("output:not(#bin)"))o.setAttribute("aria-live","off");
   const info=el<HTMLDialogElement>("info");
   el("about").onclick=()=>info.showModal();el("close").onclick=()=>info.close();
   if(catalog[3]){
@@ -783,7 +899,7 @@ async function main(){
   };
   mode.onchange=()=>paint(true);
   el("breath").onclick=()=>{
-    take.player.pause();stopSlow();
+    halt();stopSlow();
     leaveCycle();
     const start=Math.ceil(take.meta.bars[bar-1]!/10),end=Math.ceil(barEnd(take.meta,bar)/10);
     let best=start,peak=-1;
@@ -796,6 +912,10 @@ async function main(){
     seekTo(best/100);
   };
   scrub.oninput=()=>seekTo(Number(scrub.value));
+  timelineKeys(scrub,1,()=>play.click());
+  // Say the bar as well.
+  for(const type of ["keydown","input","focus"])scrub.addEventListener(type,()=>
+    scrub.setAttribute("aria-valuetext",time(Number(scrub.value))+", bar "+bar));
   jump.onchange=()=>{if(jump.value)seekTo(Number(jump.value));jump.selectedIndex=0};
   buttons.forEach((b,i)=>b.onclick=()=>chooseView(i));
   digit.onchange=()=>paint(true);
@@ -817,27 +937,27 @@ async function main(){
   el("slow").onclick=()=>{
     if(pressed("slow"))stopSlow();
     else{
-      take.player.pause();initial=false;slowTime=sample/take.scope.rate;last=performance.now();moving(true);
+      halt();initial=false;slowTime=sample/take.scope.rate;last=performance.now();moving(true);
     }
     paint(true);
   };
   el("release").onclick=()=>{
     const target=take.scope.nextRelease(sample);
-    take.player.pause();stopSlow();
+    halt();stopSlow();
     if(target===undefined){el("explain").textContent=take.scope.cycle?"No later release in this window":"No grip-to-slip transition in the next second";return}
     seekTo(target/take.scope.rate);
     el("explain").textContent="At release · Step back to compare";
   };
   el("cross").onclick=()=>{
     const swap=take.scope.nextCrossing(sample);
-    take.player.pause();stopSlow();
+    halt();stopSlow();
     if(!swap){el("explain").textContent=take.scope.cycle?"No later crossing in this window":"No crossing in the next four seconds";return}
     seekTo(swap.at/take.scope.rate);
     el("explain").textContent="Most load moves from "+names[swap.from]+" to "+names[swap.to];
   };
   el("hear").onclick=()=>{
     const time=sample/take.scope.rate,window=take.scope.cycle?moments.selectedIndex:-1,offset=Number(phase.value);
-    stopSlow();take.player.pause();leaveCycle();
+    stopSlow();halt();leaveCycle();
     seekTo(Math.max(0,time-.5));
     audition={time,window,offset};
     playTake();
@@ -859,11 +979,11 @@ async function main(){
   compareBar.oninput=()=>{leaveCycle();goto(Number(compareBar.value))};
   for(const button of [woodLoop,goldLoop])button.onclick=async()=>{
     const target=button===woodLoop?matchedWood():2;
-    if(target===take.variant&&!take.player.paused&&pressed("loop")){
-      take.player.pause();return;
+    if(target===take.variant&&sounding()&&pressed("loop")){
+      halt();symbol();return;
     }
     const b=bar;
-    take.player.pause();stopSlow();leaveCycle();
+    halt();stopSlow();leaveCycle();
     if(target!==take.variant)await change(target,take.mic,true);
     if(target!==take.variant||document.hidden)return;
     press("loop",true);goto(b);playTake();
@@ -883,18 +1003,23 @@ async function main(){
   };
   for(const [id,d] of [["prev",-1],["next",1]] as const){
     el(id).onclick=()=>{
-      take.player.pause();stopSlow();
+      halt();stopSlow();
       if(pendingStudy)point(pendingStudy.offset+d);
       else if(take.scope.cycle)point(sample+d-take.scope.cycle.start);
       else seekTo((sample+d)/6000);
     };
   }
   stagePlay.onclick=play.onclick=()=>{
-    if(!prepared.has(take.player)&&!sourced.has(take.player)){arm();return}
-    audition=undefined;take.player.paused?playTake():take.player.pause();
+    const {player}=take,ready=prepared.has(player);
+    audition=undefined;
+    if(sounding()){halt();symbol();if(!ready)arm()}
+    else if(ready||sourced.has(player))playTake();
+    // The sound failed for good. Try it again and play.
+    else{wanted=player;arm()}
   };
-  const pause=()=>{audition=undefined;stopSlow();take.player.pause()};
-  document.addEventListener("visibilitychange",()=>{if(document.hidden)pause();else paint(true)});
+  const pause=()=>{audition=undefined;stopSlow();halt()};
+  // The music goes on in a hidden tab and behind a locked screen.
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)stopSlow();else paint(true)});
   window.addEventListener("pagehide",e=>{
     pause();if(e.persisted)return;
     stage?.dispose();
@@ -916,14 +1041,16 @@ async function main(){
     parent.addEventListener("studio-pause",pause);
   }
   document.addEventListener("keydown",e=>{
-    if(e.code==="Space" && e.target===document.body && !info.open){e.preventDefault();play.click()}
-    if(e.key==="Home"&&e.target===document.body){e.preventDefault();stage?.reset()}
-    if(e.target===document.body&&!info.open&&e.key==="ArrowRight")goto(bar+1);
-    if(e.target===document.body&&!info.open&&e.key==="ArrowLeft")goto(bar-1);
+    if(e.target!==document.body||info.open||e.ctrlKey||e.altKey||e.metaKey)return;
+    if(e.code==="Space"){e.preventDefault();if(!e.repeat)play.click()}
+    if(e.key==="Home"){e.preventDefault();stage?.reset()}
+    if(e.key==="ArrowRight")goto(bar+1);
+    if(e.key==="ArrowLeft")goto(bar-1);
   });
-  setup.onchange=()=>void change(Number(setup.value),take.mic);
-  seat.onchange=()=>void change(take.variant,seat.selectedIndex);
-  gold.onclick=()=>void change(take.variant===2?matchedWood():2,take.mic);
+  // Two choices in a row add up. The 14K button takes back one that is on its way.
+  setup.onchange=()=>void change(Number(setup.value),seat.selectedIndex);
+  seat.onchange=()=>void change(swapping?aim:take.variant,seat.selectedIndex);
+  gold.onclick=()=>void(swapping?change(take.variant,take.mic):change(take.variant===2?matchedWood():2,take.mic));
   available();
 }
 main().catch(e=>{

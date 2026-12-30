@@ -1,5 +1,6 @@
 import * as T from "three";
 import {film,recitalRenderer} from "./recitalRenderer";
+import {program} from "./insist";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {OrbitControls} from "three/examples/jsm/controls/OrbitControls.js";
 import {plate, varnishRows, bowModel, bridgeMap, recitalStage} from "./luthier";
@@ -803,7 +804,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   async function install(){
     const adapter=await requestAdapter();
     if(!adapter)throw Error("No WebGPU adapter");
-    const [api,web]=await Promise.all([load!(),import("three/webgpu")]);
+    const [api,web]=await program(()=>Promise.all([load!(),import("three/webgpu")]));
     // An explicit equirectangular environment selects the native node
     // route for the whole scene, bypassing projection jitter and probe GI.
     // Use the renderer's own area reflections. Keep close studies in focus.

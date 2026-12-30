@@ -1,5 +1,6 @@
 // Read-only views of a paired mechanical and acoustic solve.
 import {readPlayer,type Gesture} from "./celloPlayer.ts";
+import {insist,insistOn,LineError} from "./insist.ts";
 // length: bytes after decompression. size: bytes of an uncompressed part.
 type Asset={url:string;sha:string;length?:number;size?:number};
 type Source={field:Asset;detail:Asset[];blocks:Asset[][];audio:string;gallery:string;box:string;cycles:Asset[];pages:Asset[];
@@ -75,6 +76,14 @@ async function localPart(url:string){
     });
   }finally{script.remove()}
 }
+async function unpack(data:ArrayBuffer,asset:Asset){
+  if(await sha(data)!==asset.sha)throw Error("Performance checksum mismatch");
+  if(!asset.length)return data;
+  const stream=new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const plain=await new Response(stream).arrayBuffer();
+  if(plain.byteLength!==asset.length)throw Error("Incomplete probe page");
+  return plain;
+}
 async function bytes(asset:Asset,retain=false,signal?:AbortSignal){
   const inline=document.getElementById(asset.sha);
   let data:ArrayBuffer;
@@ -90,19 +99,9 @@ async function bytes(asset:Asset,retain=false,signal?:AbortSignal){
       data=u.buffer;
     }
     if(inline&&!retain)inline.textContent="";
-  }else{
-    // A dropped radio connection must not leave the opening frame
-    // waiting indefinitely. A local recording uses its own cancellation.
-    const response=await fetch(asset.url,{signal:signal??AbortSignal.timeout(20000)});
-    if(!response.ok)throw Error("Missing performance data");
-    data=await response.arrayBuffer();
+    return unpack(data,asset);
   }
-  if(await sha(data)!==asset.sha)throw Error("Performance checksum mismatch");
-  if(!asset.length)return data;
-  const stream=new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip"));
-  const plain=await new Response(stream).arrayBuffer();
-  if(plain.byteLength!==asset.length)throw Error("Incomplete probe page");
-  return plain;
+  return insistOn(asset.url,file=>unpack(file,asset),signal);
 }
 
 // Eight-second pages, with one on each side for centred scopes. Never
@@ -358,7 +357,12 @@ export function checkRecording(header:DataView,m:Meta,seat:number){
 async function streamed(blocks:Asset[],m:Meta,seat:number,signal:AbortSignal){
   if(!location.protocol.startsWith("http")||!blocks.every(b=>b.size&&b.url.endsWith(".bin")))return;
   const url=joined(blocks,"flac");
-  const start=await fetch(url,{headers:{Range:"bytes=0-41"},signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+  const start=await insist(async()=>{
+    const answer=await fetch(url,{headers:{Range:"bytes=0-41"},signal:AbortSignal.any([signal,AbortSignal.timeout(8000)])})
+      .catch(cause=>{signal.throwIfAborted();throw new LineError("The connection was lost",{cause})});
+    if(answer.status===429||answer.status>=500)throw new LineError("HTTP "+answer.status);
+    return answer;
+  },signal);
   if(!start.ok&&start.status!==404)throw Error("Audio stream unavailable");
   if(start.status!==206){await start.body?.cancel();return}
   checkRecording(new DataView(await start.arrayBuffer()),m,seat);
@@ -391,17 +395,20 @@ export async function recording(index:number,seat:number,m:Meta,player:HTMLAudio
   }
   signal.throwIfAborted();
   player.preload=matchMedia("(pointer: coarse)").matches?"metadata":"auto";
-  await new Promise<void>((resolve,reject)=>{
+  let tries=0;
+  await insist(()=>new Promise<void>((resolve,reject)=>{
+    const at=player.currentTime;
     signal.addEventListener("abort",()=>reject(signal.reason),{once:true});
     player.onloadedmetadata=()=>Number.isFinite(player.duration)&&player.duration>0?
       resolve():reject(Error("Unavailable audio clock"));
-    player.onerror=()=>reject(Error("FLAC playback unavailable"));
-    const at=player.currentTime;
+    // The element does not say whether the line or the format is at fault.
+    // The start of the stream has just arrived, so ask a few times.
+    player.onerror=()=>reject(file&&++tries<4?new LineError("The connection was lost"):Error("FLAC playback unavailable"));
     player.src=source!;
     if(at)player.currentTime=at;
     // The source and FLAC clock are verified. A phone in Low Data Mode
     // can defer even metadata until play() runs inside a tap.
     onSource?.();
-  });
+  }),signal);
   player.onerror=player.onloadedmetadata=null;
 }

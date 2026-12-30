@@ -81,7 +81,7 @@ label,footer,.tools,.hint,#scale{color:var(--dim)}
 #partial{max-width:44%;font-size:12px}
 .stage:has(#waterfall:not([hidden])) :is(.lens,.tools,#model,#hud){visibility:hidden}
 #model:active{cursor:grabbing}
-.stage:has(#model:not([data-ready])) .tools{inset:0;display:grid;place-items:center;max-width:none;
+.stage:has(#model:not([data-ready])) .tools{inset:0;display:grid;place-items:center;align-content:center;gap:8px;max-width:none;
   font-size:14px;color:var(--amber);background:transparent;pointer-events:none}
 .stage:has(#model:not([data-ready])) :is(#inset,.lens,#angle,#anatomy){visibility:hidden}
 .head{padding:21px 0 18px;grid-column:1/3;gap:16px}
@@ -98,6 +98,7 @@ nav [aria-pressed=true]{background:#f3c58e1c;color:#ffcb8d;box-shadow:inset 0 -2
 nav button:hover,.micro button:hover,#angle button:hover,.lens button:hover,#pin button:hover{background:#ffffff13}
 .tools,#angle,.lens,#inset{position:absolute;background:#081115d9;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .tools{bottom:12px;left:12px;font-size:11px;border:0;pointer-events:none}
+#redraw{padding:0 14px;border:1px solid var(--line);pointer-events:auto}
 .lens{display:grid;right:12px;top:14px}
 .lens button,#close{width:42px;font-size:21px}
 .lens button+button{border-top:1px solid var(--line)}
