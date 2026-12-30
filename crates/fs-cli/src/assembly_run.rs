@@ -8,6 +8,7 @@ pub(crate) mod adaptive;
 pub(crate) mod budget;
 pub(crate) mod certified_enclosure;
 pub(crate) mod cli;
+mod conditions;
 pub(crate) mod ldfi_hdd;
 mod recompute_cache;
 pub(crate) mod report;
@@ -1239,14 +1240,7 @@ impl StagePipeline for AssemblyPipeline<'_> {
                     FidelitySelectionPolicy::FirstRegistered,
                 )
                 .lower_scoped(&self.admitted.draft, &self.admitted.card_store, self.gate)
-                .map_err(|e| {
-                    staged_refusal(
-                        "cli-assembly-lower",
-                        "lower",
-                        format!("lowering failed: {e}"),
-                        "check assembly cards and domains",
-                    )
-                })?;
+                .map_err(|e| conditions::lower_refusal(self.admitted, &e))?;
                 lowered.receipt.verify_completeness().map_err(|e| {
                     staged_refusal(
                         "cli-assembly-lower",
@@ -2382,14 +2376,7 @@ pub(crate) fn resolve_admitted_probe_metadata(
     let lower = || {
         lowering_registry_for(admitted.precision, FidelitySelectionPolicy::FirstRegistered)
             .lower(&admitted.draft, &admitted.card_store)
-            .map_err(|e| {
-                staged_refusal(
-                    "cli-assembly-lower",
-                    "lower",
-                    format!("lowering failed: {e}"),
-                    "check assembly cards and domains",
-                )
-            })
+            .map_err(|e| conditions::lower_refusal(admitted, &e))
     };
     let mut out = BTreeMap::new();
     let mut receipt = None;
@@ -2584,14 +2571,7 @@ pub(crate) fn evaluate_admitted_assembly_interruptible(
     let mut lowered =
         lowering_registry_for(admitted.precision, FidelitySelectionPolicy::FirstRegistered)
             .lower_scoped(&admitted.draft, &admitted.card_store, gate)
-            .map_err(|e| {
-                staged_refusal(
-                    "cli-assembly-lower",
-                    "lower",
-                    format!("lowering failed: {e}"),
-                    "check assembly cards and domains",
-                )
-            })?;
+            .map_err(|e| conditions::lower_refusal(admitted, &e))?;
     lowered.receipt.verify_completeness().map_err(|e| {
         staged_refusal(
             "cli-assembly-lower",

@@ -1801,6 +1801,14 @@ counted. An interface run with `:accept-substitute` leaves the term `NO-DATA`
 too, naming the measured pair, the pair it joins and the author's reason; the
 report lists the same line whether or not the assembly has a requirement.
 
+When an assembly's reference state is outside a material claim or lacks
+required axes, `cli-assembly-lower` names the failed property and gives the
+conditions of up to three sources. The suggested `:query-at` is an example
+to check against the specimen. It is never applied automatically. For a
+lumped thermal solid with one heat-capacity source and no separate caloric
+model, the example must also fit a density source. Disjoint ranges have no
+suggestion. An ambiguous source card keeps the original refusal.
+
 Assembly driver 5 and study revision `assembly-decision-v11` follow the
 conductivity and heat capacity of supported thermal parts over their cards'
 temperature ranges. These studies cannot reuse older results or checkpoints.
