@@ -21,8 +21,10 @@ export type Setup={
   linear:boolean;
   /** The church's answer at a seat, left and right after one another. */
   room:(seat:string)=>Promise<Float32Array<ArrayBuffer>>;seat:string;
-  /** Keys, status line, MIDI button and its line, sliders and the choice of how notes begin. */
-  keys:HTMLElement;status:HTMLElement;midi:HTMLButtonElement;midiStatus:HTMLElement;
+  /** Ends it, at any time. */
+  signal:AbortSignal;
+  /** Keys, status line, how fast it solves, MIDI button and its line, sliders and the choice of how notes begin. */
+  keys:HTMLElement;status:HTMLElement;load:HTMLElement;midi:HTMLButtonElement;midiStatus:HTMLElement;
   breath:HTMLInputElement;vibrato:HTMLInputElement;start:HTMLSelectElement;
   report:(message:string)=>void;
   /** Codes of the computer's keys that are down already. They sound as soon as the engine does. */
@@ -38,7 +40,14 @@ const CAPS:Record<string,string>={Comma:",",Period:".",Semicolon:";",Slash:"/"};
 const cap=(code:string)=>CAPS[code]??code.replace(/^Key|^Digit/,"");
 const clamp=(x:number,a=0,b=1)=>Math.max(a,Math.min(b,x));
 
+/** With its ring switch off an iPhone silences what a page computes, and still plays music. This is music, like the piece. */
+function asMusic(){
+  const {audioSession}=navigator as Navigator&{audioSession?:{type:string}};
+  try{if(audioSession?.type==="auto")audioSession.type="playback";}catch{/* The browser keeps its own choice. */}
+}
+
 export async function playLive(o:Setup){
+  asMusic();
   const context=createLiveAudioContext(),worker=new Worker(new URL("./liveWind.ts",import.meta.url),{type:"module"});
   const send=(data:ToWind,transfer:Transferable[]=[])=>worker.postMessage(data,transfer);
   const held=new Map<string,Held>(),lights=new Map<number,HTMLButtonElement>();
@@ -53,7 +62,7 @@ export async function playLive(o:Setup){
   function fail(error:unknown){
     if(done||failed)return;
     failed=true;close(true);
-    o.status.textContent="The live trumpet stopped";
+    o.status.textContent="The live trumpet stopped";o.load.textContent="";
     o.report((error instanceof Error?error.message:String(error))+". Choose Play it yourself to try again.");
   }
   async function sit(next:string){
@@ -131,9 +140,9 @@ export async function playLive(o:Setup){
   function lift(id:string,stamp?:number){if(held.delete(id))changed(false,undefined,undefined,stamp);}
   /** The tongue starts the held note again. */
   function tongue(stamp?:number){const key=[...held.values()].at(-1);if(key&&ready&&context.state==="running")attack(key,stamp,true);}
+  /** Every key is let go. What the pedals and wheels of a controller say stays: they are still where they were. */
   function rest(){
-    pending=undefined;held.clear();light(-1);
-    ports?.reset();release();
+    pending=undefined;attach.clear();light(-1);release();
   }
 
   // --- MIDI -------------------------------------------------------------------------------------------------------------------
@@ -191,6 +200,8 @@ export async function playLive(o:Setup){
     o.keys.append(b);lights.set(note,b);
   });
   o.keys.style.setProperty("--whites",String(whites));
+  // A long touch or a press with Ctrl would open the browser's menu over the keys, and the end of the press might never be told.
+  o.keys.oncontextmenu=e=>e.preventDefault();
   const busy=(e:KeyboardEvent)=>e.ctrlKey||e.altKey||e.metaKey||!!document.querySelector("dialog[open]");
   const onKey=(e:KeyboardEvent)=>{
     const focused=e.target instanceof HTMLElement?e.target.closest<HTMLElement>("[data-note]"):null,push=e.key==="Enter"||e.key===" ";
@@ -237,8 +248,9 @@ export async function playLive(o:Setup){
     else if("clock" in data){
       clock=data.clock;asleep=false;
       const {load,gaps,queue_ms}=clock;
-      // Nothing is claimed before the first blocks are timed.
-      if(load>.01)o.status.textContent=`Solves ${(1/load).toFixed(1)}× faster than it sounds${gaps?` · ${gaps} ${gaps===1?"gap":"gaps"}, now ${queue_ms.toFixed(0)} ms ahead`:""}`;
+      // Nothing is claimed before the first blocks are timed. A screen reader would read every change of the status line aloud, and this
+      // changes while a note sounds: it has a place of its own.
+      if(load>.01)o.load.textContent=`· solves ${(1/load).toFixed(1)}× faster than it sounds${gaps?` · ${gaps} ${gaps===1?"gap":"gaps"}, now ${queue_ms.toFixed(0)} ms ahead`:""}`;
     }else if("asleep" in data)asleep=true;
   };
   context.onstatechange=()=>{if(done||failed)return;if(context.state==="running")catchUp();else rest();};
@@ -261,10 +273,11 @@ export async function playLive(o:Setup){
     void context.resume();
     const engine={module:o.module,card:o.card,linear:o.linear};
     let start=()=>{};
+    o.signal.addEventListener("abort",()=>close(),{once:true});
     const made=mayShare()?createRingSink(context,inlet).then(s=>{sink=s;start=()=>send({start:{...engine,sink:s.memory}});}):
       createLiveSink(context,{channels:1,destination:inlet,levelEveryQuanta:2}).then(s=>{sink=s;start=()=>{const port=s.createProducerPort();send({start:{...engine,sink:port}},[port]);};});
     await Promise.all([sit(o.seat),made]);
-    if(done)throw Error("Closed");
+    if(done){sink?.dispose();throw Error("Closed");}
     start();
   }catch(e){fail(e);throw e;}
 
@@ -287,6 +300,5 @@ export async function playLive(o:Setup){
     /** The seat that is heard. It stays when the answer of the next one does not load. */
     get seat(){return seat;},
     sit,rest,tongue,
-    close:()=>close(),
   };
 }

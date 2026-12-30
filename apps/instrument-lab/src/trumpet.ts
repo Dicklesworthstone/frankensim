@@ -59,10 +59,14 @@ const audio=new Audio();audio.preload="auto";
 let bore:Bore,slots:plot.Slots,lobes:plot.Lobes,scene:Awaited<ReturnType<typeof stage>>|undefined;
 let model="silver",view:View="trumpet",cursor=0,shown=-1,phrase=0;
 let divisor=1,slowFrom=0,slowAt=0,loop=false,ready=false,wanted=false,edition=0,stamp=0,lastPages=-1,leadTo=-1;
+/** The sound did not load. Play then asks for it again. */
+let lost=false;
 const kept=new Map<string,Pages>();
 const pages=()=>kept.get(model);
 /** Someone plays: the views read the engine that runs, not a stored take. */
 let playsLive=false,live:Live|undefined,session=0,heldAt=0,pieceAt=0;
+/** Ends the live trumpet, also one that is still being opened. */
+let ending:AbortController|undefined;
 /** Counts what moves the cursor or the sound. An answer that comes after something newer is dropped. */
 let act=0;
 const source=():Source|undefined=>playsLive?live?.take:pages();
@@ -70,6 +74,11 @@ const source=():Source|undefined=>playsLive?live?.take:pages();
 const say=(s:string)=>put("notice",s);
 let outdated=false;
 const fail=(e:unknown)=>{console.error(e);outdated||=e instanceof Outdated;say(e instanceof Error?e.message:String(e));btn("retry").hidden=false;showPlay();};
+/** The sound did not come, or broke off. If it was playing, it goes on from there once it has loaded. */
+const mute=(e:unknown)=>{wanted||=playing();lost=true;ready=false;audio.pause();fail(e);};
+/** The program that draws in three dimensions did not arrive. A browser may remember that, so a new page has to ask for it. */
+let unloaded=false;
+const MISSING="The picture in three dimensions did not load.";
 /** A page of the take is late. It is asked for again by itself, and the notice goes when what stands at the cursor is there. */
 const LATE="Part of the picture has not arrived yet. The page keeps asking for it.";
 const late=(e:unknown)=>{if(e instanceof Outdated){fail(e);return;}console.warn(e);if(!el("notice").textContent)say(LATE);setTimeout(refresh,REST+100);};
@@ -116,7 +125,7 @@ function setSpeed(n:number){
 }
 let slowRun=false;
 /** Something plays, or will as soon as its sound has arrived. */
-const going=()=>playing()||divisor>1&&slowRun||wanted&&btn("retry").hidden;
+const going=()=>playing()||divisor>1&&slowRun||wanted&&!lost;
 function showPlay(){
   const on=going();
   for(const b of [btn("begin"),btn("play")]){
@@ -136,7 +145,7 @@ function start(){
   act++;if(cursor>=total()-2)seekTo(0);
   if(divisor>1){slowRun=true;slowFrom=cursor;slowAt=performance.now();showPlay();return;}
   // After a sound that did not load, play tries again.
-  if(!ready){wanted=true;if(btn("retry").hidden)showPlay();else btn("retry").click();return;}
+  if(!ready){wanted=true;if(lost)btn("retry").click();else showPlay();return;}
   if(Math.abs(audio.currentTime*RATE-cursor)>1)audio.currentTime=cursor/RATE;
   const mine=edition;
   audio.play().catch(e=>{if(e.name==="AbortError"||mine!==edition)return;if(e.name==="NotAllowedError"){say(PRESS);showPlay();}else fail(e);});
@@ -144,9 +153,22 @@ function start(){
 /** The end of a moment, or of a phrase that repeats. A hidden tab draws nothing while its sound goes on, so the sound's own clock asks as well. */
 function turnBack(){
   if(playsLive||!playing()||audio.seeking)return;
-  const now=audio.currentTime*RATE;
-  if(leadTo>=0&&now>=leadTo){seekTo(leadTo,true);giveBack();}
-  else if(loop&&now>=PHRASES[phrase]!.end*RATE)seekTo(PHRASES[phrase]!.at*RATE);
+  const end=leadTo>=0?leadTo:loop?PHRASES[phrase]!.end*RATE:Infinity,left=end-audio.currentTime*RATE;
+  // That clock ticks four times a second, and a quarter of a second reaches into the next note.
+  if(left>0){if(document.hidden&&left<.4*RATE)setTimeout(turnBack,left/RATE*1000);return;}
+  if(leadTo>=0){seekTo(leadTo,true);giveBack();}else seekTo(PHRASES[phrase]!.at*RATE);
+}
+/** The sound should run and stands, or has not come at all: for a moment on a slow line, for good on a lost one. The page says so, and
+ *  the picture stands with the sound. Safari does not ask again by itself when the line is back, so after a while Try again is offered. */
+const WAIT="Waiting for the sound…";
+let heard=-1,heardAt=0,stalled=false;
+function attend(ms:number){
+  const t=audio.currentTime,due=!playsLive&&!lost&&(playing()||!ready);
+  if(!due||t!==heard){heard=t;heardAt=ms;}
+  const now=ms-heardAt>(ready?1000:3000);
+  if(now!==stalled){stalled=now;refresh();}
+  if(now){if(!el("notice").textContent)say(WAIT);if(ms-heardAt>8000)btn("retry").hidden=false;}
+  else if(el("notice").textContent===WAIT){say("");btn("retry").hidden=!unloaded;}
 }
 const words=(m:Moment)=>m.instead?.[pick("model").value]??m.text;
 /** The speed that stood before a moment brought its own, or 0. It returns when the moment ends or is left. */
@@ -156,7 +178,7 @@ function giveBack(){
   setSpeed(n);if(go){if(n===1)slowRun=false;start();}
 }
 /** Its words over the picture, its name in the list. */
-function tell(m:Moment){put("hint",words(m));pick("guide").value=String(MOMENTS.indexOf(m));btn("again").hidden=false;}
+function tell(m:Moment){put("hint",words(m));pick("guide").value=String(MOMENTS.indexOf(m));btn("again").ariaLabel="This moment again";}
 /** One of the moments: its view, its speed, its place, and its words. It stops at its end. */
 function visit(m:Moment){
   stop();loop=false;press(btn("loop"),false);change(m.view);own||=divisor;setSpeed(m.speed);seekTo(Math.round(m.at*RATE),true);tell(m);
@@ -169,7 +191,7 @@ function stop(){act++;wanted=false;slowRun=false;audio.pause();showPlay();}
 /** Load what `model` and the seat ask for. The picture and the sound stay on the same instant. */
 async function open(){
   act++;const mine=++edition,seat=pick("seat").value,id=pick("model").value,go=playing()||wanted;
-  btn("retry").hidden=true;say("");wanted=go&&!playsLive;ready=false;audio.pause();showPlay();
+  btn("retry").hidden=!unloaded;say(unloaded?MISSING:"");wanted=go&&!playsLive;ready=lost=false;audio.pause();showPlay();
   try{
     const p=await takeOf(id);if(mine!==edition)return;
     if(model!==id){const was=finish();model=id;if(finish()!==was){plot.plate(finish());el("pistons").dataset.metal=finish();scene?.build(bore,finish());}}
@@ -181,7 +203,7 @@ async function open(){
     const url=location.hostname==="frankensim.org"?`./listen/${sha}/${file}`:`./${file}`;
     audio.onloadedmetadata=()=>{
       if(mine!==edition)return;
-      if(Math.abs(audio.duration-p.take.seconds)>.05){fail(Error("The sound does not fit this take"));return;}
+      if(Math.abs(audio.duration-p.take.seconds)>.05){mute(Error("The sound does not fit this take"));return;}
       // A jump to where the sound already stands would make it load twice.
       ready=true;btn("begin").disabled=btn("play").disabled=false;if(cursor)audio.currentTime=cursor/RATE;
       if(wanted){wanted=false;start();}else foresee();
@@ -190,11 +212,11 @@ async function open(){
       if(mine!==edition)return;
       // A media element does not say why. A server that holds another build no longer knows the file, or knows it by another digest.
       const answer=await fetch(url,{headers:{Range:"bytes=0-0"}}).then(r=>r.status,()=>0);if(mine!==edition)return;
-      fail(answer===404||answer===409?new Outdated("The page has changed since it was opened"):Error("The sound could not be loaded"));
+      mute(answer===404||answer===409?new Outdated("The page has changed since it was opened"):Error("The sound could not be loaded"));
     };
     audio.src=url;
     if(box("compare").checked)void takeOf(other()).then(refresh).catch(fail);
-  }catch(e){if(mine===edition)fail(e);}
+  }catch(e){if(mine===edition)mute(e);}
 }
 
 // --- Play it yourself ---------------------------------------------------------------------------------------------------------
@@ -216,7 +238,7 @@ function showMode(){
 }
 function leaveLive(){
   if(!playsLive)return;
-  session++;live?.close();live=undefined;playsLive=false;cursor=pieceAt;showMode();
+  session++;ending?.abort();live=undefined;playsLive=false;cursor=pieceAt;showMode();
   if(ready)audio.currentTime=cursor/RATE;
 }
 const glide=():ScrollBehavior=>matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth";
@@ -239,15 +261,16 @@ addEventListener("blur",()=>keysDown.clear());
 /** Open the engine for the chosen trumpet. Called by a click, so that sound is allowed. */
 async function goLive(){
   const mine=++session,id=pick("model").value;
-  stop();live?.close();live=undefined;if(!playsLive)pieceAt=cursor;playsLive=true;say("");put("liveStatus","Opening the engine…");showMode();
+  stop();ending?.abort();const {signal}=ending=new AbortController();
+  live=undefined;if(!playsLive)pieceAt=cursor;playsLive=true;say("");put("liveStatus","Opening the engine…");put("liveLoad","");showMode();
   try{
     const like=(await takeOf(id)).take,room=async(seat:string)=>new Float32Array(await bytes(`./room-${seat}.f32`,files?.[`room-${seat}.f32`]));
     const [{playLive},module,card]=await Promise.all([import("./trumpet/live"),
       bytes("./engine.wasm",files?.["engine.wasm"]).then(b=>WebAssembly.compile(b)),bytes("./"+CARD[id],files?.[CARD[id]!]).then(b=>liveCard(new TextDecoder().decode(b)))]);
     if(mine!==session)return;
-    const seat=pick("liveSeat").value,made=await playLive({bore,like,card,module,linear:id==="linear",room,seat,keys:el("keys"),status:el("liveStatus"),midi:btn("midi"),midiStatus:el("midiStatus"),
+    const seat=pick("liveSeat").value,made=await playLive({bore,like,card,module,linear:id==="linear",room,seat,signal,keys:el("keys"),status:el("liveStatus"),load:el("liveLoad"),midi:btn("midi"),midiStatus:el("midiStatus"),
       breath:box("liveBreath"),vibrato:box("liveVibrato"),start:pick("liveStart"),keysDown,report:s=>{if(mine===session){leaveLive();say(s);}}});
-    if(mine!==session){made.close();return;}
+    if(mine!==session)return;
     live=made;refresh();
     // Another seat may have been chosen while the engine opened.
     if(pick("liveSeat").value!==seat)moveSeat();
@@ -276,28 +299,34 @@ function hold(on:boolean){
 const flat=(v:View)=>!VIEWS[v].solid||!scene;
 /** The browser has said whether it can draw in three dimensions. */
 let asked=false;
+/** No moment is chosen any more: the words over the picture are the view's own, and Again means the phrase. */
+function plain(){
+  const {hint,solid}=VIEWS[view];
+  pick("guide").value="";btn("again").ariaLabel="This phrase again";
+  put("hint",solid&&!scene&&asked?`This view ${unloaded?"did not load":"needs WebGL or WebGPU"}. Lips and the views from Tube to Power work without it.`:
+    playsLive&&view==="lips"?"One opening for each vibration. Hold still to step through it.":hint);
+}
 function change(next:View){
-  view=next;refresh();pick("guide").value="";btn("again").hidden=true;
+  view=next;refresh();plain();
   for(const b of document.querySelectorAll<HTMLButtonElement>("[data-view]")){
     press(b,b.dataset.view===next);if(b.dataset.view!==next)continue;
     // On a phone the row of views is wider than the screen.
     const row=b.parentElement!,r=row.getBoundingClientRect(),q=b.getBoundingClientRect();
     if(q.left<r.left||q.right>r.right)row.scrollBy({left:q.left+q.width/2-r.left-r.width/2,behavior:glide()});
   }
-  const {title,hint,solid}=VIEWS[next],two=flat(next);
-  put("lens",title);put("hint",playsLive&&next==="lips"?"One opening for each vibration. Hold still to step through it.":hint);
+  const {title,solid}=VIEWS[next],two=flat(next);
+  put("lens",title);
   el("space").style.visibility=two?"hidden":"visible";el("renderStatus").hidden=!solid||asked&&two;
   pick("frame").hidden=next!=="trumpet"||two;
   for(const id of ["reset","turn"])el(id).hidden=two;
   el("cutLabel").hidden=el("shakeLabel").hidden=next!=="trumpet"||two;el("nameLabel").hidden=two;el("waysLabel").hidden=next!=="wave";el("realLabel").hidden=next!=="colour";
-  if(next==="trumpet")showShake();if(next==="wave")showWays();if(next==="colour")showReal();
+  if(next==="trumpet"&&!two)showShake();if(next==="wave")showWays();if(next==="colour")showReal();
   el("boneLabel").hidden=next!=="hands"||two;el("insideLabel").hidden=next!=="player"||two;
   offerMoment();
-  if(next==="hands")showBones();if(next==="player")showInside();
+  if(next==="hands"&&!two)showBones();if(next==="player"&&!two)showInside();
   el("forceLabel").hidden=next!=="lips";el("compareLabel").hidden=!COMPARED.includes(next)||playsLive;
   nameCompare();if(box("compare").checked&&COMPARED.includes(next)&&bore)void takeOf(other()).then(refresh).catch(fail);
   if(solid&&scene){scene.reset(next==="trumpet"?pick("frame").value as Focus:next==="hands"&&box("bones").checked?"bones":next==="player"&&box("inside").checked?"inside":solid);}
-  if(solid&&!scene&&asked)put("hint","This view needs WebGL or WebGPU. Every other view works without it.");
 }
 
 /** The views that show the player's body beside its course in time, and the event each can jump to. The whole player is one of them when opened. */
@@ -401,7 +430,7 @@ function solidLabels(c:CanvasRenderingContext2D,w:number,h:number,p:readonly num
 
 /** At full speed a vibration is far too fast for a screen, so it is shown like a stroboscope would, slower than one a second. */
 function draw(ms:number){
-  requestAnimationFrame(draw);
+  requestAnimationFrame(draw);attend(ms);
   const p=source();if(!p)return;
   if(playsLive){
     cursor=live!.frame;
@@ -413,7 +442,7 @@ function draw(ms:number){
   }else if(playing()&&!audio.seeking){
     cursor=audio.currentTime*RATE;turnBack();
   }
-  const strobe=playsLive?live!.moving:playing(),redraw=scene?.needsDraw()&&!flat(view);
+  const strobe=playsLive?live!.moving:playing()&&!stalled,redraw=scene?.needsDraw()&&!flat(view);
   if(!strobe&&Math.round(cursor)===shown&&lastPages===revision()&&!redraw)return;
   if(strobe&&ms-stamp<1000/60-2)return;
   stamp=ms;lastPages=revision();if(!playsLive)progress();shown=cursor;
@@ -529,7 +558,7 @@ async function prepare(){
   try{
     const {stage}=await import("./trumpet/stage"),made=await stage(sheet("space"),el("renderStatus"));
     if(made){made.build(bore,finish());scene=made;(window as unknown as {trumpet?:unknown}).trumpet=made;}
-  }catch(e){console.warn("Trumpet view",e);}
+  }catch(e){console.warn("Trumpet view",e);unloaded=true;say(MISSING);btn("retry").hidden=false;}
   asked=true;if(!scene)el("renderStatus").textContent="";
   // A moment may have been chosen before the picture was ready.
   const chosen=pick("guide").value;change(view);if(chosen)tell(MOMENTS[Number(chosen)]!);
@@ -553,7 +582,7 @@ function wire(){
       const a=document.activeElement;if((a instanceof HTMLButtonElement||a instanceof HTMLInputElement&&a.type==="checkbox")&&!a.closest("dialog"))a.blur();
     });
   });
-  btn("retry").onclick=()=>{if(!bore||outdated)location.reload();else void open();};
+  btn("retry").onclick=()=>{if(!bore||outdated||unloaded)location.reload();else void open();};
   for(const b of document.querySelectorAll<HTMLButtonElement>("[data-view]"))b.onclick=()=>change(b.dataset.view as View);
   pick("seat").onchange=()=>void open();
   pick("model").onchange=()=>{void open();if(playsLive)void goLive();};
@@ -578,15 +607,22 @@ function wire(){
   box("compare").onchange=()=>{refresh();if(box("compare").checked)void takeOf(other()).then(refresh).catch(fail);};
   btn("expand").onclick=()=>press(btn("expand"),document.querySelector("main")!.classList.toggle("large"));
   btn("begin").onclick=btn("play").onclick=()=>{if(playsLive){leaveLive();start();}else if(going()||slowRun)stop();else{if(leadTo<0)giveBack();start();}};
-  audio.onplay=audio.onpause=()=>{if(playing()&&el("notice").textContent===PRESS)say("");showPlay();refresh();};
+  audio.onplay=audio.onpause=()=>{
+    // A media key or a headset knows only the piece. It stays silent under someone who plays.
+    if(playsLive&&playing())audio.pause();
+    if(playing()&&el("notice").textContent===PRESS)say("");showPlay();refresh();
+  };
   audio.ontimeupdate=turnBack;
   audio.onended=()=>{if(loop&&!playsLive){seekTo(PHRASES[phrase]!.at*RATE);start();}else seekTo(0,true);};
   box("seek").oninput=()=>{loop=false;press(btn("loop"),false);seekTo(box("seek").valueAsNumber);giveBack();};
   for(const [i,q] of PHRASES.entries())pick("cue").add(new Option(`${clock(q.at)}  ${q.name}`,String(i)));
-  pick("cue").onchange=()=>{phrase=pick("cue").selectedIndex;seekTo(PHRASES[phrase]!.at*RATE);giveBack();};
+  pick("cue").onchange=()=>{phrase=pick("cue").selectedIndex;plain();seekTo(PHRASES[phrase]!.at*RATE);giveBack();};
   for(const [i,m] of MOMENTS.entries())pick("guide").add(new Option(m.name,String(i)));
-  pick("guide").onchange=btn("again").onclick=()=>{const m=MOMENTS[Number(pick("guide").value||-1)];if(m)visit(m);};
-  btn("loop").onclick=()=>{loop=!loop;press(btn("loop"),loop);const q=PHRASES[phrase]!;if(loop&&(cursor<q.at*RATE||cursor>q.end*RATE))seekTo(q.at*RATE);giveBack();};
+  const chosen=()=>MOMENTS[Number(pick("guide").value||-1)];
+  pick("guide").onchange=()=>{const m=chosen();if(m)visit(m);};
+  // The menu of phrases follows the piece, and a menu does not tell when its own entry is chosen once more.
+  btn("again").onclick=()=>{const m=chosen();if(m){visit(m);return;}seekTo(PHRASES[phrase]!.at*RATE);giveBack();if(!going())start();};
+  btn("loop").onclick=()=>{loop=!loop;if(loop){leadTo=-1;plain();}press(btn("loop"),loop);const q=PHRASES[phrase]!;if(loop&&(cursor<q.at*RATE||cursor>q.end*RATE))seekTo(q.at*RATE);giveBack();};
   pick("speed").onchange=()=>{const n=Number(pick("speed").value),go=playing()||slowRun;own=0;setSpeed(n);if(go){if(n===1)slowRun=false;start();}};
   const step=(n:number)=>seekTo(Math.round(cursor)+n,true);
   btn("minus").onclick=()=>step(-1);btn("plus").onclick=()=>step(1);
@@ -608,7 +644,7 @@ function wire(){
       return;
     }
     // The space bar presses a button or ticks a box that has the focus. The line of time has no use for it.
-    if(e.key===" "&&!(e.target instanceof HTMLButtonElement||e.target instanceof HTMLInputElement&&e.target.type==="checkbox")){e.preventDefault();btn("play").click();}
+    if(e.key===" "&&!(e.target instanceof HTMLButtonElement||e.target instanceof HTMLInputElement&&e.target.type==="checkbox")){e.preventDefault();if(!e.repeat)btn("play").click();}
     if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();step((e.key==="ArrowRight"?1:-1)*(e.shiftKey?RATE:1));}
     if(e.key==="Escape"&&btn("expand").ariaPressed==="true")btn("expand").click();
   });

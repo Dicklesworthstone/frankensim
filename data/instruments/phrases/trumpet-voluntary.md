@@ -619,8 +619,7 @@ names these differences, the most audible first:
 - The trill is too regular, like a motor, and every note in it weighs the same. The trumpeter's runs lighter and more fluid.
 - Held notes have a hard core that hardly changes, and they stop at nearly full strength. The trumpeter's open after the tongue, change
   colour as they swell and relax, and lose their edge towards the end.
-- Quick tongued notes come out too much alike. The trumpeter leans on some and only touches others, most of all between 56 and 60
-  seconds.
+- Some quick notes are tongued too hard, most of all between 57 and 60 seconds.
 - Some low notes after a rest start fuzzy, or reach their pitch from below.
 - The tone is narrower and more nasal than the recorded trumpet's, and some low notes sound hollow. In the tune the highest harmonics
   are too weak: from 5 to 10 kHz, against its own middle, a held note stands 1.8 dB under the recorded one and a quick note 3.4 dB. A
@@ -632,4 +631,5 @@ harmonics of the notes and laid over the same organ as this performance, which w
 average and this performance 0.76, over 312 answers. So the model hears many of these faults in the real player too. Two kinds looked
 worse here than in the real player and were asked again. The evenness of the trill then got 1.28 here and 1.20 there, over 40 answers, and
 the ends of notes 0.83 and 0.93, over 88. One place stays: from 40.9 to 42.8 s, in the left microphone, the notes end too much alike
-(1.38 against 0.25, over 8).
+(1.38 against 0.25, over 8). At six places with many quick notes the model was also asked whether they all begin in exactly the same way,
+as a machine would start them. The trumpeter got 1.18 and this performance 0.33, over 96 answers.
