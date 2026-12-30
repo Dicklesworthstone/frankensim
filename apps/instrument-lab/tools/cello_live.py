@@ -7,6 +7,7 @@ import numpy as np
 
 import cello_prelude as p
 import cello_player as player
+from guitar_hands import anatomy
 
 
 DESCRIPTION = json.loads((p.DATA / "instruments/descriptions/cello/castelbarco-live.json").read_text())
@@ -30,13 +31,23 @@ def assembly(wires, body, metal=None):
         tension/2, hair["cello_bow_hair_count_estimate"]/2, hair["young_modulus_dynamic"],
         hair["kelvin_voigt_young_viscosity_pw98_model"], quality, modes,
     ]
-    losses = p.fingertip_losses(wires, p.GOLD_OPEN if metal else p.OPEN)
+    tuning = p.GOLD_OPEN if metal else p.OPEN
+    # The finger is the same one on any string, so what the mounting takes is not its doing.
+    losses = p.fingertip_losses(p.strings(metal), tuning)
+    hz = 440*2.**((np.array(tuning)-69)/12)
+    # Stokes's drag of the air on a string that swings at its fundamental, 1/s.
+    # A bench loss was measured in air and holds it already.
+    drag = np.zeros(len(wires))
+    if metal is None:
+        drag = np.array([p.cylinder_impedance(r, np.array([2*np.pi*f]), p.shell.RHO, p.shell.AIR_VISCOSITY)[0].real
+                         for r, f in zip(p.gauges(), hz)])/(2*wires[:, 2])
     rows = []
     for i, (wire, offset) in enumerate(zip(wires, p.bow_stations(wires), strict=True)):
         reflection = np.exp(-np.pi*wire[4])
+        free = reflection*np.exp(-drag[i]/hz[i])
         # Losses above the fundamental come from the string's own two factors.
         rows.append([*wire, offset, p.AFTERLENGTH, 0., 0.,
-                     reflection, reflection, reflection*np.exp(-2*np.pi*losses[i]),
+                     reflection, free, free*np.exp(-2*np.pi*losses[i]),
                      DESCRIPTION["return"]["spreading"]])
     if body.ndim != 2 or body.shape[1] != 10 or not np.isfinite(body).all():
         raise ValueError("Expected angular frequency, damping and eight port velocities")
@@ -79,6 +90,16 @@ def grooves(wires, nut, bridge, radii):
     return wires[:, 1]*np.linalg.norm(bend, axis=1)/((ratio-1)*np.asarray(radii))
 
 
+def plucker():
+    """The bow hand's index finger as fs_biomech::digit takes it, with the pose
+    in which it plucks. Its bones are the ones drawn, its tissue the shared hand's."""
+    pluck = DESCRIPTION["pluck"]
+    card = anatomy()[1]
+    card[:3] = player.LINKS[0, :3].tolist()
+    return dict(at=pluck["place_m"],
+                finger=[*card, *pluck["links_rad"], pluck["azimuth_rad"], pluck["tone"], 0.])
+
+
 def performer(wires):
     """Live grip in SI, from the same player and support planes as the recital."""
     _, bridge = p.shell.setup()
@@ -89,7 +110,8 @@ def performer(wires):
     grip = np.r_[player.bow_weight(0.), player.BALANCE, player.THUMB_AT,
                  player.MOMENT_LIMIT, player.OPPOSITION, angles,
                  fingers.ravel(), player.SUPPORT.ravel()]
-    return dict(posture=player.posture(), grip=grip.tolist(), suspension=carrier())
+    return dict(posture=player.posture(), grip=grip.tolist(), suspension=carrier(),
+                pluck=plucker())
 
 
 def export(target, wires, body, receivers, metal=None):
@@ -134,7 +156,7 @@ if __name__ == "__main__":
     parser.add_argument("--gold", action="store_true")
     args = parser.parse_args()
     metal = p.yellow_gold() if args.gold else None
-    wires = p.strings(metal)
+    wires = p.strings(metal, mounted=not metal)
     model = p.shell.modes(args.basis, wires, args.elements, metal, lined=True, matched=True)
     args.output.mkdir(exist_ok=True)
     export(args.output, wires, model[0][model[0][:, 0] < 2*np.pi*UPPER], (p.recital_kernel(model, 0., aside)

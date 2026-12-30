@@ -133,13 +133,15 @@ summary { color:var(--gold) }
   .keyboard { order:1; padding:13px 10px }
   .keyboard .split { align-items:flex-start; flex-direction:column; gap:5px }
   .controls { order:2 }
+  .controls .tabs button { min-height:44px }
+  .stage .tabs button { min-height:40px }
   #board { margin-top:10px }
   .wire { gap:2px }
   .wire button { min-height:45px; padding:0; font-size:clamp(10px,2.9vw,13px) }
   .wire kbd { font-size:10px }
   .layers { top:auto; bottom:8px; left:50%; transform:translateX(-50%) }
   .stage:has(.layers:not([hidden])) .plaque { display:none }
-  .stage:has(.layers:not([hidden])) #renderer { bottom:55px }
+  .stage:has(.layers:not([hidden])) #renderer { bottom:66px }
   .bench>div,.guide>div { padding:0 }
   .bench>div+div,.guide>div+div { border-left:none; border-top:1px solid var(--line); padding-top:14px }
   .hint { display:none }

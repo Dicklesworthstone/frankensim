@@ -55,6 +55,10 @@ function smooth(x:number){
   return a*a*(3-2*a);
 }
 
+/** Splay of the bow hand's fingers about their knuckles, index first, as the
+ * slope of each toward the point of the bow. */
+export const SPLAY=[.22,.05,-.01,-.19];
+
 /** Shoulder joints of the seated player at rest, the left one's side. The
  * chest in front of them bears on the upper back where the solver holds it. */
 export const SHOULDERS={x:.187,y:.215,z:-.25};
@@ -229,7 +233,7 @@ export function anatomy(g:Gesture,mount?:Mount) {
   const right=g.right.slice(0,4).map((digit,i)=>{
     const [span,drop]=card.grasp[i]!;
     const lever=card.levers[i]!;
-    const reach=stick.clone().multiplyScalar([.22,.05,-.01,-.19][i]!)
+    const reach=stick.clone().multiplyScalar(SPLAY[i]!)
       .addScaledVector(yAxis,-1).normalize();
     const site=card.contact?.[i];
     if(site){
@@ -240,8 +244,10 @@ export function anatomy(g:Gesture,mount?:Mount) {
       const centre=hold(lever,0,z);
       const bearing=hold(lever,-r*Math.sin(theta),z+r*Math.cos(theta));
       const base=bearing.addScaledVector(reach,-span).addScaledVector(out,drop);
+      // A finger that leaves the stick opens about its own knuckle.
+      if(digit.yaw)reach.applyAxisAngle(out,digit.yaw);
       const finger=chain(g,digit,i,base,reach,press);
-      if(!s&&!h)return finger; // distal pad, already closed by chain()
+      if(!s&&!h||digit.yaw)return finger; // distal pad, already closed by chain()
       const angle=digit.angles[0]+digit.angles[1];
       const pad=offset(finger.pip,unit(finger.pip,finger.dip),s);
       finger.contact=offset(pad,reach,-h*Math.sin(angle)).addScaledVector(press,h*Math.cos(angle)-digit.depth);

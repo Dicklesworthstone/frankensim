@@ -38,9 +38,9 @@ function instrument(kind) {
   new Float64Array(v.memory.buffer,v.card(),grip.length).set(grip);
   if (!v.grasp(grip.byteLength,0) || !v.suspension(...data.suspension) ||
       v.articulation(6)!==0 || v.articulation(0)!==0) throw Error("Unreachable grip");
-  const hold = Float64Array.from([...grip,...data.suspension]);
+  const hold = Float64Array.from([...grip,...data.suspension,...data.pluck.finger,data.pluck.at]);
   // Draw the same balanced idle posture before audio permission.
-  const idle = new Float32Array(156);
+  const idle = new Float32Array(180);
   idle[152]=-1;
   idle[3]=card.readDoubleLE(8*8)-.122;
   idle[4]=card.readDoubleLE(8*(18+6));
@@ -48,6 +48,10 @@ function instrument(kind) {
   idle.set(new Float32Array(v.memory.buffer,v.limbs(),68),84);
   if (!v.station(.043) || !v.station(.088) || !v.bearing(3,1) || !v.draw?.(0,0,1))
     throw Error("Build the shared solver with long-span support");
+  if (hold.length!==72 || !hold.every(Number.isFinite)) throw Error("Invalid plucking finger");
+  new Float64Array(v.memory.buffer,v.card(),27).set(data.pluck.finger);
+  if (!v.pluck_with(216,data.pluck.at) || v.articulation(7)!==0 || v.articulation(0)!==0)
+    throw Error("Unreachable plucking place");
   const wires=Array.from({length:4},(_,i)=>{
     const value = column => card.readDoubleLE(8*(18+18*i+column));
     return {length:value(0),offset:value(10),tail:value(11),sleeve:value(12),mass:value(13)};
@@ -58,7 +62,7 @@ function instrument(kind) {
 }
 const wood=instrument("wood"), gold=instrument("gold");
 if(!wood.hall)throw Error("The cards do not say in which hall they were heard");
-for(const key of ["nut","bridge","hair","posture","idle","board","spacing","slope","hall"])
+for(const key of ["nut","bridge","hair","posture","idle","board","spacing","slope","pluck","hall"])
   if(JSON.stringify(wood[key])!==JSON.stringify(gold[key]))throw Error("Need a separate mesh for "+key);
 // A heavier sleeve of the same volume fits the same mesh.
 for(const [i,{mass,...span}] of wood.wires.entries()){

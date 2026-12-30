@@ -4,6 +4,7 @@
 use super::{
     RATE,
     assembly::{Assembly, Supports},
+    passing::Course,
 };
 use fs_biomech::limb::STUDY_ARM;
 pub use fs_biomech::press::{BONES_MM as BONES, pad_impedance};
@@ -17,6 +18,15 @@ const UP: usize = 4;
 // Time (s) for a new stop to settle before a free finger goes to a span
 // that was left bare. A player choice, as the settings in `Player`.
 const BARE: f64 = 0.06;
+// Pace (m/s) of the drawing hand between its path and the place where it
+// plucks. Then how a finger goes past a string there: its reach below
+// the string (m) at the ordinary effort, the height gained per metre once
+// it is over, and its speed (m/s) with the draw at rest and per m/s of
+// draw. Player choices.
+const TRAVEL: f64 = 0.9;
+const HOOK: f64 = 0.004;
+const RISE: f64 = 1.2;
+const SWEEP: [f64; 2] = [0.25, 0.75];
 
 #[derive(Clone, Copy)]
 struct Digit {
@@ -67,6 +77,8 @@ pub enum Attack {
     Portato,
     Tremolo,
     Spiccato,
+    /// A finger of the drawing hand. The band stays off the string.
+    Pizzicato,
 }
 
 impl Attack {
@@ -83,6 +95,7 @@ impl Attack {
         match self {
             Self::Martele => 0.155,
             Self::Staccato => 0.052,
+            Self::Pizzicato => 0.,
             _ => f64::INFINITY,
         }
     }
@@ -193,6 +206,15 @@ impl Arm {
         self.drawn >= self.length - 0.0002
     }
 
+    // The arm reaches for the handle, whichever end of the band it holds.
+    fn from_handle(&self) -> f64 {
+        if self.toward_handle > 0. {
+            2. * self.centre - self.position
+        } else {
+            self.position
+        }
+    }
+
     // A stopped stroke takes pressure off before lifting. An accented
     // stroke starts with an index squeeze, released as the hand moves.
     fn effort(&self, load: f64, share: f64) -> f64 {
@@ -218,13 +240,7 @@ impl Arm {
         station: Option<f64>,
     ) -> Option<f64> {
         // Planar shoulder to wrist, with the grip 85 mm beyond the wrist.
-        // The arm reaches for the handle, whichever end it holds.
-        let from_handle = if self.toward_handle > 0. {
-            2. * self.centre - self.position
-        } else {
-            self.position
-        };
-        let reach = STUDY_ARM.reach(from_handle - 0.195, 0.287, 1.90, 0.42)?;
+        let reach = STUDY_ARM.reach(self.from_handle() - 0.195, 0.287, 1.90, 0.42)?;
         [self.shoulder, self.elbow, self.wrist] = reach.angles;
         let max_speed = reach.speed_limit.min(0.8);
         if self.reverse && self.attack != Attack::Ordinary {
@@ -422,6 +438,22 @@ pub struct Player {
     carry: Option<(usize, usize, f64)>,
     boundary: [usize; 4],
     pub gesture: [Gesture; 4],
+    /// Where the hand plucks, from the support (m). Zero if it cannot.
+    pub reach: f64,
+    // How far the hand is on its way there from the band's path, 0 to 1.
+    away: f64,
+    // Strings asked for, and those let go by the finger since.
+    due: u8,
+    pub plucked: u8,
+    /// Strings to send the finger past, for the caller to take.
+    pub strike: u8,
+    /// The finger is still on its way past a string.
+    pub passing: bool,
+    // The string it went past last, the time since it set out (s) and
+    // how long it was under way.
+    last: u8,
+    since: f64,
+    under_way: f64,
 }
 
 impl Player {
@@ -469,6 +501,29 @@ impl Player {
         }
     }
 
+    /// The finger's way past a string at this draw and effort.
+    pub fn pluck(draw: f64, effort: f64) -> Course {
+        Course {
+            hook: (HOOK * effort).clamp(0.0015, 0.006),
+            speed: SWEEP[0] + SWEEP[1] * draw,
+            rise: RISE,
+        }
+    }
+
+    /// The hand is already at the plucking place. Only from silence.
+    pub fn wait_to_pluck(&mut self) {
+        self.away = 1.;
+    }
+
+    // From the band's path to the plucking place (m), along the cable and
+    // along the band, which leaves the hand beside the cables it plays.
+    fn way(&self) -> [f64; 2] {
+        [
+            (self.reach - self.arm.station).max(0.),
+            self.arm.from_handle(),
+        ]
+    }
+
     pub fn bouncing(&self) -> bool {
         self.arm.attack == Attack::Spiccato
     }
@@ -499,6 +554,12 @@ impl Player {
             }
         }
         mask & self.down
+    }
+
+    /// Notes under way: a settled stop under the band, or a string that
+    /// the finger has let go.
+    pub fn speaking(&self) -> u8 {
+        self.landed() | (self.plucked & self.down)
     }
 
     pub fn pickup(&mut self, from_handle: bool) {
@@ -631,6 +692,15 @@ impl Player {
             carry: None,
             boundary: [UP; 4],
             gesture: [Gesture::default(); 4],
+            reach: 0.,
+            away: 0.,
+            due: 0,
+            plucked: 0,
+            strike: 0,
+            passing: false,
+            last: 0,
+            since: f64::INFINITY,
+            under_way: 0.,
         }
     }
 
@@ -651,7 +721,21 @@ impl Player {
             self.target[i] = self.supports.board * (1. - (-stop / 12.).exp2());
             self.connected[i] = slide && before & (1 << i) != 0;
             self.stroke = stroke;
-            if slur && self.attack == Attack::Ordinary {
+            let fresh = !slur && !self.connected[i];
+            if fresh {
+                self.due &= !(1 << i);
+                self.plucked &= !(1 << i);
+            }
+            if self.attack == Attack::Pizzicato {
+                // The band leaves the other strings too. A slur or a
+                // slide is the stopping hand's alone.
+                if fresh {
+                    self.due |= 1 << i;
+                    if self.arm.attack != Attack::Pizzicato {
+                        self.arm.start(Attack::Pizzicato);
+                    }
+                }
+            } else if slur && self.attack == Attack::Ordinary {
                 // A connected group after explicit articulation(0)
                 // can carry the current direction out of tremolo, but
                 // must not inherit its next turn or a spent bite.
@@ -675,6 +759,7 @@ impl Player {
                 self.ringing |= 1 << i;
             }
             self.down &= !(1 << i);
+            self.due &= !(1 << i);
             self.connected[i] = false;
         }
         if self.down == 0 {
@@ -1161,6 +1246,42 @@ impl Player {
                 && (previous.stop == 0. || sounding[i] > 0. || self.target[i] == 0.);
         }
         ready &= (lane - self.arm.roll).abs() < 0.04;
+        // From the band's path to the plucking place and back.
+        let plucking = self.arm.attack == Attack::Pizzicato;
+        let place = if plucking { 1. } else { 0. };
+        let [out, along] = self.way();
+        let pace = DT * TRAVEL / out.hypot(along);
+        self.away += (place - self.away).clamp(-pace, pace);
+        ready &= self.away == place;
+        self.since += DT;
+        if self.passing {
+            self.under_way = self.since;
+        }
+        let asked = self.due & self.focus;
+        if plucking && ready && asked != 0 {
+            // One finger sweeps a pair in the direction of its pull. A
+            // wider chord is taken from the bass. To pull again on the
+            // same string or a higher one the finger first goes back, at
+            // the speed at which it came.
+            let next = if self.down & !self.focus == 0 {
+                7 - asked.leading_zeros()
+            } else {
+                asked.trailing_zeros()
+            } as u8;
+            let across = f64::from(next.abs_diff(self.last)) * self.supports.spacing
+                / Self::pluck(draw, 1.).speed;
+            let there = if next < self.last {
+                self.since >= across
+            } else {
+                !self.passing && self.since >= 2. * self.under_way + across
+            };
+            if there {
+                self.strike = 1 << next;
+                self.due &= !self.strike;
+                self.last = next;
+                self.since = 0.;
+            }
+        }
         // When rolling G+D through D to D+A the bow pivots on D.
         // Keep the common wire only while its stop is still seated and
         // the hair lies between the two adjacent double-stop planes.
@@ -1180,7 +1301,7 @@ impl Player {
             }
         }
         // Only count dwell on the arriving pair once both wires load.
-        if self.arm.lifted() {
+        if self.arm.lifted() || self.away > 0. {
             engaged = 0;
         }
         // During a shift the bow can travel unloaded. Pulse a continuing
@@ -1227,7 +1348,7 @@ impl Player {
                     self.arm.forecast.unwrap_or(self.arm.speed.abs())
                 },
                 ahead,
-                station: self.arm.station,
+                station: self.arm.station + self.away * out,
                 load: if engaged & (1 << i) != 0 { 1. } else { 0. },
                 stop: sounding[i] / self.supports.board,
                 behind: behind[i],
@@ -1257,7 +1378,7 @@ impl Player {
         if ready {
             self.dwell += DT;
             let high = 7 - self.focus.leading_zeros();
-            if self.dwell >= 0.082 && (self.down >> (high + 1)) != 0 {
+            if self.dwell >= 0.082 && self.due & self.focus == 0 && (self.down >> (high + 1)) != 0 {
                 let next = (self.down >> (high + 1)).trailing_zeros() + high + 1;
                 if self.arm.attack.length().is_finite() {
                     self.arm.start(self.attack);

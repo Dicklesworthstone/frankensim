@@ -198,7 +198,7 @@ the finger directly. These gestures are choices for the interactive player.
 time in 48 kHz output frames after reaching contact, or −1 for an unknown
 kind or uninitialized engine. Slides and slurs retain the active draw.
 Explicitly selecting 0 for a new connected group ends the alternation
-of tremolo or starts a new draw after a short stroke. The seven plans
+of tremolo or starts a new draw after a short stroke. The eight plans
 are uncalibrated playing choices.
 
 | kind | draw | preparation | hand action |
@@ -210,6 +210,7 @@ are uncalibrated playing choices.
 | 4 | Portato | 864 | Check a continuing stroke, ease the load request to 55% for 18 ms and lean back in. Reverse if there is less than 160 ms of nominal hair travel plus 8 mm. |
 | 5 | Tremolo | 0 | Brake and accelerate through alternating short draws under a held finger. |
 | 6 | Spiccato | 0 | Drop a pivoted handle, draw into contact and catch it on the rebound. Requires `suspension`. |
+| 7 | Pizzicato | 0 | A finger of the drawing hand pulls the string aside until it slips off. No band touches it. Requires `pluck_with`. |
 
 `tremolo_rate(strokes_per_s)` accepts 5 to 13 individual strokes/s
 (default 9). Changing it preserves the fraction of the stroke already
@@ -544,6 +545,48 @@ tension. The default single-cable model leaves the three other channels
 at zero. G3 on the live Wasm checks a fifth against a single stop, lift
 and release, and passes the pulls through the drawn anatomy.
 
+### Carrying a line aside and losing it
+
+`passing::Passing` leads a soft pad at the end of a jointed arm past a
+line: a finger that plucks a cable, a picker's tip that lifts a thread,
+a sagging guide that loses the edge of a belt. The arm is an
+`fs_biomech::digit::Digit`, the contact its law `Digit::pass`. A `Course`
+gives the reach of the unloaded pad beyond the line at rest (m), the speed
+of the arm (m/s) and the height gained per metre once the pad is over the
+line. The arm starts 1.5 mm beside the line and reaches its speed in 12 ms.
+The caller owns the line. It passes the velocity (m/s) of the point in
+contact and applies the returned force (N). The line stays on the pad
+while the force lies inside the friction cone. The size of the pull, the
+time of release and the shape and motion left in the line are results.
+
+In the network `pluck_with(bytes, reach_m)` mounts one arm and the distance
+of its path from the bridge. The shared buffer holds 27 doubles, the 21
+values of the digit card and the six of its pose. It is accepted at rest
+after `musician` and returns false otherwise. `articulation(7)` answers −1
+without it. The force enters both polarizations of the span at that point
+through the same scattering junction as every other force. Without a pass
+under way a network with a mounted arm gives the same samples as one
+without it.
+
+The effort of the request sets the reach below the string, 4 mm at 1 and
+1.5 to 6 mm at most. The draw sets the speed, 0.25 m/s and 0.75 of the
+draw. The hand travels at 0.9 m/s between the path of the band and the
+place of the pluck and back, counting the distance along both. One finger
+takes the strings of a pair in the direction of its pull, and a wider
+chord from the lowest. It cannot take the same or a higher string again
+before it has gone back over its way at the speed at which it came. These
+numbers are player choices.
+
+`pluck()` returns six floats for each string: the middle of the pad and the
+displacement of the string, each along the band toward the handle and away
+from the strings (m), and the force on the string in the same directions
+(N). They are zero while no pad is near. `landed` includes strings that the
+finger has let go.
+
+The arm's root keeps its course and takes the reaction without moving.
+Twist of the string by the pad, contact with the neighbouring strings, the
+nail and the way back are not solved.
+
 ## Limits and checks
 
 Native callers can skip the player and room through `SpanNetwork::new`
@@ -590,8 +633,8 @@ Layer L3 standalone live-binding crate (`[workspace]`, `cdylib` + `rlib`, depend
 
 ## Public types and semantics
 
-- Native API: `SpanNetwork::new`, `SpanNetwork::guided`, `SpanNetwork::advance`, `rebound::RockingGuide`, and `Carrier` for non-musical and musical span-contact assemblies.
-- WASM host ABI: `capacity`, `init`, `init_coated`, `init_rolling`, `musician`, `articulation`, `tremolo_rate`, `station`, `bearing`, `draw`, `controls`, `ring_down`, `rest_after`, `let_go`, `pad_twist`, `resolve_twist`, `grasp`, `anticipate_grip`, `suspension`, `recruit`, `pose`, `limbs`, `bowed`, `landed`, and block render exports.
+- Native API: `SpanNetwork::new`, `SpanNetwork::guided`, `SpanNetwork::advance`, `SpanNetwork::push`, `SpanNetwork::moving`, `rebound::RockingGuide`, `Carrier`, `passing::Passing` and `passing::Course` for non-musical and musical span-contact assemblies.
+- WASM host ABI: `capacity`, `init`, `init_coated`, `init_rolling`, `musician`, `articulation`, `tremolo_rate`, `station`, `bearing`, `draw`, `controls`, `ring_down`, `rest_after`, `let_go`, `pad_twist`, `resolve_twist`, `grasp`, `anticipate_grip`, `suspension`, `recruit`, `pluck_with`, `pluck`, `pose`, `limbs`, `bowed`, `landed`, and block render exports.
 
 ## Invariants
 
@@ -621,8 +664,8 @@ Layer L3 standalone live-binding crate (`[workspace]`, `cdylib` + `rlib`, depend
 
 ## Conformance tests
 
-- Rust unit/integration tests including `tests/crossings.rs` and `tests/rebound.rs` (G0 wave energy and tailpiece work balance, G1 stiff-string phase, belt reaction, pivoted guide, rotating-shaft twist, handle force balance, G3 lifted edge, spiccato, rest/let-go, recruitment) plus browser/WASM suite `apps/instrument-lab/tests/violin-live.test.mjs` (G0, G3, G5).
+- Rust unit/integration tests including `tests/crossings.rs` and `tests/rebound.rs` (G0 wave energy and tailpiece work balance, G1 stiff-string phase, belt reaction, pivoted guide, rotating-shaft twist, handle force balance, a side push on a cable against its wave impedance, no partial with a node at the place of the pull, G3 lifted edge, a passing pad that sounds a stopped span without the band, spiccato, rest/let-go, recruitment) plus browser/WASM suite `apps/instrument-lab/tests/violin-live.test.mjs` (G0, G3, G5).
 
 ## No-claim boundaries
 
-- Reduced planar biomechanics and delay-line/allpass dispersion model; no claim of measured historical instrument properties, performer technique reproduction, broadband dispersion or moving-end passivity, plate deformation reconstruction, distributed axial hair motion, notch slip/plastic contact, audio deadline certification on arbitrary devices, or equivalence to the offline studio render.
+- Reduced planar biomechanics and delay-line/allpass dispersion model; no claim of measured historical instrument properties, performer technique reproduction, broadband dispersion or moving-end passivity, plate deformation reconstruction, distributed axial hair motion, notch slip/plastic contact, the reaction of the hand to a pluck, a pad that touches two spans at once, audio deadline certification on arbitrary devices, or equivalence to the offline studio render.

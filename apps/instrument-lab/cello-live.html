@@ -68,6 +68,7 @@
         <button data-stroke="portato" aria-pressed="false" title="Repeat a note. Feel the pulse without changing direction.">Portato</button>
         <button data-stroke="spiccato" aria-pressed="false" title="Drop the bow. The hair and the stick throw it back off the string.">Spiccato</button>
         <button data-stroke="tremolo" aria-pressed="false" title="Hold a note. Set how many strokes the arm attempts each second.">Tremolo</button>
+        <button data-stroke="pizzicato" aria-pressed="false" title="Pluck with the index finger while the hand keeps the bow. Hold the key to let the note ring.">Pizzicato</button>
       </div>
       <p id="stroke-hint" aria-live="polite">Connect overlapping notes in Solo. Follow the score in Bach.</p>
       <div id="sliders"></div>
@@ -106,6 +107,7 @@
         <dt>Bow thumb</dt><dd id="support">—</dd>
         <dt>Bow index</dt><dd id="pressing">—</dd>
         <dt>Peak rosin rise</dt><dd id="heat">—</dd>
+        <dt>Last pluck</dt><dd id="pluck">—</dd>
       </dl>
       <p>Hold a long note and follow the change in force as the bow slows, turns and catches again.</p>
     </div>
@@ -114,10 +116,11 @@
     <summary>Playing tips, MIDI controls and model limits</summary>
     <div class="guide">
       <div>
-        <h3>Try seven strokes</h3>
+        <h3>Try eight strokes</h3>
         <p>In Solo, hold Z, press V and release V. Connected keeps the bow moving through a slur. Détaché changes direction. Martelé sets the hair firmly before a quick draw. Staccato stops after a few centimetres and leaves the finger in place.</p>
         <p>Try several notes on one bow with Portato. The hand eases its pressure between notes and changes direction when it runs low on hair. Hold one note with Tremolo and watch the bow hand reverse. The rate counts individual strokes. Choose another stroke for the next note.</p>
         <p>In Spiccato the bow falls about two and a half millimetres onto the string. The stretched hair and the bending stick throw it back, and the hand catches it. The same drop stays on the string for about 70 ms near the hand and 20 ms near the tip. Play a long note first to move along the bow, then switch to Spiccato.</p>
+        <p>In Pizzicato the hand keeps the bow, moves up the strings and plucks them with its index finger. Play harder and the finger reaches further under the string and moves faster. No one sets when it lets go. The string slips off the pad once its pull outgrows the friction of the skin. Hold the key to let the note ring. Two neighbouring strings are plucked in one sweep. Before the same string is plucked again the finger has to come back. The solver waits for that, and the picture draws the way back.</p>
         <p>Chords lets two neighbouring strings share the hair. A wider chord rolls from low to high. A stretch can exceed the hand’s reach.</p>
         <p>Choose Fingers or Bow hand to follow the player. Switch between skin, tendons and bones. Thumb turns the view under the neck or bow. Drag to orbit, right-drag to pan, pinch or scroll to zoom. Arrow keys turn the view, Shift and arrows pan, and Home resets it.</p>
         <p>Play Bach sends the opening two bars of BWV 1010 through the same live player. Start a note to take over. Stop or Escape lifts the bow and fingers. The body keeps ringing.</p>

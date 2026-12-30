@@ -18,6 +18,8 @@ export type Assembly = {
   room:string; card:string; effusivity?:number; guides?:number[];
   /** Where the two receivers of `room` heard the instrument. */
   hall:Hall;
+  /** Digit card and pose of the finger that plucks, and its distance from the bridge (m). */
+  pluck:{finger:number[];at:number};
 };
 
 // The lab's mesh runs D, G, C, A. The solver and the score run from the bass up.
@@ -249,7 +251,13 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
       total+=shares[order[i]!]!;
     }
     if(total>0)for(let i=0;i<4;i++)shares[i]=shares[i]!/total;
-    model.perform({crossing:p[33]!,stops:[]},shares,pose,p[4]);
+    // A string under the plucking finger goes with it.
+    const drawn=order.map(i=>{
+      const [along,up]=p.subarray(158+6*i,160+6*i);
+      return along||up ? {at:body.pluck.at,by:pose.stick.clone().multiplyScalar(-along!)
+        .addScaledVector(pose.out,up!)} : undefined;
+    });
+    model.perform({crossing:p[33]!,stops:[]},shares,pose,p[4],drawn);
     // Follow just the hand's displacement. The listener may have
     // panned off the landmark to inspect a particular joint.
     const aim=subject();

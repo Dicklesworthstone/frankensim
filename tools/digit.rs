@@ -143,6 +143,96 @@ mod tests {
         );
     }
 
+    /// Draw a fingertip slowly across a light cable on soft moorings,
+    /// 'height' below its centre. Returns how far it took the cable
+    /// along, and whether it still has it after 30 mm.
+    fn drawn(finger: &Digit, height: f64) -> (f64, bool) {
+        const DT: f64 = 1. / 24000.;
+        let (speed, stiffness, mass) = (0.005, 1., 1e-4);
+        let drag = 0.6 * (stiffness * mass as f64).sqrt();
+        let r = finger.radius();
+        let mut q = [0.; DOF];
+        let mut x = -(r * r - height * height).sqrt() - 2e-5;
+        let mut arc = r * (-x).atan2(height);
+        let (mut y, mut v, mut far) = ([0.; 2], [0.; 2], 0_f64);
+        while x < 0.03 {
+            x += speed * DT;
+            let f = finger.pass(DT, &mut q, [height + y[0], y[1] - x], &mut arc, 0.);
+            for i in 0..2 {
+                v[i] += DT * (f[i] - stiffness * y[i] - drag * v[i]) / mass;
+                y[i] += DT * v[i];
+            }
+            far = far.max(y[1]);
+        }
+        (far, y[1] > 0.02)
+    }
+
+    #[test]
+    fn g1_fingertip_carries_a_cable_to_the_edge_of_its_friction_cone() {
+        // With equal moorings in both directions the cable is displaced
+        // along the contact force. It slips when that force leans by the
+        // friction angle from the normal. The furthest point along that
+        // branch follows from the circle alone, without the pad's law.
+        for friction in [0.35_f64, 0.69] {
+            let mut card = INDEX;
+            card[20] = friction;
+            let finger =
+                Digit::new(&card, [0.5, -0.82, -1.41, -1.21, 1., 0.], false, false).unwrap();
+            let r = finger.radius();
+            let lean = friction.atan();
+            let limit = r * lean.sin();
+            assert!(drawn(&finger, 0.92 * limit).1, "a hooked cable stays");
+            for part in [1.16, 1.32, 1.48] {
+                let height = part * limit;
+                let expected = (1..4000)
+                    .map(|i| {
+                        let a = lean + (std::f64::consts::FRAC_PI_2 - lean) * i as f64 / 4000.;
+                        (r * a.sin() - height) / (a - lean).tan()
+                    })
+                    .fold(0., f64::max);
+                let (far, held) = drawn(&finger, height);
+                assert!(!held, "a cable above the cone is lost");
+                assert!(
+                    (far / expected - 1.).abs() < 0.025,
+                    "friction {friction}, {part}: {far} m against {expected} m"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn g3_passing_a_line_turns_with_its_axes_and_never_pulls() {
+        let finger = index(1., false);
+        let r = finger.radius();
+        let turn = 0.7_f64;
+        let rotate = |[a, b]: [f64; 2]| {
+            [
+                a * turn.cos() - b * turn.sin(),
+                a * turn.sin() + b * turn.cos(),
+            ]
+        };
+        let path = |t: f64| {
+            let (radius, angle) = (r - 0.0011 * (3. * t).sin(), 0.5 * (2. * t).sin());
+            [radius * angle.cos(), radius * angle.sin()]
+        };
+        let (mut q, mut s) = ([0.; DOF], [0.; DOF]);
+        let (mut arc, mut other) = (0., r * turn);
+        for i in 0..4800 {
+            let line = path(i as f64 / 1600.);
+            let a = finger.pass(1. / 48000., &mut q, line, &mut arc, 1e-4);
+            let b = finger.pass(1. / 48000., &mut s, rotate(line), &mut other, 1e-4);
+            let c = rotate([a[0], a[1]]);
+            assert!((b[0] - c[0]).hypot(b[1] - c[1]) < 1e-12 && (b[2] - a[2]).abs() < 1e-12);
+            let normal = (a[0] * line[0] + a[1] * line[1]) / line[0].hypot(line[1]);
+            let along = a[0].hypot(a[1]).hypot(a[2]).powi(2) - normal * normal;
+            assert!(normal >= 0. && along.max(0.).sqrt() <= INDEX[20] * normal + 1e-9);
+        }
+        assert_eq!(
+            finger.pass(1. / 48000., &mut q, [r + 1e-6, 0.], &mut arc, 1e-3),
+            [0.; 3]
+        );
+    }
+
     #[test]
     fn g0_pad_relaxes_slips_and_separates() {
         let mut first = 0.;

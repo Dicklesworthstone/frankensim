@@ -4,7 +4,7 @@ import type { MidiExpressionMessage } from "./live/midiInput.ts";
 // The player commands a finger position and a draw. The cable and its
 // supports determine what pitches and overtones reach the listener.
 export const reach = 13;
-export type Articulation = "auto" | "detache" | "martele" | "staccato" | "portato" | "tremolo" | "spiccato";
+export type Articulation = "auto" | "detache" | "martele" | "staccato" | "portato" | "tremolo" | "spiccato" | "pizzicato";
 const clamp = (v:number, lo=0, hi=1) => Math.max(lo, Math.min(hi, v));
 export type Bow = {
   speed:number; force:number; vibrato:number; station:number; finger:number;
@@ -83,7 +83,10 @@ export class CelloKeys {
     // a separate pedalboard, the member channel or the MPE zone manager.
     const slur = midi && [...this.ports].some(p =>
       (p===midi.port || !p.keyboard) && p.gestures.legato(midi.channel));
-    const articulation = slur ? "auto" : midi && this.tremolo(midi) ? "tremolo" : this.bow.articulation;
+    // A plucking hand has no bow on the string to slur with.
+    const plucked = this.bow.articulation === "pizzicato";
+    const articulation = plucked ? "pizzicato" : slur ? "auto"
+      : midi && this.tremolo(midi) ? "tremolo" : this.bow.articulation;
     this.held.set(token, {id:++this.serial, note, velocity, wire, fixed, midi, articulation});
     return true;
   }

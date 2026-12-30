@@ -17,6 +17,7 @@ pub mod hysteretic;
 pub mod impedance;
 #[path = "../../fs-modal/src/moving_span.rs"]
 pub mod moving_span;
+pub mod passing;
 mod player;
 #[path = "../../fs-vfit/src/quadratic_loss.rs"]
 pub mod quadratic_loss;
@@ -32,6 +33,8 @@ mod string;
 pub mod wave_ports;
 #[path = "../../fs-vfit/src/waveguide/error.rs"]
 pub mod waveguide;
+use fs_biomech::digit::{self, Digit};
+use passing::Passing;
 use player::{Attack, Stroke};
 use rosin::Law;
 use std::cell::RefCell;
@@ -85,6 +88,9 @@ struct LiveControl {
     tail: usize,
     ring_frames: Option<usize>,
     pending: u8,
+    // The plucking finger and its passes under way, one per string.
+    finger: Option<Digit>,
+    passes: [Option<Passing>; 4],
 }
 impl SpanNetwork {
     /// Each mass-normalized mode supplies ω in rad/s, viscous loss in
@@ -125,7 +131,7 @@ impl SpanNetwork {
         let laws = self
             .strings
             .iter()
-            .map(|s| s.cycle_loss(self.assembly.supports.board))
+            .map(|s| s.cycle_loss(self.assembly.supports))
             .collect::<Result<Vec<_>, _>>()?;
         for (s, law) in self.strings.iter_mut().zip(laws) {
             s.cycles = law;
@@ -245,11 +251,54 @@ impl SpanNetwork {
                 s.rolling(),
             )?;
             if resolved {
-                s.cycles = s.cycle_loss(self.assembly.supports.board)?;
+                s.cycles = s.cycle_loss(self.assembly.supports)?;
             }
         }
         self.failed = false;
         Ok(())
+    }
+
+    /// Let the contact go further out than the band is drawn, up to
+    /// `far_m` from the support. Every cable must still resolve the way
+    /// to its nearest stop. At rest only. A refusal changes nothing.
+    pub fn extend(&mut self, far_m: f64) -> Result<(), Invalid> {
+        let old = self.assembly.supports;
+        if self.step != 0 || self.failed || old.board == 0. || !far_m.is_finite() {
+            return Err(Invalid::Drive);
+        }
+        self.assembly.supports.far = far_m;
+        let strip = self.assembly.strip;
+        let support = self.assembly.supports;
+        let refused = self.assembly.wires[..support.count]
+            .iter()
+            .position(|w| !string::resolved(w, strip, support));
+        let done = match refused {
+            Some(i) => Err(Invalid::Wire(i)),
+            None => self.reset(),
+        };
+        if done.is_err() {
+            self.assembly.supports = old;
+            self.reset()?;
+        }
+        done
+    }
+
+    /// Force (N) of a body other than the band on a cable at its contact,
+    /// sideways along the band's travel and in the sense of the band's
+    /// load. It holds until the next call or a reset.
+    pub fn push(&mut self, cable: usize, force_n: [f64; 2]) -> Result<(), Invalid> {
+        let s = self.strings.get_mut(cable).ok_or(Invalid::Drive)?;
+        if force_n.iter().any(|f| !f.is_finite()) {
+            return Err(Invalid::Drive);
+        }
+        s.outside = force_n;
+        Ok(())
+    }
+
+    /// Speed (m/s) of a cable at its contact in the last step, in the
+    /// directions of `push`.
+    pub fn moving(&self, cable: usize) -> Option<[f64; 2]> {
+        self.strings.get(cable).map(StringState::moving)
     }
 }
 
@@ -274,6 +323,8 @@ impl LiveControl {
             tail: 0,
             ring_frames: None,
             pending: 0,
+            finger: None,
+            passes: [const { None }; 4],
         })
     }
 
@@ -312,6 +363,16 @@ impl LiveControl {
                     .is_none()
             {
                 return false;
+            }
+            let strike = std::mem::take(&mut self.player.strike);
+            if let Some(finger) = self.finger {
+                for (i, pass) in self.passes.iter_mut().enumerate() {
+                    if strike & (1 << i) != 0 {
+                        let effort = self.pressure * self.bearing[i];
+                        *pass = Passing::new(finger, player::Player::pluck(stroke, effort));
+                        self.system.strings[i].plucked = true;
+                    }
+                }
             }
             // Independent draws can give the top voice more speed.
             let duet = count == 2 && !self.player.enabled;
@@ -385,6 +446,26 @@ impl LiveControl {
                 }
             }
         }
+        for (i, (s, pass)) in self
+            .system
+            .strings
+            .iter_mut()
+            .zip(&mut self.passes)
+            .enumerate()
+        {
+            let Some(p) = pass else { continue };
+            // The finger pulls toward the handle, against a positive draw,
+            // and rises away from the board, against the load.
+            let away = s.moving().map(|v| -v);
+            s.outside = p.step(1. / RATE, away).map(|f| -f);
+            if p.released() {
+                self.player.plucked |= 1 << i;
+            }
+            if p.over() {
+                *pass = None;
+            }
+        }
+        self.player.passing = self.passes.iter().any(Option::is_some);
         let engagement = self.player.enabled.then(|| self.player.contact_weights());
         let free = self.pending == 0 && self.ring_frames.is_some();
         let mut flight = self.grip.as_mut().and_then(|hand| hand.flight.as_mut());
@@ -554,6 +635,7 @@ impl LiveControl {
                 self.active = false;
                 self.elapsed = 0.;
                 self.filter.fill([0.; 8]);
+                self.passes = [const { None }; 4];
                 // Use the admitted snapshot, never mutable host input.
                 if self.system.reset().is_err() {
                     return false;
@@ -571,6 +653,7 @@ impl LiveControl {
                 fresh.rest = self.player.rest;
                 fresh.release = self.player.release;
                 fresh.trail = self.player.trail;
+                fresh.reach = self.player.reach;
                 self.player = fresh;
                 if let Some(hand) = &mut self.grip {
                     hand.reset();
@@ -595,6 +678,7 @@ const OPEN: moving_span::Contact = moving_span::Contact {
 thread_local! {
     static POSE:RefCell<[f32;48]>=const {RefCell::new([0.;48])};
     static LIMBS:RefCell<[f32;84]>=const {RefCell::new([0.;84])};
+    static PLUCK:RefCell<[f32;24]>=const {RefCell::new([0.;24])};
     static CARD:RefCell<[f64;CAPACITY]>=const {RefCell::new([0.;CAPACITY])};
     static ENGINE:RefCell<Option<LiveControl>>=const {RefCell::new(None)};
     static BLOCK:RefCell<[f32;CHANNEL*8]>=const {RefCell::new([0.;CHANNEL*8])};
@@ -623,6 +707,56 @@ pub extern "C" fn grasp(bytes: usize, from_handle: u32) -> bool {
         v.player.pickup(hand.from_handle);
         v.grip = Some(hand);
         true
+    })
+}
+
+/// Give the drawing hand a finger to pluck with, at a place `reach_m`
+/// from the support. The coefficient buffer holds the finger's card and
+/// its pose (three joint angles, azimuth, muscle tone, roll) as
+/// `fs_biomech::digit` takes them. At rest, with a player. A refusal
+/// changes nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn pluck_with(bytes: usize, reach_m: f64) -> bool {
+    ENGINE.with_borrow_mut(|engine| {
+        let Some(v) = engine.as_mut().filter(|v| !v.active && v.player.enabled) else {
+            return false;
+        };
+        if bytes != (digit::DIM + 6) * 8 {
+            return false;
+        }
+        let finger = CARD.with_borrow(|c| {
+            let (card, pose) = c[..digit::DIM + 6].split_at(digit::DIM);
+            Digit::new(card, pose.try_into().ok()?, false, false)
+        });
+        if finger.is_none() || v.system.extend(reach_m).is_err() {
+            return false;
+        }
+        v.finger = finger;
+        v.player.reach = reach_m;
+        true
+    })
+}
+
+/// 24 floats, six for each string: the middle of the plucking pad from
+/// the string at rest, along its way toward the handle and above it, the
+/// string's own displacement in the same directions (m), and the force on
+/// the string (N). All zero while no finger is near.
+#[unsafe(no_mangle)]
+pub extern "C" fn pluck() -> *const f32 {
+    PLUCK.with_borrow_mut(|out| {
+        out.fill(0.);
+        ENGINE.with_borrow(|v| {
+            let passes = v.iter().flat_map(|v| &v.passes);
+            for (row, pass) in out.chunks_exact_mut(6).zip(passes) {
+                if let Some(p) = pass {
+                    let now = [p.centre(), p.line(), p.force()];
+                    for (to, from) in row.iter_mut().zip(now.as_flattened()) {
+                        *to = *from as f32;
+                    }
+                }
+            }
+        });
+        out.as_ptr()
     })
 }
 
@@ -712,7 +846,7 @@ pub extern "C" fn bowed() -> u8 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn landed() -> u8 {
-    contact_mask(player::Player::landed)
+    contact_mask(player::Player::speaking)
 }
 fn contact_mask(read: fn(&player::Player) -> u8) -> u8 {
     ENGINE.with_borrow(|v| {
@@ -906,6 +1040,7 @@ pub extern "C" fn articulation(kind: u32) -> i32 {
             4 => Attack::Portato,
             5 => Attack::Tremolo,
             6 if v.grip.as_ref().is_some_and(|h| h.suspension.is_some()) => Attack::Spiccato,
+            7 if v.finger.is_some() => Attack::Pizzicato,
             _ => return -1,
         };
         v.player.attack.preparation()
@@ -1015,8 +1150,12 @@ fn change(i: usize, stop: f64, weight: f64, slide: bool, stroke: Stroke) {
             let w = weight.clamp(0., 1.);
             let stop = stop.clamp(0., v.player.stop_limit());
             if v.player.enabled {
-                if !v.active && w > 0. && v.player.attack == Attack::Spiccato {
-                    v.player.lift_at_middle();
+                if !v.active && w > 0. {
+                    match v.player.attack {
+                        Attack::Spiccato => v.player.lift_at_middle(),
+                        Attack::Pizzicato => v.player.wait_to_pluck(),
+                        _ => {}
+                    }
                 }
                 v.player.request(i, stop, w > 0., slide, stroke);
                 if let Some(hand) = &mut v.grip
@@ -1271,6 +1410,143 @@ mod tests {
         card[25] = 0.;
         card[20] = 0.04;
         assert!(matches!(admit(&card), Err(Invalid::Wire(0))));
+    }
+
+    #[test]
+    fn g3_passing_finger_sounds_a_stopped_span_without_the_band() {
+        let card = [
+            1., 0.69, 0.0073, 0.014, 0.22, 6.93e-5, 1210., 6., 0.61, 0.013, 0.0031, 1100., 35.,
+            145., 9e9, 1.146e6, 20., 64., // moving band and pivot
+            0.69, 131.58, 0.01614, 0.00062, 0., 0., 0.059, 0., 0., 0., 0., 0.116, 0., 0., 0.999,
+            0.998, 0.995, 0.13, // heavy cable without a twist channel
+            800., 4., 0.4, 0., 0., 0., 0.5, 0., 0., 0.,
+        ];
+        let finger = [
+            0.045, 0.025, 0.020, 0.01927, 0.00603, 0.00613, 0.0154, 0.0107, 0.0076, 0.0167, 0.009,
+            0., 0.0074, 0.00111, 0.0046, 0.00052, 3e9, 0.0042, 0.00063, 0.00024,
+            0.69, // digit
+            -0.35, -0.95, -1.3, -0.606, 1.2, 0., // pose, pulling back
+        ];
+        let hand = |reach| {
+            CARD.with_borrow_mut(|s| s[..finger.len()].copy_from_slice(&finger));
+            pluck_with(size_of_val(&finger), reach)
+        };
+        let start = || {
+            CARD.with_borrow_mut(|s| s[..card.len()].copy_from_slice(&card));
+            assert!(init_coated(size_of_val(&card), 1700.));
+        };
+        start();
+        assert!(!hand(0.15), "nobody plays yet");
+        musician(1.);
+        assert_eq!(articulation(7), -1);
+        // At .40 m the nearest stop would lie behind the finger.
+        assert!(!hand(0.4) && !hand(f64::NAN) && !pluck_with(8, 0.15));
+        assert_eq!(articulation(7), -1);
+        assert!(hand(0.15) && ring_down(96000) && draw(0.4, 0., 1.));
+        assert_eq!(articulation(7), 0);
+        let near = || {
+            pluck();
+            PLUCK.with_borrow(|p| *p)
+        };
+        // Milliseconds until the note speaks, never under the band.
+        let speak = |limit: usize| {
+            let mut pull = 0_f32;
+            for ms in 1..limit {
+                assert!(render(48));
+                assert_eq!(bowed(), 0);
+                BLOCK.with_borrow(|out| {
+                    let normal = 4 * CHANNEL + FRAMES;
+                    assert_eq!(out[normal..normal + 2], [0.; 2]);
+                });
+                pull = pull.max(near()[2]);
+                if landed() == 1 {
+                    assert!(pull > 1e-3 && pull < 6e-3, "pulled {pull} m");
+                    return ms;
+                }
+            }
+            panic!("the finger must let go of the string")
+        };
+        melody(0, 5., false, false);
+        let pull = speak(400);
+        assert!((20..200).contains(&pull));
+        BLOCK.with_borrow(|out| assert!((out[FRAMES + 4] - 0.15).abs() < 5e-4));
+        // The stopped length sets the pitch of the ring.
+        for _ in 0..50 {
+            assert!(render(48));
+        }
+        assert_eq!(near(), [0.; 24]);
+        // Asked twice more at once, one finger goes past, returns as fast
+        // as it came and goes past again.
+        melody(0, 5., false, false);
+        let mut runs = vec![0; 1];
+        let mut asked = false;
+        for _ in 0..400 {
+            assert!(render(48));
+            let under_way = near() != [0.; 24];
+            if under_way && !asked {
+                asked = true;
+                melody(0, 5., false, false);
+            }
+            if under_way == (runs.len() % 2 == 1) {
+                runs.push(0);
+            }
+            *runs.last_mut().unwrap() += 1;
+        }
+        assert_eq!(runs.len(), 5, "two passes: {runs:?}");
+        assert!(runs[2] + 2 >= runs[1], "the way back: {runs:?}");
+        let mut ring = Vec::new();
+        for _ in 0..200 {
+            assert!(render(120));
+            BLOCK.with_borrow(|out| ring.extend(out[..120].iter().map(|x| f64::from(*x))));
+        }
+        let level = |hz: f64| {
+            let (mut re, mut im) = (0., 0.);
+            for (i, f) in ring.iter().enumerate() {
+                let t = i as f64 / ring.len() as f64;
+                let (s, c) = (std::f64::consts::TAU * hz * i as f64 / 48000.).sin_cos();
+                let window = (std::f64::consts::PI * t).sin().powi(2);
+                re += window * f * c;
+                im += window * f * s;
+            }
+            re.hypot(im)
+        };
+        // Second partial, a semitone away on either side for contrast.
+        let hz = (131.58_f64 / 0.01614).sqrt() / 0.69 * (5_f64 / 12.).exp2();
+        let semitone = (1_f64 / 12.).exp2();
+        assert!(level(hz) > 5. * level(hz * semitone).max(level(hz / semitone)));
+        // The band comes back to its own path before it bears again.
+        assert_eq!(articulation(0), 0);
+        melody(0, 5., false, false);
+        let mut away = 0;
+        while bowed() == 0 {
+            assert!(render(48));
+            away += 1;
+            assert!(away < 400, "the band must return");
+        }
+        assert!(away > 80);
+        BLOCK.with_borrow(|out| assert!(out[FRAMES + 4] < 0.0785));
+        for _ in 0..200 {
+            assert!(render(48));
+        }
+        // And out again to the finger's place, with the string still
+        // sounding under it. The hand holds the band's end: its way there
+        // is along the cable and along the band drawn so far.
+        assert_eq!(articulation(7), 0);
+        melody(0, 7., false, false);
+        let way = BLOCK.with_borrow(|out| (0.15 - out[FRAMES + 4]).hypot(out[FRAMES + 3]));
+        let there = (1000. * way / 0.9) as usize;
+        let spoke = speak(900);
+        assert!(
+            (there..there + pull + 40).contains(&spoke),
+            "{way} m away, spoke after {spoke} ms"
+        );
+        note(0, 0., 0., false);
+        // The release budget ends with block 750. The next one is silent.
+        for _ in 0..751 {
+            assert!(render(128));
+        }
+        BLOCK.with_borrow(|out| assert!(out[..FRAMES].iter().all(|x| *x == 0.)));
+        assert_eq!(articulation(7), 0, "the finger stays after a rest");
     }
 
     #[test]

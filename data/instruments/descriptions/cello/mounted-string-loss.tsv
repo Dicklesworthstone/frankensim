@@ -1,0 +1,7 @@
+# Own loss of open strings mounted on a cello, by derive_mounted_string_loss.py from open-string-decay-percival-2013.tsv: geometric mean of three
+# played cellos, and the factor by which one of them differs from it (standard deviation of the logarithm). Air and bridge are not in it.
+midi	friction	bending	friction_factor	bending_factor
+36	1.640e-03	0.2827	1.25	1.44
+43	7.250e-04	0.2022	1.47	1.15
+50	1.330e-03	0.2679	1.42	1.73
+57	9.355e-04	0.0796	1.43	1.63

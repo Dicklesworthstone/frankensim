@@ -157,9 +157,16 @@ pub(crate) struct Supports {
     pub volume: f64,
     pub density: f64,
     pub load: f64,
+    /// Farthest contact asked for (m). Zero for the band's own range.
+    pub far: f64,
 }
 
 impl Supports {
+    // How far from the support the contact can go.
+    pub fn farthest(self) -> f64 {
+        self.far.max(0.042 * self.station_scale())
+    }
+
     // Preserve the original stroke on short boards. On longer boards
     // maintain the same fraction of speaking length at the contact.
     pub fn station_scale(self) -> f64 {
@@ -273,6 +280,7 @@ impl Assembly {
             volume: card[5],
             density: card[6],
             load: card[7],
+            far: 0.,
         };
         // Finite travel of this hand, not a limit on the wave equation.
         if player

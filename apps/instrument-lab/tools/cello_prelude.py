@@ -79,10 +79,21 @@ def gauges(metal=None):
     return [card["diameter_"+tag]/2 for _, tag, card in string_cards()]
 
 
-def strings(metal=None):
+def strings(metal=None, *, mounted=False):
+    """One row per string: length, tension, mass per length, bending stiffness,
+    friction in stretching and in bending, bow's distance, and the twist.
+
+    The cards' own losses are those of a string alone on a granite bench.
+    `mounted` takes what the same strings lose on a played wooden cello, where
+    the nut, the notch and the winding rubbing there have their part. Nobody
+    has measured that on gold, so a metal set copies the bench strings.
+    """
     if metal is not None:
         return drawn_strings(metal)[0]
     wires = []
+    if mounted:
+        table = np.loadtxt(DATA/"instruments/descriptions/cello/mounted-string-loss.tsv", skiprows=3)
+        played = {int(row[0]): row[1:3] for row in table}
     slots, bridge = shell.setup()
     spans = np.linalg.norm(slots-bridge,axis=1)
     for midi, tag, card in string_cards():
@@ -95,6 +106,8 @@ def strings(metal=None):
         tension = axial_load(length, density, bending, 2*length*hz)
         eta = card[("loss_factor_tension_" if g else "loss_friction_") + tag]
         eta_b = card[("loss_factor_bending_" if g else "loss_bending_") + tag]
+        if mounted:
+            eta, eta_b = played[midi]
         twist = [0., 0., 0.]
         if midi == 50:
             table = DATA.parent / "crates/fs-couple/examples/material_strings/measured-torsion.tsv"

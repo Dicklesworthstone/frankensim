@@ -1,11 +1,12 @@
 import { MathUtils, Vector3 as V } from "three";
 import type { Digit, Gesture } from "./celloPlayer.ts";
 import type { Assembly } from "./celloLiveStage.ts";
+import { anatomy, SPLAY } from "./celloAnatomy.ts";
 
-const {clamp,lerp}=MathUtils;
+const {clamp,lerp,smoothstep}=MathUtils;
 const point=([x,y,z]:[number,number,number])=>new V(x,z,-y);
 type Support=Pick<Assembly,"posture"|"nut"|"bridge"|"board"|"spacing"|"radii"|"slope"|"hair"> &
-  {wires:{length:number}[],fingerTensions?:boolean};
+  Partial<Pick<Assembly,"pluck">> & {wires:{length:number}[],fingerTensions?:boolean};
 
 // The real-time flexor works in a local section of the fingerboard.
 // Mount its distal tangent and loaded pad in the seated player's frame.
@@ -58,6 +59,7 @@ export function liveHands(body:Support){
   const basis=card.basis.map(t=>new V(...t));
   const nut=body.nut.map(point), bridge=body.bridge.map(point);
   const wire=(i:number,t:number)=>nut[i]!.clone().lerp(bridge[i]!,t);
+  const carry=body.pluck&&plucking(body.pluck);
   return (p:Float32Array):Gesture=>{
     function grip(k:number):Digit {
       return {angles:[p[k]!,p[k+1]!,p[k+2]!],depth:p[k+3]!,force:p[k+4]!,
@@ -113,8 +115,46 @@ export function liveHands(body:Support){
     const frog=centre.clone().addScaledVector(stick,p[3]!-body.hair)
       .addScaledVector(out,height-centre.dot(out)+(suspended?-lever*Math.sin(tilt):lift));
     if(tilt)frog.addScaledVector(stick,way*lever*(Math.cos(tilt)-1));
-    return {card:{...card,duration:0,step:0,stride:p.length},
+    const gesture={card:{...card,duration:0,step:0,stride:p.length},
       frog:frog.toArray(),angle:angle+way*tilt,lift,side,station,roll,
       pressure:p[147]!,intention:p[146]!,left,right};
+    carry?.(gesture,p,points,stick,out);
+    return gesture;
+  };
+}
+
+// The bow hand plucks with its index finger, in the pose the finger has in
+// the solver, and keeps the bow in the others. Its way there and back
+// follows the place the solver reports. At the string the end of the finger
+// follows the solved path of the pad. The solver waits for the return
+// between two plucks and gives no path for it, so that part is only drawn.
+function plucking({finger,at}:NonNullable<Support["pluck"]>){
+  const [a,b,c,azimuth]=finger.slice(21) as [number,number,number,number];
+  const flexed=[-a,a-b,b-c], open=Math.abs(azimuth)-Math.atan(SPLAY[0]!);
+  const pad=1.7*finger[17]!, ready=[-.012,.012];
+  let over=ready;
+  return (g:Gesture,p:Float32Array,points:V[],stick:V,out:V)=>{
+    const away=smoothstep(p[4]!,.0885,at-.0005);
+    if(!away){over=ready;return;}
+    const index=g.right[0]!;
+    index.angles=index.angles.map((x,j)=>lerp(x,flexed[j]!,away)) as Digit["angles"];
+    index.yaw=away*open;
+    index.depth*=1-away;
+    let lane=clamp(p[33]!,0,3), force=0, passing=false;
+    for(let i=0;i<4;i++){
+      const [along,up,,,f,h]=p.subarray(156+6*i,162+6*i) as unknown as number[];
+      if(!along&&!up || passing&&Math.hypot(f!,h!)<force)continue;
+      passing=true;
+      lane=i;
+      force=Math.hypot(f!,h!);
+      over=[along!,up!];
+    }
+    if(!passing)over=over.map((x,j)=>lerp(x,ready[j]!,.35));
+    index.force=lerp(index.force,force,away);
+    const j=Math.min(2,Math.floor(lane));
+    const target=points[j]!.clone().lerp(points[j+1]!,lane-j)
+      .addScaledVector(stick,-over[0]!).addScaledVector(out,over[1]!-pad);
+    const tip=anatomy(g).right.digits[0]!.tip;
+    g.frog=target.sub(tip).multiplyScalar(away).add(new V(...g.frog)).toArray();
   };
 }

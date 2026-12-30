@@ -274,7 +274,7 @@ fn lossy(wire: &Wire) -> bool {
 fn stop_path(wire: &Wire, strip: Strip, support: Supports, bend: Flexure) -> Option<StopPath> {
     let [length, tension, mu, _, _, _, at, ..] = wire.propagation;
     let span = if support.board > 0. {
-        NEAREST * length - 0.042 * support.station_scale()
+        NEAREST * length - support.farthest()
     } else {
         length - at
     };
@@ -298,7 +298,7 @@ pub(super) fn resolved(wire: &Wire, strip: Strip, support: Supports) -> bool {
         let scale = support.station_scale();
         (
             0.018 * scale,
-            0.042 * scale,
+            support.farthest(),
             NEAREST * length,
             0.020 * scale,
         )
@@ -370,6 +370,8 @@ struct Plane {
     lines: [Line; 2],
     reflected: Line<HISTORY>,
     span: Span,
+    // Mean speed at the two edges of the contact in the last step.
+    moving: f64,
 }
 impl Plane {
     fn new(
@@ -410,6 +412,7 @@ impl Plane {
             lines: std::array::from_fn(|_| Line([0.; 512])),
             reflected: Line([0.; HISTORY]),
             span: Span::new(strip.edge() * period / row[0]).map_err(|_| Invalid::Singular)?,
+            moving: 0.,
         })
     }
     fn incident(&mut self, head: usize, near: Tap) -> (f64, f64) {
@@ -458,6 +461,7 @@ impl Plane {
         z: f64,
     ) -> bool {
         let [left, right] = self.span.scatter(waves, jump);
+        self.moving = 0.5 * (waves[0] + left + waves[1] + right);
         let mut tail = bridge - incident.1;
         if let Some(sleeve) = &mut self.sleeve {
             let Some(sent) = sleeve.scatter(head, tail, self.leg.returning(head), z) else {
@@ -557,6 +561,11 @@ pub struct StringState {
     pub z: f64,
     pub traction: f64,
     pub reactions: [f64; 2],
+    /// Force (N) of a body other than the band at the contact, sideways
+    /// and normal. Each edge carries half.
+    pub outside: [f64; 2],
+    /// Left to ring by such a body. The band has not touched it since.
+    pub plucked: bool,
     length: f64,
     period: f64,
     bend: Flexure,
@@ -647,6 +656,8 @@ impl StringState {
             hair_offset: wire.offset,
             traction: 0.,
             reactions: [0.; 2],
+            outside: [0.; 2],
+            plucked: false,
             z: (row[1] * row[2]).sqrt(),
             length,
             period,
@@ -699,12 +710,12 @@ impl StringState {
         Ok(string)
     }
 
-    pub(super) fn cycle_loss(&self, board: f64) -> Result<Option<ShaftLoss>, Invalid> {
+    pub(super) fn cycle_loss(&self, support: Supports) -> Result<Option<ShaftLoss>, Invalid> {
         if self.twist_period == 0. {
             return Ok(None);
         }
-        let shortest = if board > 0. {
-            0.45 - 0.042 * self.station_scale / self.length - self.offset
+        let shortest = if support.board > 0. {
+            0.45 - support.farthest() / self.length - self.offset
         } else {
             1. - self.beta - self.offset
         };
@@ -936,6 +947,7 @@ impl StringState {
         self.shift = (self.shift - dt).max(0.);
         self.damping = (self.shift * 220.).min(0.85);
         self.pad_open = player.map(|g| g.pad_force == 0.);
+        self.plucked &= player.is_some_and(|g| g.load == 0.);
         self.bearing = 1.;
         self.rear = None;
         if let Some(g) = player {
@@ -1087,7 +1099,7 @@ impl StringState {
         // an offset and ringing in that plane. Use the same dissipative
         // end for both polarizations of the unloaded cable.
         let unloaded = free && self.pressure == 0. && self.pad_open == Some(true);
-        let support = if self.pad_open.is_some() && !unloaded {
+        let support = if self.pad_open.is_some() && !unloaded && !self.plucked {
             self.bearing
         } else {
             self.reflection()
@@ -1101,8 +1113,14 @@ impl StringState {
             fraction: (self.position + self.hair_offset) / self.strip.length,
             drive: engaged * self.pressure * [near, 1. - near][k],
             mobility: 0.5 / self.z,
-            free: self.vertical[k] + arriving[k],
+            free: self.vertical[k] + arriving[k] + 0.25 * self.outside[1] / self.z,
         })
+    }
+
+    /// Speed of the cable at the contact in the last step (m/s),
+    /// sideways along the band's travel and in the sense of its load.
+    pub fn moving(&self) -> [f64; 2] {
+        self.planes.each_ref().map(|p| p.moving)
     }
 
     pub fn press_independent(&mut self, ports: [Contact; 2]) -> [f64; 2] {
@@ -1130,13 +1148,14 @@ impl StringState {
         let delay = segment * self.period - self.planes[0].finger.delay();
         let side = self.reflection();
         let mobility = 0.5 / self.z;
+        let [push, lean] = self.outside.map(|f| 0.5 * f * mobility);
         let [lateral, normal] = &mut self.planes;
         if !normal.scatter(
             head,
             bridge[1],
             incident[1],
             self.vertical,
-            loads.map(|f| f * mobility),
+            loads.map(|f| f * mobility + lean),
             self.z,
         ) {
             return false;
@@ -1166,8 +1185,9 @@ impl StringState {
             .axial
             .each_ref()
             .map(|node| node.free(self.strip.inertia));
-        let free =
-            std::array::from_fn(|i| self.speed - lag[i] - waves[i] - back[i] - spin[i] - twist[i]);
+        let free = std::array::from_fn(|i| {
+            self.speed - lag[i] - waves[i] - back[i] - spin[i] - twist[i] - push
+        });
         let Some(force) = Rosin::pair(
             &mut self.rosin,
             law,
@@ -1188,7 +1208,7 @@ impl StringState {
             bridge[0],
             incident[0],
             waves,
-            force.map(|f| f * mobility),
+            force.map(|f| f * mobility + push),
             self.z,
         ) {
             return false;
@@ -1279,6 +1299,7 @@ mod tests {
                 spacing: 0.006,
                 slope: 0.01,
                 load: 2.,
+                far: 0.,
             },
             &std::array::from_fn::<_, 4, _>(|i| Wire {
                 propagation: card[i * 10..][..10].try_into().unwrap(),

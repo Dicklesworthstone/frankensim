@@ -1,5 +1,7 @@
 //! A travelling cleaning belt bears on a tensioned guide wire. The support
 //! is a damped machine frame. No score, audio callback or hand is involved.
+use fs_biomech::digit::Digit;
+use fs_sliding_spans::passing::{Course, Passing};
 use fs_sliding_spans::{Band, Cable, Invalid, Pivot, RATE, SpanNetwork, rosin::Layer};
 use std::f64::consts::PI;
 
@@ -181,4 +183,108 @@ fn g1_released_guide_wire_rings_down_at_its_materials_rate() {
     };
     let modes = [[850., 15., 0.4, 0., 0., 0., 0., 0., 0., 0.]];
     assert!(SpanNetwork::new(BAND, pivot, &[active], &modes, Layer::reference()).is_err());
+}
+
+#[test]
+fn g1_side_push_moves_a_wire_against_its_impedance_alone() {
+    // Until the nearer support answers, a wire yields to a force at
+    // F / (2 sqrt(T mu)) in either plane, and the frame feels nothing.
+    let mut rig = fixture();
+    let force = [0.8, -0.3];
+    assert!(rig.push(1, force).is_err() && rig.push(0, [f64::NAN, 0.]).is_err());
+    assert!(rig.moving(1).is_none());
+    rig.push(0, force).unwrap();
+    let way = (LINE.distance_to_support_m - 0.5 * BAND.width_m)
+        * (LINE.kg_per_m / LINE.tension_n).sqrt()
+        * RATE;
+    let yielding = 0.5 / (LINE.tension_n * LINE.kg_per_m).sqrt();
+    for step in 0..(1.6 * way) as usize {
+        let out = rig.advance(0.2, 0., &[0.]).unwrap();
+        if (step as f64) < 0.8 * way {
+            assert_eq!(out.force_n, [0.; 8]);
+        }
+        // The two edges of the contact share the force.
+        if step > 16 {
+            for (v, f) in rig.moving(0).unwrap().into_iter().zip(force) {
+                assert!((v - f * yielding).abs() < 1e-9, "step {step}: {v}");
+            }
+        }
+    }
+}
+
+#[test]
+fn g1_passing_pad_raises_no_partial_with_a_node_where_it_pulled() {
+    // Flick a guide wire at a quarter of its length with a fingertip.
+    // Whatever the pad's grip and the time it lets go, the fourth
+    // partial has a node there. At a fifth of the length it must sound.
+    let card = [
+        0.045, 0.025, 0.020, 0.01927, 0.00603, 0.00613, 0.0154, 0.0107, 0.0076, 0.0167, 0.009, 0.,
+        0.0074, 0.00111, 0.0046, 0.00052, 3e9, 0.0042, 0.00063, 0.00024, 0.69,
+    ];
+    let pose = [-0.35, -0.95, -1.3, 0.5 * PI, 1.2, 0.];
+    let digit = Digit::new(&card, pose, false, false).unwrap();
+    let course = |hook| Course {
+        hook,
+        speed: 0.4,
+        rise: 1.2,
+    };
+    for wrong in [0., digit.radius(), f64::NAN] {
+        assert!(Passing::new(digit, course(wrong)).is_none());
+    }
+    let flick = |hook, place| {
+        let wire = Cable {
+            distance_to_support_m: place * LINE.length_m,
+            ..LINE
+        };
+        let pivot = Pivot {
+            length_m: 0.16,
+            volume_m3: 2.1e-5,
+            density_kg_m3: 2700.,
+        };
+        let modes = [[850., 15., 0.4, 0., 0., 0., 0., 0., 0., 0.]];
+        let mut rig = SpanNetwork::new(BAND, pivot, &[wire], &modes, Layer::reference()).unwrap();
+        let mut pad = Passing::new(digit, course(hook)).unwrap();
+        let (mut pull, mut held) = (0_f64, 0);
+        while !pad.over() {
+            let [side, load] = rig.moving(0).unwrap();
+            let [f, g] = pad.step(1. / RATE, [side, -load]);
+            rig.push(0, [f, -g]).unwrap();
+            rig.advance(0.2, 0., &[0.]).unwrap();
+            if !pad.released() {
+                pull = pull.max(pad.line()[0]);
+                held += 1;
+            }
+            assert!(held < 24000, "the wire was never let go");
+        }
+        assert_eq!(pad.force(), [0.; 2]);
+        let ring: Vec<_> = (0..24000)
+            .map(|_| rig.advance(0.2, 0., &[0.]).unwrap().force_n[0])
+            .collect();
+        (pull, ring)
+    };
+    let fundamental = 0.5 / LINE.length_m * (LINE.tension_n / LINE.kg_per_m).sqrt();
+    let fourth = |ring: &[f64]| {
+        (-3..=3)
+            .map(|d| {
+                let hz = 4. * fundamental + 2. * f64::from(d);
+                let (mut re, mut im) = (0., 0.);
+                for (i, f) in ring.iter().enumerate() {
+                    let window = (PI * i as f64 / ring.len() as f64).sin().powi(2);
+                    let (s, c) = (2. * PI * hz * i as f64 / RATE).sin_cos();
+                    re += window * f * c;
+                    im += window * f * s;
+                }
+                re.hypot(im)
+            })
+            .fold(0., f64::max)
+    };
+    let mut before = 0.;
+    for hook in [0.002, 0.004, 0.006] {
+        let (pull, ring) = flick(hook, 0.25);
+        // A deeper reach takes the wire further before it is lost.
+        assert!(pull > before + 3e-4 && pull < 0.008, "{hook}: {pull}");
+        before = pull;
+        let (node, sounding) = (fourth(&ring), fourth(&flick(hook, 0.2).1));
+        assert!(node < 0.1 * sounding, "{hook}: {node} {sounding}");
+    }
 }

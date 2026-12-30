@@ -34,6 +34,17 @@ advances the contact, with rebound arrested at zero compression. The
 backing is fixed and tangential slip is absent. G1 checks both stress
 and momentum during loading and release of a 3 N switch.
 
+For a line across the round pad, such as a cable plucked by a passing
+finger or a thread drawn over a fingertip, use `pass`. Give the place of the
+line from the centre of the pad (m), along the approach and across it. The
+caller keeps the place of contact round the pad (m), zero at first. The
+result is the force on the line (N) in both directions and along the line.
+The line is held while that force stays inside the friction cone and
+slides round the pad once it runs further from the centre than the radius
+times the sine of the friction angle. The approach points from the centre to
+the side of the line. A place of contact beyond half a turn from it is not
+resolved. G1 carries a cable to the edge of the cone, G3 turns the axes.
+
 G0 checks relaxation, separation and slip. G1 checks the reaction and
 creep of the opposing grip under a prescribed load. G3 checks unloading
 and changes in flexor tone. Fixed-order scalar arithmetic, no allocation
@@ -304,7 +315,7 @@ Layer L3 standalone biomechanics crate (`[workspace]` isolated from the main wor
 
 ## Public types and semantics
 
-- `digit::Digit` (`pad`, `support`, `support_motion`) and `rocker::Reach` for 3-link digit contact and pivoted-bar actuation.
+- `digit::Digit` (`pad`, `pass`, `support`, `support_motion`) and `rocker::Reach` for 3-link digit contact and pivoted-bar actuation.
 - `flexion::Press`, `flexion::PaddedLever`, `flexion::Opening`, and `normal_press` (`support_loads`) for single-normal constrained finger/lever mechanics.
 - `press::Finger`, `press::Motion`, `press::Flexor`, `press::grasp::Handle`, and `limb::STUDY_ARM` for multi-finger grasp and opposed contact.
 - `airway::Thorax`, `airway::Lip`, `airway::OralSeal`, `airway::BuccalReservoir`, `pinch::Pinch`, `respiration::OpenBreath`, and `respiration::FreeBreath` for coupled respiratory/oral mechanics.

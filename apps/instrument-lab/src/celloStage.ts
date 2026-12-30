@@ -7,6 +7,8 @@ import type { Stroke } from "./celloTrace";
 import type { PerformanceFrame } from "./celloPrelude";
 import type { Digit, Gesture } from "./celloPlayer";
 import { anatomy, type Posture } from "./celloAnatomy";
+/** A string held aside: how far from the bridge (m) and by how much. */
+type Drawn={at:number;by:T.Vector3}|undefined;
 import { seatedHands, type Layer } from "./celloHands";
 import { behindPlayer, cellist, STAND, UPRIGHT } from "./celloSeat";
 import { alongGrain, plateVelocity, type PlateModes, type Air } from "./celloAcoustics";
@@ -594,10 +596,10 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
     metal.emissive.set(0x72ffe1);
     metal.emissiveIntensity=0;
     const span=rod(parent,nut,b,r,r,metal);
-    // Up to four fingers may bear on one string. Each additional
-    // bearing divides the speaking line without moving either end.
+    // Up to four fingers may bear on one string and a fifth pluck it.
+    // Each divides the speaking line without moving either end.
     const pieces=[span];
-    for(let j=0;j<4;j++){
+    for(let j=0;j<5;j++){
       const part=span.clone();
       part.visible=false;
       parent.add(part);
@@ -922,7 +924,7 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
     }
   }
   const yAxis=v(0,1,0);
-  function stopStrings(p?:Posture){
+  function stopStrings(p?:Posture,drawn?:Drawn[]){
     wires.forEach(({pieces},i)=>{
       const nut=nuts[i]!, bridge=notches[i]!, length=nut.distanceTo(bridge);
       const path=[nut];
@@ -935,6 +937,8 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
           path.push(nut.clone().lerp(bridge,t).addScaledVector(p.up,-probe.travel));
         }
       }
+      const aside=drawn?.[i];
+      if(aside)path.push(bridge.clone().lerp(nut,aside.at/length).add(aside.by));
       path.push(bridge);
       pieces.forEach((span,j)=>{
         span.visible=j+1<path.length;
@@ -947,7 +951,7 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
     });
   }
   let distance=stroke.bowDistance;
-  function perform(frame:Pick<PerformanceFrame,"crossing"|"stops">,shares?:number[],p?:Posture,station?:number) {
+  function perform(frame:Pick<PerformanceFrame,"crossing"|"stops">,shares?:number[],p?:Posture,station?:number,drawn?:Drawn[]) {
     if(station!==undefined && distance!==station){
       distance=station;
       wireOrder.forEach((j,i)=>{
@@ -967,7 +971,7 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
     bow.position.copy(contact);
     bow.rotation.y = T.MathUtils.lerp(angles[j]!,angles[j+1]!,2*frame.crossing-j);
     for (const tip of tips) tip.visible=false;
-    stopStrings(p);
+    stopStrings(p,drawn);
     if(stroke.bowDistance)stick.scale.x=(p ? -1 : 1)*.61/.65;
     if(p){
       // Audience left is the seated player's right. CEL1 follows

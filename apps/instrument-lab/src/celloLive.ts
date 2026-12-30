@@ -462,6 +462,7 @@ function idle(tail=0){
   probes=undefined;
   refresh();
 }
+let plucking=false,strongest=0;
 function refresh(){
   // Queue the pose on the same animation tick as the meters. The audio
   // thread may deliver several packets before that tick. Show the latest.
@@ -470,9 +471,11 @@ function refresh(){
   drawing=requestAnimationFrame(()=>{
     drawing=0;
     const p=probes;
-    let total=0,heat=0;
+    let total=0,heat=0,pluck=0;
     for(let i=0;i<4;i++){
       let load=0;
+      const finger=p ? Math.hypot(p[160+6*i]!,p[161+6*i]!) : 0;
+      pluck=Math.max(pluck,finger);
       for(let j=2*i;j<2*i+2;j++){
         const f=p?.[76+j]??0;
         load+=f;
@@ -482,7 +485,7 @@ function refresh(){
       values[i]!.textContent=load.toFixed(2)+" N";
       heat=Math.max(heat,p?.[7*i+5]??0);
       const stop=p && p[7*i]!>0 ? Math.round(-12*Math.log2(p[7*i]!)) : 0;
-      buttons[i]!.forEach((b,j)=>b.classList.toggle("sounding",load>.001 && j===stop));
+      buttons[i]!.forEach((b,j)=>b.classList.toggle("sounding",load+finger>.001 && j===stop));
     }
     $("bearing").textContent=total.toFixed(2)+" N";
     const grip=p??body.idle;
@@ -490,6 +493,12 @@ function refresh(){
     $("support").textContent=grip[141]!.toFixed(2)+" N";
     $("pressing").textContent=grip[105]!.toFixed(2)+" N";
     $("heat").textContent=heat.toFixed(1)+" K";
+    // A pluck can span two packets. Show its strongest pull.
+    if(pluck){
+      strongest=plucking ? Math.max(strongest,pluck) : pluck;
+      $("pluck").textContent=strongest.toFixed(1)+" N";
+    }
+    plucking=pluck>0;
     $("station").textContent=p ? (1000*p[4]!).toFixed(1)+" mm" : "—";
     $("draw").textContent=(p?.[1]??0).toFixed(3)+" m/s";
     fingers();

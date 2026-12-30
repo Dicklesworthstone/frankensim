@@ -392,4 +392,37 @@ impl Digit {
         state[7] = f / shear;
         [normal, f, g]
     }
+
+    /// Carry the round pad past a line lying along the digit's third
+    /// axis: a cable plucked by a passing finger, a thread drawn over
+    /// a fingertip, the edge of a belt. `line` is where the line runs,
+    /// in metres from the pad's centre, along the approach and across
+    /// it. `arc` is the place of contact round the pad (m), kept by the
+    /// caller, and `stretch` the trial shear along the line as in
+    /// `pad_spatial`. Returns the force ON the line in the same three
+    /// directions, in N.
+    ///
+    /// A line is held while the force on it stays inside the friction
+    /// cone. One that passes further than `radius() * sin(atan(friction))`
+    /// from the centre slides round the pad and is lost. No time or
+    /// displacement of release is an input.
+    ///
+    /// The approach must point from the centre to the line's side, as
+    /// the place of contact is measured from there, up to half a turn.
+    pub fn pass(
+        &self,
+        dt: f64,
+        state: &mut [f64],
+        line: [f64; 2],
+        arc: &mut f64,
+        stretch: f64,
+    ) -> Vec3 {
+        let r = self.radius();
+        let [p, q] = line;
+        let distance = p.hypot(q).max(1e-10);
+        let place = r * q.atan2(p);
+        let [n, f, g] = self.pad_spatial(dt, state, r - distance, *arc - place, stretch);
+        *arc = place;
+        [(p * n - q * f) / distance, (p * f + q * n) / distance, g]
+    }
 }

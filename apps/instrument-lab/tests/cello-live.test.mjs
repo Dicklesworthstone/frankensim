@@ -4,7 +4,8 @@ import assert from "node:assert/strict"
 import {readFileSync,readdirSync} from "node:fs"
 import {runInNewContext} from "node:vm"
 import {CelloKeys} from "../src/celloLiveKeys.ts"
-import {stoppingMotion} from "../src/celloLiveHands.ts"
+import {liveHands,stoppingMotion} from "../src/celloLiveHands.ts"
+import {anatomy} from "../src/celloAnatomy.ts"
 import {decodeMidiExpression} from "../src/live/midiInput.ts"
 
 const bow={speed:.40,force:1,station:59,vibrato:.35,finger:1,articulation:"auto",rate:9}
@@ -142,6 +143,16 @@ test("G3 CC 92 varies the rate on a held stroke, CC 68 takes the next note",()=>
   assert.equal(voice().rate,9)
 })
 
+test("G3 a plucked note stays plucked under the legato pedal and the tremolo wheel",()=>{
+  const {input,last}=keyboard("pizzicato")
+  const a=input("keys")
+  for(const [control,note] of [[92,51],[68,53]]){
+    a.send(0xb0,control,127)
+    a.send(0x91,note,90)
+    assert.equal(last().voices[0].articulation,"pizzicato")
+  }
+})
+
 const page={skip:dir?false:"Set CELLO_LIVE_DIR to a built cello/play directory"}
 // The page carries the gold strings' groove stiffness (N/m) and their heat
 // uptake (W √s/(m² K)) beside the card, as cello_live exported them.
@@ -175,7 +186,7 @@ function assembly(kind){
 function worklet(processorOptions){
   let packet
   const clock={sampleRate:48000,currentFrame:0,
-    AudioWorkletProcessor:class{port={postMessage(data){if(data.length===156)packet=data}}},
+    AudioWorkletProcessor:class{port={postMessage(data){if(data.length===180)packet=data}}},
     registerProcessor(name,C){assert.equal(name,"castelbarco");clock.unit=new C({processorOptions})}}
   runInNewContext(readFileSync(new URL("../src/celloLive.worklet.js",import.meta.url),"utf8"),clock)
   return {v:clock.unit.v,pose:()=>packet,send:data=>clock.unit.port.onmessage({data}),render(n){
@@ -575,6 +586,139 @@ test("G3 a controller disconnect cancels only its own pending tap",page,()=>{
   a.reset();deliver()
   unit.render(5)
   assert.equal(unit.v.landed(),0)
+})
+// Six numbers for each string: the middle of the pad and the pulled string,
+// along the bow toward the hand and away from the strings (m), and the pull (N).
+const plucked=v=>new Float32Array(v.memory.buffer,v.pluck(),24)
+test("G3 a plucked string slips off the finger by its own pull, and no hair touches it",page,()=>{
+  // F3 on the wooden body has a test of its own below.
+  for(const kind of ["wood","gold"])for(const [note,velocity] of [[38,60],[46,95],[kind==="gold"?53:55,95],[60,127]]){
+    const {v,send,render}=worklet(instrument(kind))
+    const key=keyboard("pizzicato",[36,43,50,kind==="gold"?52:57]).input("keys")
+    const hair=new Float32Array(v.memory.buffer,v.buffer(),8*135)
+    const request=key.send(0x90,note,velocity),i=request.voices[0].wire
+    send({type:"gesture",frame:0,request})
+    let pull=0,aside=0,touched=0,left=-1
+    const forces=[]
+    for(let ms=0;ms<900;ms++){
+      const out=render(48)
+      forces.push(out[i].slice())
+      const [,,x,y,f,g]=plucked(v).subarray(6*i,6*i+6)
+      const force=Math.hypot(f,g)
+      if(force>0){
+        touched++
+        assert.ok(left<0,"the string is caught again")
+        pull=Math.max(pull,force)
+        aside=Math.max(aside,Math.hypot(x,y))
+      }else if(touched&&left<0)left=ms
+      for(let j=0;j<8;j++)assert.equal(hair[(4+(j>>1))*135+128+(j&1)],0,"no force on the hair")
+    }
+    const name=kind+" note "+note+": "+[pull,1000*aside,touched,left].map(x=>x.toFixed(2))
+    assert.ok(pull>.3&&pull<8,name)
+    assert.ok(aside>2e-4&&aside<.007,name)
+    assert.ok(touched>=5&&touched<60&&left>0&&left<450,name)
+    assert.equal(v.landed(),1<<i,name)
+    const free=Float32Array.from(forces.slice(left+40,left+240).flatMap(x=>[...x]))
+    checkFundamental(free,440*2**((note-69)/12))
+  }
+})
+test("G3 the wooden body takes the fundamental of a plucked F3 and gives some of it back",page,()=>{
+  // The wolf of a cello. The string is the same on both bodies; the heavy
+  // golden one hardly moves at 175 Hz and leaves the note to the string's own
+  // loss: what the card takes from it at either end, once a period.
+  const hz=440*2**((53-69)/12),n=Math.round(6*48000/hz)
+  const course=kind=>{
+    const body=instrument(kind),{v,send,render}=worklet(body)
+    const key=keyboard("pizzicato",[36,43,50,kind==="gold"?52:57]).input("keys")
+    const request=key.send(0x90,53,95),i=request.voices[0].wire
+    assert.equal(i,2)
+    const row=new Float64Array(body.card,8*(18+18*i),18),own=-20*Math.log10(row[14]*row[16])*hz
+    send({type:"gesture",frame:0,request})
+    let left=-1,touched=false
+    const force=[]
+    for(let ms=0;ms<450;ms++){
+      force.push(...render(48)[i])
+      const [,,,,f,g]=plucked(v).subarray(6*i,6*i+6)
+      if(Math.hypot(f,g)>0)touched=true
+      else if(touched&&left<0)left=ms
+    }
+    return [10,120,220].map(ms=>{
+      let re=0,im=0
+      for(let k=0;k<n;k++){
+        const f=force[48*(left+ms)+k]*(1-Math.cos(2*Math.PI*k/n)),phase=2*Math.PI*k*hz/48000
+        re+=f*Math.cos(phase)
+        im+=f*Math.sin(phase)
+      }
+      return 10*Math.log10(re*re+im*im)+own*(ms-10)/1000
+    })
+  }
+  const wood=course("wood"),gold=course("gold")
+  assert.ok(wood[0]-wood[1]>6&&wood[2]-wood[1]>2,"wood "+wood.map(x=>x.toFixed(1)))
+  assert.ok(Math.abs(gold[0]-gold[1])<2&&Math.abs(gold[0]-gold[2])<2,"gold "+gold.map(x=>x.toFixed(1)))
+})
+test("G3 a finger comes back before it plucks the same string again",page,()=>{
+  const {v,send,render}=worklet(instrument("wood")),key=keyboard("pizzicato").input("keys")
+  const strike=()=>send({type:"gesture",frame:0,request:key.send(0x90,53,95)})
+  strike()
+  const passes=[]
+  let asked=false
+  for(let ms=0;ms<900;ms++){
+    render(48)
+    const near=plucked(v).subarray(12,14).some(x=>x!==0)
+    if(near&&passes.at(-1)?.[1]!==ms-1)passes.push([ms,ms])
+    else if(near)passes.at(-1)[1]=ms
+    if(near&&!asked){asked=true;strike()}
+  }
+  assert.equal(passes.length,2)
+  const [[a,b],[c]]=passes
+  assert.ok(c-b>=b-a-1,"the way back takes as long as the pull")
+})
+test("G3 a short tap waits for the hand that comes from the end of the bow",page,()=>{
+  const {v,send,render}=worklet(instrument("wood"))
+  const bowed=keyboard("auto").input("keys"),key=keyboard("pizzicato").input("keys")
+  send({type:"gesture",frame:0,request:bowed.send(0x90,53,95)})
+  const arm=()=>new Float32Array(v.memory.buffer,v.buffer(),1080)[131]
+  for(let ms=0;ms<3000&&(ms<200||arm()>.12);ms+=5)render(240)
+  send({type:"gesture",frame:0,request:bowed.send(0x80,53,0)})
+  render(4800)
+  send({type:"gesture",frame:0,request:key.send(0x90,55,95)})
+  render(960)
+  send({type:"gesture",frame:0,request:key.send(0x80,55,0)})
+  let pull=0
+  for(let ms=0;ms<800;ms++){
+    render(48)
+    pull=Math.max(pull,Math.hypot(...plucked(v).subarray(16,18)))
+  }
+  assert.ok(pull>.3,"plucked with "+pull+" N")
+})
+test("G1 the drawn index finger is where the solver has its pad, on all four strings",page,()=>{
+  const body=assembly("wood"),mount=liveHands(body)
+  const [r,at]=[1.7*body.pluck.finger[17],body.pluck.at]
+  const point=([x,y,z])=>[x,z,-y]
+  for(const note of [38,46,53,60]){
+    const {send,render,pose}=worklet(instrument("wood")),key=keyboard("pizzicato").input("keys")
+    const request=key.send(0x90,note,95),i=request.voices[0].wire
+    send({type:"gesture",frame:0,request})
+    let seen=0
+    // A packet every 5 ms, so that several fall into one pull.
+    for(let ms=0;ms<400;ms+=5){
+      if(pose())send(pose())
+      render(240)
+      const p=pose()
+      if(!p||!(p[156+6*i]||p[157+6*i]))continue
+      seen++
+      const g=mount(p),{right,stick,out}=anatomy(g)
+      const [nut,end]=[body.nut[i],body.bridge[i]].map(point)
+      const t=1-at/body.wires[i].length
+      const string=nut.map((x,j)=>x+(end[j]-x)*t)
+      const pad=right.digits[0].tip.toArray().map((x,j)=>x-string[j])
+      const along=-pad.reduce((s,x,j)=>s+x*stick.toArray()[j],0)
+      const up=pad.reduce((s,x,j)=>s+x*out.toArray()[j],0)+r
+      assert.ok(Math.hypot(along-p[156+6*i],up-p[157+6*i])<1e-6,note+" at "+ms+" ms")
+      for(const digit of [...g.left,...g.right])assert.ok(digit.angles.every(Number.isFinite))
+    }
+    assert.ok(seen,"the finger was seen on string "+i)
+  }
 })
 test("G2 the hall behind the player is the one in which both ears hear the cello",page,()=>{
   const assets=dir+"/assets/"

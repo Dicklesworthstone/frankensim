@@ -1,4 +1,4 @@
-const strokes={auto:0,detache:1,martele:2,staccato:3,portato:4,tremolo:5,spiccato:6}
+const strokes={auto:0,detache:1,martele:2,staccato:3,portato:4,tremolo:5,spiccato:6,pizzicato:7}
 const tail=6*48000
 // A shared physical ribbon and one hand. There is one persistent
 // instrument per AudioContext. The eight outputs are forces in newtons.
@@ -13,10 +13,13 @@ class CelloProcessor extends AudioWorkletProcessor {
       : guides?.length===4 && v.init_rolling(card.byteLength,effusivity,...guides)
     if (!ok || !v.twist_cycles()) throw Error("Unresolved mechanical assembly")
     v.musician(1)
-    // 38 values of the hand, then six of the bow it holds.
-    if (grip.byteLength!==352) throw Error("Invalid grip card")
+    // 38 values of the hand, then six of the bow it holds, 27 of the
+    // finger that plucks and its distance from the bridge.
+    if (grip.byteLength!==576) throw Error("Invalid grip card")
     new Uint8Array(v.memory.buffer,v.card(),304).set(new Uint8Array(grip,0,304))
-    if (!v.grasp(304,0) || !v.suspension(...new Float64Array(grip,304))) throw Error("Unresolved grip")
+    if (!v.grasp(304,0) || !v.suspension(...new Float64Array(grip,304,6))) throw Error("Unresolved grip")
+    new Uint8Array(v.memory.buffer,v.card(),216).set(new Uint8Array(grip,352,216))
+    if (!v.pluck_with(216,new Float64Array(grip,568,1)[0])) throw Error("Unresolved finger")
     v.pad_twist(true)
     // After a pause let the hand settle on the strings without
     // stopping them against the fingerboard. Leave the room ringing.
@@ -28,7 +31,9 @@ class CelloProcessor extends AudioWorkletProcessor {
     this.output=new Float32Array(v.memory.buffer,v.buffer(),8*135)
     this.pose=new Float32Array(v.memory.buffer,v.pose(),48)
     this.limbs=new Float32Array(v.memory.buffer,v.limbs(),68)
-    this.packet=new Float32Array(156)
+    this.finger=new Float32Array(v.memory.buffer,v.pluck(),24)
+    this.pull=new Float32Array(8)
+    this.packet=new Float32Array(180)
     this.loads=new Float64Array(8)
     this.active=[null,null,null,null]
     this.desired=[null,null,null,null]
@@ -148,7 +153,7 @@ class CelloProcessor extends AudioWorkletProcessor {
     // A pitch change can carry the same alternating arm motion.
     // A stopped stroke needs a fresh draw.
     const joined=!detached && !modeChanged && this.running!==0 &&
-      ![strokes.martele,strokes.staccato,strokes.spiccato].includes(this.stroke)
+      ![strokes.martele,strokes.staccato,strokes.spiccato,strokes.pizzicato].includes(this.stroke)
     for (let i=0;i<4;i++) {
       const a=this.active[i]
       if (!a) continue
@@ -184,7 +189,9 @@ class CelloProcessor extends AudioWorkletProcessor {
         else this.v.note(i,v.stop,1,slide)
         if (!slide) {
           this.waiting|=1<<i
-          this.earliest[i]=now+19200
+          // From the end of the bow the hand needs .5 s to the string
+          // that it plucks.
+          this.earliest[i]=now+(kind===strokes.pizzicato ? 38400 : 19200)
           const tap=this.retake[i]
           this.retake[i]=null
           if (tap && tap.lift>=0) {
@@ -232,6 +239,18 @@ class CelloProcessor extends AudioWorkletProcessor {
       if (this.waiting) size=Math.min(size,1+((4-this.phase)&3))
       if (!this.v.render(size)) { this.port.postMessage("fault"); return false }
       this.phase=(!this.running && now+size===this.until) ? 0 : (this.phase+size)&3
+      if (this.stroke===strokes.pizzicato) {
+        // The finger is on a string for some hundredths of a second.
+        // Keep its strongest pull until the next packet.
+        this.v.pluck()
+        for (let i=0;i<4;i++) {
+          const f=this.finger[6*i+4], g=this.finger[6*i+5]
+          if (Math.hypot(f,g)>Math.hypot(this.pull[2*i],this.pull[2*i+1])) {
+            this.pull[2*i]=f
+            this.pull[2*i+1]=g
+          }
+        }
+      }
       moved=true
       for (let i=0;i<8;i++) {
         const out=outputs[i][0]
@@ -265,6 +284,10 @@ class CelloProcessor extends AudioWorkletProcessor {
       p[153]=this.v.inclination()
       p[154]=this.v.tip_flex()
       p[155]=this.v.crossing_m()
+      this.v.pluck()
+      p.set(this.finger,156)
+      for (let i=0;i<4;i++) p.set(this.pull.subarray(2*i,2*i+2),160+6*i)
+      this.pull.fill(0)
       this.port.postMessage(p,[p.buffer])
       this.packet=null
       this.meter=1600
