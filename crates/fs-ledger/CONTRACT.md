@@ -30,6 +30,8 @@ validation.
   built from the shipped DDL — sqlite_master SQL text (covers STRICT,
   CHECKs, and foreign keys) plus per-table `PRAGMA table_info` (name,
   declared type, not-null, default, primary key) and index presence.
+  Whitespace and the words `IF NOT EXISTS` do not count: earlier versions
+  of the database engine stored them and later ones do not.
   Divergence refuses with structured `LedgerSchemaMismatch { claimed_version,
   violations }` BEFORE any migration runs, so `CREATE TABLE IF NOT EXISTS`
   can never launder an alien or mangled schema into a labeled one. RECOVERY

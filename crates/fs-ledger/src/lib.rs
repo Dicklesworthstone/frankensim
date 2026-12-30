@@ -2833,13 +2833,25 @@ fn int_from_usize(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
+/// One spelling for a stored definition. Earlier versions of the database
+/// engine kept the words `IF NOT EXISTS` in it and later ones drop them, as
+/// SQLite does; they say nothing about the object itself.
 fn normalize_schema_sql(sql: &str) -> String {
     let collapsed = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.starts_with("CREATE TRIGGER IF NOT EXISTS ") {
-        collapsed.replacen("CREATE TRIGGER IF NOT EXISTS ", "CREATE TRIGGER ", 1)
-    } else {
-        collapsed
+    for head in [
+        "CREATE TABLE ",
+        "CREATE INDEX ",
+        "CREATE UNIQUE INDEX ",
+        "CREATE TRIGGER ",
+    ] {
+        if let Some(object) = collapsed
+            .strip_prefix(head)
+            .and_then(|rest| rest.strip_prefix("IF NOT EXISTS "))
+        {
+            return format!("{head}{object}");
+        }
     }
+    collapsed
 }
 
 const LEDGER_IDENTITY_GUARDS: [(&str, &str); 3] = [
@@ -9830,6 +9842,30 @@ mod tests {
         let envelope_b = (Some(7_i64), Some(identity_test_hash(8)), 9_i64, 10_i64);
         assert_ne!(envelope_a, envelope_b);
         assert_eq!(base, ledger_vcs_commit_envelope_identity(&source));
+    }
+
+    /// A ledger written while the engine still stored `IF NOT EXISTS` holds
+    /// the same objects, and only those words are forgiven.
+    #[test]
+    fn a_stored_definition_is_the_same_with_and_without_if_not_exists() {
+        let mut forgiven = 0;
+        for ddl in schema::MIGRATIONS.iter().copied().flatten().copied() {
+            let stored_today = ddl.replacen("IF NOT EXISTS ", "", 1);
+            assert_eq!(
+                normalize_schema_sql(ddl),
+                normalize_schema_sql(&stored_today)
+            );
+            forgiven += usize::from(ddl != stored_today);
+        }
+        assert!(forgiven > 100, "only {forgiven} definitions were compared");
+        assert_ne!(
+            normalize_schema_sql("CREATE TABLE IF NOT EXISTS t(a INTEGER)"),
+            normalize_schema_sql("CREATE TABLE t(a TEXT)")
+        );
+        assert_ne!(
+            normalize_schema_sql("CREATE UNIQUE INDEX IF NOT EXISTS i ON t(a)"),
+            normalize_schema_sql("CREATE INDEX i ON t(a)")
+        );
     }
 
     #[test]
