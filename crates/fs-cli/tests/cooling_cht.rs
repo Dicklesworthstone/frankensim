@@ -477,7 +477,22 @@ fn material_sources_refuse_ambiguous_overrides_and_unsupported_reference_states(
         thermal_pack(1.0, 10.0),
     )
     .unwrap();
-    assert_ne!(run(&path).0, 0);
+    let (code, _, error) = run(&path);
+    assert_ne!(code, 0);
+    assert!(error.contains("only for T from 290 to 350"), "{error}");
+    // NIST's cryogenic page of 304 stainless steel publishes no density.
+    let shipped = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/assemblies/packs/stainless-304-nist-cryogenic.fsmcdpk");
+    let no_density = SOURCED_SOLID.replace("PACK", "nist.fsmcdpk").replace(
+        r#""name":"T","value":"300 K","kind":"legacy""#,
+        r#""name":"temperature","value":"290 K","kind":"absolute-temperature""#,
+    );
+    let path = scratch("solid-without-density.json", &no_density);
+    std::fs::copy(shipped, path.with_file_name("nist.fsmcdpk")).unwrap();
+    let (code, _, error) = run(&path);
+    assert_ne!(code, 0);
+    let said = "the card `stainless-304-nist-cryogenic` has no density;";
+    assert!(error.contains(said), "{error}");
     let override_scene = SOURCED_SOLID.replace("PACK", "domain.fsmcdpk").replace(
         r#""name":"body","source""#,
         r#""name":"body","conductivity_w_m_k":99,"source""#,

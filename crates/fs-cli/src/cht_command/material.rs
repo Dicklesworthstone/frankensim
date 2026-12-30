@@ -10,7 +10,7 @@ use std::path::Path;
 use fs_lbm::conjugate::{Voxel, VoxelDomain};
 use fs_lbm::material::conjugate::MaterialChtFluid;
 use fs_lbm::material::conjugate::solid::SolidConductivityLaw;
-use fs_matdb::{NormalizedMaterialCardPack, QueryPoint};
+use fs_matdb::{MatDbError, NormalizedMaterialCardPack, QueryPoint};
 use fs_material::fluid_transport::{FluidTransport, FluidTransportState};
 use fs_material::gas_species::input::packs::{
     MAX_RECORD_BYTES, MAX_SOURCE_BYTES, MAX_SOURCE_PACK_BYTES, SourcePackBytes, read_source_packs,
@@ -23,15 +23,15 @@ use fs_material::liquid::{
 };
 use fs_material::liquid_temperature::{LiquidTemperatureLaw, LiquidViscosityBasis};
 use fs_material::state_point::{
-    DENSITY_PROPERTY, MaterialPropertySelection, ResolvedMaterialStatePoint,
-    SPECIFIC_HEAT_CAPACITY_DIMS, SPECIFIC_HEAT_CAPACITY_PROPERTY, ScalarAdmissibility,
-    ScalarPropertyRequirement, THERMAL_CONDUCTIVITY_DIMS, THERMAL_CONDUCTIVITY_PROPERTY,
-    resolve_material_state_point,
+    DENSITY_PROPERTY, MaterialPropertySelection, MaterialStatePointError,
+    ResolvedMaterialStatePoint, SPECIFIC_HEAT_CAPACITY_DIMS, SPECIFIC_HEAT_CAPACITY_PROPERTY,
+    ScalarAdmissibility, ScalarPropertyRequirement, THERMAL_CONDUCTIVITY_DIMS,
+    THERMAL_CONDUCTIVITY_PROPERTY, resolve_material_state_point,
 };
 use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 use fs_qty::{Density, QuantitySpec};
 
-use super::{FluidProperties, J, Result, Scene, SolidMaterial, bad, field, quote};
+use super::{Failure, FluidProperties, J, Result, Scene, SolidMaterial, bad, field, quote};
 
 pub(super) enum FluidSource {
     Gas {
@@ -272,6 +272,49 @@ pub(super) fn fluid(
     }
 }
 
+/// A lookup the card refused, in the terms of the author's file: every property
+/// the card lacks, or the conditions its values for one property hold at.
+fn unresolved(
+    pack: &NormalizedMaterialCardPack,
+    needed: &[ScalarPropertyRequirement],
+    error: &MaterialStatePointError,
+) -> Failure {
+    let MaterialStatePointError::Query { property, source } = error else {
+        return bad(error.to_string());
+    };
+    let (card, claims) = (pack.pack_id(), pack.card().claims());
+    let missing: Vec<&str> = needed
+        .iter()
+        .map(ScalarPropertyRequirement::name)
+        .filter(|name| claims.claims_for(name).is_empty())
+        .collect();
+    if !missing.is_empty() {
+        return bad(format!(
+            "the card `{card}` has no {}; take a card that has it, or give the material's numbers instead of `source`",
+            missing.join(" and no ")
+        ));
+    }
+    if !matches!(
+        source,
+        MatDbError::NoClaimInDomain { .. } | MatDbError::AxisQuantityMismatch { .. }
+    ) {
+        return bad(format!("the card `{card}`: {source}"));
+    }
+    let ranges: Vec<String> = claims
+        .claims_for(property)
+        .iter()
+        .map(|(_, claim)| {
+            let bounds = claim.validity.bounds().iter();
+            let words = bounds.map(|(axis, (lo, hi))| format!("{axis} from {lo} to {hi}"));
+            words.collect::<Vec<_>>().join(", ")
+        })
+        .collect();
+    bad(format!(
+        "the card `{card}` gives {property} only for {} (SI units); `state` must name each of these with a value in its range and the `kind` it is stated in",
+        ranges.join(", or for ")
+    ))
+}
+
 pub(super) fn solid(
     value: &J,
     base: &Path,
@@ -353,7 +396,7 @@ pub(super) fn solid(
         &requirements,
         MaterialPropertySelection::SingleClaimOnly,
     )
-    .map_err(|error| bad(error.to_string()))?;
+    .map_err(|error| unresolved(&pack, &requirements, &error))?;
     admit_static(&state)?;
     if let Some(axis) = &temperature_axis {
         SolidConductivityLaw::try_new(
