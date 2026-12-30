@@ -37,6 +37,7 @@ mod assessment;
 
 #[path = "study_elasticity/stiffness_limit.rs"]
 mod stiffness_limit;
+pub(crate) use stiffness_limit::words as limit_words;
 
 #[path = "study_elasticity/field_export.rs"]
 mod field_export;

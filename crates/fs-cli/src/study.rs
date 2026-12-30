@@ -21,6 +21,7 @@ mod thermal;
 mod truss;
 #[path = "study_uncertainty.rs"]
 mod uncertainty;
+pub(crate) use elasticity::limit_words;
 pub(crate) use uncertainty::{PreparedStudy, StudyPins, read_input_snapshot};
 
 #[allow(clippy::large_enum_variant)]

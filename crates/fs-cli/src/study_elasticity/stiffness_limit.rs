@@ -385,6 +385,41 @@ pub(super) fn text(receipt: &str) -> String {
     out
 }
 
+/// The assessment in a study report for a reader: the design's compliance off the finer grids, and how far it is from the
+/// lower limit. Each is `None` where the report has no such number.
+pub(crate) fn words(report: &JsonValue) -> [Option<String>; 2] {
+    let read = |path: &[&str]| report.path(path).and_then(JsonValue::as_f64);
+    let design = |key| read(&["design_compliance", key]);
+    let margin = read(&[
+        "design_compliance",
+        "error_terms",
+        "discretization_cut_cells_and_quadrature_j",
+    ]);
+    let compliance = design("estimate_j").zip(margin).map(|(value, margin)| {
+        format!(
+            "compliance about {} J, give or take {} J, by the trend of finer grids",
+            near(value),
+            high(margin)
+        )
+    });
+    let above = |end| read(&["design_compliance", "above_limit_percent", end]);
+    let limit = read(&["compliance_limit", "lower_limit_j"]).map(|limit| {
+        let proved = format!(
+            "no shape with this much material can get below {} J under this load, proved for the flat problem",
+            low(limit)
+        );
+        match above("from").zip(above("to")) {
+            Some((from, to)) => format!(
+                "{proved}; this one is {:.0} to {:.0} % above that",
+                from.floor(),
+                to.ceil()
+            ),
+            None => proved,
+        }
+    });
+    [compliance, limit]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

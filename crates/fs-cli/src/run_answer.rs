@@ -270,13 +270,20 @@ fn shape_report(ledger: &Path, run: &str) -> Option<JsonValue> {
 fn shape_lines(report: &JsonValue, capped: bool, run: &str, ledger: &str) -> Vec<String> {
     let number = |key: &str| report.f64_field(key);
     let mut lines = Vec::new();
-    match number("final_compliance_j") {
-        Some(joules) => lines.push(format!(
+    let [better, limit] = crate::study::limit_words(report);
+    match (number("final_compliance_j"), better) {
+        // The study's own grid makes thin members too stiff, so the estimate from finer grids comes first.
+        (Some(joules), Some(better)) => lines.push(format!(
+            "the last shape: {better} ({} on the study's own grid); it is the work of the load, a stiffer shape has less",
+            amount(joules, "J")
+        )),
+        (Some(joules), None) => lines.push(format!(
             "the last shape: compliance {}, the work of its load; a stiffer shape has less",
             amount(joules, "J")
         )),
-        None => lines.push("no shape was solved".to_owned()),
+        (None, _) => lines.push("no shape was solved".to_owned()),
     }
+    lines.extend(limit);
     if let Some(area) = number("final_material_area_m2") {
         let asked = number("volume_target_m2")
             .map(|asked| format!(", the file asks for {}", amount(asked, "m^2")))
@@ -1462,6 +1469,21 @@ mod tests {
             "{paused:?}"
         );
         assert!(lines("completed", false)[2].contains("a better shape may exist"));
+        // The numbers of examples/marquee/bracket-2d.fsim.
+        let judged = JsonValue::parse(
+            r#"{"status":"completed","iterations_completed":32,"target_iterations":32,"final_compliance_j":11.954025,
+                "compliance_limit":{"lower_limit_j":10.487244},
+                "design_compliance":{"estimate_j":13.210132,"above_limit_percent":{"from":20.80765,"to":31.11996},
+                "error_terms":{"discretization_cut_cells_and_quadrature_j":0.5407385}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            shape_lines(&judged, false, "r", "l")[..2],
+            [
+                "the last shape: compliance about 13.21 J, give or take 0.55 J, by the trend of finer grids (11.95 J on the study's own grid); it is the work of the load, a stiffer shape has less",
+                "no shape with this much material can get below 10.487 J under this load, proved for the flat problem; this one is 20 to 32 % above that",
+            ]
+        );
         assert!(lines("constraint-unmet", false)[2].contains("`:max-iterations`"));
         let none =
             JsonValue::parse("{\"status\":\"budget-exhausted\",\"final_compliance_j\":null}")
