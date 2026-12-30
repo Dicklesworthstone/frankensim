@@ -15,6 +15,7 @@ yield to the sound, and there is no loss in the air.
 Phases follow exp(i w t). `fs_bem`'s open screens solve the same problem
 with a continuous difference on triangles, but refuse walls that branch.
 """
+from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property
 
 import numpy as np
@@ -26,9 +27,10 @@ GAUSS = (-3**-.5, 3**-.5)
 class ThinWalls:
     """Rectangles given by centre and two half edges (rows of x, y, z in metres).
 
-    The positive side is that of `half_u` x `half_v`.
+    The positive side is that of `half_u` x `half_v`. The rows of the large
+    tables are shared among `threads`; the result does not depend on it.
     """
-    def __init__(self, centre, half_u, half_v, *, dtype=np.float64):
+    def __init__(self, centre, half_u, half_v, *, dtype=np.float64, threads=1):
         c, u, v = (np.asarray(a, float) for a in (centre, half_u, half_v))
         if not (c.ndim == 2 and c.shape == u.shape == v.shape and c.shape[1:] == (3,) and len(c)
                 and np.isfinite([c, u, v]).all()):
@@ -42,7 +44,12 @@ class ThinWalls:
         self.normal, self.area = cross/size[:, None], 4*size
         if cKDTree(c).query_pairs(1e-9):
             raise ValueError("Two panels share one place")
-        self.dtype = np.dtype(dtype)
+        self.dtype, self.threads = np.dtype(dtype), threads
+
+    def _by_rows(self, work, count, step=64):
+        with ThreadPoolExecutor(self.threads) as pool:
+            for _ in pool.map(work, (slice(a, min(a+step, count)) for a in range(0, count, step))):
+                pass
 
     @cached_property
     def _geometry(self):
@@ -77,25 +84,32 @@ class ThinWalls:
             raise ValueError("Expected a positive wavenumber")
         k = self.dtype.type(k)
         static, layer, facing, distance, inverse, edges = self._geometry
-        real, imag = static+k*k*layer, np.zeros_like(static)
-        for d, turn in edges:
-            x = k*d
-            cos, sin = np.cos(x), np.sin(x)
-            real += (cos+x*sin-1)*turn
-            imag += (x*cos-sin)*turn
-        x = k*distance
-        wave = -np.sin(x)*inverse
-        np.fill_diagonal(wave, -k)
-        real += k*k*facing*(np.cos(x)-1)*inverse
-        imag += k*k*facing*wave
-        return real+1j*imag
+        out = np.empty(static.shape, np.result_type(self.dtype, np.complex64))
+
+        def fill(s):
+            real, imag = static[s]+k*k*layer[s], np.zeros_like(static[s])
+            for d, turn in edges:
+                x = k*d[s]
+                cos, sin = np.cos(x), np.sin(x)
+                real += (cos+x*sin-1)*turn[s]
+                imag += (x*cos-sin)*turn[s]
+            x = k*distance[s]
+            wave = -np.sin(x)*inverse[s]
+            own = np.arange(s.start, s.stop)
+            wave[own-s.start, own] = -k
+            real += k*k*facing[s]*(np.cos(x)-1)*inverse[s]
+            imag += k*k*facing[s]*wave
+            out[s].real, out[s].imag = real, imag
+        self._by_rows(fill, len(out))
+        return out
 
     def field(self, k, points):
         """Pressure at each point per unit pressure difference of each panel."""
         points = np.asarray(points, float)
         out = np.zeros((len(points), len(self.area)), np.result_type(self.dtype, np.complex64))
-        for a in range(0, len(points), 32):
-            x = points[a:a+32]
+
+        def fill(rows):
+            x = points[rows]
             for s in (-.5, .5):
                 for t in (-.5, .5):
                     r = x[:, None]-(self.centre+s*self.half_u+t*self.half_v)
@@ -103,9 +117,12 @@ class ThinWalls:
                     if not np.all(d > 0):
                         raise ValueError("Receiver on a panel")
                     share = np.einsum("ijk,jk->ij", r, self.normal)*self.area/(16*np.pi*d**3)
-                    cos, sin, x1 = np.cos(k*d), np.sin(k*d), k*d
-                    out[a:a+32].real += share*(cos+x1*sin)
-                    out[a:a+32].imag += share*(x1*cos-sin)
+                    x1 = k*d
+                    turn = np.remainder(x1, 2*np.pi).astype(self.dtype)
+                    cos, sin = np.cos(turn), np.sin(turn)
+                    out[rows].real += share*(cos+x1*sin)
+                    out[rows].imag += share*(x1*cos-sin)
+        self._by_rows(fill, len(points))
         return out
 
     def difference(self, k, acceleration, density):

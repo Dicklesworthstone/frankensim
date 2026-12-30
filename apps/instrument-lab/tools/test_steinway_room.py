@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import numpy as np
 import steinway_room as room
+from occupied_room import FINISHES
 from room_boundary import air_propagation, patched_floor_paths, receiver_images
 from steinway_keybed import Keybed
 
@@ -15,8 +16,8 @@ class HallMemory(unittest.TestCase):
         # Many bounces along the hall, nearly parallel to the floor, ring
         # longest. `image_paths` refuses a path above 1e-7 at the end.
         hall = room.ROOMS["hall"]
-        walls, floor, _ = hall.surfaces()
-        gas = air_propagation(room.HZ, hall.WAVE, .65)
+        walls, floor, _ = hall.surfaces(room.HZ)
+        gas = air_propagation(room.HZ, hall.memory, room.HUMIDITY)
         origin = np.asarray(hall.origin)
         for source in (np.asarray(room.CENTRE), Keybed.prepare(1.2, 343.).surface.centre):
             for name in ("rim", "bench", "row", "main"):
@@ -42,7 +43,7 @@ class HallMemory(unittest.TestCase):
         self.assertLess(abs(eyring(hall.absorption())/published-1).max(), .13)
         # The same walls on laths swallow the bass.
         bare = 2*(x+y)*(z-hall.panelling)/area
-        lath = hall.absorption()+bare*(np.array(room.FINISHES["plaster"])-room.FINISHES["masonry"])
+        lath = hall.absorption()+bare*(np.array(FINISHES["plaster"])-FINISHES["masonry"])
         self.assertGreater(abs(eyring(lath)/published-1).max(), .25)
 
     def test_what_the_walls_scatter_decays_as_the_occupied_hall(self):
@@ -52,7 +53,8 @@ class HallMemory(unittest.TestCase):
 
         def decay(share):
             hall = replace(room.ROOMS["hall"], scatter=share)
-            (_, _, h), = hall.aside(room.CENTRE, room.MICS["row"][:1], lambda way: np.zeros(len(way), int), 1, 344., rays=8000)
+            source, seat = (np.add(hall.origin, p) for p in (room.CENTRE, room.MICS["row"][0]))
+            (_, _, h), = hall.aside(source, [seat], lambda way: np.zeros(len(way), int), 1, speed=344., humidity=.65, rays=8000)
             f, spectrum, seconds = np.fft.rfftfreq(h.shape[1], 1/room.HZ), np.fft.rfft(h[0]), []
             for band in (500, 1000, 2000, 4000):
                 part = np.fft.irfft(spectrum*((f > band/2**.5) & (f < band*2**.5)), h.shape[1])
@@ -64,7 +66,6 @@ class HallMemory(unittest.TestCase):
         self.assertGreater(abs(decay(.1)/published-1).max(), .25)
 
 
-
 class OpenCase(unittest.TestCase):
     def test_deep_bass_goes_round_the_edges_and_the_treble_keeps_its_wall(self):
         # Under the first resonance of its air the case is a short tube with
@@ -74,7 +75,7 @@ class OpenCase(unittest.TestCase):
         rows = np.column_stack((x, y, 0*x, np.full(len(x), 1.36*2.04/24**2), 0*x+1))
         gas = dict(temperatureK=293.15, pressurePa=101325, densityKgM3=1.2, soundSpeedMS=343.)
         take = SimpleNamespace(model=dict(acousticGas=gas), surface=rows)
-        with patch.multiple(room, PANEL=.17, SOLVED=np.arange(20., 921, 20)):
+        with patch.object(room, "CASE", [(.17, np.arange(20., 921, 20), (650., 850.))]):
             wall, case = (room.pair(take, "row", "studio", 2, case=c)[0] for c in (False, True))
         length = 1 << 17
         f = np.arange(length//2+1)*room.HZ/length

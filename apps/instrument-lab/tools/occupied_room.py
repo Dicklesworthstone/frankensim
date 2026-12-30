@@ -7,10 +7,12 @@ loudspeaker cabinet in a lecture room, a pump casing in a plant room and a
 bowed instrument on a platform take the same route to a pressure capsule.
 """
 from dataclasses import dataclass
+from typing import ClassVar
 
 import numpy as np
 
 import modal_response as modal
+import relief_room as relief
 from late_reflections import distant_images
 from room_boundary import (PathTable, air_propagation, panel_coverage, patched_floor_paths, pressure_trains,
                            receiver_images, tabulated_wall)
@@ -40,13 +42,12 @@ class Room:
     cove: float = 0.        # height of the lath and plaster curve from wall to ceiling
     memory: int = 10240     # samples of wall memory; the panelling rings on
     seconds: float = 2.
+    scatter: float = 0.     # share of the reflected energy that every surface but the platform sends in all directions
 
-    def absorption(self):
-        """Loss at each hit on the six walls, 125 Hz to 4 kHz: hard plaster, a vault on laths.
+    HITS: ClassVar = 30     # of a mirror path that scatters: by then .7^15 of its energy is left at a share of .3
 
-        Eyring's mean is over every surface. The paths meet only the walls of
-        the box, so each hit there takes its share of the gallery's loss.
-        """
+    def mean_absorption(self):
+        """Eyring's mean over every surface, 125 Hz to 4 kHz, and their area: hard plaster, a vault on laths."""
         x, y, z = self.size
         x0, x1, y0, y1 = self.platform
         stage = (x1-x0)*(y1-y0)
@@ -55,7 +56,16 @@ class Room:
                 "panelling": 2*(x+y)*self.panelling, "platform": stage, self.seats: self.seated,
                 "boards": max(0., x*y-stage+self.gallery-self.seated)}
         total = sum(area.values())
-        mean = sum(np.array(FINISHES[n])*a for n, a in area.items())/total
+        return sum(np.array(FINISHES[n])*a for n, a in area.items())/total, total
+
+    def absorption(self):
+        """Loss at each hit on the six walls.
+
+        The paths meet only the walls of the box, so each hit there takes its
+        share of the gallery's loss.
+        """
+        x, y, z = self.size
+        mean, total = self.mean_absorption()
         return 1-(1-mean)**(total/(2*(x*y+y*z+z*x)))
 
     def surfaces(self, rate):
@@ -64,6 +74,7 @@ class Room:
         Niches, a curved ceiling and people send late sound from each surface
         to every other. After the resolved reflections each hit therefore
         meets the mean absorption by area, the assumption of Eyring's formula.
+        With `scatter` that assumption is not needed: see `aside`.
         """
         x, y, z = self.size
         wall = {n: tabulated_wall(a, rate, self.memory) for n, a in FINISHES.items()}
@@ -75,6 +86,23 @@ class Room:
         late = tabulated_wall(self.absorption(), rate, self.memory)
         return ([(side, back), (side, side), (wall[self.seats], wall["plaster"])],
                 (self.platform, wall["platform"]), [(late, late)]*3)
+
+    def aside(self, source, receivers, into, groups, *, speed, humidity, **options):
+        """`relief_room.scattered_trains` of this room: what its surfaces send out of the mirror direction."""
+        y, z = self.size[1:]
+        x0, x1, y0, y1 = self.platform
+        a = {n: np.array(v) for n, v in FINISHES.items()}
+        curve, panels = self.cove/(z-self.panelling), self.panelling/z
+        balcony = (self.seated-(self.size[0]*y-(x1-x0)*(y1-y0)))/(y*z)
+        side = (1-panels)*((1-curve)*a["masonry"]+curve*a["plaster"])+panels*a["panelling"]
+        back = (1-balcony)*side+balcony*a[self.seats]
+        room = relief.Room(self.size, tuple(relief.Surface(tuple(v)) for v in (side, back, side, side)),
+                           relief.Surface(FINISHES[self.seats]), relief.Surface(FINISHES["plaster"]),
+                           self.platform, FINISHES["platform"])
+        part = np.full((7, len(relief.BANDS), relief.COSINES), self.scatter)
+        part[6] = 0
+        return relief.scattered_trains(room, source, receivers, part, into, groups,
+                                       reach=speed*self.seconds, speed=speed, humidity=humidity, **options)
 
 
 # Wigmore Hall's published plan and volume (22.9 x 12.3 m, 542 seats of 5.3

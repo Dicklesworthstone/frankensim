@@ -1,11 +1,13 @@
 """Rooms known by plan and finishes, heard from machinery with no strings or keys."""
 import unittest
 from dataclasses import replace
+from unittest.mock import patch
 
 import numpy as np
 
 import occupied_room as rooms
 from modal_response import AIR
+from scipy.signal import butter, sosfilt
 
 RATE = 48000
 # A plant room with an operators' gallery: hard walls, a timber lining and
@@ -97,6 +99,26 @@ class Plant(unittest.TestCase):
         hits = sum(areas)/(2*(x*y+y*z+z*x))
         self.assertGreater(hits, 1.05)
         self.assertAlmostEqual(PLANT.absorption()[2], 1-(1-mean)**hits)
+
+
+class Store(unittest.TestCase):
+    def test_what_the_walls_scatter_dies_at_the_rate_of_diffuse_sound(self):
+        # A store room of one finish whose walls send everything in all
+        # directions keeps its sound diffuse. The energy falls by 1-a at
+        # every hit, and hits come every 4 V/S metres (Eyring). At 500 Hz the
+        # air takes next to nothing.
+        a, c = .3, 344.
+        store = rooms.Room((9., 8., 7.), (0., .01, 0., .01), 1., 72., seconds=1., scatter=1.)
+        with patch.dict(rooms.FINISHES, {n: (a,)*6 for n in rooms.FINISHES}):
+            (_, _, h), = store.aside((3., 4., 1.), [(6., 5., 2.)], lambda way: np.zeros(len(way), int), 1,
+                                     speed=c, humidity=.5, rays=8000)
+        # A causal filter: a hard cut of the spectrum would wrap the loud start round to the end.
+        band = sosfilt(butter(4, [354, 707], "bandpass", fs=RATE, output="sos"), h[0].astype(float))
+        left = 10*np.log10(np.cumsum(band[::-1]**2)[::-1]/(band**2).sum())
+        between = np.flatnonzero((left < -5) & (left > -25))
+        measured = -60/np.polyfit(between/RATE, left[between], 1)[0]
+        volume, surface = 9*8*7, 2*(72+63+56)
+        self.assertAlmostEqual(measured/(-24*np.log(10)*volume/(c*surface*np.log(1-a))), 1, delta=.1)
 
 
 class PublishedHall(unittest.TestCase):

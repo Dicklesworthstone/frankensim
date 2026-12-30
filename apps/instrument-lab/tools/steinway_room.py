@@ -2,6 +2,8 @@
 """Two-sided board radiation into a rectangular room with open lid.
 
 The board sits in an endless wall, or below the crossover in its open case.
+This file says where the piano, its lid and the microphones are, and which
+room they stand in. The sound is worked out in enclosed_source.py.
 
 The inputs are the signed FE shape table and generalized velocities, never
 rendered audio. All numbers here use SI. +x goes from the bass hinge to the
@@ -15,9 +17,9 @@ from time import monotonic
 
 import numpy as np
 from baffled_radiation import BaffledSurface, Screen, observe
-from late_reflections import direction_patches, late_response
-from relief_room import BANDS, COSINES, Room as Enclosure, Surface, scattered_trains
-from room_boundary import air_propagation, diffuse_wall, panel_coverage, tabulated_wall, vented_panel
+from enclosed_source import Enclosure, OpenBand, gather, heard
+from occupied_room import WIGMORE, Room as OccupiedRoom
+from room_boundary import air_propagation, diffuse_wall, panel_coverage, vented_panel
 from steinway_trace import HZ, BoardTrace
 
 
@@ -30,90 +32,30 @@ class Room:
     lining: tuple  # back, end and ceiling, fractional areas
 
 
+@dataclass(frozen=True)
+class Hall(OccupiedRoom):
+    """An occupied hall with the piano on its platform, as the takes so far were heard in it.
+
+    Each hit there meets the mean absorption by area itself. The general
+    room also counts the seats that lie outside the box.
+    """
+    origin: tuple = (0., 0., 0.)
+
+    def absorption(self):
+        return self.mean_absorption()[0]
+
+
 # Three declared design studies, not reconstructions of the recording venue.
 ROOMS = {
     "studio": Room((9.10, 13.20, 5.80), (2.60, 4.70, .77), .14, .09, (.48,.55,.42)),
     "salon": Room((14.00, 11.00, 6.40), (2.35, 4.10, .77), .12, .08, (.26,.32,.20)),
     "recital": Room((23.40, 16.10, 9.80), (3.90, 6.80, .77), .14, .16, (.36,.51,.29)),
 }
-# Diffuse absorption at 125 Hz to 4 kHz: D. E. Hall, Musical Acoustics,
-# table 15.1, as printed at hyperphysics.gsu.edu/hbase/Acoustic/revmod.html
-FINISHES = {
-    "masonry": (.03,.03,.03,.04,.05,.07),       # brick; hard plaster on it
-    "plaster": (.20,.15,.10,.05,.04,.05),       # on lath
-    "panelling": (.60,.30,.10,.10,.10,.10),     # plywood on studs
-    "platform": (.40,.30,.20,.20,.15,.10),      # wooden floor
-    "audience": (.40,.60,.80,.90,.90,.90),      # occupied upholstered seats
-}
-
-
-@dataclass(frozen=True)
-class Hall:
-    """A shoebox whose size, volume and finishes are published."""
-    size: tuple
-    origin: tuple
-    platform: tuple     # x0, x1, y0, y1
-    panelling: float    # height
-    seated: float       # floor and balcony area under the audience
-    scatter: float = 0. # share of the reflected energy that every surface but the platform sends in all directions
-
-    def absorption(self):
-        """Mean absorption by area, 125 Hz to 4 kHz: hard plaster walls, a vault on laths."""
-        x, y, z = self.size
-        x0, x1, y0, y1 = self.platform
-        area = {"masonry": 2*(x+y)*(z-self.panelling), "plaster": x*y, "panelling": 2*(x+y)*self.panelling,
-                "platform": (x1-x0)*(y1-y0), "audience": self.seated}
-        return sum(np.array(FINISHES[n])*a for n, a in area.items())/sum(area.values())
-
-    def surfaces(self):
-        """Walls and platform of the early paths, and the walls of the late ones.
-
-        Niches, a curved ceiling and people send late sound from each surface
-        to every other. After the resolved reflections each hit therefore
-        meets the mean absorption by area, the assumption of Eyring's formula.
-        Mirror-flat plaster walls would ring between each other for 3.3 s.
-        With `scatter` that assumption is not needed: see `aside`.
-        """
-        x, y, z = self.size
-        wall = {n: tabulated_wall(a, HZ, self.WAVE) for n, a in FINISHES.items()}
-        x0, x1, y0, y1 = self.platform
-        platform = (x1-x0)*(y1-y0)
-        balcony = (self.seated-(x*y-platform))/(y*z)
-        side = panel_coverage(wall["masonry"], self.panelling/z, wall["panelling"])
-        back = panel_coverage(side, balcony, wall["audience"])
-        late = tabulated_wall(self.absorption(), HZ, self.WAVE)
-        return ([(side, back), (side, side), (wall["audience"], wall["plaster"])],
-                (self.platform, wall["platform"]), [(late, late)]*3)
-
-    def aside(self, centre, receivers, into, groups, c, **options):
-        """`scattered_trains` of this hall for a source at `centre`; the piano's frame."""
-        x, y, z = self.size
-        x0, x1, y0, y1 = self.platform
-        a = {n: np.array(v) for n, v in FINISHES.items()}
-        balcony = (self.seated-(x*y-(x1-x0)*(y1-y0)))/(y*z)
-        side = (1-self.panelling/z)*a["masonry"]+self.panelling/z*a["panelling"]
-        back = (1-balcony)*side+balcony*a["audience"]
-        room = Enclosure(self.size, tuple(Surface(tuple(v)) for v in (side, back, side, side)), Surface(FINISHES["audience"]),
-                         Surface(FINISHES["plaster"]), self.platform, FINISHES["platform"])
-        part = np.full((7, len(BANDS), COSINES), self.scatter)
-        part[6] = 0
-        return scattered_trains(room, np.add(self.origin, centre), np.add(self.origin, receivers), part, into, groups,
-                                reach=c*self.SECONDS, speed=c, humidity=.65, **options)
-
-    HITS = 30           # of a mirror path that scatters: by then .7^15 of its energy is left at a share of .3
-    WAVE = 10240        # samples of wall memory; the panelling rings on
-    SECONDS = 2.
-
-
-# Wigmore Hall's published plan and volume (22.9 x 12.3 m, 542 seats of 5.3
-# m3; Wulfrank 2006, kahle.be/articles/Wulfrank_Wigmore_Hall_2006.pdf).
-# "Hard plaster" side walls and mahogany panels are Wulfrank's. Platform,
-# panel height, seat area and a vault on laths are estimates. The published
-# decay times (fig. 10, occupied) were not used: they check the result.
-# With `scatter=.3`, a share FITTED to those decay times, what the walls
+# Wigmore Hall, sources in occupied_room.py. With `scatter=.3`, a share
+# FITTED to the published decay times of the occupied hall, what the walls
 # scatter decays as published from 500 Hz to 4 kHz. The takes so far were
 # heard between mirrors, `scatter=0`.
-ROOMS["hall"] = Hall((22.90,12.30,542*5.3/(22.9*12.3)), (2.05,5.05,.77), (0.,4.4,2.6,9.7), 1.8, 270.)
+ROOMS["hall"] = Hall(**vars(WIGMORE), origin=(2.05,5.05,.77))
 # Spaced pairs. Left faces the treble from the audience.
 MICS = {
     "rim": ((1.82,.17,.53), (1.82,.75,.53)),
@@ -138,15 +80,15 @@ PROFILE = np.array([
     [2.1203,.6205],[2.1320,.5448],[2.1372,.4673],[2.1404,.3354]
 ])
 WAVE = 1024
+HUMIDITY = .65
 CENTRE = np.array([.675, 1., 0.])
 # Under the crossover the piano is an open case (steinway_case.py) and no
 # longer a board in an endless wall. The air in the case resonates 20 Hz wide
 # near 75 and 118 Hz, so the solved frequencies lie close together. With the
 # concert board, the spline between them is off by -36 dB up to 140 Hz and
 # -30 dB from 290 Hz (-18 dB at one narrow line at 707 Hz).
-CROSSOVER = 650., 850.
-SOLVED = np.r_[np.arange(20., 140, 5), np.arange(140., 290, 2.5), np.arange(290., 906, 7.5)]
-PANEL = .05
+# Panel size (m), solved frequencies, and the crossover to what lies above.
+CASE = [(.05, np.r_[np.arange(20., 140, 5), np.arange(140., 290, 2.5), np.arange(290., 906, 7.5)], (650., 850.))]
 
 
 def air(take):
@@ -174,85 +116,47 @@ def pair(take, name, room, order, bed=None, *, diffraction=False, case=False):
     on it: a wave that the platform returns under the case is heard, and
     does not go round inside again.
     """
+    start = monotonic()
     rho, c = air(take)
     plate = BaffledSurface(take.surface, rho, c, HZ, centre=CENTRE,
                            screen=Screen(HINGE, OPENING, PROFILE))
     enclosure = ROOMS[room]
-    hall = isinstance(enclosure, Hall)
-    floor, mixed = None, None
-    if hall:
-        walls, floor, mixed = enclosure.surfaces()
+    gas = air_propagation(HZ, enclosure.memory if isinstance(enclosure, Hall) else WAVE, HUMIDITY)
+    if name == "direct":
+        kernels = [plate.free_space(p) for p in MICS[name]]
     else:
-        walls = boundaries(enclosure, rho, c)
-    gas = air_propagation(HZ, enclosure.WAVE if hall else WAVE, .65)
-    late, beyond = {}, {}
-    rough = hall and enclosure.scatter > 0
-    if rough:
-        # Each hit keeps its own absorption also in the late part; what leaves the mirror direction comes as rays.
-        floor = *floor, np.sqrt(1-enclosure.scatter)
-        mixed, beyond = walls, dict(floor=floor, most=enclosure.HITS)
-    if hall and name != "direct":
-        for source in [plate]+([bed.surface] if bed is not None else []):
-            if rough:
-                units, patch = direction_patches(.1)
-                trains = {}
-                for i, _, some in enclosure.aside(source.centre, MICS[name], patch, len(units), c):
-                    trains.setdefault(i, []).append(some)
-                beyond["added"] = [np.concatenate(trains[i]) for i in range(len(MICS[name]))]
-            late[source] = late_response(source, enclosure.size, enclosure.origin, MICS[name], mixed, gas,
-                                         order=order, seconds=enclosure.SECONDS, jobs=6, **beyond)
-
-    if case and name != "direct":
-        # Every pool of processes must fork before the first large product.
-        from enclosed_band import arrivals, direction_net, enclosed_band, replace_band
-        from steinway_case import case as walls_of
-        length = 1 << 17
-        beyond = {}
-        if rough:
-            units, between = direction_net(.05)
-            bins, spectra = int(SOLVED[-1]*length/HZ)+1, {}
-            for i, _, some in enclosure.aside(CENTRE, MICS[name], between, len(units), c, rate=HZ//2):
-                spectra.setdefault(i, []).append(np.fft.rfft(some, length//2, axis=1)[:, :bins].astype("c8"))
-            beyond = dict(late_floor=floor, most=enclosure.HITS, added=[np.concatenate(spectra[i]) for i in range(len(MICS[name]))])
-        paths = arrivals(MICS[name], centre=CENTRE, rate=HZ, c=c, length=length, top=SOLVED[-1],
-                         size=enclosure.size, origin=enclosure.origin, walls=walls, floor=floor, late=mixed,
-                         gas=gas, order=order, seconds=enclosure.SECONDS if hall else 1., jobs=5, **beyond)
-        body, motion = walls_of(take.surface, PANEL)
-        low = enclosed_band(lambda k, points: body.response(k, points, motion, rho), SOLVED, paths)
-        print(room, name, len(body.area), "panels", len(SOLVED), "frequencies", len(paths.points), "directions", flush=True)
-
-    def complete(kernel, source, i):
-        if source not in late:
-            return kernel
-        first, tail = late[source][i]
-        whole = np.zeros((max(len(kernel), first+len(tail)), kernel.shape[1]), np.float32)
-        whole[:len(kernel)] = kernel
-        whole[first:first+len(tail)] += tail
-        return whole
-    result = []
-    for i, p in enumerate(MICS[name]):
-        t = monotonic()
-        if name == "direct":
-            kernel, n = plate.free_space(p)
+        if isinstance(enclosure, Hall):
+            walls, floor, late = enclosure.surfaces(HZ)
+            scattered = {}
+            if enclosure.scatter > 0:
+                # Each hit keeps its own absorption also in the late part; what leaves the mirror direction comes as rays.
+                floor, late = (*floor, np.sqrt(1-enclosure.scatter)), walls
+                def aside(centre, receivers, into, groups, speed, **options):
+                    return enclosure.aside(np.add(enclosure.origin, centre), np.add(enclosure.origin, receivers), into, groups,
+                                           speed=speed, humidity=HUMIDITY, **options)
+                scattered = dict(aside=aside, hits=enclosure.HITS)
+            space = Enclosure(enclosure.size, enclosure.origin, walls, gas, floor, late, enclosure.seconds, **scattered)
         else:
-            # Include the raised lid's perimeter in the direct and first
-            # floor arrivals. More distant wall images remain specular.
-            kernel, n = plate.response(p, enclosure.size, enclosure.origin, order, walls, gas,
-                                       edge_cells={(0, 0, 0), (0, 0, -1)} if diffraction else (), floor=floor)
-            kernel = complete(kernel, plate, i)
-            if case:
-                whole = np.zeros((length, kernel.shape[1]), np.float32)
-                whole[:len(kernel)] = kernel
-                kernel = replace_band(whole, low[i], length, HZ, *CROSSOVER)
-            if bed is not None:
-                lower, paths = bed.surface.response(p, enclosure.size, enclosure.origin, order, walls, gas, floor=floor)
-                lower = complete(lower, bed.surface, i)
-                n += paths
+            space = Enclosure(enclosure.size, enclosure.origin, boundaries(enclosure, rho, c), gas)
+        bands = []
+        if case:
+            from steinway_case import case as walls_of
+            bands = [OpenBand(*walls_of(take.surface, panel), grid, crossover) for panel, grid, crossover in CASE]
+        # Include the raised lid's perimeter in the direct and first
+        # floor arrivals. More distant wall images remain specular.
+        gathered = [gather(plate, MICS[name], space, order=order, bands=bands)]
+        if bed is not None:
+            gathered.append(gather(bed.surface, MICS[name], space, order=order))
+        kernels = heard(plate, MICS[name], space, gathered[0], order=order, bands=bands,
+                        edge_cells={(0, 0, 0), (0, 0, -1)} if diffraction else ())
+        if bed is not None:
+            for i, (lower, rays) in enumerate(heard(bed.surface, MICS[name], space, gathered[1], order=order)):
+                kernel, n = kernels[i]
                 rows = max(len(kernel), len(lower))
-                kernel = np.column_stack([np.pad(k, ((0,rows-len(k)),(0,0))) for k in (kernel,lower)])
-        print(room,name,p,n,"rays",len(kernel),"samples",round(monotonic()-t,2),"s",flush=True)
-        result.append(kernel)
-    return result
+                kernels[i] = np.column_stack([np.pad(k, ((0,rows-len(k)),(0,0))) for k in (kernel,lower)]), n+rays
+    for p, (kernel, n) in zip(MICS[name], kernels):
+        print(room,name,p,n,"rays",len(kernel),"samples",round(monotonic()-start,2),"s",flush=True)
+    return [kernel for kernel, _ in kernels]
 
 
 class _Motion:
