@@ -1214,7 +1214,7 @@ Refusals:
   while it is read (exit 4), with fs-acnet's code:
   - `acnet.missing_input` adds `element` and `input` to the diagnostic:
     `half_winding_impedance` for a centre-tapped unit without `halves`,
-    and `zero_sequence_magnetizing` for a three-limb wye-wye bank without
+    and `zero_sequence_magnetizing` for a three-limb bank without
     `magnetizing.zero_sequence`;
   - `acnet.bad_coupled_unit`, for example for a clock number whose parity
     the two connections cannot give, or a factor that is not positive;
@@ -1259,8 +1259,8 @@ Tests (`tests/acnet_cli.rs`). Each network is written as an fs-acnet
     predicate is named, and `gauge_islands` is empty.
 - An ungrounded wye secondary: `gauge_islands` names `X1` with `X1`, `X2`,
   `X3` and `n`; `X1` is 0 V; every line-to-line voltage is 480 V to 1e-9.
-- Three-limb (delta high), five-limb and shell banks: `notes` equal
-  fs-acnet's for that core.
+- Five-limb and shell banks: `notes` equal fs-acnet's for that core. A
+  three-limb bank without zero-sequence data is refused.
 - App. B.2b through a `centre_tapped_unit` with FE's factors and corner as
   inputs:
   - 1.0/0.90 at nameplate: L1-N 11,574 A and L1-L2 5,208 A;
@@ -1282,8 +1282,8 @@ Tests (`tests/acnet_cli.rs`). Each network is written as an fs-acnet
 
 No claim:
 - A bank is three independent cores, the model of a bank of single-phase
-  units. A three-limb, five-limb or shell bank carries fs-acnet's model
-  note for its core.
+  units. A five-limb or shell bank, and a bank with stated zero-sequence
+  data, carries fs-acnet's model note for its core.
 - The factors form makes the half-to-half pair consistent with the
   nameplate. That is a property of the model, not evidence of a real
   unit's half-winding impedances.
@@ -1584,16 +1584,19 @@ object, `islands`, before `no_claim`:
 
 - `de_energized [{nodes, gauges, open_switches, coupling_scope {included,
   excluded}, stored_energy}]`, where `stored_energy.status` is
-  `no_capacitance`, `uncharged {elements}`, `present {elements,
-  prefault_energy_j}` or `not_computed {missing_input, elements}`.
+  `no_capacitance`, `present {elements, prefault_energy_j}` or
+  `not_computed {missing_input, elements}`.
 - `ungrounded_subnetworks [{gauge, nodes, likely_cause {cause: open_switch |
   no_bond, elements}, earth_referenced {status: not_computed, missing_input:
   earth_reference}}]`.
 
 `before_switching` names each switch that was in the other position before.
 The verb solves that network the same way (linear, or with the request's
-`nonlinear` controls), and the stored energy is of that state. No voltage or
-energy is read from the request.
+`nonlinear` controls), and the stored energy is of that state. A capacitor
+with no voltage across it there is `not_computed` with `prefault_state`: a
+steady state says nothing of a charge that an earlier one left. The energy is
+the largest at one instant of that state, not a bound on what stayed behind. No
+voltage or energy is read from the request.
 
 Refusals:
 - `acnet.input` (exit 3): an empty `before_switching`, an id that names no
