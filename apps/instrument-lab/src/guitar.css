@@ -205,7 +205,7 @@ h2{font-size:clamp(23px,1.95vw,30px);letter-spacing:-.025em}
 .bar button{font-size:19px;line-height:1;padding:4px 10px;min-width:34px}
 #bars{max-width:190px}
 footer{color:var(--quiet);letter-spacing:0;margin-top:13px}
-footer span:last-child{white-space:nowrap}
+#count{white-space:nowrap}
 #pad{border-radius:0;padding-top:12px}
 #midiLine{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--border);margin-bottom:12px;font-size:13px;color:var(--muted)}
 #midiPorts{flex:1 1 12rem;overflow-wrap:anywhere}
@@ -313,7 +313,7 @@ dialog p:not(.eyebrow){line-height:1.63;color:#d8d6c9;margin:8px 0}
  #keys.ten{grid-template-columns:repeat(5,minmax(0,1fr))}
  #settings label:nth-last-child(3){width:calc(58% - 3px)}
  #piece[hidden]+#settings label{width:100%}
- footer span:last-child{display:none}
+ #count{display:none}
  .touch label{width:100%}
  #rotationControl,#restControl,#returnControl{width:100%}
  .strumming label{width:100%}
@@ -357,6 +357,9 @@ dialog p:not(.eyebrow){line-height:1.63;color:#d8d6c9;margin:8px 0}
  #expand{margin-left:0}
 }
 @media(max-height:500px){
+ /* The picture keeps a finger for turning. Leave room beside it to scroll. */
+ .stage{align-self:start}
+ body:not(.expanded) #window{height:65svh;min-height:0}
  .expanded #views,.expanded #layers:has(#slowStroke){flex-wrap:nowrap;justify-content:start;overflow-x:auto;min-height:0;padding:3px}
  .expanded #expand{position:sticky;right:0;background:var(--ink)}
 }

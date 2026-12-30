@@ -5,6 +5,7 @@ import {seatedPlayer} from "./anatomy/seated";
 import {HALL,instrument,RATE} from "./guitar-engine.js";
 import {wristAt} from "./guitar-posture.js";
 import {film,sample,stillSamples} from "./recitalRenderer";
+import {LineError,program} from "./insist";
 
 const [loadRenderer]=Object.values(import.meta.glob("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 const {PI,cos,sin,exp,min,max}=Math;
@@ -736,7 +737,7 @@ export async function makeStage(canvas,a,report) {
     try {
       const first=await navigator.gpu.requestAdapter();
       if(!first)throw new Error("No WebGPU adapter");
-      const [{createWebGPURendererClass},three]=await Promise.all([loadRenderer(),import("three/webgpu")]);
+      const [{createWebGPURendererClass},three]=await program(()=>Promise.all([loadRenderer(),import("three/webgpu")]));
       const GPU=createWebGPURendererClass(three,{
         firstAdapter:{gpu:navigator.gpu,adapter:first},maxDraws:1024,
         scene:{batchDisjointViews:true},
@@ -749,7 +750,9 @@ export async function makeStage(canvas,a,report) {
       await next.init();
     } catch(e){
       next?.dispose();
-      loading=canGPU=false;
+      loading=false;
+      // A renderer that did not arrive may arrive the next time.
+      if(!(e instanceof LineError))canGPU=false;
       if(!gl)throw e;
       console.warn("Could not initialize FrankenThreeD",e);
       describe();return;

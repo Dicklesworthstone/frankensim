@@ -2,30 +2,27 @@ import {Guitar,RATE,STRIDE,SECTION,INTERVAL,PA_FULL_SCALE,STUDIO,HALL,baseName,l
 import {at,moment,PACKET,ROW_AT,SECTION_AT,width,traceAt} from "./guitar-pages.js";
 import liveURL from "./guitar-live.js?worker&url";
 import {playAsMusic} from "./live/liveAudio";
+import {insistOn} from "./insist";
 
 export const channels=[0,1,2,STUDIO,HALL];
 const HISTORY=16*PACKET;
 const packaged=typeof __GUITAR_BASE__==="string";
 export const dataURL=packaged?__GUITAR_BASE__:"./data/guitar/";
-async function get(name){
-  const res=await fetch(dataURL+name);
-  if(!res.ok)throw Error(name+" · HTTP "+res.status);
-  return res;
-}
-export const read=async name=>(await get(name)).arrayBuffer();
-export const readInstruments=()=>read(packaged?"instruments.json":"assembly.json");
+// A lost line is waited out. A copy that `make` cannot use is fetched again.
+const read=(name,make,signal)=>insistOn(dataURL+name,make,signal);
+export const readProgram=()=>read("guitar.wasm",file=>WebAssembly.compile(file));
+export const readInstruments=()=>readJSON(packaged?"instruments.json":"assembly.json");
 
-async function readJSON(file){
-  const res=await get(file);
-  try{return await res.json();}
+const readJSON=(file,signal)=>read(file,async bytes=>{
+  try{return JSON.parse(new TextDecoder().decode(bytes));}
   catch{throw Error("Could not read "+file);}
-}
-async function soundbox(bank,vertices){
+},signal);
+async function soundbox(bank,vertices,signal){
   if(!bank.response){
     // Older published assemblies split out the room paths alone.
-    return typeof bank.arrivals==="string"?{arrivals:await readJSON(bank.arrivals)}:null;
+    return typeof bank.arrivals==="string"?{arrivals:await readJSON(bank.arrivals,signal)}:null;
   }
-  const {modes,shapes,air,arrivals}=await readJSON(bank.response)??{};
+  const {modes,shapes,air,arrivals}=await readJSON(bank.response,signal)??{};
   // The plate and air views project the first sixteen modes on this mesh.
   const field=rows=>Array.isArray(rows)&&rows.length>=16&&rows.every(r=>r?.length===vertices);
   if(!field(shapes)||!field(air)||!Array.isArray(modes)||!arrivals)
@@ -44,25 +41,25 @@ class Pages {
     this.version=0;
     this.notify=notify;this.fail=fail;
   }
-  async open(version,assembly,clock){
+  // `choice` ends the downloads when the listener has chosen again.
+  async open(version,assembly,clock,choice){
     const name=baseName(version);
     const bank=name==="gold"?assembly.gold:assembly.wood;
     const count=Math.ceil(assembly.player.samples/INTERVAL);
     const pack=packaged?__GUITAR_PACK__:count;
     const group=i=>Math.floor(i/pack)*pack;
-    const fetchGroup=async first=>{
-      if(!packaged)return read(version+".bin");
-      const res=await get(version+"."+pack+"."+first+".bin");
-      return new Response(res.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
-    };
+    const fetchGroup=(first,signal)=>packaged?
+      read(version+"."+pack+"."+first+".bin",packed=>
+        new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer(),signal):
+      read(version+".bin",async bytes=>bytes,signal);
     const at=Math.floor(clock.current()/INTERVAL);
     const file=assembly.scores?.[version]??version+".json";
     // Holding just the active score also avoids a second JSON parse
     // when switching finishes. Do not retain a bank of old gestures.
     const [opening,commands,response]=await Promise.all([
-      fetchGroup(group(at)),
-      !packaged?null:file===this.scoreFile?this.a.commands:readJSON(file),
-      soundbox(bank,assembly.vertices.length)
+      fetchGroup(group(at),choice),
+      !packaged?null:file===this.scoreFile?this.a.commands:readJSON(file,choice),
+      soundbox(bank,assembly.vertices.length,choice)
     ]);
     // Validate on a private copy. A failed switch must leave both the
     // playing body and the next attempt's download intact.
@@ -91,14 +88,17 @@ class Pages {
       if(clock.playing)next.push(i+2,i+3,Math.floor((clock.loop?.[0]??-INTERVAL)/INTERVAL));
       const missing=new Set(next.filter(k=>k>=0&&k<count).map(group).filter(k=>!primed.has(k)));
       if(!missing.size)break;
-      await Promise.all([...missing].map(async k=>primed.set(k,checked(k,await fetchGroup(k)))));
+      await Promise.all([...missing].map(async k=>primed.set(k,checked(k,await fetchGroup(k,choice)))));
     }
+    choice?.throwIfAborted();
     const worker=new Worker(new URL("./guitar-worker.js",import.meta.url),{type:"module"});
     if(response)Object.assign(bank,response,{response:undefined});
     this.scoreFile=file;
     const generation=++this.version;
     this.worker?.terminate();
     this.worker=worker;
+    this.line?.abort();
+    const {signal}=this.line=new AbortController();
     this.a=assembly;
     this.replay=replay;
     for(const callback of this.pending.values())callback(null);
@@ -109,7 +109,7 @@ class Pages {
       this.pending.clear();worker.terminate();this.worker=null;
       this.fail(e);
     };
-    worker.onerror=e=>abort(Error(e.message));
+    worker.onerror=e=>abort(Error(e.message||"The solver did not start."));
     worker.onmessage=({data:d})=>{
       if(d.generation!==this.version)return;
       if(d.error){abort(Error(d.error));return;}
@@ -132,7 +132,23 @@ class Pages {
       const first=group(index);
       if(sent.has(first))return;
       sent.add(first);
-      fetchGroup(first).then(b=>send(first,checked(first,b))).catch(abort);
+      fetchGroup(first,signal).then(b=>send(first,checked(first,b))).catch(e=>{
+        if(this.version!==generation)return;
+        // These seconds are missing and nothing else is. The solver goes on
+        // with the others, and playing here again asks for them again.
+        sent.delete(first);
+        let wanted=false;
+        for(const [index,callback] of this.pending)if(group(index)===first){
+          this.pending.delete(index);callback(null);wanted=true;
+        }
+        if(wanted)this.fail(Error("This part of the performance did not arrive.",{cause:e}));
+      });
+    };
+    // On a slow line eight seconds of states take longer than the three
+    // that are solved ahead. Fetch the next group while this one plays.
+    this.ahead=index=>{
+      const next=group(index)+pack;
+      if(next<count)this.provide(next);
     };
   }
   request(index){
@@ -196,8 +212,13 @@ export class Transport {
     };
   }
   async context(){
-    if(!this.ctx)playAsMusic();
-    const ctx=this.ctx??=new AudioContext({sampleRate:RATE,latencyHint:"interactive"});
+    if(!this.ctx){
+      playAsMusic();
+      const made=this.ctx=new AudioContext({sampleRate:RATE,latencyHint:"interactive"});
+      // A call or an alarm takes the device away and may not give it back.
+      made.onstatechange=()=>{if(this.ctx===made)this.heard?.(made.state==="running");};
+    }
+    const ctx=this.ctx;
     if(ctx.sampleRate!==RATE)throw Error("This studio needs a 48 kHz audio context.");
     if(this.monitor?.input.context!==ctx){
       // Listening aid downstream of both players. Leave the buffers,
@@ -213,6 +234,10 @@ export class Transport {
     this.listen(this.band,this.isolate);
     if(ctx.state!=="running")await ctx.resume();
     return ctx;
+  }
+  // A finger on a string starts the sound again after an interruption.
+  wake(){
+    if(this.live&&this.ctx.state!=="running")this.ctx.resume().catch(()=>{});
   }
   listen(hz,on){
     const toggle=this.isolate!==on;
@@ -362,6 +387,7 @@ export class Transport {
           when+=(end-sample)/(RATE*this.rate);
           sample=next;
         }
+        if(!this.loop)this.pages.ahead(Math.floor(this.current()/INTERVAL));
       } finally{if(this.filling===token)this.filling=null;}
     };
     await fill();
@@ -384,6 +410,10 @@ export class Transport {
     const ctx=await this.context();
     if(!ctx.audioWorklet)throw Error("Live play needs HTTPS or localhost and an AudioWorklet.");
     if(!this.worklet){
+      // The browser gives no sign of a module that stalls on its way.
+      // Bring it here first; addModule() then finds it in the cache.
+      await insistOn(liveURL,async()=>{});
+      if(token!==this.revision)return;
       try{
         await ctx.audioWorklet.addModule(liveURL);
       }catch(e){

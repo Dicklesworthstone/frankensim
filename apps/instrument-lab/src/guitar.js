@@ -3,7 +3,9 @@ import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,PALM,PULL,instru
 import {PERIOD,peakTouch,contactHistory} from "./guitar-pages.js";
 import {grips,grasp,harmonic,nodes,link,motion as command,tremolo,pickingStudy} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
-import {read,readInstruments,Transport,channels} from "./guitar-transport.js";
+import {readInstruments,readProgram,Transport,channels} from "./guitar-transport.js";
+import {LineError,onLine,program} from "./insist.ts";
+import {timelineKeys} from "./handling.ts";
 import {score,probes,bandHz,tablature,wristLoads,contactTrace,watchPlots} from "./guitar-plots.js";
 import {MidiPlayer} from "./guitar-midi.js";
 import {listenToMidi} from "./live/midiPorts.ts";
@@ -133,11 +135,26 @@ function endComparison(){
   }else release("example");
   markLesson();
 }
-function fail(e,retry=()=>location.reload()){
+// The status line speaks to a screen reader. The running account of every note
+// beside it does not.
+let notice="",waiting="",lost=false;
+const LOST="The connection was lost. Loading goes on as soon as it is back.";
+function tell(text){title("reading","");title("status",text);}
+function wait(text){waiting=text;if(text)tell(lost?LOST:text);}
+onLine(gone=>{
+  lost=gone;
+  if(waiting)wait(waiting);
+  else redraw();
+});
+function fail(e,retry){
   if(expanded)$("expand").click();
   if(transport)transport.observe=null;
   decay=null;
   recital=null;markLesson();
+  const playing=!!transport?.playing;
+  retry??=transport?()=>go(transport.t,playing):()=>location.reload();
+  waiting="";
+  tell(transport?"Playback stopped.":"The guitar could not load.");
   transport?.stop();
   if(transport?.live){
     active.clear();
@@ -149,15 +166,17 @@ function fail(e,retry=()=>location.reload()){
     loading=true;
     lock(true);
     $("build").disabled=$("courses").disabled=false;
-    title("status","Could not load this instrument.");
+    tell("Could not load this instrument.");
     retry=change;
   }
-  title("play","Play");
+  title("play","Play");title("widePlay","Play");
   reportError(e,retry);
 }
 function reportError(e,retry){
   $("error").hidden=false;
   title("reason",e.message||String(e));
+  // On a phone the transport is a screen below.
+  $("error").scrollIntoView({block:"nearest"});
   $("retry").onclick=()=>{$("error").hidden=true;retry();};
   console.error(e);
 }
@@ -174,10 +193,13 @@ function render(){
   const tick=manual?{sample:tr.liveTime,row:tr.liveRow,section:tr.section}:
     tr.pages.moment(tr.current(),tr.playing&&!tr.slow&&!tr.buffering);
   if(tr.buffering){
-    if(!opening)title("status","Preparing playback…");
+    if(!waiting)tell(lost?LOST:"Preparing playback…");
     title("play","Pause");title("widePlay","Pause");
   }else if(tr.playing)redraw();
-  if(!tick?.section)return;
+  if(!tick?.section){
+    if(!waiting&&(lost||notice))tell(lost?LOST:notice);
+    return;
+  }
   const {sample:t,row,section}=tick;
   if(manual&&recital&&!recital.pattern)compareStrokes(t);
   const hands=manual?hand:voices.map((list,i)=>list[locate(list,t,true)]||empty(i));
@@ -361,7 +383,10 @@ function render(){
     pad?fingers[pad]+(section[SURFACE+pad*TIP+3]?" · rest stroke":" · damping"):
     event.pending||event[0]<0||t>=event[3]?"":event[7]?(event[10]>0?"Hammer-on":"Pull-off"):
       "pima"[event[6]]+" · "+x.toFixed(1)+" mm from saddle"+(event.angle?" · "+event.angle+"°":"");
-  if(!opening&&!tr.buffering)title("status",message+"   /   String "+stringName(selected)+(gesture?" · "+gesture:""));
+  if(!waiting&&!tr.buffering){
+    title("status",notice);
+    title("reading",notice?"":message+"   /   String "+stringName(selected)+(gesture?" · "+gesture:""));
+  }
 }
 
 function showTab(){
@@ -469,11 +494,17 @@ function cameraView(){
   if(view==="air"&&pressure)return "modes";
   return view==="whole"?instrumentFrame:view==="hands"?gripView():view;
 }
+let held;
 function lock(disabled){
+  // A control that is disabled while it has the keyboard loses it.
+  if(disabled)held??=document.activeElement;
   for(const id of ["slowStroke","backNote","widePlay","nextNote"])$(id).disabled=disabled;
   for(const b of demonstrations)b.disabled=disabled;
   for(const id of ["play","prev","next","rate","loop","seek","bars","ear","before","after","catch","rest","hammer","pull","plant","gesture","manual","build","courses"])
     $(id).disabled=disabled;
+  if(disabled)return;
+  if([document.body,held].includes(document.activeElement))held?.focus({preventScroll:true});
+  held=null;
 }
 function select(s,auto){
   selected=s;follow=auto;press("follow",auto);redraw();
@@ -485,6 +516,7 @@ function loopAt(i){
   return [barStart(i),player.bars[i+1]?barStart(i+1):player.samples];
 }
 function go(t,play=transport.playing){
+  notice="";
   if(lesson)markLesson();
   if(transport.loop){
     const i=barAt(t);
@@ -498,17 +530,28 @@ function toBar(i){
   const n=Math.max(0,Math.min(player.bars.length-1,i));
   go(barStart(n));
 }
+let choice;
 async function change(){
   // An instrument that is playing carries on, and is drawn, until the next one opens.
+  // Until then another choice, or the old one again, takes the place of this one.
+  choice?.abort();choice=null;
   const previous=transport.pages.worker;
+  const prefix=$("courses").value,build=$("build").value,version=prefix+build;
+  $("error").hidden=true;
+  notice="";
+  if(previous&&version===(player.tuning.length===10?"ten-":"")+transport.name){
+    loading=opening=false;wait("");lock(false);redraw();return;
+  }
+  const mine=choice=new AbortController();
   loading=!previous;opening=true;lock(true);
   $("play").disabled=!transport.playing;
-  $("error").hidden=true;
-  title("status","Loading physical checkpoints…");
-  const prefix=$("courses").value,build=$("build").value;
+  $("build").disabled=$("courses").disabled=false;
+  wait("Loading physical checkpoints…");
   try{
-    const version=prefix+build,next=instrument(collection,version);
-    await transport.pages.open(version,next,transport);
+    const next=instrument(collection,version);
+    await transport.pages.open(version,next,transport,mine.signal);
+    // Solving the first second needs no line and is over soon.
+    $("build").disabled=$("courses").disabled=true;
     loading=true;
     await transport.load(version,next);
     if(!transport.pages.worker)return;
@@ -519,6 +562,7 @@ async function change(){
     $("mode").value=String(mode);
     loading=false;lock(false);redraw();
   }catch(e){
+    if(choice!==mine)return;
     const retry=()=>{
       $("courses").value=prefix;$("build").value=build;change();
     };
@@ -530,7 +574,7 @@ async function change(){
       reportError(e,retry);
       loading=false;lock(false);redraw();
     }else fail(e,retry);
-  }finally{opening=false;}
+  }finally{if(choice===mine){opening=false;wait("");}}
 }
 function stepSize(n){
   $("step").value=String(n);
@@ -544,12 +588,12 @@ async function catchRelease(){
   const token=tr.revision;
   const list=player.events.filter(e=>!e[7]&&(follow||e[1]===selected));
   if(!list.length){
-    title("status","String "+stringName(selected)+" resonates sympathetically. Turn on Follow to catch a plucked string.");
+    notice="String "+stringName(selected)+" resonates sympathetically. Turn on Follow to catch a plucked string.";
     redraw();return;
   }
   const event=list.find(e=>e[0]>now+80)??list[0];
   const [t,s]=event;
-  title("status","Finding the next free edge…");
+  notice="";tell("Finding the next free edge…");
   await tr.warm(t);
   await tr.pages.request(Math.floor((t-LEAD)/INTERVAL));
   await tr.pages.request(Math.floor((t+600)/INTERVAL));
@@ -724,6 +768,7 @@ function solo(){
 }
 function pluck(id,s){
   if(!transport.live||!shape||active.has(id)||s>=strings.length)return;
+  transport.wake();
   if(id!=="example")endComparison();
   prepare(s);
   if(shape.frets[s]<0)return;
@@ -734,6 +779,8 @@ function pluck(id,s){
 function release(id){
   const s=active.get(id);
   if(s==null)return;
+  // On a phone only a lifted finger may start sound.
+  transport.wake();
   active.delete(id);
   if(activeHas(s))return;
   keys[s].classList.remove("held");
@@ -753,6 +800,7 @@ function allUp(){
 }
 function sweep(dir){
   if(!transport.live)return;
+  transport.wake();
   if(nodeChoice())choose("Open");
   else if(shape?.name==="MIDI")prepare();
   active.clear();
@@ -771,7 +819,9 @@ async function manual(){
   const on=!transport.manual;
   if(lesson){markLesson();transport.loop=null;press("loop",false);}
   $("error").hidden=true;
+  notice="";
   lock(true);
+  if(on)wait("Opening the playable guitar…");
   allUp();
   shape=null;
   for(let i=0;i<strings.length;i++)hand[i]=empty(i);
@@ -784,7 +834,7 @@ async function manual(){
     await transport.hand(false);
     manualControls(false);
     fail(e,manual);
-  }
+  }finally{wait("");}
 }
 function setup(){
   const tr=transport;
@@ -867,6 +917,13 @@ function setup(){
     press("isolate",on);tr.listen(hz,on);redraw();
   }
   tune.oninput=()=>band(tr.isolate);
+  // One step of the slider's own arrow keys cannot be heard.
+  tune.onkeydown=e=>{
+    const by={ArrowLeft:-5,ArrowDown:-5,ArrowRight:5,ArrowUp:5}[e.key];
+    if(!by||e.ctrlKey||e.altKey||e.metaKey)return;
+    e.preventDefault();
+    tune.valueAsNumber+=by;band(tr.isolate);
+  };
   $("isolate").onclick=()=>band(!tr.isolate);
   plot.onpointerdown=e=>{
     if(view!=="spectrum"||e.button!==0)return;
@@ -893,6 +950,19 @@ function setup(){
     redraw();
   };
   $("seek").onchange=()=>{go(Number($("seek").value),seeking);seeking=undefined;};
+  timelineKeys($("seek"),RATE,()=>$("play").click());
+  for(const end of ["keyup","blur"])$("seek").addEventListener(end,()=>{
+    if(seeking!==undefined)$("seek").onchange();
+  });
+  tr.heard=running=>{
+    if(running)notice="";
+    else if(tr.manual)notice="The sound was interrupted. Pluck a string to go on.";
+    else if(tr.playing&&!tr.slow){
+      tr.stop();
+      notice="The sound was interrupted. Press Play to go on.";
+    }else return;
+    redraw();
+  };
   $("prev").onclick=()=>toBar(barAt(tr.current())-1);$("next").onclick=()=>toBar(barAt(tr.current())+1);
   $("bars").onchange=()=>toBar(Number($("bars").value));
   $("play").onclick=()=>{
@@ -965,6 +1035,7 @@ function setup(){
   };
   async function demonstrate(key){
     const stop=key===lesson;
+    $("error").hidden=true;
     endComparison();
     markLesson();
     tr.stop();tr.loop=null;press("loop",false);
@@ -1268,30 +1339,45 @@ function stringControls(source){
 // The nail and spectrum panels read the same probes without a 3D context.
 function noPicture(error){
   console.warn("Guitar drawing unavailable",error);
-  const button=$("renderer");
-  button.disabled=true;
-  button.title=button.textContent="3D unavailable · Try Nail or Spectrum";
+  const button=$("renderer"),late=error instanceof LineError;
+  button.disabled=!late;
+  button.title=button.textContent=late?"The 3D view did not arrive · Try again":"3D unavailable · Try Nail or Spectrum";
   button.setAttribute("aria-label",button.title);
+  if(late)button.onclick=()=>{
+    button.disabled=true;
+    button.title=button.textContent="Preparing the instrument…";
+    button.setAttribute("aria-label",button.title);
+    openPicture(loadPicture());
+  };
+}
+const loadPicture=()=>program(()=>import("./guitar-stage.js"));
+async function openPicture(scene){
+  try{
+    stage=await (await scene).makeStage($("model"),collection,noPicture);
+    if(view!=="spectrum"&&view!=="release")stage.frame(cameraView());
+    redraw();
+  }catch(e){noPicture(e);}
 }
 async function start(){
+  // The views answer once there is something to show.
+  const idle=[...document.querySelectorAll(".workbench :is(button,select,input):not(:disabled)")];
+  for(const control of idle)control.disabled=true;
   lock(true);
+  wait("Loading the score and the 48 kHz solver…");
   $("about").onclick=()=>{if(transport?.live)allUp();$("notes").showModal();};
   // Start the solver and score without waiting for the scene bundle.
-  const sound=Promise.all([readInstruments(),read("guitar.wasm").then(b=>WebAssembly.compile(b))]);
-  const picture=import("./guitar-stage.js").catch(noPicture);
-  const [bytes,module]=await sound;
-  collection=JSON.parse(new TextDecoder().decode(bytes));
+  const sound=Promise.all([readInstruments(),readProgram()]);
+  const picture=loadPicture();
+  picture.catch(()=>{});
+  const [instruments,module]=await sound;
+  collection=instruments;
   assembly=instrument(collection,$("courses").value+$("build").value);
   stringControls(assembly.player);
   transport=new Transport(module,assembly,redraw,fail);
   const openStudy=setup();
+  for(const control of idle)control.disabled=false;
   const loadingSound=change();
-  picture.then(async scene=>{
-    if(!scene)return;
-    stage=await scene.makeStage($("model"),collection,noPicture);
-    if(view!=="spectrum"&&view!=="release")stage.frame(cameraView());
-    redraw();
-  }).catch(noPicture);
+  openPicture(picture);
   await loadingSound;
   await openStudy(new URLSearchParams(location.search));
 }
