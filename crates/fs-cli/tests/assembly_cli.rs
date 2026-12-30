@@ -212,6 +212,9 @@ fn a_run_names_the_limits_that_belong_to_another_analysis() {
         let text = run(&args);
         let json = run(&[&["--json"][..], &args[..]].concat());
         let explained = run(&["explain", jstr(&json, "run"), db.to_str().unwrap()]);
+        // The scene ends after 0.05 s, long before the mass turns round.
+        let rising = "It was still rising when the run ended";
+        assert_eq!(text.contains(rising), analysis == "transient", "{text}");
         for (id, its) in limits {
             let line =
                 format!("  {id}: not looked at in this run; `--analysis {its}` answers it\n");

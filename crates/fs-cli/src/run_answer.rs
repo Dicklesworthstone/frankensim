@@ -1160,7 +1160,43 @@ impl Answer {
     }
 
     fn verdicts(&self) -> Vec<String> {
-        self.requirements.iter().map(Requirement::line).collect()
+        let line = |r: &Requirement| {
+            let mut line = r.line();
+            if let Some(by) = self.still_nearing(r) {
+                let how = if r.stat == "max" { "rising" } else { "falling" };
+                let by = gap(by, &r.unit);
+                let _ = write!(
+                    line,
+                    ". It was still {how} when the run ended, by {by} in the last tenth, so a longer run can break the limit"
+                );
+            }
+            line
+        };
+        self.requirements.iter().map(line).collect()
+    }
+
+    /// How far a value that keeps its limit came nearer to it in the last tenth of the run, when it was
+    /// nearest at the very end. `None` below a hundredth of the room left: at that pace the limit is more
+    /// than ten runs away.
+    fn still_nearing(&self, r: &Requirement) -> Option<f64> {
+        let toward = match (r.stat.as_str(), r.relation.as_str()) {
+            ("max", "at-most") => 1.0,
+            ("min", "at-least") => -1.0,
+            _ => return None,
+        };
+        let probe = self.probes.iter().find(|p| p.name == r.probe)?;
+        if !matches!(
+            probe.kind.as_str(),
+            "field-quantity" | "thermocouple" | "microphone"
+        ) {
+            return None;
+        }
+        let (last, before) = probe.values.split_last()?;
+        let nearer = |v: &f64| toward * (last - v);
+        let tenth = (probe.values.len() / 10).max(1);
+        let by = nearer(before.get(before.len().checked_sub(tenth)?)?);
+        let left = r.margin - r.spare;
+        (left > 0.0 && by > 0.01 * left && before.iter().all(|v| nearer(v) > 0.0)).then_some(by)
     }
 
     /// The values that no requirement repeats, at most `most` of them.
@@ -1587,6 +1623,44 @@ mod tests {
 "
         );
         assert_eq!(explained_assembly(None, Some(&budget), &[]), "");
+    }
+
+    #[test]
+    fn a_value_still_nearing_its_limit_at_the_end_of_the_run_says_so() {
+        let row = |kind: &str, values: &str| {
+            format!("{{\"name\":\"mb\",\"kind\":{kind:?},\"unit\":\"Pa\",\"values\":[{values}]}}")
+        };
+        let said = |kind: &str, values: &str, margin: f64, turn: &dyn Fn(String) -> String| {
+            let limit = turn(requirement(margin, "pass", "null", ""));
+            answer(&row(kind, values), &limit).verdicts().remove(0)
+        };
+        let same = |r: String| r;
+        let rising = said("microphone", "0.0,40.0,83.5", 16.5, &same);
+        assert!(
+            rising.ends_with("yes, 16.5 Pa are left. It was still rising when the run ended, by 43.5 Pa in the last tenth, so a longer run can break the limit"),
+            "{rising}"
+        );
+        // Settled, past its peak, broken already, or a list of modes and not a course of time.
+        for (kind, values, margin) in [
+            ("microphone", "0.0,83.45,83.5", 16.5),
+            ("microphone", "0.0,83.5,60.0", 16.5),
+            ("microphone", "0.0,40.0,126.5", -26.5),
+            ("modal-spectrum", "10.0,40.0,83.5", 16.5),
+            ("field-quantity", "83.5", 16.5),
+        ] {
+            let quiet = said(kind, values, margin, &same);
+            assert!(!quiet.contains("when the run ended"), "{quiet}");
+        }
+        let least = |r: String| {
+            r.replace("\"max\"", "\"min\"")
+                .replace("at-most", "at-least")
+        };
+        let falling = said("thermocouple", "150.0,120.0,101.0", 1.0, &least);
+        assert!(
+            falling.contains("still falling when the run ended, by 19 Pa"),
+            "{falling}"
+        );
+        assert!(!said("thermocouple", "0.0,40.0,83.5", 16.5, &least).contains("run ended"));
     }
 
     #[test]
