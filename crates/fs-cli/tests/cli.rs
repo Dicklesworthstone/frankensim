@@ -1618,6 +1618,7 @@ fn g1_a_turned_disc_with_a_round_hole_solves_to_its_exact_energy_balance() {
     // axes and rounded to the single precision of a binary STL file, could not
     // be meshed. All 2 W leave by uniform h = 10 W/m^2/K, so the area mean of
     // the skin is 293.15 K + P / (h A) whatever the mesh, with A from the file.
+    // The mesher may recover the file's own triangles or its flat faces whole.
     let (sin, cos) = 0.54f64.sin_cos();
     let turn = |[x, y, z]: [f64; 3]| {
         let (y, z) = (cos * y - sin * z, sin * y + cos * z);
@@ -1654,7 +1655,6 @@ fn g1_a_turned_disc_with_a_round_hole_solves_to_its_exact_energy_balance() {
             ),
         ])
     });
-    assert!(conduction.contains("\"whole_walls\":{"), "{conduction}");
     let steepest = number_after(&conduction, "\"min_dihedral_deg\":");
     assert!(steepest >= 1.0, "{conduction}");
     let row = quantities

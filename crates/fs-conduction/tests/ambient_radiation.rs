@@ -142,7 +142,6 @@ fn check_wall(solution: &AmbientRadiationSolution, conductance: f64, epsilon: f6
         solution.convective_robin_fluxes[0].mean_reference_temperature_k,
         300.0
     );
-    assert!(solution.radiation.krylov_iterations > 0);
 }
 
 #[test]
@@ -180,6 +179,7 @@ fn ambient_patch_slab_matches_scalar_balance_and_changes_with_ambient_and_emissi
             (&hot_surroundings, 0.8, 450.0),
         ] {
             check_wall(solution, 20.0, epsilon, ambient);
+            assert!(solution.radiation.krylov_iterations > 0);
             // Newton on the scalar balance needs 4, 4 and 5 solves by hand;
             // halving the step instead needs 32, 34 and 40.
             assert!(
@@ -231,6 +231,14 @@ fn ambient_patch_slab_matches_scalar_balance_and_changes_with_ambient_and_emissi
         .unwrap();
         assert_eq!(resumed.radiation.iterations, 2);
         check_wall(&resumed, 20.0, 0.8, 300.0);
+        // From the answer the solid has little or nothing left to solve, so it
+        // may take no Krylov step at all; from 350 K it must take some.
+        assert!(
+            resumed.radiation.krylov_iterations < nominal.radiation.krylov_iterations,
+            "{} Krylov iterations from the answer versus {} from 350 K",
+            resumed.radiation.krylov_iterations,
+            nominal.radiation.krylov_iterations
+        );
         let bare = fs_conduction::solve(cx, problem, controls()).unwrap();
         assert!((bare.report.robin_fluxes[0].mean_wall_temperature_k - 380.0).abs() < 1e-8);
         assert!(nominal.radiation.patches[0].mean_surface_temperature_k < 379.0);
@@ -326,6 +334,7 @@ fn ambient_patch_retains_heterogeneous_material_and_finite_contact_drop() {
         .unwrap();
         let conductance = 1.0 / (0.5 / 10.0 + 0.05 + 0.5 / 40.0);
         check_wall(&result, conductance, 0.8, 300.0);
+        assert!(result.radiation.krylov_iterations > 0);
         assert_eq!(
             result.conduction.report.element_material_identity,
             Some(assignment.identity())

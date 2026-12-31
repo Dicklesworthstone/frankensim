@@ -183,7 +183,7 @@ fn reused_snapshot_rechecks_source_pin_typed_seed_and_producer_budget() {
     for (hash, seed, budget, code) in [
         (wrong.as_str(), 1337, "1", "frankenscript-study-hash"),
         (pin.as_str(), 1338, "1", "frankenscript-explicit-seed"),
-        (pin.as_str(), 1337, "33", "frankenscript-study-budget"),
+        (pin.as_str(), 1337, "257", "frankenscript-study-budget"),
     ] {
         binder.seed = Some(seed);
         let (step, refusals) = bind(&mut binder, hash, budget);
@@ -208,7 +208,7 @@ fn g4_invalid_later_physics_or_budget_refuses_before_the_first_program_step() {
             source.clone()
         };
         std::fs::write(fixture.root.join("second.fsim"), bad_source).unwrap();
-        let budget = if bad_physics { 1 } else { 33 };
+        let budget = if bad_physics { 1 } else { 257 };
         let program = fixture.root.join("program.fs");
         std::fs::write(
             &program,
