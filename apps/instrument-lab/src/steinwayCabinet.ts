@@ -138,10 +138,10 @@ export function cabinet(parent:T.Group,m:Finishes){
     band(g,m.lacquer,.163,.009,.001,-.089);
     band(g,m.brass,.1722,.0012,-.066,-.0682);
     band(g,m.ebony,-.154,.023,.003,-.083,-.1725);
-    // Underbracing, keybed and front cornice.
+    // Underbracing behind the action, keybed and front cornice.
     for(const [x,z,x1,z1] of [
-      [-.637,-.42,-.63,-2.52],[-.488,-.426,-.247,-2.58],
-      [-.264,-.426,-.044,-2.495],[.068,-.42,.177,-1.426],[.28,-.42,.527,-.949]] as const) {
+      [-.636,-.6945,-.63,-2.52],[-.458,-.6945,-.247,-2.58],
+      [-.2355,-.6945,-.044,-2.495],[.0977,-.6945,.177,-1.426],[.4082,-.6945,.527,-.949]] as const) {
       bar(g,m.walnut,v(x,-.053,z),v(x1,-.053,z1),.066,.123,.003);
     }
     box(g,m.lacquer,0,-.099,-.355,1.54,.113,.681,.008);
@@ -149,7 +149,8 @@ export function cabinet(parent:T.Group,m:Finishes){
     // The black line at the foot of the rim runs on round the keybed.
     box(g,m.ebony,0,-.1425,-.355,1.564,.023,.683,.003);
     box(g,m.ebony,0,-.066,-.011,1.537,.039,.059,.005);
-    box(g,m.lacquer,0,-.039,-.002,1.496,.026,.034,.004);
+    // The slip stands 2.5 mm in front of the keys.
+    box(g,m.lacquer,0,-.039,.00825,1.496,.026,.0135,.003);
     box(g,m.lacquer,0,-.102,-.006,1.534,.042,.043,.004);
     box(g,m.brass,0,-.044,.0153,1.408,.0012,.001);
     for(const s of [-1,1]){
@@ -178,13 +179,18 @@ export function cabinet(parent:T.Group,m:Finishes){
     roll.moveTo(-.162,.104);roll.bezierCurveTo(-.162,.133,-.18,.151,-.215,.151);
     roll.lineTo(-.282,.151);roll.lineTo(-.282,.126);
     roll.lineTo(-.222,.126);roll.quadraticCurveTo(-.194,.126,-.194,.104);
-    const curve=section(g,m.lacquer,roll.getPoints(24).map(p=>[p.x,-p.y]),-.695,1.39,.0018);
+    // The struts begin right behind it.
+    const curve=section(g,m.lacquer,roll.getPoints(24).filter(p=>p.x>-.2).map(p=>[p.x,-p.y]),-.695,1.39,.0018);
     curve.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(v(0,0,1),v(-1,0,0),v(0,-1,0)));
     box(g,m.felt,0,.011,-.162,1.237,.009,.009,.001);
-    box(g,m.lacquer,0,.159,-.244,1.416,.021,.123,.004);
+    // The shelf steps up behind its front edge to pass over the struts
+    // and the bolts of their front posts.
+    const shelf=section(g,m.lacquer,[[-.1855,.1515],[-.1855,.1665],[-.3025,.1665],
+      [-.3025,.1645],[-.203,.1645],[-.203,.1515]].map(([z,y])=>[z!,-y!]),-.708,1.416,.003);
+    shelf.quaternion.copy(curve.quaternion);
     box(g,m.brass,0,.149,-.188,1.381,.0018,.003);
     // Sliding music desk and the two adjustable brackets.
-    box(g,m.ebony,0,.178,-.335,1.445,.019,.224,.004);
+    box(g,m.ebony,0,.178,-.335,1.373,.019,.224,.004);
     box(g,m.lacquer,0,.202,-.292,.774,.019,.100,.004);
     box(g,m.dark,0,.212,-.282,.753,.003,.065,.001);
     box(g,m.lacquer,0,.213,-.247,.778,.013,.009,.003);
@@ -226,11 +232,15 @@ export function cabinet(parent:T.Group,m:Finishes){
   });
   lid.position.set(HINGE,LEVEL,0);lid.rotation.z=LID;
   const prop=assemble(parent,g=>{
-    const a=v(.689,.156,-.688),b=v(HINGE+1.142*Math.cos(LID),LEVEL+1.142*Math.sin(LID),-.703);
+    // Hinged to a brass leaf on the inside of the rim.
+    const a=v(.664,.15,-.688),b=v(HINGE+1.142*Math.cos(LID),LEVEL+1.142*Math.sin(LID),-.703);
     const on=(t:number)=>a.clone().lerp(b,t);
     bar(g,m.ebony,on(.01),b,.029,.026,.003);
     bar(g,m.lacquer,a,on(.26),.045,.037,.003);
     peg(g,m.brass,on(-.0015),on(.044),.021,.019,18);
+    box(g,m.brass,.6885,.14,-.688,.004,.045,.05,.001);
+    peg(g,m.brass,v(.684,.141,-.712),v(.684,.141,-.664),.005,.005,20);
+    bar(g,m.brass,v(.684,.141,-.688),on(.02),.03,.008,.001);
     peg(g,m.brass,on(.971),on(1.0015),.015,.013,16);
     for(const z of [-.635,-1.47,-2.32]){
       peg(g,m.brass,v(HINGE,LEVEL,z),v(HINGE,LEVEL,z-.091),.007,.007,20);

@@ -98,9 +98,18 @@ class Case(unittest.TestCase):
         self.assertAlmostEqual(depths(-.355, upper[1])[0], piano.KEYS, delta=2e-3)
         z, d = drawn(r"box\(g,m\.lacquer,0,\.059,#,1\.388,\.106,#,")
         self.assertAlmostEqual(np.mean(depths(z, d)), piano.FALLBOARD[0], delta=5e-3)
-        y, z, h, d = drawn(r"box\(g,m\.lacquer,0,\.159,#,1\.416,#,#,".replace(r"\.159", "#"))
-        self.assertAlmostEqual(np.mean(heights(y, h)), piano.FALLBOARD[1], delta=6e-3)
-        self.assertAlmostEqual(depths(z, d)[1], piano.CORNICE, delta=2e-3)
+        # The shelf is one sheet in the solve. The drawing steps it up behind
+        # its front edge, over the struts: by 1/18 of the shortest wavelength.
+        outline = re.findall(r"shelf=section\(g,m\.lacquer,(\[\[.*?\]\])\S*,-\.708,1\.416,(\.003)\)", text, re.S)
+        self.assertEqual(len(outline), 1)
+        points = np.array([[float(n) for n in q] for q in re.findall(rf"\[{number},{number}\]", outline[0][0])])
+        self.assertEqual(points.shape, (6, 2))
+        edge = float(outline[0][1])
+        rear = points[points[:, 0] == points[:, 0].min(), 1]
+        middle = (points[:, 1].min()+points[:, 1].max())/2-level
+        self.assertAlmostEqual(middle, piano.FALLBOARD[1], delta=6e-3)
+        self.assertAlmostEqual(rear.mean()-level, piano.FALLBOARD[1], delta=.011)
+        self.assertAlmostEqual(-(points[:, 0].min()-edge)-fall, piano.CORNICE, delta=2e-3)
         y, z, h, d = drawn(r"box\(g,m\.walnut,0,#,#,1\.36,#,#,")
         np.testing.assert_allclose(piano.PINBLOCK, (*depths(z, d), np.mean(heights(y, h))), atol=2e-3)
         self.assertAlmostEqual(PROFILE[-1, 0], 2.14, delta=.01)

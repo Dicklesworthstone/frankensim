@@ -426,7 +426,10 @@ function lead(c:Course,i:number){
   const bass=c.count<3;
   // The rows of pins run from the left, the strings from the right.
   const row=c.count-1-i;
-  const distance=bass?.017+.011*row:.054+.012*row;
+  // The first notes of the tenor start nearest the keyboard. Their
+  // leads are shorter, so that the last pin still stands in the iron.
+  const room=bass?0:Math.min(0,-.291-c.start.z);
+  const distance=(bass?.017+.011*row:.054+.012*row)+room;
   const fan=bass?(c.count===1?0:.0065+.0015*row):.0019*(1-row)-.00025;
   const a=c.start.clone().add(c.pins[i]!);a.y+=c.radius;
   const travel=bass?c.along.clone().negate():v(0,0,1);
