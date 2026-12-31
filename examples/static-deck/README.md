@@ -39,7 +39,8 @@ displacements to the Abaqus deck's within 1e-9 of the largest.
 
 Decks from FreeCAD's and PrePoMax's CalculiX writers are read as they stand, when they hold one
 static step on solid elements: supports, forces, pressures, gravity, a rotation (`CENTRIF`) and
-temperatures. Contact, ties, shells, beams and plasticity are refused by name.
+temperatures. FreeCAD's thermomechanical decks (`*COUPLED TEMPERATURE-DISPLACEMENT, STEADY STATE`)
+are read too: the temperatures are found first, then the stresses they make. Contact, ties, shells, beams and plasticity are refused by name.
 
 The cards the command reads and the cards it refuses are listed in `crates/fs-cli/CONTRACT.md`,
 under `static-deck`.

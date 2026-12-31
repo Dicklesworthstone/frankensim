@@ -14,7 +14,8 @@
 //! and the balance of loads and support forces. Pressures, gravity and body forces become nodal
 //! forces by quadrature exact for the element's own shape functions, curved quadratic elements
 //! included. Every card the reader does not take refuses the deck by name, except those in
-//! [`NO_EFFECT`] and [`NO_EFFECT_NASTRAN`].
+//! [`NO_EFFECT`] and [`NO_EFFECT_NASTRAN`]. A steady coupled temperature-displacement step gets its
+//! temperatures from [`crate::heat_deck`] first; its small displacements do not change them.
 //!
 //! Neither Abaqus nor Nastran has a unit system: the answer is in the deck's own units, which must
 //! agree with one another.
@@ -46,7 +47,7 @@ use fs_solid::linear3::{
 };
 use fs_viz::vtu::{CellType, DataArray, DataAssociation, DataValues, UnstructuredGrid, VtuWriter};
 
-use crate::heat_deck::TET_FACES;
+use crate::heat_deck::{self, TET_FACES};
 use crate::kitchen_appliance::with_cx;
 use crate::{CommandOutput, Diagnostic, OutputMode, exit, push_json_string, refusal};
 
@@ -328,6 +329,50 @@ struct Heating {
     expansion: &'static str,
 }
 
+/// A node that two lines of a deck hold at different values. The later line holds, as in CalculiX.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Overruled {
+    pub(crate) node: u64,
+    /// What both lines give: `temperature`, or a displacement along one axis.
+    pub(crate) what: &'static str,
+    pub(crate) earlier: f64,
+    pub(crate) held: f64,
+}
+
+/// The member of a JSON object that lists them.
+pub(crate) fn overruled_json(out: &mut String, rows: &[Overruled]) {
+    out.push_str(",\"overruled\":[");
+    for (index, row) in rows.iter().enumerate() {
+        let _ = write!(
+            out,
+            "{}{{\"node\":{},\"what\":\"{}\",\"earlier\":{},\"held\":{}}}",
+            if index > 0 { "," } else { "" },
+            row.node,
+            row.what,
+            row.earlier,
+            row.held
+        );
+    }
+    out.push(']');
+}
+
+/// The line on them that the terminal shows.
+pub(crate) fn overruled_line(out: &mut String, rows: &[Overruled]) {
+    let Some(first) = rows.first() else {
+        return;
+    };
+    let more = match rows.len() - 1 {
+        0 => String::new(),
+        more => format!("; and {more} more"),
+    };
+    let _ = writeln!(
+        out,
+        "  given twice, and the deck's later line holds, as in CalculiX: the {} of node {} is {}, \
+         not {}{more}",
+        first.what, first.node, first.held, first.earlier
+    );
+}
+
 /// The nodes one `*BOUNDARY` target holds, and the force the support puts on the part there.
 struct Support {
     name: String,
@@ -363,8 +408,11 @@ struct Answer {
     stress: Vec<[f64; 6]>,
     materials: Vec<Material>,
     supports: Vec<Support>,
+    overruled: Vec<Overruled>,
     loads: Vec<Load>,
     heating: Option<Heating>,
+    /// The temperatures and the heat of a coupled step.
+    heat: Option<heat_deck::Answer>,
     applied: [f64; 3],
     reaction: [f64; 3],
     /// The force the loads and supports leave unbalanced, as a share of the largest of them, or
@@ -423,17 +471,34 @@ pub(crate) fn unread(
     ))
 }
 
+/// The steps that ask for the temperatures and the displacements they cause.
+const COUPLED: [&str; 2] = [
+    "*COUPLED TEMPERATURE-DISPLACEMENT, STEADY STATE",
+    "*UNCOUPLED TEMPERATURE-DISPLACEMENT, STEADY STATE",
+];
+
+/// How many such steps the deck holds.
+fn coupled(deck: &FeModel) -> usize {
+    COUPLED
+        .iter()
+        .filter_map(|card| deck.supported_cards.get(*card))
+        .sum()
+}
+
 /// The cards the command does not read refuse the deck; those without effect are returned to be
 /// reported, with the thermal properties the reader kept.
 fn census(deck: &FeModel) -> Result<Vec<(String, usize)>, String> {
     if Words::of(deck).dialect == Dialect::Nastran {
         return nastran_census(deck);
     }
+    let coupled = coupled(deck);
     // A thermal expansion the reader does not take acts on nothing when no temperature changes.
-    let heated = deck
+    let given = deck
         .temperatures
         .iter()
-        .any(|temperature| !temperature.initial);
+        .filter(|temperature| !temperature.initial)
+        .count();
+    let heated = given != 0 || coupled != 0;
     let mut ignored = unread(
         deck,
         |card| NO_EFFECT.contains(&card) || (!heated && card.starts_with("*EXPANSION")),
@@ -444,13 +509,20 @@ fn census(deck: &FeModel) -> Result<Vec<(String, usize)>, String> {
          *CLOAD forces, *DLOAD pressures on faces P1 to P4 of a tetrahedron or P1 to P6 of a \
          hexahedron, GRAV, CENTRIF, BX, BY and BZ, and temperatures at nodes by *INITIAL \
          CONDITIONS, \
-         TYPE=TEMPERATURE and *TEMPERATURE, in one *STATIC step",
+         TYPE=TEMPERATURE and *TEMPERATURE, in one *STATIC step, or the temperatures and heat \
+         loads `frankensim heat-deck` reads, in one steady *COUPLED TEMPERATURE-DISPLACEMENT step",
     )?;
-    if !deck.boundary_conditions.is_empty() {
+    if coupled == 0 && !deck.boundary_conditions.is_empty() {
         return Err(format!(
             "it holds {} temperatures or heat loads, which a static solve does not take; \
              `frankensim heat-deck` reads heat-transfer decks",
             deck.boundary_conditions.len()
+        ));
+    }
+    if coupled != 0 && given != 0 {
+        return Err(format!(
+            "its step gives {given} node temperatures by *TEMPERATURE, which a coupled step solves \
+             for; prescribe temperatures by *BOUNDARY on degree of freedom 11"
         ));
     }
     let card = |name: &str| deck.supported_cards.get(name).copied().unwrap_or(0);
@@ -461,10 +533,11 @@ fn census(deck: &FeModel) -> Result<Vec<(String, usize)>, String> {
         );
     }
     let (steps, statics) = (card("*STEP"), card("*STATIC"));
-    if steps != 1 || statics != 1 || card("*HEAT TRANSFER, STEADY STATE") != 0 {
+    if steps != 1 || statics + coupled != 1 || card("*HEAT TRANSFER, STEADY STATE") != 0 {
         return Err(format!(
-            "it must hold exactly one *STEP with *STATIC; it holds {steps} *STEP and {statics} \
-             *STATIC"
+            "it must hold exactly one *STEP with *STATIC or a steady *COUPLED \
+             TEMPERATURE-DISPLACEMENT; it holds {steps} *STEP, {statics} *STATIC and {coupled} \
+             coupled"
         ));
     }
     if card("*STEP, NLGEOM") != 0 {
@@ -480,7 +553,16 @@ fn census(deck: &FeModel) -> Result<Vec<(String, usize)>, String> {
     } else {
         &["*EXPANSION", "*INITIAL CONDITIONS"]
     };
-    for name in ["*CONDUCTIVITY", "*SPECIFIC HEAT"].iter().chain(thermal) {
+    // A steady field stores no heat, and only a coupled step conducts any.
+    let conduction: &[&str] = if coupled == 0 {
+        &["*CONDUCTIVITY"]
+    } else {
+        &[]
+    };
+    for name in (conduction.iter())
+        .chain(&["*SPECIFIC HEAT"])
+        .chain(thermal)
+    {
         if card(name) != 0 {
             ignored.push(((*name).to_owned(), card(name)));
         }
@@ -837,8 +919,13 @@ fn materials(deck: &FeModel, mesh: &Mesh) -> Result<(Vec<Material>, Vec<usize>),
 /// The temperature change of each node (`frankensim-extreal-program-f85xj.11.10`): the step's
 /// `*TEMPERATURE` less the initial temperature of `*INITIAL CONDITIONS`, which is zero where the
 /// deck gives none, as in Abaqus. A node the step gives no temperature keeps its initial one, and
-/// a node no element uses takes no part. `None` when nothing changes.
-fn temperature_change(deck: &FeModel, mesh: &Mesh) -> Result<Option<Vec<f64>>, String> {
+/// a node no element uses takes no part. A coupled step's temperatures are `solved`, one a node.
+/// `None` when nothing changes.
+fn temperature_change(
+    deck: &FeModel,
+    mesh: &Mesh,
+    solved: Option<&[f64]>,
+) -> Result<Option<Vec<f64>>, String> {
     let mut initial = vec![0.0; mesh.nodes.len()];
     let mut now: Vec<Option<f64>> = vec![None; mesh.nodes.len()];
     for entry in &deck.temperatures {
@@ -863,6 +950,9 @@ fn temperature_change(deck: &FeModel, mesh: &Mesh) -> Result<Option<Vec<f64>>, S
             }
         }
     }
+    if let Some(solved) = solved {
+        now = solved.iter().copied().map(Some).collect();
+    }
     let change: Vec<f64> = now
         .iter()
         .zip(&initial)
@@ -882,9 +972,13 @@ fn temperature_change(deck: &FeModel, mesh: &Mesh) -> Result<Option<Vec<f64>>, S
     Ok(change.iter().any(|change| *change != 0.0).then_some(change))
 }
 
-/// The displacement each held degree of freedom is given, and the supports as the deck names them.
-fn supports(deck: &FeModel, mesh: &Mesh) -> Result<(BTreeMap<usize, f64>, Vec<Support>), String> {
+/// The displacement each held degree of freedom is given, the supports as the deck names them, and
+/// the nodes that a later line holds elsewhere than an earlier one.
+type Held = (BTreeMap<usize, f64>, Vec<Support>, Vec<Overruled>);
+
+fn supports(deck: &FeModel, mesh: &Mesh) -> Result<Held, String> {
     let mut held: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut before: BTreeMap<usize, f64> = BTreeMap::new();
     let mut sets: Vec<Support> = Vec::new();
     for condition in &deck.mechanical {
         let FeMechanicalCondition::Displacement {
@@ -915,10 +1009,17 @@ fn supports(deck: &FeModel, mesh: &Mesh) -> Result<(BTreeMap<usize, f64>, Vec<Su
             if let Some(earlier) = held.insert(dof, *value)
                 && earlier != *value
             {
-                return Err(format!(
-                    "node {} is held at two displacements along {}: {earlier} and {value}",
-                    mesh.nodes[at], AXES[axis]
-                ));
+                if mesh.words.dialect == Dialect::Nastran {
+                    return Err(format!(
+                        "node {} is held at two displacements along {}: {earlier} and {value}",
+                        mesh.nodes[at], AXES[axis]
+                    ));
+                }
+                // The force on the part there is the later support's.
+                for set in &mut sets {
+                    set.dofs.remove(&dof);
+                }
+                before.insert(dof, earlier);
             }
             let set = &mut sets[slot];
             set.axes.insert(axis);
@@ -927,7 +1028,21 @@ fn supports(deck: &FeModel, mesh: &Mesh) -> Result<(BTreeMap<usize, f64>, Vec<Su
             set.moved |= *value != 0.0;
         }
     }
-    Ok((held, sets))
+    let overruled = before
+        .into_iter()
+        .filter(|(dof, earlier)| held[dof] != *earlier)
+        .map(|(dof, earlier)| Overruled {
+            node: mesh.nodes[dof / 3],
+            what: [
+                "displacement along x",
+                "displacement along y",
+                "displacement along z",
+            ][dof % 3],
+            earlier,
+            held: held[&dof],
+        })
+        .collect();
+    Ok((held, sets, overruled))
 }
 
 /// Four-point Gauss-Legendre nodes and weights on [0, 1].
@@ -1890,9 +2005,13 @@ fn analyse(deck_text: &str, dialect: Dialect) -> Result<Answer, String> {
     let ignored = census(&deck)?;
     let mesh = mesh(&deck)?;
     let (materials, of_element) = materials(&deck, &mesh)?;
-    let (held, mut supports) = supports(&deck, &mesh)?;
+    let (held, mut supports, overruled) = supports(&deck, &mesh)?;
     let (forces, loads) = loads(&deck, &mesh, &materials, &of_element)?;
-    let change = temperature_change(&deck, &mesh)?;
+    let heat = (coupled(&deck) != 0)
+        .then(|| heat_deck::solve(&deck))
+        .transpose()?;
+    let solved = heat.as_ref().map(|heat| heat.temperature.as_slice());
+    let change = temperature_change(&deck, &mesh, solved)?;
     let solution = solve(
         deck_text,
         &mesh,
@@ -1986,8 +2105,10 @@ fn analyse(deck_text: &str, dialect: Dialect) -> Result<Answer, String> {
         stress: solution.stress_mandel.into_iter().map(ordinary).collect(),
         materials,
         supports,
+        overruled,
         loads,
         heating,
+        heat,
         applied,
         reaction,
         imbalance,
@@ -2121,7 +2242,9 @@ fn document(deck: &str, answer: &Answer) -> String {
         vector(&mut out, support.force);
         out.push('}');
     }
-    out.push_str("],\"loads\":[");
+    out.push(']');
+    overruled_json(&mut out, &answer.overruled);
+    out.push_str(",\"loads\":[");
     for (index, load) in answer.loads.iter().enumerate() {
         if index > 0 {
             out.push(',');
@@ -2145,6 +2268,11 @@ fn document(deck: &str, answer: &Answer) -> String {
                 heating.nodes, heating.lowest, heating.highest
             );
         }
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"heat\":");
+    match &answer.heat {
+        Some(heat) => out.push_str(heat_deck::document(deck, heat).trim_end()),
         None => out.push_str("null"),
     }
     out.push_str(",\"balance\":{\"loads\":");
@@ -2227,6 +2355,9 @@ fn display(deck: &str, answer: &Answer) -> String {
             material.name, material.modulus, material.ratio, material.elements
         );
     }
+    if let Some(heat) = &answer.heat {
+        heat_deck::rows(&mut out, heat);
+    }
     if let Some(heating) = &answer.heating {
         let still = if answer.materials.iter().any(|m| m.expansion.is_none()) {
             format!("; a material without {} does not expand", heating.expansion)
@@ -2263,6 +2394,7 @@ fn display(deck: &str, answer: &Answer) -> String {
             triple(support.force)
         );
     }
+    overruled_line(&mut out, &answer.overruled);
     for load in &answer.loads {
         let _ = writeln!(
             out,
@@ -2450,6 +2582,12 @@ impl Answer {
             "displacement",
             &self.displacement,
         ));
+        if let Some(heat) = &self.heat {
+            grid.add_array(DataArray::new_point_scalar(
+                "temperature",
+                heat.temperature.clone(),
+            ));
+        }
         grid.add_array(DataArray {
             name: "stress".to_owned(),
             association: DataAssociation::CellData,
@@ -3960,6 +4098,64 @@ mod tests {
         }
     }
 
+    /// Corner 4 of a brick is in the fixed face and in the moved one. The later line holds it, in
+    /// either order and in the step over one before it, as CalculiX 2.24 does with these decks: the
+    /// answer is that of the deck that gives the node once, and the force on it counts once.
+    #[test]
+    fn a_node_given_two_displacements_keeps_the_later() {
+        let (fixed, moved) = ("LOW, 1, 3\n", "HIGH, 3, 3, 0.01\n");
+        let brick = |before: &str, within: &str| {
+            solve_deck(&format!(
+                "*NODE\n1, 0., 0., 0.\n2, 1., 0., 0.\n3, 1., 1., 0.\n4, 0., 1., 0.\n\
+                 5, 0., 0., 1.\n6, 1., 0., 1.\n7, 1., 1., 1.\n8, 0., 1., 1.\n\
+                 *ELEMENT, TYPE=C3D8, ELSET=ALL\n1, 1, 2, 3, 4, 5, 6, 7, 8\n\
+                 *NSET, NSET=LOW\n1, 2, 3, 4\n*NSET, NSET=HIGH\n4, 5, 6, 7, 8\n\
+                 *MATERIAL, NAME=M\n*ELASTIC\n200000., 0.3\n\
+                 *SOLID SECTION, ELSET=ALL, MATERIAL=M\n*BOUNDARY\n{before}*STEP\n*STATIC\n\
+                 *BOUNDARY\n{within}*END STEP\n"
+            ))
+            .expect("the brick solves")
+        };
+        let both = brick(fixed, moved);
+        let once = brick("1, 1, 3\n2, 1, 3\n3, 1, 3\n4, 1, 2\n", moved);
+        assert_eq!(both.displacement, once.displacement);
+        assert_eq!(both.displacement[3], [0.0, 0.0, 0.01]);
+        assert_eq!(
+            both.overruled,
+            [Overruled {
+                node: 4,
+                what: "displacement along z",
+                earlier: 0.0,
+                held: 0.01
+            }]
+        );
+        assert!(once.overruled.is_empty());
+        let within = brick("1, 1, 3\n", &format!("{fixed}{moved}"));
+        assert_eq!(within.displacement, both.displacement);
+        let [low, high] = &both.supports[..] else {
+            panic!("two supports")
+        };
+        assert!(
+            (low.force[2] + high.force[2]).abs() < 1e-9 * high.force[2].abs(),
+            "{:?} and {:?}",
+            low.force,
+            high.force
+        );
+        let said = display("brick.inp", &both);
+        assert!(
+            said.contains("the displacement along z of node 4 is 0.01, not 0\n"),
+            "{said}"
+        );
+
+        let turned = brick(moved, fixed);
+        let once = brick(
+            "5, 3, 3, 0.01\n6, 3, 3, 0.01\n7, 3, 3, 0.01\n8, 3, 3, 0.01\n",
+            fixed,
+        );
+        assert_eq!(turned.displacement[3], [0.0; 3]);
+        assert_eq!(turned.displacement, once.displacement);
+    }
+
     /// Nastran decks the command cannot solve are refused in Nastran's words.
     #[test]
     fn nastran_decks_it_cannot_solve_are_refused() {
@@ -3990,6 +4186,10 @@ mod tests {
                     "CTETRA         1       1       1       3      45     255\n",
                 ),
                 "it mixes CTETRA10 (239), CTETRA4 (1); one solve takes elements of one kind",
+            ),
+            (
+                deck.replace("ENDDATA", "SPC,1,1,1,0.001\nENDDATA"),
+                "is held at two displacements along x: 0 and 0.001",
             ),
             (
                 deck.replace("PSOLID         1       1", "PSOLID         1       7"),
@@ -4216,6 +4416,92 @@ mod tests {
         }
     }
 
+    const COUPLED_STEP: &str = "*COUPLED TEMPERATURE-DISPLACEMENT, STEADY STATE";
+
+    /// G1: a bar of conductivity 45 warmed from 20 degrees, its far end held at 120 and its near
+    /// one at 20. Its temperature rises linearly, dT = g x. Held at the origin and on its planes
+    /// of symmetry it moves by alpha g ((x^2 - y^2 - z^2) / 2, x y, x z) without stress. The quadratic elements contain
+    /// that; every element gives the answer of the static deck whose `*TEMPERATURE` names the same
+    /// field, a pull on its end included, and the heat through the bar is k A g. CalculiX's
+    /// uncoupled step asks for the same.
+    #[test]
+    fn a_coupled_step_strains_the_part_by_the_temperatures_it_solves() {
+        let (k, area, g) = (45.0, 0.2 * 0.2, 100.0);
+        let held = "*BOUNDARY\n1, 1\nY0, 2\nZ0, 3\n\
+                    *INITIAL CONDITIONS, TYPE=TEMPERATURE\nNALL, 20.\n";
+        for width in [4, 10, 8, 20] {
+            let grid = grid(width, [1.0, 0.2, 0.2], [4, 1, 1]);
+            let ends: Vec<String> = grid.on(0, 1.0).iter().map(u64::to_string).collect();
+            let coupled = |step: &str, load: &str| {
+                heated(
+                    &grid,
+                    &format!("*NSET, NSET=X1\n{}\n{held}", ends.join(",\n")),
+                    &format!("*BOUNDARY\nX0, 11, 11, 20.\nX1, 11, 11, 120.\n{load}"),
+                )
+                .replace("*STATIC", step)
+                .replace("*DENSITY", &format!("*CONDUCTIVITY\n{k}\n*DENSITY"))
+            };
+            let mut given = String::from("*TEMPERATURE\n");
+            for (id, p) in &grid.nodes {
+                let _ = writeln!(given, "{id}, {}", 20.0 + g * p[0]);
+            }
+            let scale = ALPHA * g;
+            for load in ["", "*CLOAD\n2, 1, 1000.\n"] {
+                let answer = solve_deck(&coupled(COUPLED_STEP, load)).expect("the coupled step");
+                let known = solve_deck(&heated(&grid, held, &format!("{given}{load}")))
+                    .expect("the static deck with the same field");
+                for (u, want) in answer.displacement.iter().zip(&known.displacement) {
+                    for c in 0..3 {
+                        close(
+                            u[c],
+                            want[c],
+                            1e-6 * scale,
+                            &format!("{width} nodes, {load}"),
+                        );
+                    }
+                }
+                let heat = answer.heat.as_ref().expect("a coupled step has its heat");
+                for (node, value) in answer.nodes.iter().zip(&heat.temperature) {
+                    close(
+                        *value,
+                        20.0 + g * grid.nodes[node][0],
+                        1e-8 * g,
+                        "temperature",
+                    );
+                }
+                if load.is_empty() && matches!(width, 10 | 20) {
+                    for (node, u) in answer.nodes.iter().zip(&answer.displacement) {
+                        let [x, y, z] = grid.nodes[node];
+                        let exact = [(x * x - y * y - z * z) / 2.0, x * y, x * z];
+                        for c in 0..3 {
+                            let what = format!("{width} nodes: node {node} axis {c}");
+                            close(u[c], scale * exact[c], 1e-6 * scale, &what);
+                        }
+                    }
+                }
+                let heating = answer.heating.as_ref().expect("the bar is warmed");
+                close(heating.highest, 100.0, 1e-6, "largest change");
+                let json = document("bar.inp", &answer);
+                let value = JsonValue::parse(&json).expect("the document is JSON");
+                let heat = value.get("heat").expect("the heat's own document");
+                assert_eq!(
+                    heat.get("schema").and_then(JsonValue::as_str),
+                    Some(heat_deck::SCHEMA)
+                );
+                let text = display("bar.inp", &answer);
+                let flow = format!("X1 ({} nodes at 120): {:.6} in", ends.len(), k * area * g);
+                assert!(text.contains(&flow), "{flow}: {text}");
+                assert!(document("bar.inp", &known).contains(",\"heat\":null,"));
+            }
+            let coupled_answer = solve_deck(&coupled(COUPLED_STEP, "")).expect("coupled");
+            let apart = COUPLED_STEP.replace("*COUPLED", "*UNCOUPLED");
+            let uncoupled = solve_deck(&coupled(&apart, "")).expect("uncoupled");
+            assert_eq!(uncoupled.displacement, coupled_answer.displacement);
+            let grid = coupled_answer.grid().expect("the mesh for a viewer");
+            assert!(grid.arrays.iter().any(|row| row.name == "temperature"));
+        }
+    }
+
     /// Decks the command cannot solve, and requests it cannot follow, are refused with the reason.
     #[test]
     fn decks_it_cannot_solve_are_refused() {
@@ -4247,6 +4533,30 @@ mod tests {
             (
                 good.replace("*STATIC", "*HEAT TRANSFER, STEADY STATE"),
                 "exactly one *STEP with *STATIC",
+            ),
+            (
+                good.replace("*STATIC", "*COUPLED TEMPERATURE-DISPLACEMENT"),
+                "*COUPLED TEMPERATURE-DISPLACEMENT (transient) (1)",
+            ),
+            (
+                step(&good, &format!("{COUPLED_STEP}\n")),
+                "1 *STEP, 1 *STATIC and 1 coupled",
+            ),
+            (
+                good.replace("*STATIC", COUPLED_STEP),
+                "material STEEL has no *CONDUCTIVITY",
+            ),
+            (
+                good.replace("*STATIC", COUPLED_STEP)
+                    .replace("*ELASTIC", "*CONDUCTIVITY\n45.\n*ELASTIC"),
+                "nothing sets how warm it is",
+            ),
+            (
+                good.replace(
+                    "*STATIC",
+                    &format!("{COUPLED_STEP}\n*TEMPERATURE\nNALL, 80."),
+                ),
+                "a coupled step solves for",
             ),
             (good.replace("*STEP\n", "*STEP, NLGEOM=YES\n"), "NLGEOM"),
             (
@@ -4286,10 +4596,6 @@ mod tests {
             (
                 good.replace("X0, ENCASTRE", "X9, ENCASTRE"),
                 "there is no node set X9",
-            ),
-            (
-                good.replace("X0, ENCASTRE", "X0, ENCASTRE\n1, 1, 1, 0.001"),
-                "held at two displacements",
             ),
             (
                 good.replace("EALL, GRAV", "BODY, GRAV"),

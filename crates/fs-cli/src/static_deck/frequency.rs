@@ -671,7 +671,7 @@ fn analyse(deck_text: &str, dialect: Dialect) -> Result<Answer, String> {
             material.name, words.density
         ));
     }
-    let (held, supports) = supports(&deck, &mesh)?;
+    let (held, supports, _) = supports(&deck, &mesh)?;
     let moved = held.values().filter(|value| **value != 0.0).count();
     if moved > 0 {
         ignored.push((words.moved.to_owned(), moved));

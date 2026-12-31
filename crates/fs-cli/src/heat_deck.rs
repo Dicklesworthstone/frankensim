@@ -25,8 +25,8 @@ use fs_io::{FeBoundaryCondition, FeMechanicalCondition, FeModel, parse_abaqus_in
 use fs_viz::vtu::{DataArray, UnstructuredGrid};
 
 use crate::static_deck::{
-    Dialect, Mesh, elements_of, face_rule, mesh_grid, mesh_of, nodes_of, read_deck,
-    split_arguments, volume_samples, write_vtu,
+    Dialect, Mesh, Overruled, elements_of, face_rule, mesh_grid, mesh_of, nodes_of, overruled_json,
+    overruled_line, read_deck, split_arguments, volume_samples, write_vtu,
 };
 use crate::{CommandOutput, Diagnostic, OutputMode, exit, push_json_string, refusal};
 
@@ -136,13 +136,14 @@ struct NodeHeat {
 }
 
 /// What the deck asked for and what the solve found.
-struct Answer {
+pub(crate) struct Answer {
     mesh: Mesh,
     /// In the order of the mesh's nodes.
-    temperature: Vec<f64>,
+    pub(crate) temperature: Vec<f64>,
     /// Name, conductivity and number of elements.
     materials: Vec<(String, f64, usize)>,
     prescribed: Vec<Prescribed>,
+    overruled: Vec<Overruled>,
     films: Vec<Film>,
     fluxes: Vec<Flux>,
     generation: Vec<Generation>,
@@ -197,7 +198,7 @@ fn census(deck: &FeModel) -> Result<Vec<(String, usize)>, String> {
         return Err(format!(
             "it must hold exactly one *STEP with *HEAT TRANSFER, STEADY STATE and no *STATIC; it \
              holds {steps} *STEP, {steady} steady *HEAT TRANSFER and {} *STATIC; \
-             `frankensim static-deck` reads static decks",
+             `frankensim static-deck` reads static decks and coupled ones",
             card("*STATIC")
         ));
     }
@@ -437,15 +438,19 @@ impl Faces {
     }
 }
 
-/// The conditions of a deck's step, by node, face and element of its mesh. A node, face or element
-/// given the same condition twice has it once; given two different ones, the deck is refused. The
-/// heats at one node add up, as the forces of `static-deck` do.
+/// The conditions of a deck's step, by node, face and element of its mesh. A face or element given
+/// the same condition twice has it once; given two different ones, the deck is refused. Of two
+/// temperatures at one node the later holds, as in CalculiX: where a hot face meets a cold one,
+/// FreeCAD writes the nodes of their edge in both. The heats at one node add up, as the forces of
+/// `static-deck` do.
 #[derive(Default)]
 struct Conditions {
     /// The targets of `*BOUNDARY`, in the deck's order.
     names: Vec<String>,
     /// Temperature, and the place in `names` of the first target that gave it.
     fixed: BTreeMap<usize, (f64, usize)>,
+    /// The temperature that a later line overruled.
+    before: BTreeMap<usize, f64>,
     /// By element and side: coefficient and sink temperature.
     films: BTreeMap<(usize, usize), (f64, f64)>,
     /// By element and side: heat into the part per area.
@@ -472,12 +477,10 @@ fn conditions(deck: &FeModel, mesh: &Mesh, faces: &Faces) -> Result<Conditions, 
                     }
                 };
                 for node in nodes_of(deck, mesh, "*BOUNDARY", set_name)? {
-                    let (earlier, _) = *out.fixed.entry(node).or_insert((*temperature_k, name));
-                    if earlier != *temperature_k {
-                        return Err(format!(
-                            "node {} is prescribed at {earlier} and at {temperature_k}",
-                            mesh.nodes[node]
-                        ));
+                    let held = out.fixed.entry(node).or_insert((*temperature_k, name));
+                    if held.0 != *temperature_k {
+                        out.before.insert(node, held.0);
+                        *held = (*temperature_k, name);
                     }
                 }
             }
@@ -563,10 +566,19 @@ fn solve_deck(deck_text: &str) -> Result<Answer, String> {
         .0
         .into_inner();
     let ignored = census(&deck)?;
-    let mesh = mesh_of(&deck, ELEMENTS, heat_kind)?;
-    let (materials, of_element) = materials(&deck, &mesh)?;
+    Ok(Answer {
+        ignored,
+        ..solve(&deck)?
+    })
+}
+
+/// The steady temperatures of a deck whose cards the caller has looked at: the heat half of a
+/// coupled step ([`crate::static_deck`]), or all of a heat deck.
+pub(crate) fn solve(deck: &FeModel) -> Result<Answer, String> {
+    let mesh = mesh_of(deck, ELEMENTS, heat_kind)?;
+    let (materials, of_element) = materials(deck, &mesh)?;
     let faces = Faces::new(&mesh);
-    let given = conditions(&deck, &mesh, &faces)?;
+    let given = conditions(deck, &mesh, &faces)?;
     let rule: Vec<RulePoint<3>> = volume_samples(mesh.width)
         .into_iter()
         .map(|(shapes, derivatives, weight)| RulePoint {
@@ -623,6 +635,15 @@ fn solve_deck(deck_text: &str) -> Result<Answer, String> {
         row.heat_in += solution.heat_in[*node];
     }
     prescribed.retain(|row| row.nodes > 0);
+    let overruled = (given.before.iter())
+        .map(|(node, earlier)| Overruled {
+            node: mesh.nodes[*node],
+            what: "temperature",
+            earlier: *earlier,
+            held: given.fixed[node].0,
+        })
+        .filter(|row| row.earlier != row.held)
+        .collect();
     // One row for the faces, or the elements, that share a condition.
     let over = |place: (usize, usize)| {
         heat.over(
@@ -700,6 +721,7 @@ fn solve_deck(deck_text: &str) -> Result<Answer, String> {
         temperature: solution.temperature,
         materials,
         prescribed,
+        overruled,
         films,
         fluxes,
         generation,
@@ -716,7 +738,7 @@ fn solve_deck(deck_text: &str) -> Result<Answer, String> {
         },
         iterations: solution.iterations,
         residual: solution.residual,
-        ignored,
+        ignored: Vec::new(),
     })
 }
 
@@ -744,8 +766,8 @@ fn number(out: &mut String, key: &str, value: f64) {
     }
 }
 
-/// The JSON document the ledger keeps.
-fn document(deck: &str, answer: &Answer) -> String {
+/// The JSON document the ledger keeps, which a coupled step's document holds as its `heat`.
+pub(crate) fn document(deck: &str, answer: &Answer) -> String {
     let mut out = String::from("{");
     push_json_string(&mut out, "schema");
     out.push(':');
@@ -876,7 +898,9 @@ fn document(deck: &str, answer: &Answer) -> String {
         push_json_string(&mut out, card);
         let _ = write!(out, ",\"count\":{count}}}");
     }
-    out.push_str("],\"temperatures\":[");
+    out.push(']');
+    overruled_json(&mut out, &answer.overruled);
+    out.push_str(",\"temperatures\":[");
     for (index, (node, value)) in answer
         .mesh
         .nodes
@@ -912,6 +936,26 @@ fn display(deck: &str, answer: &Answer) -> String {
         answer.mesh.kind,
         answer.mesh.shape
     );
+    rows(&mut out, answer);
+    if !answer.ignored.is_empty() {
+        let cards: Vec<&str> = answer
+            .ignored
+            .iter()
+            .map(|(card, _)| card.as_str())
+            .collect();
+        let _ = writeln!(
+            out,
+            "  not read, without effect on a steady field: {}",
+            cards.join(", ")
+        );
+    }
+    let _ = writeln!(out, "  {UNITS}");
+    let _ = writeln!(out, "  {NO_CLAIM}");
+    out
+}
+
+/// The lines on the temperatures and the heat, which a coupled step shows too.
+pub(crate) fn rows(out: &mut String, answer: &Answer) {
     for (name, k, elements) in &answer.materials {
         let _ = writeln!(
             out,
@@ -935,6 +979,7 @@ fn display(deck: &str, answer: &Answer) -> String {
             row.name, row.nodes, row.heat_in
         );
     }
+    overruled_line(out, &answer.overruled);
     for film in &answer.films {
         let _ = writeln!(
             out,
@@ -978,21 +1023,6 @@ fn display(deck: &str, answer: &Answer) -> String {
         "  the heat in and out of the part agree to {:.1e} of the largest flow",
         answer.imbalance
     );
-    if !answer.ignored.is_empty() {
-        let cards: Vec<&str> = answer
-            .ignored
-            .iter()
-            .map(|(card, _)| card.as_str())
-            .collect();
-        let _ = writeln!(
-            out,
-            "  not read, without effect on a steady field: {}",
-            cards.join(", ")
-        );
-    }
-    let _ = writeln!(out, "  {UNITS}");
-    let _ = writeln!(out, "  {NO_CLAIM}");
-    out
 }
 
 /// Solve the deck the one argument names. The JSON document goes to stdout for the ledger; in text
@@ -1104,6 +1134,10 @@ mod tests {
                         for (step, axis) in path.iter().enumerate() {
                             at[*axis] += 1;
                             tet[step + 1] = at;
+                        }
+                        // Half of the paths turn the other way; Abaqus wants all of them alike.
+                        if (path[1] + 3 - path[0]) % 3 == 2 {
+                            tet.swap(1, 2);
                         }
                         tets.push(tet);
                     }
@@ -1284,7 +1318,7 @@ mod tests {
         );
         let why = refused(&structural.replace("STEADY STATE\n", "STEADY STATE\n*STATIC\n"));
         assert!(
-            why.contains("`frankensim static-deck` reads static decks"),
+            why.contains("`frankensim static-deck` reads static decks and coupled ones"),
             "{why}"
         );
     }
@@ -1732,6 +1766,26 @@ mod tests {
         let twice = answer(&bar(&format!("{held}*CFLUX\nFAR, 11, 5.\nFAR, 11, 7.5\n")));
         assert_eq!(twice.temperature, at_nodes.temperature);
 
+        // Node 9 is in two lines, as the nodes of an edge between a hot and a cold face are. The
+        // later one holds it, and the heat into it counts once.
+        let hot = "*BOUNDARY\nFAR, 11, 11, 350.\n9, 11, 11, 320.\n";
+        let later = answer(&bar(&format!("{held}{hot}")));
+        let once = "*BOUNDARY\n10, 11, 11, 350.\n11, 11, 11, 350.\n12, 11, 11, 350.\n\
+                    9, 11, 11, 320.\n";
+        let once = answer(&bar(&format!("{held}{once}")));
+        assert_eq!(later.temperature, once.temperature);
+        assert_eq!(later.temperature[8], 320.0);
+        close(later.prescribed_in, 0.0, 1e-9, "the heat in and out");
+        assert!(once.overruled.is_empty());
+        assert!(
+            display("bar.inp", &later).contains("the temperature of node 9 is 320, not 350\n"),
+            "{}",
+            display("bar.inp", &later)
+        );
+        assert!(document("bar.inp", &later).contains(
+            "\"overruled\":[{\"node\":9,\"what\":\"temperature\",\"earlier\":350,\"held\":320}]"
+        ));
+
         let half = answer(&bar(&format!("{held}*DFLUX\n2, BF, 100.\n")));
         close(half.temperature[4], 350.0, 1e-9, "between the bricks");
         close(half.temperature[8], 375.0, 1e-9, "at the far end");
@@ -1854,10 +1908,6 @@ mod tests {
             (
                 cube(2, 1.0, 2.0, "*DFLUX\nALL, BF, 5.\n"),
                 "neither a prescribed temperature nor a film",
-            ),
-            (
-                cube(2, 1.0, 2.0, &format!("{held}*BOUNDARY\n1, 11, 11, 310.\n")),
-                "node 1 is prescribed at 300 and at 310",
             ),
         ] {
             let why = refused(&deck);

@@ -1103,7 +1103,9 @@ NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane
   `OP=NEW`. PrePoMax opens each kind with one empty card of this sort, and Abaqus/CAE marks every
   card. Anywhere else the card is counted by name, such as `*BOUNDARY, OP=NEW`, and not kept. A
   load on a surface counts as of one kind with the loads on element faces;
-- `*STATIC`, and `*STEP, NLGEOM`, which is counted as its own card;
+- `*STATIC`, `*HEAT TRANSFER`, `*COUPLED TEMPERATURE-DISPLACEMENT` and CalculiX's `*UNCOUPLED
+  TEMPERATURE-DISPLACEMENT`, the last three with `STEADY STATE` only: without it they are counted as
+  transient and not kept; and `*STEP, NLGEOM`, which is counted as its own card;
 - the `*FREQUENCY` request into `frequency` (`FeFrequencyStep`): the number of modes and the
   lowest and highest frequencies of interest, each `None` when blank. The subspace eigensolver's
   line (`EIGENSOLVER=SUBSPACE`) gives the highest second and has no lowest. A shift point and

@@ -1392,6 +1392,16 @@ impl AbaqusReader {
                 }
                 Block::Skip
             }
+            // CalculiX's uncoupled step solves the temperatures first and the displacements after;
+            // Abaqus and CalculiX solve both together in a coupled one.
+            "COUPLED TEMPERATURE-DISPLACEMENT" | "UNCOUPLED TEMPERATURE-DISPLACEMENT" => {
+                if keyword.has("STEADY STATE") {
+                    self.supported(&format!("*{}, STEADY STATE", keyword.name));
+                } else {
+                    self.unsupported(&format!("*{} (transient)", keyword.name));
+                }
+                Block::Skip
+            }
             "PART" => {
                 let name = keyword
                     .label("NAME")
@@ -4462,7 +4472,8 @@ NT
             "*MATERIAL, NAME=A\n*CONDUCTIVITY\n10., 0.\n20., 100.\n\
              *CONDUCTIVITY, TYPE=ORTHO\n1., 2., 3.\n*BOUNDARY, AMPLITUDE=RAMP\nA, 11, 11, 5.\n\
              *FILM\n1, FNU\n*DFLUX\n1, S2NU, 4.\n*CFLUX\n1, 1, 2.\n*HEAT TRANSFER\n0.1, 1.\n\
-             *RADIATE\n1, R1, 20., 0.8\n",
+             *RADIATE\n1, R1, 20., 0.8\n*COUPLED TEMPERATURE-DISPLACEMENT\n0.1, 1.\n\
+             *UNCOUPLED TEMPERATURE-DISPLACEMENT, STEADY STATE, SOLVER=SPOOLES\n",
         );
         assert_eq!(model.materials[0].thermal_conductivity, None);
         assert!(model.boundary_conditions.is_empty());
@@ -4475,6 +4486,7 @@ NT
             "*CFLUX (not degree of freedom 11)",
             "*HEAT TRANSFER (transient)",
             "*RADIATE",
+            "*COUPLED TEMPERATURE-DISPLACEMENT (transient)",
         ] {
             assert_eq!(
                 model.unsupported_cards.get(card),
@@ -4483,6 +4495,8 @@ NT
                 model.unsupported_cards
             );
         }
+        let steady = "*UNCOUPLED TEMPERATURE-DISPLACEMENT, STEADY STATE";
+        assert_eq!(model.supported_cards.get(steady), Some(&1));
     }
 
     /// The part of the decks below as Abaqus/CAE writes it: two tetrahedra, a node set, an

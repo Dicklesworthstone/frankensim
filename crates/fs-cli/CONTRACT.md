@@ -10826,7 +10826,9 @@ temperature field on those elements, integrated by the rules `static-deck` uses 
   hexahedra of 8 (`DC3D8`, `C3D8`) or 20 (`DC3D20`, `C3D20`, `C3D20R`); CalculiX uses the names
   without the D for heat transfer. A `C3D20R` is integrated fully, as a `C3D20` is;
 - `*SOLID SECTION`, whose material must have one constant isotropic `*CONDUCTIVITY`;
-- `*BOUNDARY` on degree of freedom 11, at any node;
+- `*BOUNDARY` on degree of freedom 11, at any node. Of two temperatures at one node the later holds,
+  as in CalculiX: FreeCAD writes the nodes of an edge between a hot and a cold face in both. The
+  answer names the first such node, and its JSON lists all of them in `overruled`;
 - `*FILM` on an element's faces, with a film coefficient and a sink temperature;
 - `*DFLUX`, on an element's faces as a flux into the part, or as `BF`, heat generated in the
   volume of any elements;
@@ -10837,7 +10839,7 @@ transient step or a second step, a temperature table, an orthotropic conductivit
 `*SFILM`. The command also refuses:
 
 - a film or flux on an inner face;
-- two different conditions on one node, face or element (the same one twice counts once);
+- two different films, fluxes or body fluxes on one face or element (the same one twice counts once);
 - a connected piece with neither a prescribed temperature nor a film;
 - an element that is flat or turned inside out at one of its points.
 
@@ -10845,8 +10847,8 @@ Output requests, mechanical properties, structural supports and loads (`*ELASTIC
 `*DLOAD`, `*BOUNDARY` on displacements), a thermal `*EXPANSION` and `*INITIAL CONDITIONS` cannot
 change the steady field. They are named as without effect. A step's `*TEMPERATURE` prescribes
 the temperatures the step solves for, so it is refused and `*BOUNDARY` on degree of freedom 11
-named instead (`frankensim-extreal-program-f85xj.11.10`). A deck with a `*STATIC` step is
-refused and pointed to `static-deck`. A face with no condition is insulated, as in Abaqus.
+named instead (`frankensim-extreal-program-f85xj.11.10`). A deck with a `*STATIC` or a coupled
+step is refused and pointed to `static-deck`. A face with no condition is insulated, as in Abaqus.
 
 The answer gives the extreme temperatures and their node numbers. It gives the heat through each
 prescribed set, taken from the reactions of the assembled operator, and the heat through each
@@ -10942,8 +10944,18 @@ supports, as the free strain does work too, and the answer says so. Since a part
 puts nothing on its supports, its unbalanced force is then also measured against the force on
 supports that held it fully: E alpha dT over the largest section of the box that bounds it.
 
+A steady `*COUPLED TEMPERATURE-DISPLACEMENT` step, which FreeCAD writes for every thermomechanical
+analysis, asks for the temperatures and for the stresses they make (`frankensim-h7xrc`). The
+command first finds the steady temperatures from the step's `*BOUNDARY` on degree of freedom 11,
+`*FILM`, `*DFLUX` and `*CFLUX`, exactly as `heat-deck` does, and then strains the part by them less
+the initial temperatures. Conductivities are constant, contact between surfaces is refused and
+displacements are small, so nothing in such a deck lets the displacements change the temperatures,
+and solving one after the other is the whole answer. CalculiX's steady `*UNCOUPLED
+TEMPERATURE-DISPLACEMENT` asks for the same. A `*TEMPERATURE` in either step is refused, since the
+step solves for it, and so is a transient step.
+
 Any other card that could change the answer is refused by name. That covers other elements, a
-second step, `NLGEOM`, a temperature table, `*PLASTIC`, moments, heat loads, temperatures read
+second step, `NLGEOM`, a temperature table, `*PLASTIC`, moments, heat loads outside a coupled step, temperatures read
 from a file (`*TEMPERATURE, FILE=`) or through a section, `OP=NEW` after a condition it would
 take away, and, in a step that
 changes temperatures, an expansion that is not isotropic or constant. A `*FREQUENCY` step is
@@ -10951,7 +10963,9 @@ refused and pointed to `frequency-deck`. The command also refuses:
 
 - a `GRAV` direction or a `CENTRIF` axis that is not a unit vector, and a `CENTRIF` square below
   zero;
-- one node held at two displacements;
+- in a Nastran deck, one node held at two displacements. In an Abaqus or CalculiX deck the later line
+  holds, as in CalculiX; the answer names the first such node, and its JSON lists all of them in
+  `overruled`;
 - a node or element set the deck does not define;
 - supports that leave the part free to move, which fs-solid reports as rigid modes.
 
@@ -10979,6 +10993,8 @@ The answer gives:
 
 JSON (`frankensim.static-deck.v1`) adds every nodal displacement and every element's mean
 stress, each material's `expansion` and the `temperature_change` (`null` when nothing changes).
+`heat` is `null`, or for a coupled step the whole document `heat-deck` would give, with every node's
+temperature and the heat through each condition.
 All numbers are in the deck's own units.
 
 This is FrankenSim's small-displacement, linear elastic solve of the deck, not the result of the
@@ -11007,6 +11023,9 @@ estimated. `src/static_deck.rs` tests:
   linearly through it, which bends it without stress, exactly as
   alpha g (x z, y z, (z^2 - x^2 - y^2) / 2) on `C3D10` and `C3D20`, and leaves its supports
   unloaded on every element;
+- a coupled step (G1): a bar warmed at one end and held at the start temperature at the other, exact
+  on `C3D10` and `C3D20`, and on all four elements the answer of the static deck that names the
+  same temperatures, with a pull on it too;
 - only the change of temperature acting (G3): 20 to 120 degrees, 0 to 100, and 40 then 100 give
   the same answer to the bit, and an expansion and initial temperatures without a step's
   `*TEMPERATURE` give the unheated answer to the bit and are named;
@@ -11104,7 +11123,8 @@ shows the stress tensor as six scalar fields (`apps/observatory/MESH_FIELDS.md`)
 - each element's deck number.
 
 `static-deck` adds each node's displacement and each element's mean stress: six components xx,
-yy, zz, xy, yz, zx, VTK's order for a symmetric tensor, and its von Mises stress. `frequency-deck`
+yy, zz, xy, yz, zx, VTK's order for a symmetric tensor, and its von Mises stress. After a coupled
+step it adds each node's temperature too. `frequency-deck`
 adds one vector per mode, its shape scaled as in the JSON answer and named by its number and
 frequency (`mode 1 (1.641351e2)`). `heat-deck` adds each node's temperature. The numbers are the
 JSON answer's, in the deck's own units.

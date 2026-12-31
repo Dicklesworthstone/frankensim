@@ -1438,6 +1438,10 @@ mod tests {
             ("*STEP\n* heat  transfer, steady state\n", "heat-deck"),
             ("*STEP\n*Frequency\n4\n", "frequency-deck"),
             ("*STEP\n*STATIC\n", "static-deck"),
+            (
+                "*STEP\n*COUPLED TEMPERATURE-DISPLACEMENT, STEADY STATE\n",
+                "static-deck",
+            ),
         ] {
             std::fs::write(&step, text).unwrap();
             assert_eq!(
