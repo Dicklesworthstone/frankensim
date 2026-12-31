@@ -2347,9 +2347,11 @@ mod tests {
     #[test]
     fn every_built_in_name_can_be_weighed() {
         let of = |name: &str| density_of(name, Path::new("part.stl"));
-        for name in crate::short_form::weighed() {
+        let names = crate::short_form::weighed();
+        for (i, name) in names.iter().enumerate() {
             let density = of(name).unwrap_or_else(|why| panic!("{name}: {}", why.what));
             assert!((90.0..20_000.0).contains(&density.si), "{name}");
+            assert!(!names[..i].contains(name), "{name} is listed twice");
         }
         for (name, density) in [
             ("ABS", 1045.0),

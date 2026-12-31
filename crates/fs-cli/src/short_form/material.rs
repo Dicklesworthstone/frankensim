@@ -1728,7 +1728,11 @@ pub(crate) fn weighed() -> Vec<&'static str> {
             names.push(card.name);
         }
     }
-    names.extend(WEIGHTS.iter().map(|(name, ..)| *name));
+    for (name, ..) in WEIGHTS {
+        if !names.contains(name) {
+            names.push(name);
+        }
+    }
     names
 }
 

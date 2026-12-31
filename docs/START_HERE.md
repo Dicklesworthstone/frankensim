@@ -139,16 +139,17 @@ The force is spread over the flat faces at that place. `weight along -z` is the 
 that is the case: give such an edge the radius it has in the real part.
 
 `aluminum 6063-T6` (most extruded profiles), `aluminum A380` (die castings), `aluminum 7050-T7451`, `aluminum 7075-T6`,
-`stainless 304`, `stainless 17-4PH`, `steel 1025`, `steel 4130`, `titanium Ti-6Al-4V`, `Inconel 718`, `polycarbonate` and
-`printed PLA` come with the program too. So do `aluminum 5052`, `copper` and `brass C36000`, without a yield strength:
-that depends on how hard the metal was rolled. The PLA is one print of 90 % infill, pulled along its layers. Across
-them a print is weaker, and no number says by how much.
+`stainless 304`, `stainless 17-4PH`, `steel 1025`, `steel 4130`, `titanium Ti-6Al-4V`, `Inconel 718` and `polycarbonate`
+come with the program too. So do `aluminum 5052`, `mild steel`, `steel 1020`, `steel 4140`, `gray cast iron`, `copper` and
+`brass C36000`, without a yield strength: that depends on the grade and on how the metal was worked and heat-treated.
+`printed PLA` is one print of 90 % infill, pulled along its layers until it broke. Across them a print is weaker, and no
+number says by how much.
 
-For the weight alone more names will do: plastics (`ABS`, `PLA`, `PETG`, `PTFE`, `acetal`, `acrylic`, `nylon 6`, `rigid PVC`,
-`polypropylene`, `high density polyethylene`), `mild steel`, `steel 1020`, `steel 4140`, `gray cast iron`, cast aluminum, pure metals and woods. Where a
-handbook prints a range, the answer gives the range of the weight. `--material x` lists every name.
-`acrylic`, `rigid PVC`, `polypropylene` and `high density polyethylene` also bend and ring once you add their Poisson
-ratio, which their source does not give: `--poisson 0.37`.
+For the weight alone more names will do: plastics (`ABS`, `PLA`, `PETG`, `PTFE`, `acetal`, `acrylic`, `nylon 6`,
+`rigid PVC`, `polypropylene`, `high density polyethylene`), pure metals and woods. Where a handbook prints a range, the
+answer gives the range of the weight. `--material x` lists every name. `acrylic`, `rigid PVC`, `polypropylene` and
+`high density polyethylene` also bend and ring once you add their Poisson ratio, which their source does not give:
+`--poisson 0.37`.
 
 A STEP file may hold a whole assembly. The answer then names its parts, and `--only` looks at one of them:
 
