@@ -132,7 +132,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   const places=():Record<Focus,View>=>{
     const l=horn!.layout,m=mouth();
     return{
-      player:{at:v(105,-40,0),r:330,wide:400,yaw:.72,pitch:.06},
+      player:{at:v(105,-40,0),r:330,wide:440,yaw:.72,pitch:.06},
       // The head is cut from the player's right. From a little above, neither arm stands before the throat, and the lungs show between the collar bones.
       inside:{at:v(125,-79,0),r:338,wide:385,yaw:2.98,pitch:.2},
       face:{at:mouth().add(v(4,4,0)),r:62,yaw:.35,pitch:.12},
