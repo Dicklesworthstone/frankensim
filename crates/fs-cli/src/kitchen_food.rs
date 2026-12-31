@@ -875,6 +875,8 @@ pub struct FoodStep {
     pub stream_enthalpy_in_j: f64,
     /// Water that left the load [kg] (negative when it condensed onto it).
     pub water_out_kg: f64,
+    /// Air that steam drove out of the pores, and a dough's carbon dioxide and alcohol [kg].
+    pub gas_out_kg: f64,
     /// Oil the load took up [kg].
     pub oil_in_kg: f64,
     /// Water vapour condensed on a headspace's walls this step [kg].
@@ -1656,6 +1658,7 @@ impl FoodBody {
             None => outer,
         };
         let oil_before = self.state.total_oil_kg();
+        let others_before = self.state.total_mass_kg() - self.state.total_h2o_kg();
         // The symmetry plane of a half slab or radial body never touches oil.
         // Do not switch a scheduled load early, or on a rejected immersion.
         let immersed = matches!(boundary.outer, Surface::Oil { .. })
@@ -1689,10 +1692,13 @@ impl FoodBody {
             ));
         }
         let oil_in = next.total_oil_kg() - oil_before;
-        // Water crossed the surface: the boundary mass flux less the oil that came in. Inside
-        // the body water only changes phase, so this equals the inventory change; the test
+        // Water crossed the surface: the boundary mass flux less what everything else in the
+        // body gained: the oil that came in, the air that steam drove out of the pores, the
+        // gases of a dough. In bread crumb the pore air weighs 1 % of the water. Inside the
+        // body water only changes phase, so this equals the inventory change; the test
         // `water_leaving_plus_water_held_is_the_water_at_the_start` holds the two together.
-        let water_in = receipt.boundary_mass_in_kg - oil_in;
+        let others_in = next.total_mass_kg() - next.total_h2o_kg() - others_before;
+        let water_in = receipt.boundary_mass_in_kg - others_in;
         let s = self.scale;
         let water_out_kg = -s * water_in;
         self.water_out_kg += water_out_kg;
@@ -1719,6 +1725,7 @@ impl FoodBody {
             outer_heat_in_j: s * receipt.outer_heat_in_j,
             stream_enthalpy_in_j: s * receipt.boundary_stream_enthalpy_in_j,
             water_out_kg,
+            gas_out_kg: s * (oil_in - others_in),
             oil_in_kg: s * oil_in,
             condensed_kg,
             mass_defect: receipt.mass_conservation_defect,
@@ -2635,8 +2642,23 @@ mod tests {
 
     #[test]
     fn water_leaving_plus_water_held_is_the_water_at_the_start() {
-        let spec = potato_fry(10);
-        let mut body = FoodBody::new(&spec, 300.0, 0.5).expect("body");
+        water_books_close(&potato_fry(10));
+        // Four fifths of bread crumb is gas: 1 % of the weight of its water.
+        let card = embedded_food_card("bread-white-crumb").expect("embedded");
+        water_books_close(&FoodSpec {
+            card: FoodCard::parse("bread-white-crumb", card).expect("card"),
+            family: ClosureFamily::Dough,
+            geometry: FoodGeometry::Slab {
+                thickness_m: 0.012,
+                area_m2: 0.01,
+                both_faces: true,
+            },
+            n_cells: 10,
+        });
+    }
+
+    fn water_books_close(spec: &FoodSpec) {
+        let mut body = FoodBody::new(spec, 300.0, 0.5).expect("body");
         let w0 = body.initial_water_kg();
         // Kitchen air at 24 C and 50 % RH heated to 450 K: the same vapour at a far lower RH.
         let rh = 0.5 * saturation_vapor_pressure_water_pa(297.15)
@@ -2658,7 +2680,7 @@ mod tests {
                 .expect("step");
             }
         });
-        assert!(body.water_out_kg() > 0.0, "a hot oven dries the fry");
+        assert!(body.water_out_kg() > 0.0, "a hot oven dries it");
         let residual = (body.water_out_kg() + body.water_kg() - w0).abs() / w0;
         assert!(residual < 1e-9, "water books {residual}");
     }

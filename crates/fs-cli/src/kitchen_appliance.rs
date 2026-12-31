@@ -7033,8 +7033,10 @@ pub struct OvenCookRun {
     /// Heat into the pans over the cook [J].
     pub pans_j: f64,
     /// Food mass change over the cook over its start mass (condensate retained less water
-    /// given off).
+    /// and gas given off).
     pub food_mass_change: f64,
+    /// Air that left the food's pores over the cook [kg].
+    pub food_gas_out_kg: f64,
     /// Supply water the generator boiled over the cook [kg].
     pub water_in_kg: f64,
     /// Cold drain-quench tempering water mixed over the cook [kg].
@@ -7163,6 +7165,7 @@ pub fn run_oven_cook(
         food_j: 0.0,
         pans_j: 0.0,
         food_mass_change: 0.0,
+        food_gas_out_kg: 0.0,
         water_in_kg: 0.0,
         quench_water_kg: 0.0,
         generator_loss_j: 0.0,
@@ -7285,6 +7288,7 @@ pub fn run_oven_cook(
         };
         let fs = body.step(dt, Boundary::all(surface, p_pa), cx)?;
         run.max_food_enthalpy_defect = run.max_food_enthalpy_defect.max(fs.enthalpy_defect);
+        run.food_gas_out_kg += fs.gas_out_kg;
         let condensed = match mode {
             OvenMode::Convection => 0.0,
             OvenMode::Steam => -fs.water_out_kg,
@@ -8252,6 +8256,8 @@ pub struct FoodAccount {
     pub stream_enthalpy_in_j: f64,
     /// Water the load gave off [kg].
     pub water_out_kg: f64,
+    /// Air and other gases that the load gave off [kg].
+    pub gas_out_kg: f64,
     /// Oil that entered the food body, including uptake during draining [kg].
     pub oil_in_kg: f64,
     /// Residual oil on the surface after draining [kg]. It leaves the vat but stays
@@ -8337,6 +8343,7 @@ fn drain_lifted(
         account.heat_in_j += st.heat_in_j;
         account.stream_enthalpy_in_j += st.stream_enthalpy_in_j;
         account.water_out_kg += st.water_out_kg;
+        account.gas_out_kg += st.gas_out_kg;
         account.oil_in_kg += st.oil_in_kg;
         account.max_mass_defect = account.max_mass_defect.max(st.mass_defect);
         account.max_enthalpy_defect = account.max_enthalpy_defect.max(st.enthalpy_defect);
@@ -8791,6 +8798,7 @@ impl FryerRun {
             a.heat_in_j += st.heat_in_j;
             a.stream_enthalpy_in_j += st.stream_enthalpy_in_j;
             a.water_out_kg += st.water_out_kg;
+            a.gas_out_kg += st.gas_out_kg;
             a.oil_in_kg += st.oil_in_kg;
             a.max_mass_defect = a.max_mass_defect.max(st.mass_defect);
             a.max_enthalpy_defect = a.max_enthalpy_defect.max(st.enthalpy_defect);
@@ -16103,11 +16111,17 @@ mod tests {
                     assert!(run.food_mass_change < 0.0, "baking dries the load");
                 }
                 OvenMode::Steam => {
-                    // The food's own books hold the condensate the oven's books gave it.
-                    let gained = run.food_mass_change * load_kg;
+                    // The food's own books hold the condensate the oven's books gave it, less
+                    // the air that the steam drove out: under a thousandth of a potato's gain.
+                    let air = run.food_gas_out_kg;
+                    assert!(
+                        0.0 < air && air < 1.0e-3 * run.water_out_kg[0],
+                        "air {air} kg"
+                    );
+                    let gained = run.food_mass_change * load_kg + air;
                     assert!(
                         (gained - run.water_out_kg[0]).abs() < 1.0e-9 * load_kg,
-                        "food gained {gained} kg, oven condensed {} kg on it",
+                        "food took up {gained} kg of water, oven condensed {} kg on it",
                         run.water_out_kg[0]
                     );
                     assert!(run.water_out_kg[0] > 0.0 && run.water_in_kg > run.water_out_kg[0]);

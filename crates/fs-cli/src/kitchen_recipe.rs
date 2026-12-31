@@ -594,7 +594,8 @@ struct Crossed {
     /// Heat in and heat out added up, not netted [J].
     gross_heat_j: f64,
     stream_j: f64,
-    /// Everything but oil that left: water, and from dough carbon dioxide and alcohol [kg].
+    /// Everything but oil that left: water, air out of the pores, and from dough carbon dioxide
+    /// and alcohol [kg].
     vapour_out_kg: f64,
     oil_in_kg: f64,
 }
@@ -604,7 +605,7 @@ impl Crossed {
         self.heat_j += st.heat_in_j;
         self.gross_heat_j += st.heat_in_j.abs();
         self.stream_j += st.stream_enthalpy_in_j;
-        self.vapour_out_kg += st.water_out_kg;
+        self.vapour_out_kg += st.water_out_kg + st.gas_out_kg;
         self.oil_in_kg += st.oil_in_kg;
     }
 
@@ -1130,7 +1131,7 @@ impl<'a> Kitchen<'a> {
                         heat_j: a.heat_in_j,
                         gross_heat_j: a.heat_in_j.abs(),
                         stream_j: a.stream_enthalpy_in_j,
-                        vapour_out_kg: a.water_out_kg,
+                        vapour_out_kg: a.water_out_kg + a.gas_out_kg,
                         oil_in_kg: a.oil_in_kg,
                     };
                     station.food_j += a.heat_in_j;
