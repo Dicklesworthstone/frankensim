@@ -311,10 +311,11 @@ function struts(g:T.Group,m:Finishes){
     bolt(g,m,p.clone().setY(.154));
   }
   // The treble end of the cross bar rests on the rim flange.
-  peg(g,m.plate,last.clone().setY(.081),last.clone().setY(.155),.011,.011,20);
+  // The hubs stand just over the painted line on the struts.
+  peg(g,m.plate,last.clone().setY(.081),last.clone().setY(.1556),.011,.011,20);
   for(const p of [low,fork,split,cross,mid,high]){
-    peg(g,m.plate,p.clone().setY(.122),p.clone().setY(.155),.021,.019,24);
-    bolt(g,m,p.clone().setY(.155));
+    peg(g,m.plate,p.clone().setY(.122),p.clone().setY(.1556),.021,.019,24);
+    bolt(g,m,p.clone().setY(.1556));
   }
   for(const rib of [
     [[-.06,.1,-1.5],[-.034,.082,-1.572],[.018,.069,-1.628],[.078,.067,-1.663],[.145,.07,-1.684]],

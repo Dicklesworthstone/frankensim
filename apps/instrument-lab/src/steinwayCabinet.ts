@@ -25,8 +25,15 @@ export function casePath(offset=0) {
   });
 }
 
-function band(g:T.Object3D,m:T.Material,y:number,h:number,outer:number,inner:number) {
-  return section(g,m,[...casePath(outer),...casePath(inner).reverse()],y,h,Math.min(.001,h*.14,Math.abs(inner-outer)*.18));
+// A band that starts elsewhere than the rim keeps its end out of the
+// rim's own end face, where two finishes in one plane would flicker.
+function band(g:T.Object3D,m:T.Material,y:number,h:number,outer:number,inner:number,front?:number) {
+  const path=(offset:number)=>{
+    const all=casePath(offset);if(front===undefined)return all;
+    const kept=all.filter(p=>p[1]!<front-.002);
+    return [[kept[0]![0]!,front],...kept,[kept.at(-1)![0]!,front]];
+  };
+  return section(g,m,[...path(outer),...path(inner).reverse()],y,h,Math.min(.001,h*.14,Math.abs(inner-outer)*.18));
 }
 function plaque(g:T.Group) {
   const name=drawing(1536,256,p=>{
@@ -105,7 +112,7 @@ function lyre(g:T.Group,m:Finishes) {
       [-.624,.029],[-.62,.029],[-.25,.028],[-.247,.028],[-.242,.031],[-.24,.033],[-.222,.033]],10);
     strut.position.set(.094*s,0,-.405);
     const a=v(s*.095,-.568,-.436),b=v(s*.132,-.11,-.787);
-    peg(g,m.ebony,a,b,.012,.012,20);
+    peg(g,m.ebony,a.clone().lerp(b,.01),b,.012,.012,20);
     peg(g,m.brass,a,a.clone().lerp(b,.038),.014,.014,22);
     box(g,m.lacquer,s*.119,-.688,-.396,.04,.063,.143,.003);
     for(const y of [-.664,-.709]){
@@ -127,10 +134,10 @@ function lyre(g:T.Group,m:Finishes) {
 export function cabinet(parent:T.Group,m:Finishes){
   const shell=assemble(parent,g=>{
     band(g,m.lacquer,-.153,.319,0,-.082);
-    band(g,m.walnut,-.114,.277,-.0825,-.087);
+    band(g,m.walnut,-.114,.277,-.0825,-.087,-.27);
     band(g,m.lacquer,.163,.009,.001,-.089);
     band(g,m.brass,.1722,.0012,-.066,-.0682);
-    band(g,m.ebony,-.154,.023,.003,-.083);
+    band(g,m.ebony,-.154,.023,.003,-.083,-.1725);
     // Underbracing, keybed and front cornice.
     for(const [x,z,x1,z1] of [
       [-.637,-.42,-.63,-2.52],[-.488,-.426,-.247,-2.58],
@@ -139,7 +146,8 @@ export function cabinet(parent:T.Group,m:Finishes){
     }
     box(g,m.lacquer,0,-.099,-.355,1.54,.113,.681,.008);
     box(g,m.lacquer,0,-.168,-.364,1.531,.046,.682,.005);
-    box(g,m.ebony,0,-.152,-.355,1.551,.019,.683,.004);
+    // The black line at the foot of the rim runs on round the keybed.
+    box(g,m.ebony,0,-.1425,-.355,1.564,.023,.683,.003);
     box(g,m.ebony,0,-.066,-.011,1.537,.039,.059,.005);
     box(g,m.lacquer,0,-.039,-.002,1.496,.026,.034,.004);
     box(g,m.lacquer,0,-.102,-.006,1.534,.042,.043,.004);
@@ -148,7 +156,8 @@ export function cabinet(parent:T.Group,m:Finishes){
       // The right block stands back to let the keyboard slide.
       box(g,m.lacquer,s<0?-.655:.65625,-.016,-.128,s<0?.084:.0815,.072,.26,.004);
       // One continuous scroll from the top of the cheek to the
-      // curved fallboard. The thickness runs across the keyboard.
+      // curved fallboard. The thickness runs across the keyboard, and the
+      // outer face carries the side of the case on to the front.
       const scroll=new T.Shape();
       scroll.moveTo(.016,-.088);scroll.lineTo(.016,.012);
       scroll.bezierCurveTo(.016,.022,.012,.025,0,.026);
@@ -157,9 +166,9 @@ export function cabinet(parent:T.Group,m:Finishes){
       scroll.lineTo(-.269,.169);scroll.lineTo(-.269,-.143);
       scroll.lineTo(-.158,-.143);scroll.bezierCurveTo(-.106,-.143,-.007,-.129,.009,-.112);
       scroll.quadraticCurveTo(.016,-.105,.016,-.088);
-      const cheek=section(g,m.lacquer,scroll.getPoints(18).map(p=>[p.x,-p.y]),-.034,.068,.0026);
+      const cheek=section(g,m.lacquer,scroll.getPoints(18).map(p=>[p.x,-p.y]),-.0395,.079,.0026);
       cheek.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(v(0,0,1),v(-1,0,0),v(0,-1,0)));
-      cheek.position.set(s*.734,0,0);
+      cheek.position.set(s*.7395,0,0);
     }
     leg(g,m,-.604,-.357,0);leg(g,m,.604,-.357,0);leg(g,m,-.32,-2.555,-.08);
   });
@@ -218,10 +227,11 @@ export function cabinet(parent:T.Group,m:Finishes){
   lid.position.set(HINGE,LEVEL,0);lid.rotation.z=LID;
   const prop=assemble(parent,g=>{
     const a=v(.689,.156,-.688),b=v(HINGE+1.142*Math.cos(LID),LEVEL+1.142*Math.sin(LID),-.703);
-    bar(g,m.ebony,a,b,.029,.026,.003);
-    bar(g,m.lacquer,a,a.clone().lerp(b,.26),.045,.037,.003);
-    peg(g,m.brass,a,a.clone().lerp(b,.044),.021,.019,18);
-    peg(g,m.brass,b.clone().lerp(a,.029),b,.015,.013,16);
+    const on=(t:number)=>a.clone().lerp(b,t);
+    bar(g,m.ebony,on(.01),b,.029,.026,.003);
+    bar(g,m.lacquer,a,on(.26),.045,.037,.003);
+    peg(g,m.brass,on(-.0015),on(.044),.021,.019,18);
+    peg(g,m.brass,on(.971),on(1.0015),.015,.013,16);
     for(const z of [-.635,-1.47,-2.32]){
       peg(g,m.brass,v(HINGE,LEVEL,z),v(HINGE,LEVEL,z-.091),.007,.007,20);
       box(g,m.brass,-.779,.14,z-.045,.003,.059,.087,.001);
