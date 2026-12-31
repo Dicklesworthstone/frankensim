@@ -2232,12 +2232,21 @@ stiffness, support force/moment balance, translation and typed refusals.
 
 The plane P1/Q1 and native P1 tetrahedral, TET10, HEX8, HEX20 and HEX27 static
 thermal/mechanical solves use `fs_solver::checked_cg` with their original
-stiffness and Jacobi preconditioner. The shared solver normalizes only its
+stiffness. The preconditioner is the diagonal; the three-dimensional solves take
+`fs_sparse::precond::NodalAmg` from 3,000 unknowns on, whose coarse levels keep
+the six rigid motions. The shared solver normalizes only its
 iteration right-hand sides, restores physical displacement, and checks the
 returned result against the original force equation. A small recursive residual
 alone cannot publish a solution. Up to two defect corrections share the original
 total iteration cap; true-residual tolerances and source/material/load identities
-retain their existing meanings. Context-bearing solves poll cancellation through
+retain their existing meanings. A returned residual above the tolerance is
+accepted only when rounding alone can produce it: at most `tol ||f|| +
+gamma_{m+1} (||f|| + || |K||u| ||)`, `m` the longest row (Higham, section 3.5).
+Thin plates on fine meshes reach that floor above 1e-8. Flat elements cost
+iterations with the multigrid too: a sheet whose elements are 14 times as long
+as they are thick still takes thousands. The reported residual
+stays the measured one, and it is no bound on the error of the displacement.
+Context-bearing solves poll cancellation through
 the same owner, including before publication.
 
 Plane prescribed displacements enter the free force through the existing exact
@@ -4904,8 +4913,8 @@ mass on all three quadratic families. They also check a stiffness-domain exit
 despite admitted expansion data and late local material/count/density refusals.
 
 The same TET10/HEX20/HEX27 problems expose `solve_thermal_response` for source-bound
-thermal equilibrium on a frozen reference mesh. The existing `fs-solver::CgState`
-and Jacobi preconditioner solve the assembled stiffness with bounded
+thermal equilibrium on a frozen reference mesh. The shared static solve
+described above solves the assembled stiffness with bounded
 iteration/cancellation windows and an independently recomputed true Euclidean
 residual. Every connected component must have all six rigid motions restrained.
 Fully fixed bodies have an exact empty solve, while their nonzero thermal stress,
@@ -5328,7 +5337,7 @@ share the exact card and complete state point. Otherwise it refuses before
 assembly.
 the operator assembles `integral B^T C epsilon_free dV` on the same tetrahedra
 and publishes both full nodal forces and the constrained free-DOF projection.
-`solve_thermal_displacement` advances a Jacobi-PCG solve in cancellation-bounded
+`solve_thermal_displacement` advances the shared static solve in cancellation-bounded
 chunks and accepts only an independently recomputed true Euclidean residual;
 it reconstructs the full zero-Dirichlet nodal displacement field for an
 explicit later geometry-update transaction. That transaction is

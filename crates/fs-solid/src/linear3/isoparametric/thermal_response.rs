@@ -4,16 +4,14 @@
 use super::super::{
     QuadraticThermalStrainField, TetAssemblyBudget, TetElasticError, TetMaterialField,
     TetStaticSolveConfig, TetThermalLoad, add_nodal_forces_to_thermal_load, hash_usize,
-    relative_mandel_force, relative_mandel_strain, validate_rigid_mode_constraints,
+    relative_mandel_force, relative_mandel_strain, solve_static, validate_rigid_mode_constraints,
 };
 use super::{
     Point, StrainProjection, assemble_with_formulation, mandel_b, thermal_load_with_formulation,
 };
-use crate::linear::{Formulation, Jacobi};
+use crate::linear::Formulation;
 use fs_blake3::{ContentHash, DomainHasher};
 use fs_exec::Cx;
-use fs_solver::checked_cg::{CheckedCgConfig, CheckedCgError, checked_cg};
-use fs_solver::op::CsrOp;
 
 /// Actual small-strain Cauchy stress at one stiffness quadrature point.
 ///
@@ -333,33 +331,14 @@ pub(in crate::linear3) fn solve_with_formulation<const N: usize, const D: usize,
             |_, _| None,
             cx,
         )?;
-        let preconditioner = Jacobi::new(&assembly.stiffness);
-        let operator = CsrOp::symmetric(assembly.stiffness);
-        let solved = checked_cg(
-            &operator,
-            &preconditioner,
+        solve_static(
+            assembly.stiffness,
+            nodes_m,
+            &load.free_dofs,
             &load.reduced_force_n,
-            CheckedCgConfig {
-                tolerance: config.relative_residual_tolerance,
-                max_iterations: config.maximum_iterations,
-                max_corrections: 2,
-            },
-            |_| cx.checkpoint().map_err(|_| TetElasticError::Cancelled),
-        )
-        .map_err(|error| match error {
-            CheckedCgError::InvalidInput(what) => {
-                TetElasticError::InvalidStaticSolveConfig { what }
-            }
-            CheckedCgError::Interrupted(error) => error,
-        })?;
-        let relative = solved.report.rel_residual;
-        if !relative.is_finite() || relative > config.relative_residual_tolerance {
-            return Err(TetElasticError::StaticSolveFailed {
-                iterations: solved.report.iters,
-                true_relative_residual: relative,
-            });
-        }
-        (solved.x, solved.report.iters, relative)
+            config,
+            cx,
+        )?
     };
     for (index, (&dof, &value)) in load.free_dofs.iter().zip(&reduced).enumerate() {
         if index % 256 == 0 {

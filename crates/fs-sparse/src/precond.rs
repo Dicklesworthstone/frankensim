@@ -208,6 +208,10 @@ impl Precond for Chebyshev {
 mod incomplete;
 pub use incomplete::{Ilu0, IluBreakdown, IluControlledError};
 
+#[path = "precond/nodal.rs"]
+mod nodal;
+pub use nodal::NodalAmg;
+
 /// Factor. # Errors: [`IluBreakdown`] with the failing row.
 pub fn ilu0(a: &Csr) -> Result<Ilu0, IluBreakdown> {
     match ilu0_controlled(a, || Ok::<(), core::convert::Infallible>(())) {

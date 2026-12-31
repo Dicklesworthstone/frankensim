@@ -164,7 +164,7 @@ empty work, every observed interruption point and callback-unwind atomicity.
   from "wrap, do not copy"). Round-trip `Csr → snapshot → Csr` is the identity,
   bitwise on values.
 - `precond::{Precond, IdentityPrecond, Chebyshev, Ilu0/ilu0/IluBreakdown,
-  SaAmg, pcg/PcgReport, lambda_max_estimate, spectral_radius_upper_bound}`
+  SaAmg, NodalAmg, pcg/PcgReport, lambda_max_estimate, spectral_radius_upper_bound}`
   — the solver-stack toolkit.
   `ilu0_controlled` and `Ilu0::apply_controlled` preserve caller checkpoint
   errors and poll within long sparse rows, at most 256 scalar operations apart.
@@ -202,6 +202,15 @@ empty work, every observed interruption point and callback-unwind atomicity.
   bound proves ω·ρ(D⁻¹A) < 2; otherwise ω targets 4/3 using that bound),
   Galerkin triple product via in-crate SpGEMM,
   V-cycle with Chebyshev smoothing and ILU-PCG coarsest solve;
+  NodalAmg: the same construction for several unknowns per node and any number
+  of given softest motions, for elasticity the six rigid ones. Whole nodes are
+  aggregated by the norms of their blocks, every aggregate keeps the motions made
+  orthonormal, the cycle sweeps forward and back by Gauss-Seidel, and a level of
+  at most 600 unknowns is factored. It borrows the finest matrix. `None`, not a
+  changed matrix, where a diagonal entry is not positive, the levels do not
+  shrink or the coarsest is not positive definite. The largest eigenvalue used
+  to smooth the prolongation is an estimate, which can cost iterations but not
+  symmetry or positivity of the cycle;
   `operator_complexity()` and `level_sizes` are the memory-honesty
   evidence. `pcg` is a REFERENCE driver (solver stack supersedes it).
   Its report recomputes `b - A*x` for the returned iterate; recursive residual

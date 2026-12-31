@@ -83,6 +83,8 @@ const HEX8_POINTS: usize = 2;
 /// million times the applied ones, so eps times them bounds the residual of b - Ax at 1.4e-10 of
 /// the load, and the best double-precision answer reaches 4.4e-11. Stopped at 1e-8, Jacobi CG
 /// gives there the displacements of a dense solve to 5e-11 (measured in numpy, ~700 iterations).
+/// On the fine mesh of a thin plate that floor lies above 1e-8 too; fs-solid then accepts what
+/// rounding alone explains, and the answer states the residual it has.
 const SOLVE: TetStaticSolveConfig = TetStaticSolveConfig {
     relative_residual_tolerance: 1.0e-8,
     maximum_iterations: 40_000,
@@ -3524,6 +3526,39 @@ mod tests {
                     .iter()
                     .any(|(card, _)| card == "*BOUNDARY (rotation)")
             );
+        }
+    }
+
+    /// G1: a steel sheet of 100 x 60 mm clamped along one short edge sags under its own weight as
+    /// plate theory says, w = q L^4 / (8 D) with D = E t^3 / (12 (1 - nu^2)), its long edges kept
+    /// from moving sideways so that it bends into a cylinder. Shear adds 0.1 % at 3 mm and less at
+    /// 0.3 mm. The thinner sheet cannot reach a residual of 1e-8 in double precision, for which it
+    /// was refused. The thicker may not take the thousands of iterations of a solver that does not
+    /// know that a part can turn; the thinner still does, its elements being 14 times as long as
+    /// they are thick.
+    #[test]
+    fn a_thin_sheet_sags_as_plate_theory_says() {
+        let (length, width) = (0.1, 0.06);
+        for thickness in [0.003, 0.0003] {
+            let sheet = grid(10, [length, width, thickness], [24, 14, 1]);
+            let mut held = String::from("*BOUNDARY\nX0, 1, 3\nY0, 2, 2\n");
+            for node in sheet.on(1, width) {
+                let _ = writeln!(held, "{node}, 2, 2");
+            }
+            let answer = solve_deck(&sheet.deck(&held, "*DLOAD\nEALL, GRAV, 9.81, 0., 0., -1.\n"))
+                .expect("the sheet solves");
+            let load = 7800.0 * 9.81 * thickness;
+            let stiffness = E * thickness.powi(3) / (12.0 * (1.0 - NU * NU));
+            let want = load * length.powi(4) / (8.0 * stiffness);
+            let got = -answer.displacement.iter().fold(0.0, |low, u| u[2].min(low));
+            close(got, want, 0.01 * want, "the sag of the free edge");
+            let thin = thickness < 0.001;
+            assert!(
+                thin || answer.iterations < 300,
+                "{} iterations",
+                answer.iterations
+            );
+            assert_eq!(answer.residual > 1.0e-8, thin);
         }
     }
 

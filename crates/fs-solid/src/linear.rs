@@ -411,7 +411,7 @@ impl LinearProblem<'_> {
 /// an exact solution and is admitted. `m` and `|A||x|` are the operator's own
 /// (`LinearOp::apply_abs`); an operator that states neither keeps the plain gate.
 /// This is not a bound on the error of the displacement.
-fn within_rounding_floor(op: &impl LinearOp, rhs: &[f64], x: &[f64], tol: f64) -> bool {
+pub(crate) fn within_rounding_floor(op: &impl LinearOp, rhs: &[f64], x: &[f64], tol: f64) -> bool {
     let mut applied = vec![0.0; rhs.len()];
     op.apply(x, &mut applied);
     let mut absolute = vec![0.0; rhs.len()];

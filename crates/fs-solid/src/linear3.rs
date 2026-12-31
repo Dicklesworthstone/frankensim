@@ -33,7 +33,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::linear::Jacobi;
+use crate::linear::{Jacobi, within_rounding_floor};
 use fs_blake3::{ContentHash, DomainHasher};
 use fs_exec::Cx;
 use fs_material::OrthotropicElastic;
@@ -49,6 +49,7 @@ pub use fs_material::tensor::{
 };
 use fs_solver::checked_cg::{CheckedCgConfig, CheckedCgError, checked_cg};
 use fs_solver::op::CsrOp;
+use fs_sparse::precond::NodalAmg;
 use fs_sparse::{Coo, Csr, SparseBuildError, SparseBuildLimits};
 
 /// Fully integrated quadratic hexahedra using the shared quadratic assembler.
@@ -2533,35 +2534,14 @@ impl TetLinearElasticProblem<'_> {
             } else {
                 let assembly = self.assemble(cx)?;
                 validate_rigid_mode_constraints(self.nodes_m, self.tetrahedra, self.fixed_dofs)?;
-                let preconditioner = Jacobi::new(&assembly.stiffness);
-                let operator = CsrOp::symmetric(assembly.stiffness);
-                let solved = checked_cg(
-                    &operator,
-                    &preconditioner,
+                solve_static(
+                    assembly.stiffness,
+                    self.nodes_m,
+                    &load.free_dofs,
                     &load.reduced_force_n,
-                    CheckedCgConfig {
-                        tolerance: config.relative_residual_tolerance,
-                        max_iterations: config.maximum_iterations,
-                        max_corrections: 2,
-                    },
-                    |_| cx.checkpoint().map_err(|_| TetElasticError::Cancelled),
-                )
-                .map_err(|error| match error {
-                    CheckedCgError::InvalidInput(what) => {
-                        TetElasticError::InvalidStaticSolveConfig { what }
-                    }
-                    CheckedCgError::Interrupted(error) => error,
-                })?;
-                let true_relative_residual = solved.report.rel_residual;
-                if !true_relative_residual.is_finite()
-                    || true_relative_residual > config.relative_residual_tolerance
-                {
-                    return Err(TetElasticError::StaticSolveFailed {
-                        iterations: solved.report.iters,
-                        true_relative_residual,
-                    });
-                }
-                (solved.x, solved.report.iters, true_relative_residual)
+                    config,
+                    cx,
+                )?
             };
         let mut flat = vec![0.0; self.nodes_m.len() * 3];
         for (&full_dof, &value) in load.free_dofs.iter().zip(&reduced_displacement) {
@@ -3052,6 +3032,104 @@ fn tet_geometry_identity(
         }
     }
     Ok(identity.finalize())
+}
+
+/// From this many unknowns on, a static solve builds a multigrid cycle. Below it
+/// the diagonal is as quick, because building the levels takes time too.
+const MULTIGRID_UNKNOWNS: usize = 3_000;
+
+/// Solve `K u = f` on the free degrees of freedom: displacements, iterations and
+/// the residual of the returned displacements relative to the load.
+///
+/// The residual must meet the asked tolerance, or be one that cannot be told
+/// from an exact solution's in double precision (`within_rounding_floor`, as in
+/// two dimensions). A thin plate on a fine mesh reaches that floor first.
+fn solve_static(
+    stiffness: Csr,
+    nodes_m: &[[f64; 3]],
+    free_dofs: &[usize],
+    force_n: &[f64],
+    config: TetStaticSolveConfig,
+    cx: &Cx<'_>,
+) -> Result<(Vec<f64>, usize, f64), TetElasticError> {
+    let checkpoint = || cx.checkpoint().map_err(|_| TetElasticError::Cancelled);
+    let operator = CsrOp::symmetric(stiffness);
+    let tolerance = config.relative_residual_tolerance;
+    let settings = CheckedCgConfig {
+        tolerance,
+        max_iterations: config.maximum_iterations,
+        max_corrections: 2,
+    };
+    let multigrid = if free_dofs.len() < MULTIGRID_UNKNOWNS {
+        None
+    } else {
+        rigid_motion_multigrid(operator.matrix(), nodes_m, free_dofs, checkpoint)?
+    };
+    let solved = match &multigrid {
+        Some(cycle) => checked_cg(&operator, cycle, force_n, settings, |_| checkpoint()),
+        None => {
+            let diagonal = Jacobi::new(operator.matrix());
+            checked_cg(&operator, &diagonal, force_n, settings, |_| checkpoint())
+        }
+    }
+    .map_err(|error| match error {
+        CheckedCgError::InvalidInput(what) => TetElasticError::InvalidStaticSolveConfig { what },
+        CheckedCgError::Interrupted(error) => error,
+    })?;
+    let relative = solved.report.rel_residual;
+    if !relative.is_finite()
+        || (relative > tolerance
+            && !within_rounding_floor(&operator, force_n, &solved.x, tolerance))
+    {
+        return Err(TetElasticError::StaticSolveFailed {
+            iterations: solved.report.iters,
+            true_relative_residual: relative,
+        });
+    }
+    Ok((solved.x, solved.report.iters, relative))
+}
+
+/// Multigrid whose coarse levels keep the six rigid motions of every aggregate.
+fn rigid_motion_multigrid<'a>(
+    stiffness: &'a Csr,
+    nodes_m: &[[f64; 3]],
+    free_dofs: &[usize],
+    checkpoint: impl FnMut() -> Result<(), TetElasticError>,
+) -> Result<Option<NodalAmg<'a>>, TetElasticError> {
+    // Lengths from the middle of the part in units of its size, so that the
+    // rotations and the translations are of one magnitude.
+    let bounds = |k: usize| {
+        nodes_m
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), node| {
+                (low.min(node[k]), high.max(node[k]))
+            })
+    };
+    let bounds = [bounds(0), bounds(1), bounds(2)];
+    let size = bounds
+        .iter()
+        .fold(0.0_f64, |size, (low, high)| size.max(high - low));
+    if !(size > 0.0 && size.is_finite()) {
+        return Ok(None);
+    }
+    let mut first_rows = Vec::new();
+    let mut motions = Vec::with_capacity(free_dofs.len());
+    for (row, &dof) in free_dofs.iter().enumerate() {
+        let (node, component) = (dof / 3, dof % 3);
+        if row == 0 || free_dofs[row - 1] / 3 != node {
+            first_rows.push(row);
+        }
+        let p: [f64; 3] = core::array::from_fn(|k| {
+            (nodes_m[node][k] - f64::midpoint(bounds[k].0, bounds[k].1)) / size
+        });
+        motions.push(match component {
+            0 => [1.0, 0.0, 0.0, 0.0, p[2], -p[1]],
+            1 => [0.0, 1.0, 0.0, -p[2], 0.0, p[0]],
+            _ => [0.0, 0.0, 1.0, p[1], -p[0], 0.0],
+        });
+    }
+    first_rows.push(free_dofs.len());
+    NodalAmg::new(stiffness, &first_rows, &motions, checkpoint)
 }
 
 fn validate_rigid_mode_constraints<const N: usize>(
