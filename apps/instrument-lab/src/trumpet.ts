@@ -29,7 +29,7 @@ const VIEWS:Record<View,{title:string;hint:string;instead?:Partial<Record<string
   colour:{title:"Tone",hint:"The bell keeps the low harmonics in and lets the high ones out."},
   wall:{title:"Metal of the bell",hint:"The sound inside shakes the bell on its braces. It moves most when the note meets the pitch of the metal."},
   air:{title:"Air in front of the bell",hint:"Low harmonics spread in every direction. High ones leave as a beam. This is open air without the church, and the colour leaves out how the sound weakens with distance."},
-  power:{title:"Where the breath goes",hint:"Almost all of the breath is spent at the lips and in the tube. Very little leaves as sound."},
+  power:{title:"Where the breath goes",hint:"Almost all of the breath is spent at the lips and in the tube. Very little leaves as sound. When a note stops, the tube gives back what it had stored."},
 };
 /** Moments worth watching, each with the view and the speed that show it best. In the gold trumpet or the other air some of them show something else. */
 interface Moment{at:number;end:number;view:View;speed:number;name:string;text:string;instead?:Partial<Record<string,string>>}
