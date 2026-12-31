@@ -1,6 +1,7 @@
 frankensim.matdb-source.v1
 observation	table	Aluminum alloy 6063, wrought; temper: T42	MIL-HDBK-694A Table VI, typical physical properties, page 42	Printed: 0.098 lb/in3, 1340 Btu in/(h ft2 F) at 77 F (0.46 cal/(cm s C)), 13.0e-6 per F as the average from 68 to 212 F. The table states no uncertainty and no temperature for the density; 293 to 294 K stands for its room temperature.
 observation	general	Aluminum alloys in general, not this alloy	MIL-HDBK-694A, section 8, page 5: values that generally apply to aluminum alloys	Printed: 10.3e6 psi in tension and compression, 3.9e6 psi in shear, Poisson's ratio 0.33. One value for all alloys. Figure 1 on page 1 gives 9.9 to 11.4 million psi, usually taken as 10.3; the half-width of Young's modulus reaches the farther end of that. The handbook states no spread for the other two and names no temperature; 293 to 294 K stands for room temperature.
+observation	strength	Aluminum 6063-T42 extruded bar, rod, shapes and tube, up to 1 inch thick	MIL-HDBK-694A, page 87, minimum mechanical properties of QQ-A-200/9	Printed: 16 and 8 ksi. The row is the lower of two, for 0.501 to 1 inch. Up to 0.5 inches it is 17 and 9 ksi. Table XIII (page 53) gives 22 and 13 ksi as typical. The yield strength is the one at 0.2 percent offset. The handbook names no temperature here; 293 to 294 K stands for room temperature.
 scalar	conductivity	table	thermal_conductivity	193.3	W/m/K	constant
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	temperature	298	299	K
@@ -20,3 +21,9 @@ validity	shear-modulus	temperature	293	294	K
 scalar	poisson-ratio	general	poisson_ratio	0.33	1	constant
 uncertainty	poisson-ratio	unstated	-	-	-	-
 validity	poisson-ratio	temperature	293	294	K
+scalar	tensile-ultimate	strength	tensile_ultimate_specified_minimum	110	MPa	constant
+uncertainty	tensile-ultimate	unstated	-	-	-	-
+validity	tensile-ultimate	temperature	293	294	K
+scalar	tensile-yield	strength	tensile_yield_specified_minimum	55.2	MPa	constant
+uncertainty	tensile-yield	unstated	-	-	-	-
+validity	tensile-yield	temperature	293	294	K

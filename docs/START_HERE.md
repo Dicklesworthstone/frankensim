@@ -138,8 +138,9 @@ The force is spread over the flat faces at that place. `weight along -z` is the 
 `;` stands between several loads that act together. A sharp inner edge has no largest stress, and the answer says when
 that is the case: give such an edge the radius it has in the real part.
 
-`stainless 304`, `steel 1025`, `aluminum 7075-T6`, `titanium Ti-6Al-4V` and `printed PLA` come with the program too. The
-PLA is one print of 90 % infill, pulled along its layers. Across them a print is weaker, and no number says by how much.
+`aluminum 6063-T6` (most extruded profiles), `aluminum A380` (die castings), `aluminum 7075-T6`, `stainless 304`,
+`steel 1025`, `titanium Ti-6Al-4V` and `printed PLA` come with the program too. The PLA is one print of 90 % infill,
+pulled along its layers. Across them a print is weaker, and no number says by how much.
 
 A STEP file may hold a whole assembly. The answer then names its parts, and `--only` looks at one of them:
 

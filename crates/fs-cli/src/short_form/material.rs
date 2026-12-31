@@ -545,6 +545,9 @@ const BUILT_IN: &[BuiltIn] = &[
     },
 ];
 
+/// The stiffness that one handbook gives to every aluminum alloy.
+const ANY_ALUMINUM: &str = "MIL-HDBK-694A, section 8: one value for aluminum alloys in general, and 9.9 to 11.4 million psi for single alloys";
+
 /// Cards that say how stiff a material is.
 const STIFF: &[BuiltIn] = &[
     BuiltIn {
@@ -563,6 +566,20 @@ const STIFF: &[BuiltIn] = &[
             0.0,
             "MIL-HDBK-5J Table 3.6.2.0(b1) for sheet, typical values without an uncertainty",
         ),
+    },
+    BuiltIn {
+        name: "aluminum 6063-T6",
+        file: "aluminum-6063-t6-mil-hdbk-694a.fsmcdpk",
+        bytes: include_bytes!("../../../../examples/packs/aluminum-6063-t6-mil-hdbk-694a.fsmcdpk"),
+        tolerance: (0.107, ANY_ALUMINUM),
+    },
+    BuiltIn {
+        name: "aluminum A380",
+        file: "aluminum-a380-die-cast-mil-hdbk-694a.fsmcdpk",
+        bytes: include_bytes!(
+            "../../../../examples/packs/aluminum-a380-die-cast-mil-hdbk-694a.fsmcdpk"
+        ),
+        tolerance: (0.107, ANY_ALUMINUM),
     },
     BuiltIn {
         name: "mild steel",
@@ -2029,6 +2046,8 @@ mod tests {
             ("AZ31B", 44.8),
             ("titanium", 110.3),
             ("aluminum 2024-T3", 72.4),
+            ("aluminum 6063-T6", 71.0),
+            ("die cast aluminum A380", 71.0),
         ] {
             let named = Line {
                 rest: name.to_owned(),

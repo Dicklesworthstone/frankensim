@@ -2380,13 +2380,15 @@ mod tests {
             "{}",
             aluminum.text()
         );
-        // The handbook's guaranteed values. The conductivity card of stainless 304 has no density: another built-in card has.
+        // The handbook's guaranteed values, and a typical one for A380. The conductivity card of stainless 304 has no density: another built-in card has.
         for (name, density, mpa) in [
             ("aluminum 2024-T3", 2768.0, 290.0),
             ("aluminum 7075-T6", 2796.0, 462.0),
             ("titanium Ti-6Al-4V", 4429.0, 814.0),
             ("stainless 304", 7916.0, 179.0),
             ("steel 1025", 7861.0, 248.0),
+            ("aluminum 6063-T6", 2713.0, 172.0),
+            ("aluminum A380", 2713.0, 159.0),
         ] {
             let own = ask(&["--material", name, "--load", "600 N along x on x=max"]).unwrap();
             close(own.density.as_ref().unwrap().si, density);

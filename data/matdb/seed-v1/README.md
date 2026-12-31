@@ -5265,34 +5265,39 @@ cargo run -p xtask -- matdb-catalog --search inconel-718-mil-hdbk-5j --property 
 20 cards from MIL-HDBK-694A (1966), a work of the United States government. The handbook was found valid
 in 1987 and cancelled without a replacement in 1994.
 
-| Card | Density, kg/m3 | Conductivity at 25 C, W/(m K) | Mean expansion 20 to 100 C, 1e-6/K |
-| --- | --- | --- | --- |
-| [1100, wrought, O](aluminum-1100-o-mil-hdbk-694a/manifest.tsv) | 2713 | 222 | 23.6 |
-| [1100, wrought, H18](aluminum-1100-h18-mil-hdbk-694a/manifest.tsv) | 2713 | 218 | 23.6 |
-| [2011, wrought, T3](aluminum-2011-t3-mil-hdbk-694a/manifest.tsv) | 2823 | 143 | 22.9 |
-| [3003, wrought, O](aluminum-3003-o-mil-hdbk-694a/manifest.tsv) | 2740 | 193 | 23.2 |
-| [3003, wrought, H12](aluminum-3003-h12-mil-hdbk-694a/manifest.tsv) | 2740 | 163 | 23.2 |
-| [3003, wrought, H18](aluminum-3003-h18-mil-hdbk-694a/manifest.tsv) | 2740 | 154 | 23.2 |
-| [3004, wrought, every temper](aluminum-3004-mil-hdbk-694a/manifest.tsv) | 2713 | 163 | 23.9 |
-| [5005, wrought, every temper](aluminum-5005-mil-hdbk-694a/manifest.tsv) | 2713 | 200 | 23.8 |
-| [5086, wrought, every temper](aluminum-5086-mil-hdbk-694a/manifest.tsv) | 2657 | 126 | 23.8 |
-| [5454, wrought, O](aluminum-5454-o-mil-hdbk-694a/manifest.tsv) | 2685 | 134 | 23.6 |
-| [6063, wrought, T6](aluminum-6063-t6-mil-hdbk-694a/manifest.tsv) | 2713 | 200 | 23.4 |
-| [6063, wrought, T42](aluminum-6063-t42-mil-hdbk-694a/manifest.tsv) | 2713 | 193 | 23.4 |
-| [6101, wrought, T6](aluminum-6101-t6-mil-hdbk-694a/manifest.tsv) | 2713 | 218 | 23.4 |
-| [6262, wrought, T9](aluminum-6262-t9-mil-hdbk-694a/manifest.tsv) | 2713 | 172 | 23.4 |
-| [319, cast in a permanent mold, F](aluminum-319-f-cast-mil-hdbk-694a/manifest.tsv) | 2796 | 108 | 21.4 |
-| [355, cast in sand or a permanent mold, T6](aluminum-355-t6-cast-mil-hdbk-694a/manifest.tsv) | 2713 | 143 | 22.3 |
-| [360, die cast](aluminum-360-die-cast-mil-hdbk-694a/manifest.tsv) | 2630 | 113 | 20.9 |
-| [A360, die cast](aluminum-a360-die-cast-mil-hdbk-694a/manifest.tsv) | 2630 | 121 | 21.2 |
-| [380, die cast](aluminum-380-die-cast-mil-hdbk-694a/manifest.tsv) | 2713 | 97 | 20.9 |
-| [A380, die cast](aluminum-a380-die-cast-mil-hdbk-694a/manifest.tsv) | 2713 | 100 | 21.1 |
+| Card | Density, kg/m3 | Conductivity at 25 C, W/(m K) | Mean expansion 20 to 100 C, 1e-6/K | Yield / tensile strength, MPa |
+| --- | --- | --- | --- | --- |
+| [1100, wrought, O](aluminum-1100-o-mil-hdbk-694a/manifest.tsv) | 2713 | 222 | 23.6 | 24.1 / 75.8 |
+| [1100, wrought, H18](aluminum-1100-h18-mil-hdbk-694a/manifest.tsv) | 2713 | 218 | 23.6 | 152 / 165 typical |
+| [2011, wrought, T3](aluminum-2011-t3-mil-hdbk-694a/manifest.tsv) | 2823 | 143 | 22.9 | 207 / 290 |
+| [3003, wrought, O](aluminum-3003-o-mil-hdbk-694a/manifest.tsv) | 2740 | 193 | 23.2 | 41.4 / 110 typical |
+| [3003, wrought, H12](aluminum-3003-h12-mil-hdbk-694a/manifest.tsv) | 2740 | 163 | 23.2 | 124 / 131 typical |
+| [3003, wrought, H18](aluminum-3003-h18-mil-hdbk-694a/manifest.tsv) | 2740 | 154 | 23.2 | 186 / 200 typical |
+| [3004, wrought, every temper](aluminum-3004-mil-hdbk-694a/manifest.tsv) | 2713 | 163 | 23.9 | none |
+| [5005, wrought, every temper](aluminum-5005-mil-hdbk-694a/manifest.tsv) | 2713 | 200 | 23.8 | none |
+| [5086, wrought, every temper](aluminum-5086-mil-hdbk-694a/manifest.tsv) | 2657 | 126 | 23.8 | none |
+| [5454, wrought, O](aluminum-5454-o-mil-hdbk-694a/manifest.tsv) | 2685 | 134 | 23.6 | 82.7 / 214 |
+| [6063, wrought, T6](aluminum-6063-t6-mil-hdbk-694a/manifest.tsv) | 2713 | 200 | 23.4 | 172 / 207 |
+| [6063, wrought, T42](aluminum-6063-t42-mil-hdbk-694a/manifest.tsv) | 2713 | 193 | 23.4 | 55.2 / 110 |
+| [6101, wrought, T6](aluminum-6101-t6-mil-hdbk-694a/manifest.tsv) | 2713 | 218 | 23.4 | none |
+| [6262, wrought, T9](aluminum-6262-t9-mil-hdbk-694a/manifest.tsv) | 2713 | 172 | 23.4 | none |
+| [319, cast in a permanent mold, F](aluminum-319-f-cast-mil-hdbk-694a/manifest.tsv) | 2796 | 108 | 21.4 | 131 / 234 typical |
+| [355, cast in sand or a permanent mold, T6](aluminum-355-t6-cast-mil-hdbk-694a/manifest.tsv) | 2713 | 143 | 22.3 | 172 / 241 typical |
+| [360, die cast](aluminum-360-die-cast-mil-hdbk-694a/manifest.tsv) | 2630 | 113 | 20.9 | 172 / 303 typical |
+| [A360, die cast](aluminum-a360-die-cast-mil-hdbk-694a/manifest.tsv) | 2630 | 121 | 21.2 | 165 / 317 typical |
+| [380, die cast](aluminum-380-die-cast-mil-hdbk-694a/manifest.tsv) | 2713 | 97 | 20.9 | 159 / 317 typical |
+| [A380, die cast](aluminum-a380-die-cast-mil-hdbk-694a/manifest.tsv) | 2713 | 100 | 21.1 | 159 / 324 typical |
 
 The stiffness is the same in all of them, because the handbook gives one value for aluminum alloys in
 general: 71.0 GPa, with 26.9 GPa in shear and a Poisson ratio of 0.33. The half-width of 11 percent on
 Young's modulus covers the range the handbook names, 9.9 to 11.4 million psi. For an alloy that has its own
 measured or tabulated modulus use that card: 2014, 2024, 2219, 5052, 5083, 6061, 7050, 7075, 356 and A356 have
 one from MIL-HDBK-5J.
+
+The strengths hold at room temperature. A pair without a word is the least that the specification in the
+handbook asks for, over the thicknesses that the card names. `typical` is a usual value: a piece may have
+less. The property names say which it is. Three cards cover every temper and have none, because the tempers
+differ; the strength tables leave out 6101 and 6262.
 
 The conductivity is one value at 77 F (25 C). A heat run at any other temperature refuses the card and says
 so. For 6063-T6 it is within 0.3 percent of NIST's curve for 6063-T5 at 295 K

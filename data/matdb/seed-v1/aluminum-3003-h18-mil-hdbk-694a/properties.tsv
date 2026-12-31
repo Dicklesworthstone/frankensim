@@ -1,6 +1,7 @@
 frankensim.matdb-source.v1
 observation	table	Aluminum alloy 3003, wrought; temper: H18	MIL-HDBK-694A Table VI, typical physical properties, page 41	Printed: 0.099 lb/in3, 1070 Btu in/(h ft2 F) at 77 F (0.37 cal/(cm s C)), 12.9e-6 per F as the average from 68 to 212 F. The table states no uncertainty and no temperature for the density; 293 to 294 K stands for its room temperature.
 observation	general	Aluminum alloys in general, not this alloy	MIL-HDBK-694A, section 8, page 5: values that generally apply to aluminum alloys	Printed: 10.3e6 psi in tension and compression, 3.9e6 psi in shear, Poisson's ratio 0.33. One value for all alloys. Figure 1 on page 1 gives 9.9 to 11.4 million psi, usually taken as 10.3; the half-width of Young's modulus reaches the farther end of that. The handbook states no spread for the other two and names no temperature; 293 to 294 K stands for room temperature.
+observation	strength	Aluminum 3003-H18, wrought	MIL-HDBK-694A Table XIII, typical mechanical properties, page 53	Printed: 29 and 27 ksi. Typical values: a piece may have less. The specifications on pages 79 and 80 ask for 27 ksi of tensile strength in sheet and tube and 22 ksi in rod and wire, and name no yield strength. The yield strength is the one at 0.2 percent offset. The handbook names no temperature here; 293 to 294 K stands for room temperature.
 scalar	conductivity	table	thermal_conductivity	154.3	W/m/K	constant
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	temperature	298	299	K
@@ -20,3 +21,9 @@ validity	shear-modulus	temperature	293	294	K
 scalar	poisson-ratio	general	poisson_ratio	0.33	1	constant
 uncertainty	poisson-ratio	unstated	-	-	-	-
 validity	poisson-ratio	temperature	293	294	K
+scalar	tensile-ultimate	strength	tensile_ultimate_typical	200	MPa	constant
+uncertainty	tensile-ultimate	unstated	-	-	-	-
+validity	tensile-ultimate	temperature	293	294	K
+scalar	tensile-yield	strength	tensile_yield_typical	186	MPa	constant
+uncertainty	tensile-yield	unstated	-	-	-	-
+validity	tensile-yield	temperature	293	294	K
