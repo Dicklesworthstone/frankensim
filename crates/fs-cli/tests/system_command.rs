@@ -6603,7 +6603,8 @@ fn material_scene_admission_refuses_unknown_mixed_and_unsupported_sources_by_nam
     let (code, stderr) = refused("card_missing_pressure.json", &body);
     assert_eq!(code, 3, "{stderr}");
     assert!(
-        stderr.contains("materials.metal") && stderr.contains("NoClaimInDomain"),
+        stderr.contains("materials.metal.calorics: this card gives specific")
+            && stderr.contains("pressure = 101325, which is not stated here"),
         "{stderr}"
     );
     let (code, _, stderr) = run_binary(&[

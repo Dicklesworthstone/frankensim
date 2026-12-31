@@ -2,6 +2,8 @@
 //! Units and semantic kinds survive admission into the canonical QueryPoint;
 //! neither a command name nor a material name selects their interpretation.
 
+use std::collections::BTreeSet;
+
 pub(crate) use crate::json_read::JsonValue;
 
 use fs_matdb::{ClaimSet, QueryPoint};
@@ -65,6 +67,57 @@ pub(crate) fn require_mentioned(point: &QueryPoint, claims: &ClaimSet) -> Result
         "no source on this card mentions {}; remove it or use a card that states it",
         unknown.join(", ")
     ))
+}
+
+/// Why this card does not answer for a property at these points, for a refusal that has already happened. Silent when a
+/// source states the property at all of them: the cause is another one then.
+pub(crate) fn unanswered(name: &str, points: &[&QueryPoint], claims: &ClaimSet) -> Option<String> {
+    let sources = claims.claims_for(name);
+    if sources.is_empty() {
+        let given: BTreeSet<&str> = claims
+            .claims_ordered()
+            .map(|(_, claim)| claim.key.name())
+            .collect();
+        let given: Vec<_> = given.into_iter().collect();
+        return Some(format!(
+            "this card gives no {name}; it gives {}",
+            given.join(", ")
+        ));
+    }
+    let mut nearest: Option<Vec<String>> = None;
+    for (_, claim) in sources {
+        let missed: Vec<_> = claim
+            .validity
+            .bounds()
+            .iter()
+            .filter_map(|(axis, (lo, hi))| {
+                let range = if lo == hi {
+                    format!("{axis} = {lo}")
+                } else {
+                    format!("{axis} from {lo} to {hi}")
+                };
+                points
+                    .iter()
+                    .find_map(|point| match point.axes().get(axis) {
+                        None => Some(format!("{range}, which is not stated here")),
+                        Some(asked) if !(*lo..=*hi).contains(asked) => {
+                            Some(format!("{range}, not for {asked}"))
+                        }
+                        Some(_) => None,
+                    })
+            })
+            .collect();
+        if missed.is_empty() {
+            return None;
+        }
+        if nearest
+            .as_ref()
+            .is_none_or(|known| missed.len() < known.len())
+        {
+            nearest = Some(missed);
+        }
+    }
+    nearest.map(|missed| format!("this card gives {name} for {}", missed.join("; and for ")))
 }
 
 /// The same bounded fixed-coordinate input for bulk, interface and fluid
@@ -181,6 +234,29 @@ mod tests {
             let input = JsonValue::parse(&format!(r#"{{"state":[{}]}}"#, rows.join(","))).unwrap();
             state_point(&input, &claims)
         };
+        // A refused question is told what the card gives instead.
+        let at = |axis: &str, value| QueryPoint::new().with(axis, value).unwrap();
+        let why = |name, point: &QueryPoint| unanswered(name, &[point], &claims);
+        for (name, point, said) in [
+            (
+                "heat-capacity",
+                at("T", 300.0),
+                "this card gives no heat-capacity; it gives density, specific-heat-capacity",
+            ),
+            (
+                "density",
+                at("temperature", 300.0),
+                "this card gives density for T from 1 to 400, which is not stated here",
+            ),
+            (
+                "density",
+                at("T", 500.0),
+                "this card gives density for T from 1 to 400, not for 500",
+            ),
+        ] {
+            assert_eq!(why(name, &point).as_deref(), Some(said));
+        }
+        assert_eq!(why("density", &at("T", 300.0)), None);
         // One property's condition serves the whole card.
         assert!(state(&["T", "grade-pvc"]).is_ok());
         let error = state(&["T", "grade-abs", "grade-pvc", "moisture"]).unwrap_err();

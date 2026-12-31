@@ -45,7 +45,7 @@ use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 use fs_qty::{Density, QuantitySpec, Temperature};
 
 use crate::cards::{MAX_CARD_PACK_BYTES, MAX_CARD_PACK_SOURCE_BYTES};
-use crate::material_state_input::{quantity, state_point};
+use crate::material_state_input::{quantity, state_point, unanswered};
 
 use super::{J, fields, num, number, positive, quote};
 
@@ -502,6 +502,12 @@ fn prepare(
         SPECIFIC_HEAT_CAPACITY_DIMS,
     );
     let density = PropertyKey::new(text(declaration, "density_property", what)?, Density::DIMS);
+    // The owner's reason, unless the card itself shows a plain one.
+    let reason = |keys: &[&PropertyKey], error: &dyn std::fmt::Display| {
+        keys.iter()
+            .find_map(|key| unanswered(key.name(), &[&lower, &upper], pack.card().claims()))
+            .unwrap_or_else(|| error.to_string())
+    };
     let resolved = ResolvedHeatCapacityCurve::try_new_exact(
         pack.card(),
         HeatCapacitySourceQuery {
@@ -515,7 +521,10 @@ fn prepare(
         phase,
         reference_h,
     )
-    .map_err(|error| format!("{what}.calorics: {error}"))?;
+    .map_err(|error| {
+        let why = reason(&[&heat_capacity, &density], &error);
+        format!("{what}.calorics: {why}")
+    })?;
     let material_point = ThermalMaterialPoint {
         material: pack.card(),
         context: &lower,
@@ -562,7 +571,10 @@ fn prepare(
                 [lower_k, upper_k],
                 || Ok(()),
             )
-            .map_err(|error| format!("{what}.conductivity_property: {error}"))?;
+            .map_err(|error| {
+                let why = reason(&[key], &error);
+                format!("{what}.conductivity_property: {why}")
+            })?;
             (
                 Some(layer.conductivity_curve().clone()),
                 Some(Arc::clone(layer.source_line())),
@@ -598,7 +610,10 @@ fn prepare(
                 basis,
                 &key,
             )
-            .map_err(|error| format!("{what}.resistivity_property: {error}"))?,
+            .map_err(|error| {
+                let why = reason(&[&key], &error);
+                format!("{what}.resistivity_property: {why}")
+            })?,
         )
     } else {
         None
