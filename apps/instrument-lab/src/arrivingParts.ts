@@ -73,6 +73,20 @@ export async function gunzip(bytes:ArrayBuffer){
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
+/** The one file that everything else waits for. While the line is broken a
+ * patient caller waits too, and changed() hears of every failure. */
+export function arrival(url:string,patient:boolean,changed:(error?:unknown)=>void){
+  return new Promise<ArrayBuffer>((done,fail)=>{
+    const one=supply(1,async(_,...how)=>{done(await named(url,haste(...how)));},(_,error)=>{
+      changed(error);
+      if(!error || patient && !outdated(error))return;
+      fail(error);
+      one.rest();
+    });
+    void one.late(0);
+  });
+}
+
 /** Rows of bytes, or of little-endian 16-bit numbers when wide, compress much
  * better column by column, each value as its difference from the row before.
  * All low bytes of a wide column come before its high bytes. */

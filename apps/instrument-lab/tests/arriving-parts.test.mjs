@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import test from "node:test";
-import { digestOf, fold, gunzip, named, search, supply, unfold } from "../src/arrivingParts.ts";
+import { arrival, digestOf, fold, gunzip, named, search, supply, unfold } from "../src/arrivingParts.ts";
 
 const settle=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};
 
@@ -47,6 +47,33 @@ test("G4 a damaged copy that the browser kept is fetched once more",async t=>{
   });
   assert.equal(Buffer.from(await named("./assets/tide-"+sha+".bin")).toString(),text.toString());
   assert.deepEqual(asked,[undefined,"reload"]);
+});
+
+test("G4 the opening file is waited for until the line is back, unless it is gone",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const file=new TextEncoder().encode("tide gauge"), url="./opening-"+(await digestOf(file.buffer)).slice(0,20)+".bin";
+  let answer=()=>{throw new TypeError("offline");}, asked=0;
+  t.mock.method(globalThis,"fetch",async()=>{asked++;return answer();});
+  const heard=[], coming=arrival(url,true,error=>heard.push(error?.message));
+  for(const pause of [500,1000,2000,4000,8000,8000]){
+    await settle();
+    t.mock.timers.tick(pause);
+  }
+  assert.equal(asked,7);
+  assert.deepEqual(heard,Array(6).fill("offline"));
+  await settle();
+  answer=()=>new Response(file);
+  t.mock.timers.tick(8000);
+  assert.deepEqual(new Uint8Array(await coming),file);
+  // Who will not wait hears of it at once, and nobody waits for a file that is gone.
+  answer=()=>{throw new TypeError("offline");};
+  await assert.rejects(arrival(url,false,()=>{}),/offline/);
+  answer=()=>new Response("",{status:404});
+  await assert.rejects(arrival(url,true,()=>{}),error=>error.cause===404);
+  const before=asked;
+  t.mock.timers.tick(60000);
+  await settle();
+  assert.equal(asked,before,"and nothing is asked for any more");
 });
 
 test("G4 a line that falls silent is given up, a slow one is not",async t=>{

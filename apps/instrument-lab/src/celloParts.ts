@@ -1,6 +1,6 @@
 import { decodePrelude, readContacts, readEdges, type Crossing, type Outline } from "./celloPrelude.ts";
 import { readPlayer } from "./celloPlayer.ts";
-import { fold, gunzip, haste, named, supply, unfold } from "./arrivingParts.ts";
+import { arrival, fold, gunzip, haste, named, supply, unfold } from "./arrivingParts.ts";
 
 // How a take is hosted. The opening holds what every moment needs: the facts
 // and the score, the path of the bow, the outline of the whole waveform and
@@ -81,9 +81,10 @@ export function unpack(opening:Uint8Array){
 }
 const envelopeBytes=3*2*4096;
 
-/** Open a hosted take. Its parts follow as the page asks for them. */
-export async function open(opening:string,parts:string[],changed:(error?:unknown)=>void){
-  const {put,...files}=unpack(await gunzip(await named(opening,{priority:"high"})));
+/** Open a hosted take. Its parts follow as the page asks for them. Only the
+ * patient wait for a broken line. */
+export async function open(opening:string,parts:string[],patient:boolean,changed:(error?:unknown)=>void){
+  const {put,...files}=unpack(await gunzip(await arrival(opening,patient,changed)));
   const piece=decodePrelude(files.take,true,files.outline);
   if(parts.length!==Math.ceil(piece.count/probes))throw new Error("Incomplete performance");
   const coming=supply(parts.length,async(i,urgent,signal)=>{

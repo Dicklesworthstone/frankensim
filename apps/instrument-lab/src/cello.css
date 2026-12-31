@@ -558,7 +558,8 @@ summary::marker { color: var(--gold); }
 .visual:not([data-lens=whole]) .camera, .visual[data-lens=whole] #scene-note { display: none; }
 .visual:not([data-lens=whole]) :is(#resultant,#phase),
 .visual:has(#neck[aria-pressed=true],#bow-detail[aria-pressed=true],#show-forces[aria-pressed=false]) :is(#resultant,#phase) { display:none; }
-@media(max-width:790px){#phase{display:none;}}
+/* Two phase plots need this much room. */
+@container (max-width:604px){#phase{display:none;}}
 .part { text-shadow: 0 1px 4px #000; }
 .lesson { background: #11171c; border-top: 1px solid var(--line); padding: 12px 17px; }
 /* The hands' panel makes room for itself: no view changes the height of the page. */
@@ -721,5 +722,18 @@ details + details { margin-top: 16px; }
   .visual nav { gap:0; }
   #experiment button { padding-inline: 6px; }
   .visual #renderer { max-width: 95px; }
+}
+/* A phone on its side: the views and the whole picture fit on the screen, and
+   everything else is above or below them. */
+@media(orientation:landscape) and (max-height:500px) {
+  html:not(.embedded) {
+    --picture:max(250px,calc(100svh - 56px));
+    .bench { grid-template-columns:minmax(0,1fr); }
+    .bench #score:not([hidden]),.bench #score:not([hidden]) + .listener { grid-column:1; border-left:0; }
+    .bench .visual[data-lens] { min-height:calc(var(--picture) + 263px); }
+    .bench .visual[data-lens] .stage { flex:none; height:var(--picture); min-height:0; }
+    .bench .traces { border:0; border-top:1px solid var(--line); }
+    #wide { display:none; }
+  }
 }
 @media(prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }

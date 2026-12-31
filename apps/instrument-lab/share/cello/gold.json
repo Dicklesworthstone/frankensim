@@ -7,7 +7,7 @@
   "passages": [
     {
       "at": "<script type=\"module\"",
-      "say": "<script>if(!location.search)history.replaceState(null,\"\",\"?gold=1\")</script>\n  <script type=\"module\""
+      "say": "<script>{const q=new URLSearchParams(location.search);if(![\"gold\",\"wood\",\"bow\",\"stroke\"].some(k=>q.has(k))){q.set(\"gold\",\"1\");history.replaceState(null,\"\",\"?\"+q+location.hash)}}</script>\n  <script type=\"module\""
     },
     {
       "at": "<a class=\"live\" href=\"/cello/play/\">Play live · MIDI ↗</a>",
@@ -18,8 +18,8 @@
       "say": "49 · Let the room ring"
     },
     {
-      "at": "Mic at <strong>2.4 metres</strong>",
-      "say": "Mic at <strong>1 metre</strong>"
+      "at": "Mic at <strong id=\"mic-distance\">2.4 metres</strong>",
+      "say": "Mic at <strong id=\"mic-distance\">1 metre</strong>"
     },
     {
       "at": "The bridge is drawn from the mesh that was solved, 11 mm thick at the feet and 2.5 mm at the strings.",

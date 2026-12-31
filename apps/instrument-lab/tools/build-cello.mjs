@@ -48,7 +48,8 @@ if(studio){
   Object.assign(card,own.card);
 }
 for (const kind of ["opengraph","twitter"]) {
-  card[kind]=emit(kind+"-image",share(kind+"-image.png"),"png").slice(2);
+  // The address of the image as seen from /cello/.
+  card[kind]=(studio ? "gold/" : "")+emit(kind+"-image",share(kind+"-image.png"),"png").slice(2);
 }
 const pageIndex={};
 const assets={};
@@ -143,7 +144,7 @@ for(const folder of ["","gold","shared"].filter(f=>f!=="gold" || existsSync(reso
     bytes.writeUInt32LE(header.length,4);
     urls.push(emit("pressure",bytes));
   }
-  pageIndex[folder || "wood"]={step,urls,take:meta.take,player:header.player,sound,
+  pageIndex[folder || "wood"]={scalePa:header.scalePa,step,urls,take:meta.take,player:header.player,sound,
     edges:edges && emit("edges",gzipSync(edges)),
     opening:emit("opening",gzipSync(hosted.opening)),parts:hosted.parts.map(part=>emit("part",gzipSync(part)))};
 }

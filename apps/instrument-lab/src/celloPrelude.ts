@@ -296,9 +296,6 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false, known?:Outline)
     stringNames:order.map(i=>name(tuning[i]!)),
     // A stopping pad can span a fifth. CEL1 masks use native order.
     padStrings:(mask:number)=>tuning.filter((_,i)=>mask & (1<<i)).map(name).join(" + "),
-    // Undo the independent file scales and use a single 4 Pa full-scale
-    // microphone for the material experiment. Preserve legacy playback.
-    micGain:h.material ? h.scalePa/4 : 1,
     outline, envelopes, here, admit,
     positions, velocities, normalLinks, rise, bridgeRise, bridgeSlip, bridgeShare, oneEdge, edgeStates, bearingAt, at, inspect,
     peak:(data:Float32Array)=>peaks.get(data)!,

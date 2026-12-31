@@ -8,6 +8,7 @@ import { hairScope } from "./celloHair";
 import { assets } from "./celloAssets";
 import { open, soundPart, soundRate } from "./celloParts";
 import { fetched, gunzip, haste, named, outdated, search, type Owner } from "./arrivingParts";
+import { program } from "./insist";
 import { playAsMusic } from "./live/liveAudio";
 import { reel, tape, type Reel, type Tape } from "./partSound";
 import { decodePrelude, readContacts, scoreStrip, verifyRecording, type Recording } from "./celloPrelude";
@@ -40,12 +41,6 @@ if (frame && new URLSearchParams(location.search).has("embed")) {
   }).observe(main);
 }
 const params = new URLSearchParams(location.search);
-if (location.pathname.startsWith("/cello/")) {
-  const back=document.querySelector<HTMLAnchorElement>("header a")!;
-  back.href="/";
-  back.textContent="← FrankenSim";
-  back.setAttribute("aria-label","FrankenSim home");
-}
 if (location.pathname.startsWith("/instrument-tests/cello/")) {
   const back=document.querySelector<HTMLAnchorElement>("header a")!;
   back.href="../#/f/cello";
@@ -72,9 +67,12 @@ const bridgePath=(metal:boolean)=>metal ? takePath("gold")+"cello-bridge.bin" : 
 // Development can still open the original single-file exports. take and player
 // are the digests of the files that the opening and the parts put together.
 // The sound of every microphone has parts of its own.
-declare const __CELLO_PAGES__: Record<Edition,{step:number;urls:string[];take:string;player?:string;
+declare const __CELLO_PAGES__: Record<Edition,{scalePa:number;step:number;urls:string[];take:string;player?:string;
   opening:string;parts:string[];edges?:string;sound:string[][]}>;
 const pages=typeof __CELLO_PAGES__==="undefined" ? undefined : __CELLO_PAGES__;
+// Every recording has its own scale, and the loudest take of the page fills
+// the range. One gain per pascal for all of them keeps their differences.
+const fullScalePa=pages ? Math.max(...Object.values(pages).map(page=>page.scalePa)) : 4;
 const hint = music
   ? "Jump to a bar or drag through the Prelude. Auto follows the bow. Pick a string to keep watching it ring."
   : "Loop the note and switch to Centre to hear the bridge motion cancel. Select a string to follow its reaction.";
@@ -88,7 +86,6 @@ if (music) {
   el("sample-unit").textContent = "Probe";
   el("back").setAttribute("aria-label","Previous probe");
   el("next").setAttribute("aria-label","Next probe");
-  document.title = "Bach · Cello Suite No. 4, Prelude · FrankenSim";
   status.textContent = "Loading the Prelude and force traces…";
   play.textContent = "Loading";
   el("time").textContent = "0:00";
@@ -96,12 +93,13 @@ if (music) {
   el("composer").textContent = "Single stroke  ·  48 kHz";
   el("piece").textContent = "Open D₃";
   el("switch").textContent = "Bach · Prelude";
+  el("mic-distance").textContent = "1 metre";
 }
 function clock(seconds:number) {
   return Math.floor(seconds/60)+":"+String(Math.floor(seconds%60)).padStart(2,"0");
 }
-const unarrived=(error:unknown)=>outdated(error) ? "This page has been updated since. Reload it to go on." :
-  "This moment has not arrived. Trying again…";
+const unarrived=(error:unknown,what="This moment")=>
+  outdated(error) ? "This page has been updated since. Reload it to go on." : what+" has not arrived. Trying again…";
 
 /** The place for messages is below the studio. One that matters stays in sight. */
 function say(text:string){
@@ -110,8 +108,9 @@ function say(text:string){
 }
 
 async function start() {
-  if (music) await openPerformance("Cello · Prelude in E-flat",
-    "Listen to Bach’s Fourth Suite and follow the bow as it crosses from string to string. "+
+  if (music) await openPerformance((goldAvailable ? "Gold cello" : "Cello")+" · Prelude in E-flat",
+    (goldAvailable ? "Listen to Bach’s Fourth Suite on a cello of 14-karat gold, beside the same instrument in wood. " :
+      "Listen to Bach’s Fourth Suite and follow the bow as it crosses from string to string. ")+
     "The rest arrives as it plays, about "+(goldAvailable ? 24 : 35)+" MB for the whole piece.", "2");
   // The take on show, by its bytes or their digest, and the probe on show.
   // The first picture is of the first sustained stroke.
@@ -138,9 +137,9 @@ async function start() {
   async function prepare(key:Edition) {
     const entry=pages?.[key], hosted=entry && typeof DecompressionStream!=="undefined";
     // Late probes of a take that is not on show change nothing here.
-    const coming=hosted ? await open(entry.opening,entry.parts,error=>{
+    const coming=hosted ? await open(entry.opening,entry.parts,key===edition,error=>{
       if(raw===entry.take)arrived(error);
-      else if(!raw && error)say(unarrived(error));
+      else if(!raw && error)say(unarrived(error,"The performance"));
     }) : undefined;
     const whole=coming ? undefined : await load(takePath(key)+"cello-prelude.bin");
     const next=coming?.piece ?? decodePrelude(whole!,true);
@@ -304,7 +303,7 @@ async function start() {
     el("instrument").focus({preventScroll:true});
   };
   let dry:GainNode|undefined, wet:GainNode|undefined, filter:BiquadFilterNode|undefined;
-  const scene = Promise.all([import("./celloStage"),bridgeFor(edition)])
+  const scene = program(()=>Promise.all([import("./celloStage"),bridgeFor(edition)]))
     .then(([{celloStage},bytes])=>celloStage(el("instrument"),take,bytes));
   let stage: Awaited<typeof scene> | undefined;
   const digit=el<HTMLSelectElement>("digit");
@@ -480,12 +479,13 @@ async function start() {
   let context: AudioContext | undefined, buffer: AudioBuffer | undefined;
   // Where the recording of each microphone enters the graph.
   let inputs:AudioNode[]=[];
-  let source:AudioBufferSourceNode|Reel|undefined,origin=0,started=0,speed=1;
+  let source:AudioBufferSourceNode|Reel|undefined,origin=0,started=0,speed=Number(rate.value);
   let animation = 0;
   let follow = music;
   el("follow").onclick = () => { follow = true; paint(); };
   function level(i:number) {
-    return (listener===pairOfMics ? i>=pairOfMics : listener===i) ? prelude?.micGain ?? 1 : 0;
+    if(listener===pairOfMics ? i<pairOfMics : listener!==i)return 0;
+    return prelude?.material ? prelude.scalePa/fullScalePa : 1;
   }
   const lessons:Record<string,string>={
     power:"Amber flows into the body. Blue returns to the string. Each plot shows the last 144 ms on a shared scale. Pause and try 1 ms to catch reversals.",
@@ -681,7 +681,9 @@ async function start() {
       : ((sample+1)/take.rate).toFixed(3) + " s";
     if (note) seek.setAttribute("aria-valuetext","Bar "+note.bar+", "+clock(sample/take.rate));
     el("sample").textContent = (sample+1).toLocaleString("en-US");
+    // The probes have no pair. The microphone between its two stands for it.
     const mic=listener===pairOfMics ? 1 : listener;
+    el("between").hidden=listener===mic;
     wave(envelopes[mic]!,pressurePeak,sample,false,take.count);
     // Half a minute ahead. The rest too for a visitor who can spare it.
     // While another take is on its way, the line belongs to that one.
@@ -1083,9 +1085,12 @@ async function start() {
       temperaturePeak=Math.max(...next.rise.map(amplitude),...next.bridgeRise.map(amplitude));
       pressurePeak=Math.max(...positions.map(amplitude));
       describeMaterial();
-      if(key==="gold") params.set("gold","1"); else params.delete("gold");
-      if(key==="shared")params.set("bow","shared"); else params.delete("bow");
-      history.replaceState(null,"",location.pathname+"?"+params+location.hash);
+      for(const name of ["gold","wood","bow"])params.delete(name);
+      if(key==="gold")params.set("gold","1");
+      if(key==="shared")params.set("bow","shared");
+      // The gold studio opens with gold unless it is told otherwise.
+      if(key==="wood" && goldAvailable)params.set("wood","1");
+      history.replaceState(null,"",location.pathname+(String(params) && "?"+params)+location.hash);
       say(hint);
     } catch(error) {
       console.error(error);
@@ -1191,6 +1196,14 @@ async function start() {
     go(i);
     if (playing) run();
   }
+  // One step of the slider is one probe, a third of a millisecond. From the
+  // keyboard it goes by five seconds, or half a minute.
+  seek.onkeydown=e=>{
+    const steps=({ArrowRight:1,ArrowUp:1,ArrowLeft:-1,ArrowDown:-1,PageUp:6,PageDown:-6} as Record<string,number>)[e.key];
+    if(!steps || e.ctrlKey || e.altKey || e.metaKey)return;
+    e.preventDefault();
+    jump(sample+Math.round(steps*(music ? 5*take.rate : take.count/100)));
+  };
   // Use score landmarks, so the same invitation works with either
   // reading, all three instruments and any duration of the fermata.
   const place=prelude?.room && "platform" in prelude.room ? "hall" : "room";
@@ -1198,7 +1211,8 @@ async function start() {
     [1, ["whole","The bow leaps from the lowest string to the highest. Watch the C string keep ringing after the bow leaves it."]],
     [49, ["air","Listen through the rest. The map shows the direct wave. The microphones also hear the "+place+"."]],
     [61, ["spectrum","Follow the bright bands as the fingers alternate F♯ and G. The higher bands make the pitch change easier to see."]],
-    [81, ["power","Follow the G and D notches. One finger holds B♭ while another taps E♭ and lifts to let the open D ring."]],
+    [81, ["power",place==="hall" ? "Follow the C and G notches while the bow takes both strings. B♭ sounds below, and a trill turns between E♭ and D above it."
+      : "Follow the G and D notches. One finger holds B♭ while another taps E♭ and lifts to let the open D ring."]],
     [90, ["whole","Watch the stopped notes descend from high D. Each jump to another string changes the angle of the bow."]],
     [91, ["inside","The bow rolls from E♭ and B♭ up to G and E♭. Watch the two feet of the bridge rock the top plate."]],
   ]);
@@ -1274,7 +1288,11 @@ async function start() {
   const stop = () => { resume = false; pause(); paint(); };
   frame?.addEventListener("studio-pause", stop);
   window.addEventListener("pagehide", stop);
-  document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
+  // The recital plays on behind another page or a locked screen. Motion without
+  // sound does not, nor does a studio inside somebody else's page.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && (frame || !music || scanning)) stop();
+  });
   if (frame) new IntersectionObserver(entries => {
     if (!entries[0]?.isIntersecting) stop();
   }).observe(document.querySelector(".bench")!);
@@ -1322,5 +1340,7 @@ async function start() {
 
 start().catch(error => {
   console.error(error);
-  say("Could not load the cello recording and force traces. Reload to retry.");
+  play.textContent="Play";
+  el("scene-error").textContent="";
+  say(outdated(error) ? unarrived(error) : "Could not load the cello recording and force traces. Reload to retry.");
 });
