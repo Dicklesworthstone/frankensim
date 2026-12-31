@@ -126,8 +126,10 @@ the `frequency-deck` command to `main`, with this folder added; it ran on the rc
 2026-12-29, and `frequency-deck-answer.txt` is its answer. The command reached `main` in `df53825614`, and
 `examples/frequency-deck/plate_decks.py`, which `case.py` imports to write the deck, in `a9d92b9849`
 (2026-12-31). A later commit, `db27e1e227`, changed how the command treats a part without supports: it counts
-the rigid motions piece by piece and starts its search just above rounding. These predictions have not been
-made again with the program on `main`.
+the rigid motions piece by piece and starts its search just above rounding. Run again with the program of
+`eae4574ed1` on 2026-12-31, the command still finds six rigid motions, and this table's 26 frequencies differ
+from `frequency-deck-answer.txt` by at most 2.9e-7 of their value, about the rounding of that file's seven
+digits.
 
 The command counts the modes below a frequency exactly (Sylvester inertia) and gives each an interval that
 holds an eigenvalue of the discrete model. The six rigid motions come first, so its modes 7 to 32 are this
