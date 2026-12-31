@@ -173,7 +173,9 @@ class CelloProcessor extends AudioWorkletProcessor {
       const a=this.active[i]
       const v=this.release[i]>=0?a:this.desired[i]
       if (!v) continue
-      const slide=a?.id===v.id
+      // Lifting a second key from the same stop is no new attack. The note
+      // goes on under the key that is still down.
+      const slide=a?.id===v.id || (!!a && a.stop===v.stop && v.id<a.id)
       if (!slide || v.stop!==a.stop || modeChanged) {
         // An overlapping strike on the same stop needs a real retake,
         // even if the connected mode is selected.

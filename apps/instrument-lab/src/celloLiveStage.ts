@@ -243,6 +243,8 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   orbit.maxDistance=5;
   orbit.addEventListener("change",()=>schedule());
   canvas.addEventListener("keydown",e=>{
+    // Alt and an arrow go back a page.
+    if(e.ctrlKey||e.altKey||e.metaKey)return;
     if(e.key==="Home"){e.preventDefault();view(lens,thumb);}
     if(!e.key.startsWith("Arrow"))return;
     e.preventDefault();

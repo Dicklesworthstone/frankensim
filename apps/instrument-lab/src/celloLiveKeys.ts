@@ -5,6 +5,8 @@ import type { MidiExpressionMessage } from "./live/midiInput.ts";
 // supports determine what pitches and overtones reach the listener.
 export const reach = 13;
 export type Articulation = "auto" | "detache" | "martele" | "staccato" | "portato" | "tremolo" | "spiccato" | "pizzicato";
+export const pitchName = (key:number) =>
+  ["C","D♭","D","E♭","E","F","G♭","G","A♭","A","B♭","B"][key%12]!+Math.floor(key/12-1);
 const clamp = (v:number, lo=0, hi=1) => Math.max(lo, Math.min(hi, v));
 export type Bow = {
   speed:number; force:number; vibrato:number; station:number; finger:number;
@@ -114,15 +116,14 @@ export class CelloKeys {
 
   clear(time=0) {
     this.held.clear();
-    // Stop and a change of instrument lift the hands and pedals. A
-    // connected keyboard may only send its MPE setup once at power-on.
-    for (const {gestures,channels} of this.ports) {
-      channels.forEach((c,channel)=>{
-        gestures.accept({kind:"cc",channel,controller:123,value:0},time);
-        gestures.accept({kind:"cc",channel,controller:121,value:0},time);
-        Object.assign(c,rest());
-      });
-    }
+    // Stop and a change of instrument lift the hands and the two pedals
+    // that hold notes. The other controls stay where they stand. A device
+    // sends one only when it moves, and its MPE setup perhaps only at
+    // power-on.
+    for (const {gestures,channels} of this.ports) channels.forEach((_,channel)=>{
+      for (const controller of [123,64,66])
+        gestures.accept({kind:"cc",channel,controller,value:0},time);
+    });
     this.send(time);
   }
 
@@ -230,7 +231,8 @@ export class CelloKeys {
           }
           const ok = this.add(token,g.note,g.velocity,false,undefined,
             {port,channel:g.channel,captured:new Set()});
-          show(device+" · Ch "+(g.channel+1)+(ok ? "" : " · "+g.note+" outside this tuning"));
+          show(device+" · Ch "+(g.channel+1)+(ok ? "" : " · "+pitchName(g.note)+
+            " is outside "+pitchName(this.tuning[0]!)+" to "+pitchName(this.tuning[3]!+reach)));
           break;
         }
         case "release": {
@@ -265,7 +267,7 @@ export class CelloKeys {
     return {
       accept:(message:MidiExpressionMessage, time:number)=>{
         if (message.kind==="noteon" && !ready()) {
-          show(device+" · Tap Enable sound first.");
+          show(device+" · Turn the sound on first.");
           return;
         }
         this.ports.add(port);

@@ -8,8 +8,10 @@ export class LineError extends Error {}
 const SILENCE = 8000;
 
 /** One request for the whole file. Gives up when the line has said nothing for
- * eight seconds. A slow line that still delivers may take as long as it needs. */
-export async function fetchFile(url: string, signal?: AbortSignal, cache?: RequestCache): Promise<ArrayBuffer> {
+ * eight seconds. A slow line that still delivers may take as long as it needs.
+ * `came` hears how many bytes have arrived. */
+export async function fetchFile(url: string, signal?: AbortSignal, cache?: RequestCache,
+  came?: (bytes: number) => void): Promise<ArrayBuffer> {
   const line = new AbortController();
   const stop = () => line.abort();
   if (signal?.aborted) stop();
@@ -27,11 +29,13 @@ export async function fetchFile(url: string, signal?: AbortSignal, cache?: Reque
     if (!answer.body) return await answer.arrayBuffer();
     const reader = answer.body.getReader();
     const parts: Uint8Array<ArrayBuffer>[] = [];
+    let bytes = 0;
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
       parts.push(value);
       heard();
+      came?.(bytes += value.length);
     }
     return await new Blob(parts).arrayBuffer();
   } catch (cause) {

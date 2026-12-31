@@ -1,13 +1,14 @@
 import "./celloLive.css";
 import { listenToMidi } from "./live/midiPorts.ts";
 import { midiPermission } from "./live/midiInput.ts";
-import { CelloKeys, reach, type Request, type Bow } from "./celloLiveKeys";
+import { playAsMusic } from "./live/liveAudio";
+import { LineError, onLine, program } from "./insist";
+import { CelloKeys, reach, pitchName as note, type Request, type Bow } from "./celloLiveKeys";
 import { instruments, connect, opening } from "./celloLiveAudio";
 import type { liveStage } from "./celloLiveStage";
 import type { Layer } from "./celloHands";
 
 const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
-const note=(key:number)=>["C","D♭","D","E♭","E","F","G♭","G","A♭","A","B♭","B"][key%12]!+Math.floor(key/12-1);
 const pressed=(b:HTMLElement,on:boolean)=>b.setAttribute("aria-pressed",String(on));
 const enable=$("enable"),play=$("play"),board=$("board"),status=$("status");
 const model=$<HTMLCanvasElement>("model");
@@ -16,7 +17,7 @@ let body=instruments.wood;
 const tuning=body.tuning.slice();
 let stage:Awaited<ReturnType<typeof liveStage>>|undefined;
 let view="body";
-let layer:Layer="skin", thumb=false;
+let layer:Layer="skin", thumb=false, undrawn=false;
 let ctx:AudioContext|undefined, player:Awaited<ReturnType<typeof connect>>|undefined;
 let session:AbortController|undefined, midi:ReturnType<typeof listenToMidi>|undefined;
 let phrase=false, loading=false;
@@ -28,9 +29,16 @@ const playing=()=>!!player && ctx?.state==="running";
 const keys=new CelloKeys(tuning,bow,update);
 const hint="Hold a note or press a letter to play. Slide along a string to bend.";
 const codes="Z S X D C V G B H N J M Q 2 W 3 E R 5 T 6 Y 7 U I 9 O 0 P [ = ] ; ' /".split(" ");
-const shifted:Record<string,string>={
-  BracketLeft:"[",BracketRight:"]",Equal:"=",Semicolon:";",Quote:"'",Slash:"/",
+const places:Record<string,string>={
+  BracketLeft:"[",BracketRight:"]",Equal:"=",Semicolon:";",Quote:"'",Slash:"/",Comma:",",Period:".",
 };
+// Go by the letter on the key, as the board shows it, on any keyboard. Digits
+// may need Shift, and other alphabets have none of the letters: go by the place.
+function typed(e:KeyboardEvent){
+  const code=e.code||e.key, sign=e.key.toUpperCase();
+  return !code.startsWith("Digit") && (codes.includes(sign) || sign==="," || sign===".") ? sign :
+    places[code] ?? code.replace(/^(Digit|Key)/,"").toUpperCase();
+}
 const buttons:HTMLButtonElement[][]=[];
 function message(text:string,error=false){
   status.textContent=text;
@@ -121,44 +129,60 @@ function ready(){
     }
   }
 }
+function paused(){
+  release();
+  idle();
+  enable.classList.remove("ready");
+  enable.textContent="Resume sound";
+  message("Sound paused. Tap to resume.");
+}
+const waiting=()=>message("Loading the strings and the hall."+
+  (keys.held.size || pendingActivation!==undefined ? " Keep the note held." : ""));
+onLine(lost=>{
+  if(!loading)return;
+  if(lost)message("The connection was lost. Trying again…");
+  else waiting();
+});
 async function start(){
-  if(loading)return;
+  // Browsers take the lift of a finger for leave to sound, not its touch.
+  // What a touch has begun waits for that leave.
+  if(loading){ctx?.resume().catch(()=>{});return;}
   if(playing()){if(phrase)ready();return;}
   const current=session??=new AbortController();
   function failed(reason:string){
     if(session!==current)return;
     close();
-    message(reason+". Select Retry sound.",true);
+    // A new upload replaces every file of a page that is still open.
+    message(reason.startsWith("Missing ") ? "This page has been updated since. Reload it to go on." :
+      reason+". Select Retry sound.",true);
     enable.textContent="Retry sound";
   }
   try{
     loading=true;
     enable.textContent="Starting…";
-    message("Loading strings and receiver. Keep the note held.");
+    waiting();
     if(!ctx){
+      playAsMusic();
       ctx=new AudioContext({sampleRate:48000,latencyHint:"interactive"});
       ctx.onstatechange=()=>{
         if(session!==current || !ctx || loading || !player)return;
-        if(ctx.state!=="running"){
-          release();
-          idle();
-          enable.classList.remove("ready");
-          enable.textContent="Resume sound";
-          message("Sound paused. Tap to resume.");
-        }else if(!enable.classList.contains("ready"))ready();
+        if(ctx.state!=="running")paused();
+        else if(!enable.classList.contains("ready"))ready();
       };
     }
     // Start inside the activation event. While coefficients load, keep
     // only the current held state, never replay a backlog of attacks.
     const resumed=ctx.resume();
     const [unit]=await Promise.all([
-      player??connect(ctx,body,current.signal,receive,()=>failed("Instrument stopped")),resumed,
+      player??connect(ctx,body,current.signal,receive,()=>failed("Instrument stopped"),share=>{
+        if(session===current && loading)enable.textContent="Loading "+Math.min(99,Math.round(100*share))+" %";
+      }),resumed,
     ]);
     if(session!==current)return;
-    if(ctx.state!=="running")throw Error("Audio is paused");
     player=unit;
     loading=false;
-    ready();
+    if(ctx.state==="running")ready();
+    else paused();
   }catch(err){
     failed(err instanceof Error ? err.message : "Audio could not start");
   }
@@ -172,7 +196,8 @@ play.onclick=()=>{
 $("stop").onclick=release;
 window.addEventListener("blur",release);
 document.addEventListener("visibilitychange",()=>{if(document.hidden)release();});
-window.addEventListener("pagehide",()=>{close();disconnect();});
+window.addEventListener("pagehide",()=>{close();disconnect();message(hint);});
+window.addEventListener("pointerup",()=>{if(loading)void start();});
 
 function buildBoard(){
   board.replaceChildren();
@@ -243,26 +268,35 @@ function buildBoard(){
 board.oncontextmenu=e=>e.preventDefault();
 window.addEventListener("keydown",e=>{
   if(e.key==="Escape"){release();return;}
+  if(e.key==="Meta")liftKeys();
   if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;
-  if(e.key===","||e.key==="."){
+  const name=typed(e);
+  if(name===","||name==="."){
     const at=strokes.findIndex(b=>b.dataset.stroke===bow.articulation);
-    if(!e.repeat)strokeKey((at+(e.key==="." ? 1 : strokes.length-1))%strokes.length);
+    if(!e.repeat)strokeKey((at+(name==="." ? 1 : strokes.length-1))%strokes.length);
     return;
   }
   const code=e.code||e.key;
   const b=e.target instanceof HTMLButtonElement && board.contains(e.target) &&
       ["Enter","NumpadEnter","Space"].includes(code) ? e.target : undefined;
-  const name=e.shiftKey ? shifted[code] ?? code.replace(/^(Digit|Key|Numpad)/,"") : e.key;
-  const key=codes.indexOf(name.toUpperCase());
-  if(!b && (key<0 || key>tuning[3]!+reach-tuning[0]!))return;
+  const key=codes.indexOf(name);
+  if(!b && key<0)return;
+  // Firefox opens its search with ' and /, which gold has no notes for.
   e.preventDefault();
-  if(e.repeat||heldKeys.has(code))return;
+  if(e.repeat||heldKeys.has(code)||(!b && key>tuning[3]!+reach-tuning[0]!))return;
   heldKeys.set(code,b?.id??"");
   const wire=b ? Number(b.dataset.wire) : undefined;
   const pitch=b ? tuning[wire!]!+Number(b.dataset.stop) : tuning[0]!+key;
   keys.press("key/"+code,pitch,e.timeStamp,wire,e.shiftKey);
   void start();
 });
+// A Mac does not tell of a key lifted while Command is down, and no browser of
+// one lifted while its menu is open.
+function liftKeys(){
+  for(const code of heldKeys.keys())keys.lift("key/"+code,performance.now());
+  heldKeys.clear();
+}
+window.addEventListener("contextmenu",liftKeys);
 window.addEventListener("keyup",e=>{
   const code=e.code||e.key;
   if(!heldKeys.delete(code))return;
@@ -313,6 +347,7 @@ function strokeKey(i:number){
   return b?.firstChild!.textContent!;
 }
 choose("view",name=>{
+  if(undrawn)void draw();
   view=name;
   thumb=false;
   pressed($("thumb"),false);
@@ -356,8 +391,14 @@ for(const [id,label,min,max,step,unit] of [
 
 const connectButton=$("connect");
 let permissionCheck=0;
+// Every note names its device. That is for the eye alone.
+function device(text:string,live:"off"|"polite"){
+  const line=$("devices");
+  line.setAttribute("aria-live",live);
+  if(line.textContent!==text)line.textContent=text;
+}
 function report(text:string,fail=false){
-  $("devices").textContent=text;
+  device(text,"polite");
   if(fail){midi?.dispose();midi=undefined;}
   pressed(connectButton,!!midi);
   connectButton.textContent=midi ? "Disconnect MIDI" : "Connect MIDI";
@@ -371,7 +412,9 @@ function disconnect(){
 }
 function listen(){
   permissionCheck++;
-  midi=listenToMidi((id,name)=>keys.input(id,name,playing,report,strokeKey),report);
+  // Another page may be playing the same keyboard while this one is hidden.
+  midi=listenToMidi((id,name)=>keys.input(id,name,()=>!document.hidden && (playing() || loading),
+    text=>{if(!document.hidden)device(text,"off");},strokeKey),report);
   pressed(connectButton,true);
   connectButton.textContent="Disconnect MIDI";
 }
@@ -530,14 +573,24 @@ function refresh(){
 buildBoard();
 loadMeters();
 window.addEventListener("resize",refresh);
-import("./celloLiveStage").then(({liveStage})=>liveStage(model,instruments.wood)).then(next=>{
-  stage=next;
-  next.finish(body===instruments.gold,body.radii);
-  next.view(view,thumb);
-  next.layer(layer);
-  next.update(probes);
-  $("picture").hidden=true;
-}).catch(err=>{
-  $("picture").textContent="3D unavailable. You can still play.";
-  console.warn("Cello view",err);
-});
+async function draw(){
+  const line=$("picture");
+  undrawn=false;
+  line.textContent="Building the cello…";
+  try{
+    const {liveStage}=await program(()=>import("./celloLiveStage"));
+    const next=await liveStage(model,instruments.wood);
+    stage=next;
+    next.finish(body===instruments.gold,body.radii);
+    next.view(view,thumb);
+    next.layer(layer);
+    next.update(probes);
+    line.hidden=true;
+  }catch(err){
+    undrawn=err instanceof LineError;
+    line.textContent=undrawn ? "The picture did not arrive. You can play. Choose a view to try again." :
+      "3D unavailable. You can still play.";
+    console.warn("Cello view",err);
+  }
+}
+void draw();

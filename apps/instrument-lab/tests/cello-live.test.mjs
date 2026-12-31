@@ -78,9 +78,9 @@ test("G0 The keys below the lowest string choose the stroke of the next note and
   assert.deepEqual(send(0x91,53,90),[[3,"spiccato"]])
   // The octave has twelve keys, the page eight strokes. The rest are only out of reach.
   send(0x91,32,90)
-  assert.match(said.at(-1),/32 outside this tuning/)
+  assert.equal(said.at(-1),"Keys · Ch 2 · A♭1 is outside C2 to B♭4")
   send(0x91,23,90)
-  assert.match(said.at(-1),/23 outside this tuning/)
+  assert.equal(said.at(-1),"Keys · Ch 2 · B0 is outside C2 to B♭4")
   assert.equal(hold.articulation,"spiccato")
 })
 
@@ -98,6 +98,17 @@ test("G3 Stop releases the pedal but keeps a connected device's zone and bend ra
   assert.equal(send(0x81,50,0).voices.length,0)
   send(0xe2,0,96)
   assert.equal(send(0x92,50,90).voices[0].stop,1)
+})
+
+test("G3 Stop leaves the controls where they stand on the device",()=>{
+  const {input,keys}=keyboard(),{send}=input("keys")
+  for(const [control,value] of [[1,96],[11,64],[2,50],[92,60]])send(0xb0,control,value)
+  const [before]=send(0x90,50,90).voices
+  send(0x80,50,0)
+  keys.clear()
+  const [after]=send(0x90,50,90).voices
+  assert.equal(after.articulation,"tremolo")
+  assert.deepEqual({...after,id:0},{...before,id:0})
 })
 
 test("G3 two keyboards, an auxiliary pedal and distinct lift times",()=>{
@@ -381,6 +392,24 @@ test("G3 détaché reverses at every repeated attack, including near the end of 
       assert.ok(speed*(j%2 ? 1 : -1)>.12,kind+" draw "+j+" at "+speed)
       assert.equal(unit.v.landed(),4)
     }
+  }
+})
+
+test("G3 lifting a second key from the same stop is no new attack",page,()=>{
+  const {v,send,render}=worklet(instrument("wood"))
+  const probes=new Float32Array(v.memory.buffer,v.buffer(),8*135), draw=()=>probes[135*2+129]
+  const voice=id=>({id,wire:2,stop:3,speed:.28,load:1,station:59,vibrato:0,articulation:"auto",rate:9})
+  const play=(id,frame)=>send({type:"gesture",frame,request:{voices:[voice(id)],solo:true,finger:1,release:[0,0,0,0]}})
+  play(1,0)
+  render(24000)
+  assert.ok(draw()<-.2)
+  play(2,24000)
+  render(24000)
+  assert.ok(draw()>.2,"the second key strikes the note again")
+  play(1,48000)
+  for(let i=0;i<50;i++){
+    render(128)
+    assert.ok(draw()>.15,"the bow goes on: "+draw())
   }
 })
 

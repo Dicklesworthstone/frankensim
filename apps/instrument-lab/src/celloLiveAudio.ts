@@ -1,6 +1,7 @@
 import source from "./celloLive.worklet.js?raw";
 import type { Assembly } from "./celloLiveStage";
 import type { Bow, Request } from "./celloLiveKeys";
+import { fetchFile, insist } from "./insist";
 
 declare const __CELLO_LIVE__: {wood:Assembly; gold:Assembly; wasm:string};
 export const instruments=__CELLO_LIVE__;
@@ -15,19 +16,20 @@ export const opening=[
 ] as const;
 const changes=new Set([80,1220,2595,3205,4155,4665,5705,6330]);
 
-async function resource(url:string,signal:AbortSignal) {
-  const response=await fetch(url,{signal});
-  if(!response.ok)throw Error("Download failed ("+response.status+")");
-  return response.arrayBuffer();
-}
+/** A line that drops or falls silent is asked again until it is back. */
+const resource=(url:string,signal:AbortSignal,came?:(bytes:number)=>void)=>
+  insist(()=>fetchFile(url,signal,undefined,came),signal);
 
 export async function connect(ctx:AudioContext,body:Assembly,signal:AbortSignal,
-    receive:(event:Float32Array|"sleep"|{step:number}|{bones:Float64Array})=>void,fail:()=>void) {
+    receive:(event:Float32Array|"sleep"|{step:number}|{bones:Float64Array})=>void,fail:()=>void,
+    came:(share:number)=>void) {
   if(ctx.sampleRate!==48000 || !ctx.audioWorklet)throw Error("Use HTTPS and a browser with 48 kHz AudioWorklet support");
   const url=URL.createObjectURL(new Blob([source],{type:"text/javascript"}));
-  const [module,card,sound,grip]=await Promise.all([
+  const [module,card,grip,sound]=await Promise.all([
     resource(instruments.wasm,signal).then(bytes=>WebAssembly.compile(bytes)),
-    resource(body.card,signal),resource(body.room,signal),resource(body.grip,signal),
+    resource(body.card,signal),resource(body.grip,signal),
+    // The hall is by far the largest file.
+    resource(body.room,signal,bytes=>came(bytes/(64*body.samples))),
     ctx.audioWorklet.addModule(url).finally(()=>URL.revokeObjectURL(url)),
   ]);
   signal.throwIfAborted();
