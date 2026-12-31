@@ -1,0 +1,53 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 1.25,
+  "step_s": 0.000244140625,
+  "sample_every_s": 0.125,
+  "elements": {
+    "motor": {
+      "kind": "synchronous_drive", "command": "torque",
+      "battery": {"capacity_c": 7200, "soc_voltage": [[0, 20], [0.5, 24], [1, 26]],
+        "series_resistance_ohm": 0.05, "polarization_resistance_ohm": 0.08,
+        "polarization_capacitance_f": 5, "bus_capacitance_f": 0.1},
+      "lead_resistance_ohm": 0.03,
+      "inverter": {"dc_capacitance_f": 0.15, "high_on_resistance_ohm": [0.01, 0.012, 0.014],
+        "low_on_resistance_ohm": [0.014, 0.01, 0.012]},
+      "motor": {"d_inductance_h": 0.01, "q_inductance_h": 0.014, "winding_resistance_ohm": 0.2,
+        "pm_flux_linkage_wb": 0.08, "pole_pairs": 3, "rotor_inertia_kg_m2": 0.025,
+        "stator_inertia_kg_m2": 0.5, "bearing_drag_nm_s_per_rad": 0.002},
+      "current": {"sample_period_s": 0.000244140625, "proportional_gain_ohm": [8, 8],
+        "integral_gain_ohm_per_s": [800, 800], "anti_windup_time_s": [0.002, 0.002],
+        "current_limit_a": 8},
+      "start": {"soc": 0.75, "battery_bus_v": 25}
+    },
+    "paddle": {"kind": "rotary_damper", "damping_n_m_s_rad": 0.2},
+    "speed": {
+      "kind": "robust_controller", "sample_period_s": 0.001953125,
+      "a": [[-200, 0], [42, -8.484]], "b": [[200], [0]], "c": [[0, 1]],
+      "bandwidth_rad_s": 20, "steady_state_error_floor": 0.01, "control_weight": 0.1,
+      "low_freq_uncertainty": 0.1, "high_freq_uncertainty": 2,
+      "uncertainty_crossover_rad_s": 200, "sensor_noise_weight": 0.01,
+      "input_limits": [[-1.92, 1.92]]
+    }
+  },
+  "connections": [
+    {"join": ["motor.rotor", "paddle.a"]},
+    {"join": ["motor.stator", "paddle.b"]},
+    {"prescribe": "paddle.heat", "temperature_k": 300},
+    {"prescribe": "motor.heat_battery_series", "temperature_k": 300},
+    {"prescribe": "motor.heat_battery_polarization", "temperature_k": 300},
+    {"prescribe": "motor.heat_lead", "temperature_k": 300},
+    {"prescribe": "motor.heat_winding", "temperature_k": 300},
+    {"prescribe": "motor.heat_bearing", "temperature_k": 300},
+    {"prescribe": "motor.heat_a_high", "temperature_k": 300},
+    {"prescribe": "motor.heat_a_low", "temperature_k": 300},
+    {"prescribe": "motor.heat_b_high", "temperature_k": 300},
+    {"prescribe": "motor.heat_b_low", "temperature_k": 300},
+    {"prescribe": "motor.heat_c_high", "temperature_k": 300},
+    {"prescribe": "motor.heat_c_low", "temperature_k": 300},
+    {"signal": "motor.relative_speed", "to": ["speed.measurement"]},
+    {"prescribe": "speed.reference", "value": 5},
+    {"prescribe": "speed.feedforward", "value": 0},
+    {"signal": "speed.control", "to": ["motor.torque_command"]}
+  ]
+}

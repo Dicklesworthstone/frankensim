@@ -17,13 +17,15 @@ use core::num::NonZeroUsize;
 use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 use fs_phs::SolveBudget;
-use fs_phs::circuit::wound_field::{
-    WoundFieldOperatingPoint, WoundFieldParameters, WoundFieldSynchronousMotor,
-};
+use fs_phs::circuit::wound_field::{WoundFieldOperatingPoint, WoundFieldSynchronousMotor};
 use fs_ports::component::{Class, Component, PortRole, PortSpec, Proposal, Receipt};
 use fs_ports::{PortKind, StableId};
 
 use super::MachineError;
+
+/// The machine's constants, which [`WoundFieldMachineComponent::new`] takes,
+/// so that a caller of this crate needs no dependency on fs-phs to build one.
+pub use fs_phs::circuit::wound_field::WoundFieldParameters;
 
 /// Six-state wound-field synchronous machine state `[lambda_alpha, lambda_beta, lambda_f, theta, p_r, p_s]`.
 #[derive(Clone, Copy, Debug, PartialEq)]

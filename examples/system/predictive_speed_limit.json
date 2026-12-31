@@ -1,0 +1,30 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 6.0,
+  "step_s": 0.03125,
+  "sample_every_s": 0.5,
+  "elements": {
+    "plant": {
+      "kind": "mass", "mass_kg": 2.0,
+      "position_m": 1.0, "velocity_m_s": 0.0, "publish": true
+    },
+    "measure": {"kind": "affine_signal", "matrix": [[1, 0], [0, 1]], "bias": [0, 0]},
+    "controller": {
+      "kind": "predictive_controller", "sample_period_s": 0.0625,
+      "a": [[0, 1], [0, 0]], "b": [[0], [0.5]],
+      "state_cost": [[4, 0], [0, 1]], "input_cost": [[0.1]], "horizon": 16,
+      "input_limits": [[-1, 1]],
+      "state_limits": [{"weights": [0, 1], "lower": -0.3, "upper": 0.3}]
+    },
+    "drive": {"kind": "controlled_effort", "domain": "translation"}
+  },
+  "connections": [
+    {"signal": "plant.position", "to": ["measure.input0"]},
+    {"signal": "plant.velocity", "to": ["measure.input1"]},
+    {"signal": "measure.output", "to": ["controller.state"]},
+    {"prescribe": "controller.state_ref", "value": [0, 0]},
+    {"prescribe": "controller.input_ref", "value": 0},
+    {"signal": "controller.control", "to": ["drive.command"]},
+    {"join": ["plant.p", "drive.p"]}
+  ]
+}

@@ -3272,14 +3272,17 @@ stood behind the sentence.) An element whose owner has no codec is still
 refused by its name, with exit 4 and no file. No example has one now, so no
 test here shows it: the kernel's refusal by a node's name is tested in
 fs-system (a thermal timeline and a port-Hamiltonian owner with no codec).
-Each of the 67 kind names is the kind of an element of some example:
+Each of the 71 kind names is the kind of an element of some example:
 `hydraulic_accumulator.json`, `rlc_loop.json` and `torsion_pendulum.json` use
 the four that had none when this test came (`accumulator` and `flow_source`,
 `capacitor`, `torsion_spring`), and `battery_discharge.json`,
 `transformer_coupled_loops.json` and `motor_drive_buck.json` the three added
 later with none (`battery`, `kirchhoff_circuit`, `motor_drive`);
 `engine_one_cylinder.json` came with `engine_cylinder`, and
-`synchronous_drive_gears.json` with `synchronous_drive` and `gear_pair`; the tests
+`synchronous_drive_gears.json` with `synchronous_drive` and `gear_pair`, and
+`wound_field_motor.json` with `wound_field_machine`, and
+`predictive_speed_limit.json` with `predictive_controller`, and
+`robust_stirrer.json` with `robust_controller`; the tests
 of those three kinds named in the README run the example files. A unit test of `src/system_command.rs`,
 `every_kind_is_the_kind_of_an_element_of_some_example_scene`, reads the
 directory and fails, naming the kinds, when a name of the table is the kind
@@ -4438,6 +4441,132 @@ drive's stores give up against its work and heat and the load's (1e-6), a held
 output against the current limit and its torque, the example with units against
 the same scene in SI, each device's warming against the heat that went into it,
 run, explain, edit and run again, a saved and resumed run, and refusals.
+
+With `"command": "torque"` the element lowers to fs-control's
+`SynchronousTorqueDrive` instead: the same devices under the current
+controller alone. It takes the torque from its `torque_command` signal,
+allocates a q current for it at the authored d current within
+`current_limit_a` (and holds the nearest torque it can reach), and publishes
+`relative_speed`, `electromagnetic_torque`, `winding_current_mag` and the
+two-wide `outer_state` (torque, relative speed) as they are at the start of
+the step, so that a controller elsewhere in the scene, such as a
+`predictive_controller` or a `robust_controller`, closes the speed loop. The scene gives
+`current.sample_period_s` and no `speed`. The current limit bounds the
+reference, not the current: the current loop may overshoot it after a step,
+and the current reported is what flowed. Reports are the speed drive's; no
+shaft power or torque limit applies.
+
+`examples/system/reaction_wheel.json` spins a reaction wheel against a small
+body (0.5 kg m^2) that floats free, under a `predictive_controller` whose
+model allows 5 N m where the drive's 8 A allow 1.92 N m. Tested in
+`tests/system_command/synchronous_drive.rs`: a scene's torque drive against
+the fs-control drive stepped directly (1e-9); in the example, the held torque
+at the limit's (1e-12) while the planner asks for its 5 N m, the current
+within 1% of the limit and never 1% over it, the rise of the speed against
+that of a constant torque on the reduced inertia (5e-3), the end speed (1e-3
+rad/s), the current that the bearing's drag needs (1e-3 A), and the angular
+momentum of wheel and body (zero, to 1e-6 of the wheel's); run, explain, a new
+target and run again; refusals.
+
+`wound_field_machine` lowers to fs-em's `WoundFieldMachineComponent` (feature
+`component`), the Component of fs-phs's six-state wound-field synchronous
+machine: the stator's alpha and beta flux linkages, the field winding's, the
+angle of the rotor against the stator and both shafts' momenta, in one native
+solve a step. Its ports are the two stator windings and the field winding
+(voltage in, current out), the rotor and the stator (torque in, speed out) and
+`heat`, where all copper and bearing heat leaves. The scene gives the constants
+and the start (stator currents in the rotor's d and q axes, the field current,
+the angle and both speeds); the Newton budget and halvings default to fs-em's
+test values. Alpha and beta are power-invariant components: two sines of
+amplitude V a quarter period apart are a supply of phase amplitude
+sqrt(2/3) V. Reports give speeds, angle, torque, the d, q, alpha, beta, phase
+and field currents, the fluxes, and the last step's power in through the
+windings, out through the shafts and as heat; the text paragraph says the same
+in sentences. Fixed steps only: adaptive stepping is refused, the fluxes and
+momenta having no error metric here. Not modelled: saturation, slotting,
+cogging and iron loss (the inductances are constant), a damper winding (the
+machine runs in step with its supply but does not start itself from rest), and
+resistance that changes with temperature.
+
+`examples/system/wound_field_motor.json` runs it on a 16 V, 19.1 Hz supply from
+the steady state of its d-q equations, the stator on a stiff mount and the rotor
+on a viscous load. Tested in `tests/system_command/synchronous_drive.rs` against
+the machine's d-q equations in the rotor's frame, which the tests solve and
+integrate themselves while fs-phs steps the stator's windings: the steady state
+found by bisection (speed to 1e-3 rad/s, torque to 1e-3 N m, d and q currents
+to 2e-3 A, the field current to 1e-4 A, the power in, out and as heat to 0.1 W,
+and the warming of the body the heat goes to, to 1e-3 of it); a load a quarter
+heavier, against fourth-order Runge-Kutta at a tenth of the step, at 0.5 s in
+mid-swing (speed and currents to 1e-2, the angle to 1e-3 rad); run, explain,
+edit and run again; refusals. No measured machine is compared.
+
+A `predictive_controller` is fs-control's `SampledMpcController`: a
+receding-horizon planner on the linear model `dx/dt = a x + b u` that the
+scene gives, which fs-control holds exactly over each sample period (a
+zero-order hold). Its ports are signals: `state` and `state_ref` (n wide),
+`input_ref` and `control` (m wide). At each sample it minimizes, over
+`horizon` samples, the sum of `(x - state_ref)' state_cost (x - state_ref)` and
+`(u - input_ref)' input_cost (u - input_ref)` within `qp_iterations` of
+fs-control's dual active-set solver, subject to `input_limits` on each move and
+`state_limits` on weighted sums of the predicted states, and holds the plan's
+first move. Without a `terminal_cost` the horizon ends on the discrete Riccati
+solution of the model, so while no limit is active the move is the
+linear-quadratic regulator's. Costs must be symmetric; the model has at most
+16 states and 8 inputs, the horizon at most 200 samples and 400 moves. Reports
+give the held move and the planner's account: its samples, those in which a
+limit shaped the plan, those in which no plan kept every limit and the largest
+planned violation, its iterations against the budget, and its bound on the
+distance of the plan from the exact plan. With `refuse_infeasible` a sample in
+which no plan keeps every limit stops the run. Fixed steps only. The limits
+hold in the plan, on the model: the plant may cross them where it differs from
+the model, and nothing here shows that a loop is stable for its plant.
+
+`examples/system/predictive_speed_limit.json` brings a 2 kg mass from 1 m to
+rest at 0, pushed by at most 1 N and allowed at most 0.3 m/s. Tested in
+`tests/system_command/feedback.rs`: with no limit the move at each sample is
+the regulator's `-K x`, its gain found by the tests' own Riccati recursion, and
+the mass follows the regulator's recurrence (to 2e-9, with no iteration); with
+the limits the mass runs at 0.3 m/s and never faster, where the regulator alone
+passes 0.7 m/s, and ends where plans by SciPy's SLSQP and trust-constr put it
+(to 1e-5 m and m/s); run, explain, a moved target and run again; samples with
+no plan that keeps the limits, reported or refused; refusals.
+
+A `robust_controller` is fs-control's H-infinity design, run as its
+`SampledHinfController`. The scene gives a linear plant `dx/dt = a x + b u`,
+`y = c x`, with as many measurements as controls (at most 16 states and 4
+channels), and seven mixed-sensitivity weights: fs-control weights the plant
+for tracking, `W1 = bandwidth / (s + bandwidth * steady_state_error_floor)`,
+for effort, `control_weight`, and for a multiplicative model error that rises
+from `low_freq_uncertainty` to `high_freq_uncertainty` about
+`uncertainty_crossover_rad_s`, with `sensor_noise_weight` on the measurement.
+It bisects on the bound gamma up to `gamma_max` (default 100) with the two
+Riccati equations, takes the central controller at 1.05 times the smallest
+bound it finds, and measures the weighted loop's peak gain on its own
+frequency grid; with one channel it also finds the gain and phase margins of
+the loop. A design that cannot be made is refused at admission with
+fs-control's reason. The element holds over each sample the bilinear (Tustin)
+map of the controller, which keeps its gain at zero frequency. Its ports are
+signals: `reference` and `measurement` (p wide), `feedforward` and `control`
+(m wide); at each sample it holds its output for `reference - measurement`,
+plus `feedforward`, clamped to `input_limits`. Reports give the held control,
+its samples, those in which a limit held it, gamma, the measured peak and
+where, the model error that the bound covers by the small-gain theorem
+(1/gamma) and, with one channel, the margins and crossovers that exist. Fixed
+steps only. The bound and margins are the design's, for the continuous-time
+loop with the linear model: they do not cover the sampled loop, the limits or
+the plant, and the controller has no anti-windup.
+
+`examples/system/robust_stirrer.json` turns a paddle in oil (0.2 N m s/rad)
+between a torque drive's rotor and its stand (0.5 kg m^2, free to turn) to
+5 rad/s, under a `robust_controller` designed for that plant with the current
+loop taken as a 5 ms lag. Tested in `tests/system_command/feedback.rs`: fed a
+sine, the element holds at every step what the design's bilinear recurrence
+gives, clamped (to 1e-9), and reports the design's own bound and margins; on
+the nonlinear drive, for the design's plant and for paddles of 0.1 and 0.3 on
+stands of 0.25 and 1 kg m^2, the speed ends where the plant's drag meets the
+controller's gain at zero frequency (to 1e-3 rad/s), the held torque meets
+that drag, and the current never passes its limit by 1%; run, explain, a new
+target and run again; refusals.
 
 A `rigid_network` is the first scene element that is a physics owner behind
 the Component contract and not a lumped law: it lowers to

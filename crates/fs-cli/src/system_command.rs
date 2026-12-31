@@ -27,12 +27,15 @@ mod modal;
 mod motor_drive;
 mod phs;
 mod pipe_wave;
+mod predictive_controller;
+mod robust_controller;
 mod runoff;
 mod snapshot;
 mod solid;
 mod synchronous_drive;
 mod timeline;
 mod v1;
+mod wound_field;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -284,6 +287,52 @@ Elements (ports in brackets; physical fields use SI units):
                  gives n state coordinates; A is n by n, B n by m, C p by n,
                  D p by m. n may be zero (A and B [], C rows []); m,p >= 1.
                  Use fixed step_s; sample events cap larger physical steps.
+  predictive_controller sample_period_s, a, b, state_cost, input_cost, horizon,
+                 input_limits = none, state_limits = [], terminal_cost = the
+                 Riccati solution, qp_iterations = 200, qp_tolerance = 1e-9,
+                 refuse_infeasible = false
+                                     [state, state_ref, input_ref, control]
+                 (fs-control's receding-horizon planner on the linear model
+                 dx/dt = a x + b u with n states and m inputs (a n by n, b n
+                 by m), held exactly over each sample. At t = k*period it
+                 reads state and state_ref (n wide) and input_ref (m wide),
+                 minimizes the sum over the horizon of (x - state_ref)'
+                 state_cost (x - state_ref) + (u - input_ref)' input_cost
+                 (u - input_ref) within qp_iterations, and holds the plan's
+                 first move as control. input_limits gives [low, high] per
+                 input, null for no limit on a side; each of at most 8
+                 state_limits is {weights (n), lower, upper} on a weighted
+                 sum of the predicted states. With no limit active the move
+                 is the linear-quadratic regulator's. Reports control<i>,
+                 samples, limited_samples, infeasible_samples,
+                 max_violation, max_qp_iterations and max_error_bound, a
+                 bound on the distance of the plan from the exact plan.
+                 refuse_infeasible stops the run at a sample in which no
+                 plan keeps every limit. Use fixed step_s.)
+  robust_controller sample_period_s, a, b, c, bandwidth_rad_s,
+                 steady_state_error_floor, control_weight,
+                 low_freq_uncertainty, high_freq_uncertainty,
+                 uncertainty_crossover_rad_s, sensor_noise_weight,
+                 gamma_max = 100, input_limits = none
+                         [reference, measurement, feedforward, control]
+                 (fs-control's H-infinity design for the linear plant
+                 dx/dt = a x + b u, y = c x, with as many measurements y as
+                 controls u, weighted for tracking by bandwidth /
+                 (s + bandwidth * steady_state_error_floor), for effort by
+                 control_weight, and for a model error that grows from
+                 low_freq_uncertainty to high_freq_uncertainty about
+                 uncertainty_crossover_rad_s, with sensor_noise_weight on
+                 the measurement. The design is the central two-Riccati
+                 controller at 1.05 times the smallest bound gamma found up
+                 to gamma_max, held over each sample by the bilinear map.
+                 At t = k*period it reads reference - measurement and holds
+                 its output + feedforward as control, clamped to
+                 input_limits ([low, high] per control, null for no limit on
+                 a side). Reports control<i>, samples, limited_samples,
+                 gamma_bound, achieved_norm, peak_frequency_rad_s,
+                 model_error_bound and, with one control, gain_margin_db and
+                 phase_margin_deg with their crossovers. No anti-windup.
+                 Use fixed step_s.)
   controlled_effort domain                                           [p, command]
   controlled_flow domain                                             [p, command]
                  domain is translation, rotation, electrical or hydraulic.
@@ -877,8 +926,10 @@ One cylinder of a four-stroke engine, stepped by its fs-system owner:
                  The stepped gas keeps its mass. No valve flow, pumping
                  work or species transport.)
 A battery, an averaged three-phase inverter and a synchronous motor under
-speed and current control, fs-control's drive of fs-phs devices:
+speed and current control, or under current control on a torque command,
+fs-control's drives of fs-phs devices:
   synchronous_drive
+                 command = \"speed\" (the default) | \"torque\",
                  battery = {capacity_c, soc_voltage = [[soc, V], ...],
                  series_resistance_ohm, polarization_resistance_ohm,
                  polarization_capacitance_f, bus_capacitance_f},
@@ -891,10 +942,10 @@ speed and current control, fs-control's drive of fs-phs devices:
                  bearing_drag_nm_s_per_rad},
                  speed = {the fields of a speed_controller but
                  integral_torque_nm; its sample_period_s is the period of
-                 both loops},
+                 both loops} (on a speed command only),
                  current = {proportional_gain_ohm, integral_gain_ohm_per_s,
                  anti_windup_time_s (each [d, q]), current_limit_a,
-                 d_current_a = 0},
+                 d_current_a = 0, and on a torque command sample_period_s},
                  start = {soc, battery_bus_v, inverter_bus_v = battery_bus_v,
                  polarization_v = 0, current_dq_a = [0, 0], angle_rad = 0,
                  shaft_rad_s = [0, 0]}, solve, backtracking_halvings,
@@ -904,6 +955,13 @@ speed and current control, fs-control's drive of fs-phs devices:
                   heat_bearing, heat_{a,b,c}_{high,low}, target_speed]
                  (Prescribe target_speed's relative_speed_rad_s, the wanted
                  speed of the rotor against the stator, or connect a signal.
+                 On a torque command torque_command [N m] takes the place of
+                 target_speed, and the drive publishes relative_speed,
+                 electromagnetic_torque, winding_current_mag and outer_state
+                 = [torque, relative speed], as at the step's start, for a
+                 controller such as a predictive_controller, or a
+                 robust_controller measuring relative_speed; the current
+                 limit bounds the torque it holds.
                  Join rotor and stator with loads, inertias or a gear_pair,
                  and route each heat to a part or a sink. The winding constants
                  are power invariant: torque = pole_pairs * (flux * i_q +
@@ -930,6 +988,28 @@ Two external involute gears, fs-mbd's compliant mesh:
                  force between the teeth, the twist and the contact ratio.
                  heat must be connected. Fixed step_s only. No backlash,
                  varying tooth stiffness or tooth friction.)
+A wound-field synchronous machine, fs-em's adapter of fs-phs's six-state machine:
+  wound_field_machine
+                 d_inductance_h, q_inductance_h, field_inductance_h,
+                 mutual_inductance_h (of the d axis and the field;
+                 mutual^2 < d * field), winding_resistance_ohm,
+                 field_resistance_ohm, pole_pairs, rotor_inertia_kg_m2,
+                 stator_inertia_kg_m2, bearing_drag_nm_s_per_rad,
+                 start = {current_dq_a = [0, 0], field_current_a = 0,
+                 angle_rad = 0 (rotor against stator), shaft_rad_s = [0, 0]},
+                 solve, backtracking_halvings (default 1e-11, 1e-12, 40, 8)
+                 [stator_alpha, stator_beta, field, rotor, stator, heat]
+                 (Prescribe each winding's voltage_v or join it to a circuit:
+                 alpha and beta are power-invariant stator components, so two
+                 sines of amplitude V a quarter period apart are a supply of
+                 phase amplitude sqrt(2/3) V. Join rotor and stator with
+                 loads, inertias, mounts or a gear_pair, and route heat to a
+                 part or a sink. torque = pole_pairs * (mutual * i_f * i_q +
+                 (L_d - L_q) * i_d * i_q). No damper winding: it runs in step
+                 with its supply but does not start itself from rest. Reports
+                 speeds, torque, currents and fluxes, and the last step's
+                 power in through the windings, out through the shafts and as
+                 heat. Fixed step_s only. Constant inductances, no iron loss.)
 A battery-fed commutated motor drive of fs-phs, stepped by its fs-system owner:
   motor_drive    battery = {the battery's curve and four constants},
                  lead_resistance_ohm, converter = {inductance_h,
@@ -1106,11 +1186,13 @@ Connections, ports written element.port:
                           carried mass fraction); ratio for a
                           modulated_transformer's ratio signal; opening for
                           modulated_restriction.opening; value for
-                          affine/sampled_controller inputs, signal_limiter.input,
+                          affine/sampled_controller/predictive_controller/
+                          robust_controller inputs, signal_limiter.input,
                           ideal_switch.closed, engine_cylinder.fuel_scale
                           or controlled-source commands (the latter also accept
                           their SI field name); relative_speed_rad_s for
-                          synchronous_drive.target_speed.
+                          synchronous_drive.target_speed, torque_n_m for its
+                          torque_command.
   A prescribed value, valve opening and speed_controller input are point
   samples at the step's start, matching signal_source. SI-named controlled-source commands
   and physical prescriptions use interval means.
@@ -1896,6 +1978,10 @@ enum Kind {
     SignalSource,
     /// An authored discrete recurrence with a sampled, held output.
     SampledController,
+    /// fs-control's receding-horizon planner on an authored linear model.
+    PredictiveController,
+    /// fs-control's H-infinity design for an authored linear plant, sampled.
+    RobustController,
     /// A sampled speed policy with owner-defined PI and command limits.
     SpeedController,
     /// An ideal effort source commanded through a scalar signal.
@@ -1968,6 +2054,9 @@ enum Kind {
     /// A battery-fed synchronous motor under speed and current control,
     /// fs-control's drive, with its two shafts and eleven heat ports.
     SynchronousDrive,
+    /// A wound-field synchronous machine, fs-em's adapter of fs-phs's, with
+    /// its stator and field windings, its two shafts and a heat port.
+    WoundFieldMachine,
     /// Two external involute gears, fs-mbd's compliant mesh.
     GearPair,
     /// Rigid bodies and viscous connectors, stepped by their fs-mbd owner.
@@ -2019,6 +2108,8 @@ impl Kind {
         ("signal_limiter", Self::SignalLimiter),
         ("signal_source", Self::SignalSource),
         ("sampled_controller", Self::SampledController),
+        ("predictive_controller", Self::PredictiveController),
+        ("robust_controller", Self::RobustController),
         ("speed_controller", Self::SpeedController),
         ("controlled_effort", Self::ControlledEffort),
         ("controlled_flow", Self::ControlledFlow),
@@ -2064,6 +2155,7 @@ impl Kind {
         ("motor_drive", Self::MotorDrive),
         ("engine_cylinder", Self::EngineCylinder),
         ("synchronous_drive", Self::SynchronousDrive),
+        ("wound_field_machine", Self::WoundFieldMachine),
         ("gear_pair", Self::GearPair),
         ("rigid_network", Self::RigidNetwork),
         ("viscoelastic_network", Self::ViscoelasticNetwork),
@@ -2166,6 +2258,12 @@ struct Element {
     synchronous: Option<synchronous_drive::Declared>,
     /// A gear pair's ratio, stiffness and card.
     gears: Option<gear_pair::Declared>,
+    /// A wound-field machine's owner, to read its state.
+    wound_field: Option<wound_field::Declared>,
+    /// A predictive controller's iteration budget, for its report.
+    predictive: Option<predictive_controller::Declared>,
+    /// What a robust controller's design certified, for its report.
+    robust: Option<robust_controller::Declared>,
     runoff: Option<runoff::Declared>,
 }
 
@@ -2390,6 +2488,12 @@ fn no_error_account(element: &Element) -> String {
         Kind::SampledController => {
             "its discrete memory and sample events have no step-doubling error metric here"
         }
+        Kind::PredictiveController => {
+            "its held move and sample events have no step-doubling error metric here"
+        }
+        Kind::RobustController => {
+            "its compensator state and sample events have no step-doubling error metric here"
+        }
         Kind::SpeedController => {
             "its sample count, phase and held command form a discrete policy, not a continuous error coordinate"
         }
@@ -2404,6 +2508,7 @@ fn no_error_account(element: &Element) -> String {
             "its controllers sample at their own instants, which step doubling cannot move"
         }
         Kind::GearPair => "its mesh twist has no error metric here",
+        Kind::WoundFieldMachine => "its winding fluxes and shaft momenta have no error metric here",
         // A slider, a friction interface, a Hertz patch, a contact interface.
         _ => {
             "its force jumps where it sticks, slips or strikes, and an estimate by step \
@@ -4046,6 +4151,9 @@ fn element(
     let mut engine_declared = None;
     let mut synchronous_declared = None;
     let mut gears_declared = None;
+    let mut wound_field_declared = None;
+    let mut predictive_declared = None;
+    let mut robust_declared = None;
     let mut runoff_declared = None;
     let (node, ports) = match kind {
         Kind::Inertance(domain) => {
@@ -4127,6 +4235,17 @@ fn element(
         Kind::SignalLimiter => signal_limiter(builder, name, definition, &what)?,
         Kind::SignalSource => signal_source(builder, name, definition, &what)?,
         Kind::SampledController => sampled_controller(builder, name, definition, &what)?,
+        Kind::PredictiveController => {
+            let (node, ports, declared) =
+                predictive_controller::add(builder, name, definition, &what)?;
+            predictive_declared = Some(declared);
+            (node, ports)
+        }
+        Kind::RobustController => {
+            let (node, ports, declared) = robust_controller::add(builder, name, definition, &what)?;
+            robust_declared = Some(declared);
+            (node, ports)
+        }
         Kind::SpeedController => speed_controller(builder, name, definition, &what)?,
         Kind::ControlledEffort | Kind::ControlledFlow => {
             controlled_source(builder, name, definition, kind, &what)?
@@ -4326,6 +4445,11 @@ fn element(
             gears_declared = Some(declared);
             (node, ports)
         }
+        Kind::WoundFieldMachine => {
+            let (node, ports, declared) = wound_field::add(builder, name, definition, &what)?;
+            wound_field_declared = Some(declared);
+            (node, ports)
+        }
         Kind::RigidNetwork | Kind::ViscoelasticNetwork => {
             let parts = if kind == Kind::RigidNetwork {
                 rigid_network(builder, name, definition, scene, &what)?
@@ -4507,6 +4631,9 @@ fn element(
         engine: engine_declared,
         synchronous: synchronous_declared,
         gears: gears_declared,
+        wound_field: wound_field_declared,
+        predictive: predictive_declared,
+        robust: robust_declared,
         runoff: runoff_declared,
     })
 }
@@ -5237,6 +5364,8 @@ fn prescribe(
                 Kind::AffineSignal
                     | Kind::SignalLimiter
                     | Kind::SampledController
+                    | Kind::PredictiveController
+                    | Kind::RobustController
                     | Kind::SpeedController
                     | Kind::IdealSwitch
                     | Kind::ModulatedRestriction
@@ -5246,7 +5375,13 @@ fn prescribe(
     let signal_quantity = if element.kind == Kind::ModulatedRestriction {
         Some("opening")
     } else if element.kind == Kind::SynchronousDrive {
-        Some("relative_speed_rad_s")
+        Some(
+            if builder.port(element.node, "torque_command").ok() == Some(target.port) {
+                "torque_n_m"
+            } else {
+                "relative_speed_rad_s"
+            },
+        )
     } else if element.kind == Kind::SpeedController {
         Some(
             if builder.port(element.node, "reference").ok() == Some(target.port) {
@@ -5263,6 +5398,8 @@ fn prescribe(
             Kind::AffineSignal
                 | Kind::SignalLimiter
                 | Kind::SampledController
+                | Kind::PredictiveController
+                | Kind::RobustController
                 | Kind::IdealSwitch
                 | Kind::EngineCylinder
         )
@@ -5552,12 +5689,15 @@ fn adaptive(definition: &J, elements: &[Element], step_s: f64) -> Result<Adaptiv
             | Kind::HertzPatch
             | Kind::ContactInterface
             | Kind::SampledController
+            | Kind::PredictiveController
+            | Kind::RobustController
             | Kind::SpeedController
             | Kind::IdealDiode
             | Kind::IdealSwitch
             | Kind::MotorDrive
             | Kind::EngineCylinder
             | Kind::SynchronousDrive
+            | Kind::WoundFieldMachine
             | Kind::GearPair
             | Kind::Runoff
             | Kind::ThermalTimeline => return Err(no_error_account(element)),
@@ -6176,7 +6316,11 @@ impl Device {
         if self.elements.iter().any(|element| {
             matches!(
                 element.kind,
-                Kind::AffineSignal | Kind::SignalSource | Kind::SampledController
+                Kind::AffineSignal
+                    | Kind::SignalSource
+                    | Kind::SampledController
+                    | Kind::PredictiveController
+                    | Kind::RobustController
             )
         }) {
             description = std::borrow::Cow::Owned(format!(
@@ -6285,6 +6429,28 @@ impl Device {
         if self.elements.iter().any(|element| element.gears.is_some()) {
             description =
                 std::borrow::Cow::Owned(format!("{description}; {}", gear_pair::NO_CLAIM));
+        }
+        if self
+            .elements
+            .iter()
+            .any(|element| element.wound_field.is_some())
+        {
+            description =
+                std::borrow::Cow::Owned(format!("{description}; {}", wound_field::NO_CLAIM));
+        }
+        if self
+            .elements
+            .iter()
+            .any(|element| element.predictive.is_some())
+        {
+            description = std::borrow::Cow::Owned(format!(
+                "{description}; {}",
+                predictive_controller::NO_CLAIM
+            ));
+        }
+        if self.elements.iter().any(|element| element.robust.is_some()) {
+            description =
+                std::borrow::Cow::Owned(format!("{description}; {}", robust_controller::NO_CLAIM));
         }
         if self
             .elements
@@ -6653,6 +6819,15 @@ impl Device {
         }
         if let Some(declared) = &element.gears {
             return gear_pair::values(&self.system, element.node, declared);
+        }
+        if let Some(declared) = &element.wound_field {
+            return wound_field::values(&self.system, element.node, declared);
+        }
+        if let Some(declared) = &element.predictive {
+            return predictive_controller::values(&self.system, element.node, declared);
+        }
+        if let Some(declared) = &element.robust {
+            return robust_controller::values(&self.system, element.node, declared);
         }
         if element.kind == Kind::DiracJunction {
             return self.dirac_values(element);
@@ -7150,6 +7325,8 @@ impl Device {
             | Kind::SignalLimiter
             | Kind::SignalSource
             | Kind::SampledController
+            | Kind::PredictiveController
+            | Kind::RobustController
             | Kind::ViscoelasticNetwork
             | Kind::GasVolume
             | Kind::ModulatedRestriction
@@ -7161,6 +7338,7 @@ impl Device {
             | Kind::MotorDrive
             | Kind::EngineCylinder
             | Kind::SynchronousDrive
+            | Kind::WoundFieldMachine
             | Kind::GearPair
             | Kind::ModalStructure
             | Kind::ThermalTimeline
@@ -7386,6 +7564,15 @@ impl Device {
             Kind::SynchronousDrive,
         )));
         out.push_str(&gear_pair::text_report(&machines(Kind::GearPair)));
+        out.push_str(&wound_field::text_report(&machines(
+            Kind::WoundFieldMachine,
+        )));
+        out.push_str(&predictive_controller::text_report(&machines(
+            Kind::PredictiveController,
+        )));
+        out.push_str(&robust_controller::text_report(&machines(
+            Kind::RobustController,
+        )));
         let _ = writeln!(out, "\nNo claim: {}.", self.no_claim());
         out
     }
@@ -7982,6 +8169,9 @@ mod tests {
             engine: None,
             synchronous: None,
             gears: None,
+            wound_field: None,
+            predictive: None,
+            robust: None,
             runoff: None,
         };
         let sig_out = PortSpec::signal_out(StableId::new("pressure").unwrap(), NonZeroUsize::MIN);

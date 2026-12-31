@@ -1,19 +1,25 @@
 //! `synchronous_drive`: fs-control's [`SynchronousBatteryDrive`], a battery,
 //! its lead, an averaged three-phase inverter and a permanent-magnet
 //! synchronous motor under speed and current control, as one element with two
-//! shafts, eleven heat ports and the wanted speed as a signal.
+//! shafts, eleven heat ports and the wanted speed as a signal. With
+//! `"command": "torque"` it is fs-control's [`SynchronousTorqueDrive`] instead:
+//! the same devices under current control alone, told the torque by a signal
+//! from any controller of the scene, and publishing the speed, the torque and
+//! the winding current that such a controller reads.
 //!
-//! The scene authors every device, both controllers and the start. The drive
+//! The scene authors every device, the controllers and the start. The drive
 //! samples its controllers once a control period and holds the three duties in
 //! between, so `step_s` may be the period or shorter; no step crosses a sample.
 
 use std::fmt::Write as _;
 
+use fs_control::speed::{ShaftPowerLimits, SpeedControllerParameters};
 use fs_control::synchronous::CurrentControllerParameters;
 use fs_control::synchronous_drive::{
     BatteryParameters, HEAT_PORTS, InverterParameters, SolveBudget, SolveControls,
     SynchronousBatteryDrive, SynchronousDriveParameters, SynchronousDriveStart,
-    SynchronousDriveState, SynchronousMotorParameters,
+    SynchronousDriveState, SynchronousMotorParameters, SynchronousTorqueDrive,
+    SynchronousTorqueDriveState,
 };
 use fs_ports::component::{Component as _, PortSpec};
 use fs_system::{NodeId, System, SystemBuilder};
@@ -32,8 +38,9 @@ const DEFAULT_SOLVE: SolveBudget = SolveBudget {
 const DEFAULT_HALVINGS: f64 = 8.0;
 const DEFAULT_ENERGY_TOLERANCE: [f64; 2] = [2e-9, 2e-10];
 
-const FIELDS: [&str; 11] = [
+const FIELDS: [&str; 12] = [
     "kind",
+    "command",
     "battery",
     "lead_resistance_ohm",
     "inverter",
@@ -63,9 +70,18 @@ const LOSSES: [&str; 6] = [
     "inverter switches",
 ];
 
+/// What the drive is told: the wanted speed, which its own speed loop turns
+/// into a torque, or the torque, from a controller elsewhere in the scene.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Speed,
+    Torque,
+}
+
 /// The drive again, to read its state with its owners' laws.
-pub(super) struct Declared {
-    drive: SynchronousBatteryDrive,
+pub(super) enum Declared {
+    Speed(SynchronousBatteryDrive),
+    Torque(SynchronousTorqueDrive),
 }
 
 /// A `synchronous_drive` added to `builder` as `name` at its start.
@@ -76,37 +92,80 @@ pub(super) fn add(
     what: &str,
 ) -> Result<(NodeId, Vec<PortSpec>, Declared), Refusal> {
     fields(definition, &FIELDS, what)?;
-    let parameters = parameters(definition, what)?;
-    let refused = |error| format!("{what}: {error}");
-    let drive = SynchronousBatteryDrive::new(parameters.clone()).map_err(refused)?;
-    let start = start(definition, what)?;
-    let state = drive
-        .start(start)
-        .map_err(|error| format!("{what}.start: {error}"))?;
-    let declared = Declared {
-        drive: SynchronousBatteryDrive::new(parameters).map_err(refused)?,
+    let command = match definition.get("command").map(J::as_str) {
+        None | Some(Some("speed")) => Command::Speed,
+        Some(Some("torque")) => Command::Torque,
+        Some(_) => return Err(format!("{what}.command: \"speed\" or \"torque\"").into()),
     };
+    let parameters = parameters(definition, command, what)?;
+    let refused = |error| format!("{what}: {error}");
+    let started = |error| format!("{what}.start: {error}");
+    let admitted = |error| Refusal::Admission(format!("{error}"));
+    let start = start(definition, what)?;
+    if command == Command::Torque {
+        let drive = SynchronousTorqueDrive::new(parameters.clone()).map_err(refused)?;
+        let state = drive.start(start).map_err(started)?;
+        let declared = Declared::Torque(SynchronousTorqueDrive::new(parameters).map_err(refused)?);
+        let ports = drive.ports().to_vec();
+        let node = builder.add(name, drive, state).map_err(admitted)?;
+        return Ok((node, ports, declared));
+    }
+    let drive = SynchronousBatteryDrive::new(parameters.clone()).map_err(refused)?;
+    let state = drive.start(start).map_err(started)?;
+    let declared = Declared::Speed(SynchronousBatteryDrive::new(parameters).map_err(refused)?);
     let ports = drive.ports().to_vec();
-    let node = builder
-        .add(name, drive, state)
-        .map_err(|error| Refusal::Admission(error.to_string()))?;
+    let node = builder.add(name, drive, state).map_err(admitted)?;
     Ok((node, ports, declared))
 }
 
-fn parameters(definition: &J, what: &str) -> Result<SynchronousDriveParameters, String> {
+fn parameters(
+    definition: &J,
+    command: Command,
+    what: &str,
+) -> Result<SynchronousDriveParameters, String> {
     let battery = object(definition, "battery", what)?;
     let cell = format!("{what}.battery");
     fields(battery, &super::motor_drive::CELL, &cell)?;
     let motor = motor(definition, what)?;
-    let (speed, limits) = {
+    let currents = object(definition, "current", what)?;
+    let loops = format!("{what}.current");
+    let (speed, limits) = if command == Command::Speed {
+        fields(currents, &CURRENTS, &loops)?;
         let value = object(definition, "speed", what)?;
         let what = format!("{what}.speed");
         fields(value, &super::SPEED_LAW, &what)?;
         speed_law(value, &what)?
+    } else {
+        if definition.get("speed").is_some() {
+            return Err(format!(
+                "{what}.speed: a drive on a torque command has no speed loop; give \
+                 current.sample_period_s"
+            ));
+        }
+        fields(
+            currents,
+            &[&CURRENTS[..], &["sample_period_s"]].concat(),
+            &loops,
+        )?;
+        let period = number(currents, "sample_period_s", &loops)?;
+        // fs-control's torque drive reads neither a speed loop nor shaft
+        // limits, and leaves both out of its identity; these only fill the
+        // shared parameters.
+        (
+            SpeedControllerParameters {
+                sample_period_s: period,
+                proportional_gain_nm_s_per_rad: 0.0,
+                integral_gain_nm_per_rad: 0.0,
+                anti_windup_time_s: period,
+            },
+            ShaftPowerLimits {
+                positive_torque_limit_nm: 0.0,
+                negative_torque_limit_nm: 0.0,
+                motoring_power_w: 0.0,
+                regeneration_power_w: 0.0,
+            },
+        )
     };
-    let currents = object(definition, "current", what)?;
-    let loops = format!("{what}.current");
-    fields(currents, &CURRENTS, &loops)?;
     Ok(SynchronousDriveParameters {
         capacity_c: number(battery, "capacity_c", &cell)?,
         soc_voltage: knots(battery, &cell)?,
@@ -252,9 +311,22 @@ fn start(definition: &J, what: &str) -> Result<SynchronousDriveStart, String> {
 /// The drive now, each loss's last rate (null before the first step) and the
 /// totals since the start.
 pub(super) fn values(system: &System, node: NodeId, declared: &Declared) -> Vec<(String, f64)> {
-    let reading = system
-        .state::<SynchronousDriveState>(node)
-        .and_then(|state| declared.drive.read(state).ok());
+    let (reading, parameters, period_s) = match declared {
+        Declared::Speed(drive) => (
+            system
+                .state::<SynchronousDriveState>(node)
+                .and_then(|state| drive.read(state).ok()),
+            drive.parameters(),
+            drive.sample_period_s(),
+        ),
+        Declared::Torque(drive) => (
+            system
+                .state::<SynchronousTorqueDriveState>(node)
+                .and_then(|state| drive.read(state).ok()),
+            drive.parameters(),
+            drive.sample_period_s(),
+        ),
+    };
     let Some(r) = reading else {
         return Vec::new();
     };
@@ -307,11 +379,8 @@ pub(super) fn values(system: &System, node: NodeId, declared: &Declared) -> Vec<
             ("heat_j", heat_j),
             // The first law of the drive: its stores gave the rest.
             ("drawn_from_storage_j", heat_j - rotor_j - stator_j),
-            (
-                "current_limit_a",
-                declared.drive.parameters().current.current_limit_a,
-            ),
-            ("sample_period_s", declared.drive.sample_period_s()),
+            ("current_limit_a", parameters.current.current_limit_a),
+            ("sample_period_s", period_s),
         ]
         .map(|(key, value)| (key.to_owned(), value)),
     );

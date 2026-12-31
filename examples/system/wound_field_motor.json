@@ -1,0 +1,45 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 0.5,
+  "step_s": 1.0e-4,
+  "sample_every_s": 0.05,
+  "elements": {
+    "motor": {
+      "kind": "wound_field_machine",
+      "d_inductance_h": 0.010,
+      "q_inductance_h": 0.014,
+      "field_inductance_h": 0.5,
+      "mutual_inductance_h": 0.02,
+      "winding_resistance_ohm": 0.2,
+      "field_resistance_ohm": 2.0,
+      "pole_pairs": 3,
+      "rotor_inertia_kg_m2": 0.025,
+      "stator_inertia_kg_m2": 0.07,
+      "bearing_drag_nm_s_per_rad": 0.002,
+      "start": {
+        "current_dq_a": [-0.089512178107025, 6.96881033042544],
+        "field_current_a": 4.0,
+        "angle_rad": 0.0,
+        "shaft_rad_s": [40.0, 0.0]
+      }
+    },
+    "mount": {"kind": "torsion_spring", "stiffness_n_m_rad": 1.0e6},
+    "mount_rubber": {"kind": "rotary_damper", "damping_n_m_s_rad": 300.0},
+    "load": {"kind": "rotary_damper", "damping_n_m_s_rad": 0.04},
+    "motor_body": {"kind": "heat_capacity", "capacity_j_k": 300.0, "temperature_k": 293.15},
+    "brake": {"kind": "heat_capacity", "capacity_j_k": 200.0, "temperature_k": 293.15}
+  },
+  "connections": [
+    {"prescribe": "motor.stator_alpha", "voltage_v": {"sine": {"amplitude": 16.0, "frequency_hz": 19.098593171027442, "phase_rad": 3.9640851443844953}}},
+    {"prescribe": "motor.stator_beta", "voltage_v": {"sine": {"amplitude": 16.0, "frequency_hz": 19.098593171027442, "phase_rad": 2.3932888175895988}}},
+    {"prescribe": "motor.field", "voltage_v": 8.0},
+    {"join": ["motor.rotor", "load.a"]},
+    {"prescribe": "load.b", "angular_velocity_rad_s": 0},
+    {"join": ["motor.stator", "mount.a", "mount_rubber.a"]},
+    {"prescribe": "mount.b", "angular_velocity_rad_s": 0},
+    {"prescribe": "mount_rubber.b", "angular_velocity_rad_s": 0},
+    {"route": "motor.heat", "to": [["motor_body.heat", 1.0]]},
+    {"route": "mount_rubber.heat", "to": [["motor_body.heat", 1.0]]},
+    {"route": "load.heat", "to": [["brake.heat", 1.0]]}
+  ]
+}

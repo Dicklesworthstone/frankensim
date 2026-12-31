@@ -1,0 +1,49 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 0.75,
+  "step_s": 0.000244140625,
+  "sample_every_s": 0.125,
+  "elements": {
+    "wheel": {
+      "kind": "synchronous_drive", "command": "torque",
+      "battery": {"capacity_c": 7200, "soc_voltage": [[0, 20], [0.5, 24], [1, 26]],
+        "series_resistance_ohm": 0.05, "polarization_resistance_ohm": 0.08,
+        "polarization_capacitance_f": 5, "bus_capacitance_f": 0.1},
+      "lead_resistance_ohm": 0.03,
+      "inverter": {"dc_capacitance_f": 0.15, "high_on_resistance_ohm": [0.01, 0.012, 0.014],
+        "low_on_resistance_ohm": [0.014, 0.01, 0.012]},
+      "motor": {"d_inductance_h": 0.01, "q_inductance_h": 0.014, "winding_resistance_ohm": 0.2,
+        "pm_flux_linkage_wb": 0.08, "pole_pairs": 3, "rotor_inertia_kg_m2": 0.025,
+        "stator_inertia_kg_m2": 0.5, "bearing_drag_nm_s_per_rad": 0.002},
+      "current": {"sample_period_s": 0.000244140625, "proportional_gain_ohm": [8, 8],
+        "integral_gain_ohm_per_s": [800, 800], "anti_windup_time_s": [0.002, 0.002],
+        "current_limit_a": 8},
+      "start": {"soc": 0.75, "battery_bus_v": 25}
+    },
+    "planner": {
+      "kind": "predictive_controller", "sample_period_s": 0.001953125,
+      "a": [[-200, 0], [42, -0.084]], "b": [[200], [0]],
+      "state_cost": [[0, 0], [0, 10]], "input_cost": [[1]], "horizon": 16,
+      "input_limits": [[-5, 5]]
+    }
+  },
+  "connections": [
+    {"prescribe": "wheel.rotor", "torque_n_m": 0},
+    {"prescribe": "wheel.stator", "torque_n_m": 0},
+    {"prescribe": "wheel.heat_battery_series", "temperature_k": 300},
+    {"prescribe": "wheel.heat_battery_polarization", "temperature_k": 300},
+    {"prescribe": "wheel.heat_lead", "temperature_k": 300},
+    {"prescribe": "wheel.heat_winding", "temperature_k": 300},
+    {"prescribe": "wheel.heat_bearing", "temperature_k": 300},
+    {"prescribe": "wheel.heat_a_high", "temperature_k": 300},
+    {"prescribe": "wheel.heat_a_low", "temperature_k": 300},
+    {"prescribe": "wheel.heat_b_high", "temperature_k": 300},
+    {"prescribe": "wheel.heat_b_low", "temperature_k": 300},
+    {"prescribe": "wheel.heat_c_high", "temperature_k": 300},
+    {"prescribe": "wheel.heat_c_low", "temperature_k": 300},
+    {"signal": "wheel.outer_state", "to": ["planner.state"]},
+    {"prescribe": "planner.state_ref", "value": [0.05, 25]},
+    {"prescribe": "planner.input_ref", "value": 0.05},
+    {"signal": "planner.control", "to": ["wheel.torque_command"]}
+  ]
+}
