@@ -164,6 +164,8 @@ async function changeEdition(kind:Edition,mic:Mic){
     if(!model.files[mic])mic=model.files.hall?"hall":"direct";
     next=new Recital(model,mic,report,onError,old);
     next.volume=old?.volume??Number(input("volume").value)/100;
+    // A reload may leave the menu on slow motion, which is silent.
+    if(!old)select("speed").value="1";
     next.rate=old?.rate??1;
     next.loop=old?.loop;
     // The music opens before its first picture is here. Later changes wait

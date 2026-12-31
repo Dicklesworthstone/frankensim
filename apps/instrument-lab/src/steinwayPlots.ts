@@ -1,5 +1,5 @@
 import {clamp,keyName,nearest,RATE,slide,type Blow,type Frame,type Model,type Note,type Page} from "./steinwayTrace";
-import type {Recital} from "./steinwayAudio";
+import {FULL_SCALE,type Recital} from "./steinwayAudio";
 import type {Display,Stage} from "./steinwayStage";
 import {handName,padBearing} from "./steinwayContacts";
 
@@ -364,7 +364,7 @@ export function panel(rec:Recital,f:Frame,p:Page,d:Display){
       const sp=d.lens==="spectrum"?spectrum(rec.pressure(s-N/2,N,mic)):undefined;
       metrics([mic?"Left RMS":"RMS",rms(a)],[mic?"Right RMS":"Peak",mic?rms(b):a?fmt(peak(a),3)+" Pa":"…"],
         ...(sp?[[ "Peak bin",fmt(sp.hz,1)+" Hz"],["Amplitude",fmt(sp.max,4)+" Pa"]] as [string,string][]:
-        [["Window",ms(1000)],["Full scale",model.meta.pa+" Pa"]] as [string,string][]));
+        [["Window",ms(1000)],["Full scale",FULL_SCALE+" Pa"]] as [string,string][]));
       break;
     }
     case "grand":{

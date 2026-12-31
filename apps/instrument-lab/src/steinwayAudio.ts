@@ -48,7 +48,7 @@ class Cache<T> {
 // number for both pianos and every listening position: what is softer at a
 // place stays softer. The recital's loudest instant is 8.1 Pa, on the bench;
 // its files are written at 32 Pa.
-const LOUDEST=9;
+export const FULL_SCALE=9;
 export type Loop={from:number;to:number};
 type Segment={node:AudioBufferSourceNode;start:number;stop:number;from:number;to:number};
 let context:AudioContext|undefined;
@@ -98,7 +98,7 @@ export class Recital {
   }
   get size(){return this.model.meta.page;}
   get end(){return this.model.meta.samples;}
-  private get gain(){return this.level*this.model.meta.pa/LOUDEST;}
+  private get gain(){return this.level*this.model.meta.pa/FULL_SCALE;}
   get volume(){return this.level;}
   set volume(f:number){
     this.level=clamp(f,0,1);
