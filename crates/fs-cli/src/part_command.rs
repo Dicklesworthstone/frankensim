@@ -2200,7 +2200,8 @@ mod tests {
         }
     }
 
-    /// The built-in mild steel says how it conducts, not what it weighs. Of the catalog's cards only one that weighs is offered.
+    /// The built-in mild steel says how it conducts, not what it weighs. Of the catalog's cards only one that weighs is offered,
+    /// and a property table without a material state weighs as well as a card.
     #[test]
     fn a_card_without_a_density_names_those_of_the_catalog_that_have_one() {
         let folder =
@@ -2220,12 +2221,28 @@ mod tests {
         ] {
             std::fs::write(folder.join(format!("catalog/{name}.fsmcdpk")), bytes).unwrap();
         }
+        let steel = include_bytes!("../../../examples/packs/steel-1025-mil-hdbk-5j.fsmcdpk");
+        let CatalogPack::MaterialCard(steel) = discover::decode_pack(&folder, steel).unwrap()
+        else {
+            panic!("a material card");
+        };
+        let table = steel.claims_pack().to_bytes();
+        std::fs::write(folder.join("catalog/ebony-table.fsmcdpk"), table).unwrap();
         let part = folder.join("part.stl");
         let why = density_of("mild steel", &part).err().unwrap();
         let offer =
             "the catalog has `steel-mild-heavy`: write the whole name of the one you mean; or give";
         assert!(why.fix.starts_with(offer), "{}", why.fix);
         close(density_of("steel mild heavy", &part).unwrap().si, 7861.0);
+        close(density_of("ebony table", &part).unwrap().si, 7861.0);
+        let part_of_a_name = |name| density_of(name, &part).err().unwrap();
+        let ebony = part_of_a_name("ebony");
+        assert_eq!(ebony.what, "no card is called `ebony`");
+        assert!(ebony.fix.contains("has `ebony-table`"), "{}", ebony.fix);
+        let light = part_of_a_name("light");
+        assert_eq!(light.what, "no card is called `light`");
+        assert!(!light.fix.contains("steel-mild-light"), "{}", light.fix);
+        assert!(!light.fix.contains("corkboard"), "{}", light.fix);
         std::fs::remove_dir_all(&folder).unwrap();
         let alone = density_of("mild steel", &part).err().unwrap();
         assert!(alone.fix.starts_with("give the density"), "{}", alone.fix);

@@ -260,8 +260,13 @@ pub(crate) fn material_packs(input: &Path) -> impl Iterator<Item = (PathBuf, Vec
 }
 
 /// The material cards of a release's `catalog` folder whose file names pass `fits`, each name once. The folder lies beside the
-/// input, beside the program or under the working directory. Its property tables and joints are left out.
-pub(crate) fn catalog_cards(input: &Path, fits: impl Fn(&str) -> bool) -> Vec<(String, Vec<u8>)> {
+/// input, beside the program or under the working directory. Its joints are left out, and its property tables, which have no
+/// material state, unless `tables`.
+pub(crate) fn catalog_cards(
+    input: &Path,
+    tables: bool,
+    fits: impl Fn(&str) -> bool,
+) -> Vec<(String, Vec<u8>)> {
     let [beside, ..] = nearby_folders(input);
     let program = std::env::current_exe()
         .ok()
@@ -282,7 +287,7 @@ pub(crate) fn catalog_cards(input: &Path, fits: impl Fn(&str) -> bool) -> Vec<(S
             .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_PACK_BYTES as u64);
         if small
             && let Ok(bytes) = std::fs::read(&path)
-            && bytes.starts_with(b"FSMCDPK\0")
+            && (bytes.starts_with(b"FSMCDPK\0") || tables && bytes.starts_with(b"FSMATPK\0"))
         {
             cards.push((name.to_owned(), bytes));
         }

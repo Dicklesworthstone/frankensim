@@ -783,7 +783,7 @@ pub(super) fn stiffness(line: &Line, file: &Path) -> Result<Stiffness, Refused> 
     if let Some(own) = own_numbers(line, WRITE)? {
         return Ok(own);
     }
-    let cards = called(line, &line.rest, file, STIFF).map_err(|refused| Refused {
+    let cards = called(line, &line.rest, file, STIFF, false).map_err(|refused| Refused {
         fix: format!("{}; or give the numbers: `{WRITE}`", refused.fix),
         ..refused
     })?;
@@ -1370,7 +1370,7 @@ pub(super) fn find(
     span: (f64, f64),
     stated: &Stated,
 ) -> Result<Choice, Refused> {
-    let cards = called(line, name, file, BUILT_IN).map_err(|refused| Refused {
+    let cards = called(line, name, file, BUILT_IN, false).map_err(|refused| Refused {
         fix: format!("{}; or give its conductivity: `{OWN}`", refused.fix),
         ..refused
     })?;
@@ -1448,12 +1448,14 @@ const MOST_OFFERED: usize = 6;
 type Called = Vec<(String, Vec<u8>, Option<(f64, &'static str)>)>;
 
 /// The built-in, nearby and installed material cards that `name` fits, each once. Without one, the card of the catalog with
-/// exactly this name.
+/// exactly this name. `to_weigh`: the card has to say how heavy its material is and nothing about its state, so a property
+/// table serves too, and a refusal names only what can be weighed.
 fn called(
     line: &Line,
     name: &str,
     file: &Path,
     shipped: &'static [BuiltIn],
+    to_weigh: bool,
 ) -> Result<Called, Refused> {
     // A heatsink has already consumed its optional conductivity tolerance.
     // Otherwise a trailing "3 %" can match the 3 in a card's file name.
@@ -1521,10 +1523,13 @@ fn called(
             let has = tokens(card);
             wanted.iter().all(|word| has.contains(word))
         };
-        for (card, bytes) in crate::beside::catalog_cards(file, fits) {
+        for (card, bytes) in crate::beside::catalog_cards(file, to_weigh, fits) {
+            let table = bytes.starts_with(b"FSMATPK\0");
             if tokens(&card) != wanted {
-                catalog.push(format!("`{}`", card.trim_end_matches(".fsmcdpk")));
-            } else if let Err(why) = admitted(&card, &bytes) {
+                if !to_weigh || weighs(&card, &bytes) {
+                    catalog.push(format!("`{}`", card.trim_end_matches(".fsmcdpk")));
+                }
+            } else if !table && let Err(why) = admitted(&card, &bytes) {
                 unread.push(why.what);
             } else {
                 found.push((card, bytes, None));
@@ -1568,23 +1573,27 @@ fn called(
             format!("no card is called `{name}`"),
             format!(
                 "{whole}{meant}built in: {}. Put a card (.fsmcdpk) beside the file, in its `packs` or `../packs` folder, or in `materials` beside the program or under the working directory",
-                built_in(shipped)
+                if to_weigh {
+                    weighed().join(", ")
+                } else {
+                    built_in(shipped)
+                }
             ),
         ));
     }
     Ok(found)
 }
 
-/// Whether a card says how heavy its material is.
+/// Whether a card or a property table says how heavy its material is in a room.
 fn weighs(file: &str, bytes: &[u8]) -> bool {
-    admit(file, bytes).is_some_and(|set| {
-        let library = set.library();
-        set.materials().iter().any(|pack| {
-            library
-                .material(&pack.card().to_hex())
-                .is_some_and(|card| !card.claims().claims_for("density").is_empty())
-        })
-    })
+    let density = |pack: fs_matdb_store::CatalogPack| {
+        let claims = pack.claims_pack()?.claims();
+        let dims = fs_qty::Density::DIMS;
+        let known = crate::material_command::find::in_a_room(claims, "density", dims);
+        Some(!known.is_empty())
+    };
+    let pack = crate::discover::decode_pack(Path::new(file), bytes);
+    pack.ok().and_then(density).unwrap_or(false)
 }
 
 /// The names of the built-in materials that a part can be weighed with.
@@ -1598,7 +1607,7 @@ pub(crate) fn weighed() -> Vec<&'static str> {
     names
 }
 
-/// The cards of the catalog that have a density and all the words of `name` in theirs, those that begin with it first. Empty
+/// The materials of the catalog that have a density and all the words of `name` in theirs, those that begin with it first. Empty
 /// without a catalog.
 pub(crate) fn weighed_in_catalog(name: &str, file: &Path) -> String {
     let wanted = tokens(name);
@@ -1606,7 +1615,7 @@ pub(crate) fn weighed_in_catalog(name: &str, file: &Path) -> String {
         let has = tokens(card);
         wanted.iter().all(|word| has.contains(word))
     };
-    let mut cards: Vec<String> = crate::beside::catalog_cards(file, fits)
+    let mut cards: Vec<String> = crate::beside::catalog_cards(file, true, fits)
         .into_iter()
         .filter(|(card, bytes)| weighs(card, bytes))
         .map(|(card, _)| card.trim_end_matches(".fsmcdpk").to_owned())
@@ -1635,9 +1644,9 @@ pub(crate) fn cards_called(
         key: "material".to_owned(),
         rest: name.to_owned(),
     };
-    let found = match called(&line, name, file, BUILT_IN) {
+    let found = match called(&line, name, file, BUILT_IN, true) {
         Ok(found) if found.iter().any(|(file, bytes, _)| weighs(file, bytes)) => found,
-        first => match (first, called(&line, name, file, STIFF)) {
+        first => match (first, called(&line, name, file, STIFF, true)) {
             (Ok(mut found), Ok(stiff)) => {
                 for card in stiff {
                     if !found.iter().any(|(_, bytes, _)| *bytes == card.1) {
