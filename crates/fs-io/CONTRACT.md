@@ -1095,8 +1095,14 @@ NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane
 - `*BOUNDARY` on degree of freedom 11, `*FILM`, `*DFLUX` and `*CFLUX`, into
   `boundary_conditions`;
 - `*BOUNDARY` on degrees of freedom 1 to 3 and as `ENCASTRE`, `PINNED`, `XSYMM`, `YSYMM` or
-  `ZSYMM`, `*CLOAD` forces, and `*DLOAD` pressures `Pn`, `GRAV`, `BX`, `BY` and `BZ`, into
-  `mechanical` (`FeMechanicalCondition`);
+  `ZSYMM`, `*CLOAD` forces, and `*DLOAD` pressures `Pn`, `GRAV`, `CENTRIF`, `BX`, `BY` and
+  `BZ`, into `mechanical` (`FeMechanicalCondition`). `CENTRIF` keeps the square of the angular
+  speed, a point on the axis and the axis's direction as the deck gives them;
+- `OP=NEW` on a support, load, film, flux or `*TEMPERATURE`, where it takes nothing away: the
+  deck gave no condition of the kind before, or the step's cards of the kind began with
+  `OP=NEW`. PrePoMax opens each kind with one empty card of this sort, and Abaqus/CAE marks every
+  card. Anywhere else the card is counted by name, such as `*BOUNDARY, OP=NEW`, and not kept. A
+  load on a surface counts as of one kind with the loads on element faces;
 - `*STATIC`, and `*STEP, NLGEOM`, which is counted as its own card;
 - the `*FREQUENCY` request into `frequency` (`FeFrequencyStep`): the number of modes and the
   lowest and highest frequencies of interest, each `None` when blank. The subspace eigensolver's
@@ -1109,7 +1115,7 @@ NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane
   `temperatures` (`FeTemperature`, in deck order, `initial` telling them apart), bead
   `frankensim-extreal-program-f85xj.11.10`. An expansion of another `TYPE` or with a temperature
   table, other initial conditions, and a `*TEMPERATURE` read from a file or a results file, with
-  an amplitude, with `OP=NEW` or with values through a section are counted by name, such as
+  an amplitude or with values through a section are counted by name, such as
   `*EXPANSION, TYPE=ORTHO`, `*TEMPERATURE, FILE=HEAT.ODB` or
   `*TEMPERATURE (values through a section)`;
 - the `*PART`, `*ASSEMBLY` and `*INSTANCE` of a deck as Abaqus/CAE writes it, read as one flat

@@ -8,7 +8,8 @@
 //! `frankensim-extreal-program-f85xj.11.9`), isotropic elastic materials, supports, forces,
 //! pressures, gravity and body forces into one linear static solve by [`fs_solid::linear3`]: a
 //! C3D8 is its selectively reduced brick (B-bar), and a C3D20 or C3D20R is integrated on 3 x 3 x 3
-//! points, as Abaqus integrates a C3D20. It reports the
+//! points, as Abaqus integrates a C3D20. A rotation about an axis (CENTRIF) pulls on the mass of
+//! the undeformed part. It reports the
 //! displacement of every node, the mean stress of every element, the force each support carries,
 //! and the balance of loads and support forces. Pressures, gravity and body forces become nodal
 //! forces by quadrature exact for the element's own shape functions, curved quadratic elements
@@ -107,8 +108,9 @@ const AXES: [&str; 3] = ["x", "y", "z"];
 
 /// Cards that cannot change a linear static answer: a title, output requests, physical constants,
 /// and rotations, which solid elements do not have.
-pub(crate) const NO_EFFECT: [&str; 14] = [
+pub(crate) const NO_EFFECT: [&str; 15] = [
     "*HEADING",
+    "*SECTION PRINT",
     "*NODE PRINT",
     "*EL PRINT",
     "*NODE FILE",
@@ -393,10 +395,12 @@ fn census(deck: &FeModel) -> Result<Vec<(String, usize)>, String> {
         deck,
         |card| NO_EFFECT.contains(&card) || (!heated && card.starts_with("*EXPANSION")),
         "C3D4 or C3D10 tetrahedra or C3D8, C3D20 or C3D20R hexahedra, *SOLID SECTION, an \
-         isotropic constant *ELASTIC, *DENSITY for gravity and *EXPANSION for temperatures, \
+         isotropic constant *ELASTIC, *DENSITY for gravity and rotation, *EXPANSION for \
+         temperatures, \
          *BOUNDARY on degrees of freedom 1 to 3 or as ENCASTRE, PINNED, XSYMM, YSYMM or ZSYMM, \
          *CLOAD forces, *DLOAD pressures on faces P1 to P4 of a tetrahedron or P1 to P6 of a \
-         hexahedron, GRAV, BX, BY and BZ, and temperatures at nodes by *INITIAL CONDITIONS, \
+         hexahedron, GRAV, CENTRIF, BX, BY and BZ, and temperatures at nodes by *INITIAL \
+         CONDITIONS, \
          TYPE=TEMPERATURE and *TEMPERATURE, in one *STATIC step",
     )?;
     if !deck.boundary_conditions.is_empty() {
@@ -1061,12 +1065,25 @@ fn stiffness_shapes(width: usize) -> Result<Vec<Vec<f64>>, String> {
     }
 }
 
-/// The nodal forces of a force per volume `body` on one element with nodes at `points`:
-/// the integral of `body` times each shape function over the element.
-fn volume_forces(points: &[[f64; 3]], body: [f64; 3], samples: &[Sample]) -> Vec<[f64; 3]> {
+/// The nodal forces of a force per volume on one element with nodes at `points`: the integral
+/// over the element of each shape function times `body`, the force per volume at a position. The
+/// rule is exact for a uniform force on any element, and for one that grows linearly with
+/// position on an element with straight edges.
+fn volume_forces(
+    points: &[[f64; 3]],
+    body: impl Fn([f64; 3]) -> [f64; 3],
+    samples: &[Sample],
+) -> Vec<[f64; 3]> {
     let mut out = vec![[0.0; 3]; points.len()];
     for (n, dn, weight) in samples {
         let volume = determinant(sample_jacobian(points, dn)) * weight;
+        let mut at = [0.0; 3];
+        for (point, shape) in points.iter().zip(n) {
+            for c in 0..3 {
+                at[c] += shape * point[c];
+            }
+        }
+        let body = body(at);
         for (force, shape) in out.iter_mut().zip(n) {
             for c in 0..3 {
                 force[c] += shape * body[c] * volume;
@@ -1269,7 +1286,7 @@ fn loads(
                         )
                     })?;
                     let body = direction.map(|d| density * magnitude * d);
-                    for (slot, force) in volume_forces(&points(*element), body, &rule)
+                    for (slot, force) in volume_forces(&points(*element), |_| body, &rule)
                         .into_iter()
                         .enumerate()
                     {
@@ -1285,6 +1302,63 @@ fn loads(
                 );
                 ("gravity", set_name, detail)
             }
+            FeMechanicalCondition::Centrifugal {
+                set_name,
+                speed_squared,
+                point,
+                axis,
+            } => {
+                if (length(*axis) - 1.0).abs() > 1e-6 {
+                    return Err(format!(
+                        "*DLOAD {set_name}, CENTRIF: its axis ({}, {}, {}) is not a unit vector, \
+                         as Abaqus and CalculiX require",
+                        axis[0], axis[1], axis[2]
+                    ));
+                }
+                if *speed_squared < 0.0 {
+                    return Err(format!(
+                        "*DLOAD {set_name}, CENTRIF: {speed_squared} is the square of an angular \
+                         speed, which cannot be negative"
+                    ));
+                }
+                let elements = elements_of(deck, mesh, set_name)?;
+                for element in &elements {
+                    let material = &materials[of_element[*element]];
+                    let density = material.density.ok_or_else(|| {
+                        format!(
+                            "material {} has no {}, which a rotation needs",
+                            material.name, mesh.words.density
+                        )
+                    })?;
+                    // Away from the axis, by the part of the arm across it.
+                    let pull = |at: [f64; 3]| {
+                        let arm = sub(at, *point);
+                        let along = dot(arm, *axis);
+                        std::array::from_fn(|c| {
+                            density * speed_squared * (arm[c] - along * axis[c])
+                        })
+                    };
+                    for (slot, force) in volume_forces(&points(*element), pull, &rule)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        add(&mut forces, mesh.elements[*element][slot], force);
+                    }
+                }
+                let detail = format!(
+                    "{speed_squared} = square of the angular speed, {} turns per unit of time, \
+                     about the axis along ({}, {}, {}) through ({}, {}, {}), on {} elements",
+                    speed_squared.sqrt() / std::f64::consts::TAU,
+                    axis[0],
+                    axis[1],
+                    axis[2],
+                    point[0],
+                    point[1],
+                    point[2],
+                    elements.len()
+                );
+                ("rotation", set_name, detail)
+            }
             FeMechanicalCondition::BodyForce {
                 set_name,
                 dof,
@@ -1295,7 +1369,7 @@ fn loads(
                 body[axis] = *value;
                 let elements = elements_of(deck, mesh, set_name)?;
                 for element in &elements {
-                    for (slot, force) in volume_forces(&points(*element), body, &rule)
+                    for (slot, force) in volume_forces(&points(*element), |_| body, &rule)
                         .into_iter()
                         .enumerate()
                     {
@@ -3018,6 +3092,124 @@ mod tests {
         }
     }
 
+    /// A bar spinning about the z axis at its foot, in a material that does not narrow (nu = 0),
+    /// on three planes of symmetry. Along x and along y it is one-dimensional: E u'' = -rho
+    /// omega^2 x with no stress at the far end, so u = k (L^2 x / 2 - x^3 / 6), k = rho omega^2 /
+    /// E. Loads integrated exactly put the corners of a chain of quadratic elements on that curve.
+    /// The supports carry rho omega^2 times the integral of x, and of y, over the bar.
+    #[test]
+    fn a_spinning_bar_stretches_as_its_one_dimensional_equation_says() {
+        let (rho, speed_squared, long, wide) = (7800.0, 250_000.0, 1.0, 0.2);
+        let k = rho * speed_squared / E;
+        let held = "*BOUNDARY\nX0, 1\nY0, 2\nZ0, 3\n";
+        let spun = |grid: &Grid, line: &str| {
+            let deck = grid.deck(held, &format!("*DLOAD\nEALL, CENTRIF, {line}\n"));
+            solve_deck(&deck.replace(&format!("{E}, {NU}"), &format!("{E}, 0.")))
+        };
+        let about_z = "250000., 0., 0., 0., 0., 0., 1.";
+        let stretch = |x: f64, end: f64| k * (end * end * x / 2.0 - x * x * x / 6.0);
+        let volume = long * wide * wide;
+        let force = [
+            rho * speed_squared * volume * long / 2.0,
+            rho * speed_squared * volume * wide / 2.0,
+        ];
+        let scale = stretch(long, long);
+
+        let bricks = grid(20, [long, wide, wide], [3, 1, 1]);
+        let answer = spun(&bricks, about_z).expect("the spinning bar of bricks solves");
+        let corners: BTreeSet<u64> = bricks
+            .elements
+            .iter()
+            .flat_map(|element| element[..8].iter().copied())
+            .collect();
+        for (node, u) in answer.nodes.iter().zip(&answer.displacement) {
+            let p = bricks.nodes[node];
+            if corners.contains(node) {
+                close(u[0], stretch(p[0], long), 1e-6 * scale, "stretch along x");
+                close(u[1], stretch(p[1], wide), 1e-6 * scale, "stretch along y");
+                close(u[2], 0.0, 1e-6 * scale, "along the axis");
+            }
+        }
+        for c in 0..2 {
+            close(answer.applied[c], force[c], 1e-12 * force[0], "pull");
+            close(answer.reaction[c], -force[c], 1e-6 * force[0], "support");
+        }
+
+        // The axis is a line without a sense: any point of it and either direction will do.
+        let turned = spun(&bricks, "250000., 0., 0., 7., 0., 0., -1.").expect("it solves");
+        for (a, b) in turned.displacement.iter().zip(&answer.displacement) {
+            for c in 0..3 {
+                close(a[c], b[c], 1e-6 * scale, "another point of the axis");
+            }
+        }
+
+        // Tetrahedra carry the same pull, and quadratic ones come close to the same stretch.
+        for width in [4, 10] {
+            let tets = grid(width, [long, wide, wide], [6, 1, 1]);
+            let answer = spun(&tets, about_z).expect("the spinning bar of tetrahedra solves");
+            close(
+                answer.applied[0],
+                force[0],
+                1e-12 * force[0],
+                "pull on tetrahedra",
+            );
+            close(
+                answer.reaction[0],
+                -force[0],
+                1e-6 * force[0],
+                "support of tetrahedra",
+            );
+            if width == 10 {
+                for node in tets.on(0, long) {
+                    let at = answer.nodes.iter().position(|id| *id == node);
+                    let u = answer.displacement[at.expect("the node is in the answer")];
+                    close(u[0], scale, 0.01 * scale, "tip of quadratic tetrahedra");
+                }
+            }
+        }
+
+        for (line, said) in [
+            ("250000., 0., 0., 0., 0., 0., 2.", "not a unit vector"),
+            ("-1., 0., 0., 0., 0., 0., 1.", "cannot be negative"),
+        ] {
+            let refused = spun(&bricks, line).err().expect("it is refused");
+            assert!(refused.contains(said), "{refused}");
+        }
+        let light = bricks
+            .deck(held, &format!("*DLOAD\nEALL, CENTRIF, {about_z}\n"))
+            .replace("*DENSITY\n7800.\n", "");
+        let refused = solve_deck(&light).err().expect("no density");
+        assert!(refused.contains("which a rotation needs"), "{refused}");
+    }
+
+    /// PrePoMax opens each kind of condition with an empty OP=NEW card, and FreeCAD asks for the
+    /// forces through a surface with *SECTION PRINT. Neither changes a one-step deck's answer.
+    #[test]
+    fn decks_as_prepomax_and_freecad_write_them_have_the_plain_decks_answer() {
+        let bar = grid(10, [1.0, 0.2, 0.2], [2, 1, 1]);
+        let pressure = bar.pressure_on(2, 0.2, 1.0e5);
+        let plain =
+            solve_deck(&bar.deck("", &format!("*BOUNDARY\nX0, 1, 3, 0.\n*DLOAD\n{pressure}")))
+                .expect("the plain deck solves");
+        let written = solve_deck(&bar.deck(
+            "*Surface, Name=Cut, Type=Element\n1, S1\n",
+            &format!(
+                "*Output, Frequency=1\n*Boundary, op=New\n** Name: Fixed-1\n*Boundary\n\
+                 X0, 1, 3, 0.\n*Cload, op=New\n*Dload, op=New\n** Name: Pressure-1\n*Dload\n\
+                 {pressure}*Section print, Surface=Cut, Name=Cut\nSOF, SOM\n"
+            ),
+        ))
+        .expect("the deck as those programs write it solves");
+        assert_eq!(written.displacement, plain.displacement);
+        assert_eq!(written.reaction, plain.reaction);
+        let ignored: Vec<&str> = written
+            .ignored
+            .iter()
+            .map(|(card, _)| card.as_str())
+            .collect();
+        assert!(ignored.contains(&"*SECTION PRINT"), "{ignored:?}");
+    }
+
     /// G1: a quadratic bar hanging under its own weight has the exact quadratic field
     /// u = (k (L x - x^2 / 2) - nu k (y^2 + z^2) / 2, -nu k (L - x) y, -nu k (L - x) z),
     /// k = rho g / E, with stress rho g (L - x) along x and none else. Given that field on its
@@ -3151,7 +3343,7 @@ mod tests {
             let m: [f64; 3] = std::array::from_fn(|c| (corners[a][c] + corners[b][c]) / 2.0);
             points.push([m[0], m[1], m[2] + kappa * m[0] * m[2]]);
         }
-        let gravity = volume_forces(&points, [0.0, 0.0, -1.0], &volume_samples(10));
+        let gravity = volume_forces(&points, |_| [0.0, 0.0, -1.0], &volume_samples(10));
         let total: f64 = gravity.iter().map(|force| force[2]).sum();
         close(total, -(1.0 / 6.0 + kappa / 24.0), 1e-15, "curved volume");
         let mut resultant = [0.0; 3];
@@ -3206,7 +3398,7 @@ mod tests {
                     close(total, want[c], 1e-15, &format!("HEX{width} P{}", side + 1));
                 }
             }
-            let gravity = volume_forces(&points, [0.0, 0.0, -1.0], &volume_samples(width));
+            let gravity = volume_forces(&points, |_| [0.0, 0.0, -1.0], &volume_samples(width));
             let volume: f64 = -gravity.iter().map(|force| force[2]).sum::<f64>();
             close(volume, 1.0, 1e-15, "unit cube");
         }
@@ -3236,7 +3428,7 @@ mod tests {
             for value in closed {
                 close(value, 0.0, 1e-14, &format!("HEX{width} closed surface"));
             }
-            let gravity = volume_forces(&points, [0.0, 0.0, -1.0], &volume_samples(width));
+            let gravity = volume_forces(&points, |_| [0.0, 0.0, -1.0], &volume_samples(width));
             let volume: f64 = -gravity.iter().map(|force| force[2]).sum::<f64>();
             assert!(volume > 1.0, "HEX{width}: {volume}");
             close(flux / 3.0, volume, 1e-14, &format!("HEX{width} volume"));

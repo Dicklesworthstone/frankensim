@@ -33,5 +33,9 @@ Its coordinates are written in eight columns, so they are the Abaqus deck's roun
 3e-17 m. The test `the_nastran_example_gives_the_answer_of_the_abaqus_one` holds its
 displacements to the Abaqus deck's within 1e-9 of the largest.
 
+Decks from FreeCAD's and PrePoMax's CalculiX writers are read as they stand, when they hold one
+static step on solid elements: supports, forces, pressures, gravity, a rotation (`CENTRIF`) and
+temperatures. Contact, ties, shells, beams and plasticity are refused by name.
+
 The cards the command reads and the cards it refuses are listed in `crates/fs-cli/CONTRACT.md`,
 under `static-deck`.

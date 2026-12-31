@@ -218,6 +218,18 @@ pub enum FeMechanicalCondition {
         /// Force per volume.
         value: f64,
     },
+    /// Steady rotation (`*DLOAD`, label `CENTRIF`): an acceleration of
+    /// `speed_squared` times the distance from the axis, away from it.
+    Centrifugal {
+        /// Element number or element-set label.
+        set_name: String,
+        /// Square of the angular speed, in radians per unit time squared.
+        speed_squared: f64,
+        /// A point on the axis.
+        point: [f64; 3],
+        /// Direction of the axis, as written; the decks' programs expect a unit vector.
+        axis: [f64; 3],
+    },
 }
 
 /// The eigenvalue request of a `*FREQUENCY` step: how many modes, and the frequencies of
@@ -460,6 +472,19 @@ fn hash_fe_model(domain: &str, model: &FeModel) -> ContentHash {
                 hash_str(&mut hasher, set_name);
                 hash_f64(&mut hasher, *value);
             }
+            FeMechanicalCondition::Centrifugal {
+                set_name,
+                speed_squared,
+                point,
+                axis,
+            } => {
+                hasher.update(&[5]);
+                hash_str(&mut hasher, set_name);
+                hash_f64(&mut hasher, *speed_squared);
+                for component in point.iter().chain(axis) {
+                    hash_f64(&mut hasher, *component);
+                }
+            }
         }
     }
 
@@ -700,6 +725,38 @@ enum Block {
     },
 }
 
+impl Block {
+    /// The kind of condition its data lines give, when they give one that a later card with
+    /// OP=NEW would take away.
+    fn condition(&self) -> Option<&'static str> {
+        match self {
+            Block::Boundary => Some("BOUNDARY"),
+            Block::Temperature { initial: false } => Some("TEMPERATURE"),
+            Block::Film => Some("FILM"),
+            Block::Dflux => Some("DFLUX"),
+            Block::Cflux => Some("CFLUX"),
+            Block::Cload => Some("CLOAD"),
+            Block::Dload => Some("DLOAD"),
+            Block::SurfaceLoad { card } => Some(family(card)),
+            _ => None,
+        }
+    }
+}
+
+/// The card whose OP=NEW takes a condition of `card` away: a load on a surface counts with the
+/// loads on element faces, since the decks' programs differ on whether one removes the other.
+fn family(card: &str) -> &'static str {
+    match card {
+        "TEMPERATURE" => "TEMPERATURE",
+        "FILM" | "SFILM" => "FILM",
+        "DFLUX" | "DSFLUX" => "DFLUX",
+        "CFLUX" => "CFLUX",
+        "CLOAD" => "CLOAD",
+        "DLOAD" | "DSLOAD" => "DLOAD",
+        _ => "BOUNDARY",
+    }
+}
+
 /// The keywords a `*PART` or an `*INSTANCE` may hold: its mesh, sets, sections and surfaces.
 /// Supports, loads, materials and steps belong to the model.
 const IN_PART: [&str; 8] = [
@@ -778,6 +835,10 @@ struct AbaqusReader {
     scope: Option<Scope>,
     /// A `*DLOAD` GRAV with no element set, which loads every element.
     gravity_on_all: bool,
+    /// The kinds of condition ([`family`]) with a data line so far, and those whose cards in
+    /// this step began with OP=NEW.
+    conditions: BTreeSet<&'static str>,
+    renewed: BTreeSet<&'static str>,
 }
 
 /// The translation and then the rotation an instance's lines give its nodes.
@@ -1022,6 +1083,21 @@ impl AbaqusReader {
             .map_or(name, |id| id.to_string())
     }
 
+    /// Whether this card's OP takes away conditions given above it. OP=NEW takes away none when
+    /// the deck gave none of its kind before, or when the step's cards of its kind began with
+    /// OP=NEW: PrePoMax opens each kind with one such card, Abaqus/CAE marks every card with it.
+    fn removes_earlier(&mut self, keyword: &Keyword) -> bool {
+        let kind = family(&keyword.name);
+        match keyword.label("OP").as_deref() {
+            None | Some("MOD") => false,
+            Some("NEW") if self.renewed.contains(kind) || !self.conditions.contains(kind) => {
+                self.renewed.insert(kind);
+                false
+            }
+            Some(_) => true,
+        }
+    }
+
     fn keyword(&mut self, line: &str, at: usize) -> Result<(), IoError> {
         if self.element.is_some() {
             return Err(malformed(
@@ -1187,7 +1263,7 @@ impl AbaqusReader {
                 }
             },
             "TEMPERATURE" => {
-                if keyword.label("OP").is_some_and(|op| op != "MOD") {
+                if self.removes_earlier(&keyword) {
                     self.unsupported("*TEMPERATURE, OP=NEW");
                     Block::Skip
                 } else if self.admit(&keyword, &["OP"]) {
@@ -1233,7 +1309,7 @@ impl AbaqusReader {
                 Block::Skip
             }
             "BOUNDARY" => {
-                if keyword.label("OP").is_some_and(|op| op != "MOD") {
+                if self.removes_earlier(&keyword) {
                     self.unsupported("*BOUNDARY, OP=NEW");
                     Block::Skip
                 } else if keyword
@@ -1252,7 +1328,7 @@ impl AbaqusReader {
                 }
             }
             "FILM" | "DFLUX" | "CFLUX" | "CLOAD" | "DLOAD" => {
-                if keyword.label("OP").is_some_and(|op| op != "MOD") {
+                if self.removes_earlier(&keyword) {
                     self.unsupported(format!("*{}, OP=NEW", keyword.name));
                     Block::Skip
                 } else if self.admit(&keyword, &["OP"]) {
@@ -1269,6 +1345,9 @@ impl AbaqusReader {
             }
             "STEP" | "END STEP" => {
                 self.supported(&format!("*{}", keyword.name));
+                if keyword.name == "STEP" {
+                    self.renewed.clear();
+                }
                 // NLGEOM with no value, or with any value but NO, asks for
                 // large displacements; a linear static solve cannot honour it.
                 if keyword.name == "STEP"
@@ -1399,7 +1478,7 @@ impl AbaqusReader {
                 Block::Surface { name }
             }
             "DSLOAD" | "SFILM" | "DSFLUX" => {
-                if keyword.label("OP").is_some_and(|op| op != "MOD") {
+                if self.removes_earlier(&keyword) {
                     self.unsupported(format!("*{}, OP=NEW", keyword.name));
                     Block::Skip
                 } else if self.admit(&keyword, &["OP"]) {
@@ -1425,6 +1504,7 @@ impl AbaqusReader {
     /// Read one data line into the block it belongs to.
     fn data(&mut self, line: &str, at: usize) -> Result<(), IoError> {
         let mut block = std::mem::replace(&mut self.block, Block::Skip);
+        self.conditions.extend(block.condition());
         let read = self.read(&mut block, line, at);
         self.block = block;
         read
@@ -1921,6 +2001,20 @@ impl AbaqusReader {
                             number(5, "*DLOAD GRAV direction z")?,
                         ],
                     },
+                    "CENTRIF" => FeMechanicalCondition::Centrifugal {
+                        set_name,
+                        speed_squared: number(2, "*DLOAD CENTRIF square of the angular speed")?,
+                        point: [
+                            number(3, "*DLOAD CENTRIF axis point x")?,
+                            number(4, "*DLOAD CENTRIF axis point y")?,
+                            number(5, "*DLOAD CENTRIF axis point z")?,
+                        ],
+                        axis: [
+                            number(6, "*DLOAD CENTRIF axis direction x")?,
+                            number(7, "*DLOAD CENTRIF axis direction y")?,
+                            number(8, "*DLOAD CENTRIF axis direction z")?,
+                        ],
+                    },
                     "BX" | "BY" | "BZ" => FeMechanicalCondition::BodyForce {
                         set_name,
                         dof: match label.as_str() {
@@ -2145,6 +2239,8 @@ pub fn parse_abaqus_inp(input: &str) -> Result<(Quarantined<FeModel>, InpBdfRece
         instances: BTreeMap::new(),
         scope: None,
         gravity_on_all: false,
+        conditions: BTreeSet::new(),
+        renewed: BTreeSet::new(),
     };
     let mut keyword: Option<(usize, String)> = None;
     for (index, raw_line) in input.lines().enumerate() {
@@ -4141,14 +4237,76 @@ NT
         assert_ne!(hash(heated), hash(&heated.replace("*STEP\n", initial)));
     }
 
+    /// OP=NEW takes away what earlier steps gave. In the one step of a deck there is nothing to
+    /// take away, so its cards read as without it: each kind opened with an empty card, as
+    /// PrePoMax writes it, or every card marked, as Abaqus/CAE does. Where something of the kind
+    /// stands above it, the card is named and not read.
+    #[test]
+    fn op_new_reads_as_op_mod_where_nothing_stands_before_it() {
+        let deck = |step: &str| {
+            model(&format!(
+                "*NODE, NSET=ALL\n1, 0., 0., 0.\n2, 1., 0., 0.\n3, 0., 1., 0.\n4, 0., 0., 1.\n\
+                 *ELEMENT, TYPE=C3D4, ELSET=BODY\n1, 1, 2, 3, 4\n{step}*END STEP\n"
+            ))
+        };
+        let plain = deck(
+            "*STEP\n*STATIC\n*BOUNDARY\n1, 1, 3\n*BOUNDARY\n2, 2\n*CLOAD\n4, 3, -1.\n\
+             *DLOAD\nBODY, P2, 5.\n*TEMPERATURE\nALL, 50.\n",
+        );
+        let opened = deck(
+            "*STEP\n*STATIC\n*Boundary, op=New\n*BOUNDARY\n1, 1, 3\n*BOUNDARY\n2, 2\n\
+             *Cload, op=New\n*Dload, op=New\n*CLOAD\n4, 3, -1.\n*DLOAD\nBODY, P2, 5.\n\
+             *Temperature, op=New\n*TEMPERATURE\nALL, 50.\n",
+        );
+        let marked = deck(
+            "*STEP\n*STATIC\n*BOUNDARY, OP=NEW\n1, 1, 3\n*BOUNDARY, OP=NEW\n2, 2\n\
+             *CLOAD, OP=NEW\n4, 3, -1.\n*DLOAD, OP=NEW\nBODY, P2, 5.\n\
+             *TEMPERATURE, OP=NEW\nALL, 50.\n",
+        );
+        for new in [&opened, &marked] {
+            assert_eq!(new.mechanical, plain.mechanical);
+            assert_eq!(new.temperatures, plain.temperatures);
+            assert!(
+                new.unsupported_cards.is_empty(),
+                "{:?}",
+                new.unsupported_cards
+            );
+        }
+        assert_eq!(plain.mechanical.len(), 6);
+        // A support given with the model, a load of an earlier step, and one of this step under
+        // a card without OP=NEW.
+        for (card, step) in [
+            (
+                "*BOUNDARY, OP=NEW",
+                "*BOUNDARY\n1, 1, 3\n*STEP\n*STATIC\n*BOUNDARY, OP=NEW\n2, 2\n",
+            ),
+            (
+                "*DLOAD, OP=NEW",
+                "*STEP\n*STATIC\n*DLOAD, OP=NEW\nBODY, P2, 5.\n*END STEP\n\
+                 *STEP\n*STATIC\n*DLOAD, OP=NEW\nBODY, P1, 5.\n",
+            ),
+            (
+                "*CLOAD, OP=NEW",
+                "*STEP\n*STATIC\n*CLOAD\n4, 3, -1.\n*CLOAD, OP=NEW\n4, 2, -1.\n",
+            ),
+        ] {
+            let model = deck(step);
+            assert_eq!(model.unsupported_cards.get(card), Some(&1), "{card}");
+            assert_eq!(
+                model.mechanical.len(),
+                if card.starts_with("*B") { 3 } else { 1 }
+            );
+        }
+    }
+
     /// The linear static subset: isotropic elasticity, supports by degree of
-    /// freedom or by type, forces, pressures on faces, gravity and body
+    /// freedom or by type, forces, pressures on faces, gravity, rotation and body
     /// forces, and the step's procedure; rotations, moments and the parts of
     /// cards it does not take are named in the census.
     #[test]
     fn abaqus_static_supports_and_loads_are_read() {
         use FeMechanicalCondition::{
-            BodyForce, ConcentratedForce, Displacement, Gravity, Pressure,
+            BodyForce, Centrifugal, ConcentratedForce, Displacement, Gravity, Pressure,
         };
         let model = model(
             "*NODE, NSET=ALL\n1, 0., 0., 0.\n2, 1., 0., 0.\n3, 0., 1., 0.\n4, 0., 0., 1.\n\
@@ -4160,7 +4318,8 @@ NT
              *STEP, NLGEOM\n*STATIC\n0.1, 1.\n\
              *CLOAD\n4, 3, -100.\n4, 5, 2.\n\
              *DLOAD\nBODY, P2, 1.5E6\nBODY, GRAV, 9.81, 0., 0., -1.\n1, BY, 3.\n\
-             BODY, CENTRIF, 10., 0., 0., 0., 0., 0., 1.\n\
+             BODY, CENTRIF, 10., 1., 2., 3., 0., 0., 1.\n\
+             BODY, CORIO, 10., 0., 0., 0., 0., 0., 1.\n\
              *END STEP\n",
         );
         assert_eq!(model.materials[0].young_modulus, Some(2.1e11));
@@ -4203,6 +4362,12 @@ NT
                     dof: 2,
                     value: 3.0
                 },
+                Centrifugal {
+                    set_name: "BODY".into(),
+                    speed_squared: 10.0,
+                    point: [1.0, 2.0, 3.0],
+                    axis: [0.0, 0.0, 1.0]
+                },
             ]
         );
         // Degree of freedom 11 on the same line is a temperature.
@@ -4229,7 +4394,7 @@ NT
                 ("*BOUNDARY (not displacement or temperature)".to_owned(), 1),
                 ("*BOUNDARY (rotation)".to_owned(), 3),
                 ("*CLOAD (moment)".to_owned(), 1),
-                ("*DLOAD, CENTRIF".to_owned(), 1),
+                ("*DLOAD, CORIO".to_owned(), 1),
                 ("*ELASTIC (temperature table)".to_owned(), 1),
             ])
         );

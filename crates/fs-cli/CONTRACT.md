@@ -10881,12 +10881,22 @@ which is Abaqus's selectively reduced `C3D8`, and `HexElasticProblem` (serendipi
   rotations those types hold are named as without effect;
 - `*CLOAD` forces on degrees of freedom 1 to 3;
 - `*DLOAD` pressures `P1` to `P4` on a tetrahedron and `P1` to `P6` on a hexahedron (its faces
-  S1 to S6 as Abaqus numbers them), `GRAV` and the body forces `BX`, `BY` and `BZ`.
+  S1 to S6 as Abaqus numbers them), `GRAV`, the body forces `BX`, `BY` and `BZ`, and `CENTRIF`:
+  a steady rotation about an axis, given as the square of the angular speed in radians per unit
+  of time, a point on the axis and its unit direction. It pulls each piece of the undeformed part
+  away from the axis with density times that square times the distance. How the pull grows as the
+  part stretches, and the change it makes to the stiffness, are not in a linear static step.
 
 These loads become nodal forces by quadrature that is exact for the element's own shape
 functions: a degree-5 rule on the tetrahedron and a degree-4 rule on its face, and 4 x 4 x 4
 Gauss points in a hexahedron and 3 x 3 on its face. Curved quadratic elements are included. A
-pressure pushes into the face, as in Abaqus.
+pressure pushes into the face, as in Abaqus. A rotation's pull grows with position, so its rule is
+exact on elements with straight edges and very nearly so on curved ones.
+
+`OP=NEW` stands where it takes nothing away, as in the one step of a deck from PrePoMax or
+Abaqus/CAE (`fs-io`'s contract has the rule), and `*SECTION PRINT` is an output request.
+`decks_as_prepomax_and_freecad_write_them_have_the_plain_decks_answer` holds both to the plain
+deck's answer, bit for bit.
 
 A deck as Abaqus/CAE writes it, its mesh in a `*PART` placed by `*INSTANCE`s, its sets named
 through the instance and its pressures on `*SURFACE`s by `*DSLOAD`, is solved as the flat model
@@ -10920,11 +10930,13 @@ supports that held it fully: E alpha dT over the largest section of the box that
 
 Any other card that could change the answer is refused by name. That covers other elements, a
 second step, `NLGEOM`, a temperature table, `*PLASTIC`, moments, heat loads, temperatures read
-from a file (`*TEMPERATURE, FILE=`), with `OP=NEW` or through a section, and, in a step that
+from a file (`*TEMPERATURE, FILE=`) or through a section, `OP=NEW` after a condition it would
+take away, and, in a step that
 changes temperatures, an expansion that is not isotropic or constant. A `*FREQUENCY` step is
 refused and pointed to `frequency-deck`. The command also refuses:
 
-- a `GRAV` direction that is not a unit vector;
+- a `GRAV` direction or a `CENTRIF` axis that is not a unit vector, and a `CENTRIF` square below
+  zero;
 - one node held at two displacements;
 - a node or element set the deck does not define;
 - supports that leave the part free to move, which fs-solid reports as rigid modes.
