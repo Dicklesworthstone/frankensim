@@ -14,6 +14,7 @@ test("G3. A stereo clock belongs only to the Concert front pair",()=>{
   assert.throws(()=>checkRecording(h,m,0),/channel/);
   h.setBigUint64(18,mono|1n<<41n);
   checkRecording(h,m,0);
+  checkRecording(h,{...m,front:"pair"},0);
   assert.throws(()=>checkRecording(h,m,2),/channel/);
   assert.throws(()=>checkRecording(h,{...m,front:undefined},0),/channel/);
   assert.throws(()=>checkRecording(h,{...m,samples:m.samples-1},0),/clock/);

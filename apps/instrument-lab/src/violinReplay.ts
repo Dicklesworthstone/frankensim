@@ -31,7 +31,10 @@ export type Meta={material?:"gold-14k-px0314";tuning?:number[];density?:number;p
   source:[number,number,number];seats:number[][];steel:boolean;scale:number;concert?:boolean;player?:string;
   graduation?:{scan:string;nodes:Record<string,number[]>;bridgeDepth?:number[]};
   sleeve?:{string:number;distance:number;mass:number};
-  front?:"ortf";capsules?:{point:number[];axis:number[]}[]};
+  // Two cardioids at an angle in the first room, or the pair of the recital's
+  // hall, which also has a platform and seats.
+  front?:"ortf"|"pair";capsules?:{point:number[];axis?:number[]}[];
+  platform?:[x0:number,x1:number,z0:number,z1:number];panelling?:number};
 type Detail={first:number;frames:Float32Array;slip:Int8Array;q:Int8Array;levels:Uint8Array};
 export type Field=Detail & {meta:Meta;shape:Float32Array;envelope:Float32Array;detail:PageWindow<Detail>;
   hands?:{at:(ms:number)=>Gesture|undefined;dispose:()=>void};
@@ -345,7 +348,7 @@ export function checkRecording(header:DataView,m:Meta,seat:number){
   // FLAC STREAMINFO packs sample rate, channels-1, bits-1 and sample count.
   // WebKit may round the reported duration to the end of the last frame.
   const info=header.getBigUint64(18);
-  const stereo=seat===0&&m.front==="ortf";
+  const stereo=seat===0&&!!m.front;
   if(header.getUint32(0)!==0x664c6143||(header.getUint8(4)&127)!==0||
     Number(info>>44n)!==m.rate||Number(info&0xfffffffffn)!==m.samples||
     Number((info>>41n)&7n)!==Number(stereo)||Number((info>>36n)&31n)!==15)

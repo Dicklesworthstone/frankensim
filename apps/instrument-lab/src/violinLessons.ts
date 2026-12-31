@@ -23,7 +23,7 @@ export const lessons:[number,string,string,number][]=[
   [181,"Across the middle string","In Concert, follow the first D on A. The bow rocks up to a high F sharp on E and back down to a low F sharp on D. Watch the load on A through both changes. In Matched · solid E, listen for where that middle voice falls away.",1],
   [197,"Rolling across three strings","Start on open D. Listen for F sharp on the A string and watch the bow reach the high D on E. Compare how long the bass lasts on each of the three rolls. Try Matched · solid E for a different attack.",5],
   [201,"Arpeggio II","The bow lingers over D, then rises to F sharp. Follow it rocking from the low pair of strings to the high pair. A reversal of the arrows under the top means energy is flowing back into the strings.",3],
-  [209,"The minor returns","The opening rhythm returns in D minor. Compare the pressure wave at the front row with the gallery. The radiation pattern stays the same, but sound reaches each seat by a different set of paths.",6],
+  [209,"The minor returns","The opening rhythm returns in D minor. Compare the pressure wave at the front with the seat farthest away. The radiation pattern stays the same, but sound reaches each seat by a different set of paths.",6],
   [241,"Triplets","The rolling figure now groups three notes to each bow. Listen for the accent at the turn and follow its three coloured notes in the bar below the stage.",0],
   [248,"A lift without a reversal","In Concert, follow the rising scale from G onto open D. Pin D and use Next crossing. The bow keeps moving through the brief lift. Switch to Bow & load and find where the player finally reverses on the high G.",1],
   [249,"The return","After a brief space the opening harmony returns. In the next bar compare the two Matched performances. Both follow the same bow and finger movements.",1],
@@ -167,13 +167,21 @@ export function score(f:Field,bar:number,t:number,v:number,chosen:number,draw:bo
   byId("travel").textContent=(Math.abs(v)<.001?"Bow at rest":(v<0?"←  ":"→  ")+Math.abs(v*100).toFixed(1)+" cm/s")+reading;
 }
 
+/** Where each recording of a take was heard. */
+export const places=(m:Meta)=>[m.front?"Front · stereo":"Front row",...(m.platform?["Floor","Balcony"]:["Gallery","Side box"])];
+
 export function plan(m:Meta,seat:number){
   const c=context("room"),{width:w,height:h}=c.canvas;
   const [a,b]=m.room, [sx,sy,sz]=m.source;
   const [mx,my,mz]=m.seats[seat]! as [number,number,number];
   const s=Math.min((w-30)/b,(h-30)/a),x=(v:number)=>w/2+(v-b/2)*s,y=(u:number)=>h/2+(u-a/2)*s;
   c.clearRect(0,0,w,h);c.fillStyle="#0a1015";c.strokeStyle="#637276";c.lineWidth=3;
-  c.fillRect(x(0),y(0),b*s,a*s);c.strokeRect(x(0),y(0),b*s,a*s);
+  c.fillRect(x(0),y(0),b*s,a*s);
+  if(m.platform){
+    const [x0,x1,z0,z1]=m.platform;
+    c.fillStyle="#2b2018";c.fillRect(x(z0),y(x0),(z1-z0)*s,(x1-x0)*s);
+  }
+  c.strokeRect(x(0),y(0),b*s,a*s);
   c.setLineDash([7,6]);
   for(const [axis,v] of [[0,0],[0,a],[1,0],[1,b]] as const){
     const image=[mx,my];image[axis]=2*v-image[axis]!;
@@ -185,17 +193,17 @@ export function plan(m:Meta,seat:number){
   c.setLineDash([]);c.strokeStyle="#f3c987";c.lineWidth=4;
   c.beginPath();c.moveTo(x(sy),y(sx));c.lineTo(x(my),y(mx));c.stroke();
   c.font="500 21px Inter, sans-serif";
-  const stereo=m.front==="ortf";
+  const stereo=!!m.front, names=places(m).map(name=>name.split(" ").at(-1)!);
   for(const [i,p] of [m.source,...m.seats].entries()){
     c.fillStyle=i===0?"#ffbf71":i===seat+1?"#7bedd3":"#89989d";
     c.beginPath();c.arc(x(p[1]!),y(p[0]!),8,0,Math.PI*2);c.fill();
-    c.fillText(["Violin",stereo?"Pair":"Front","Gallery","Box"][i]!,x(p[1]!)-23,y(p[0]!)+(i? -20:36));
+    c.fillText(["Violin",stereo?"Pair":"Front",...names.slice(1)][i]!,Math.max(x(0)+8,x(p[1]!)-23),y(p[0]!)+(i? -20:36));
   }
   // Pickups are too close to separate at this scale. Show the actual
   // look directions projected onto the room floor at each capsule.
   if(stereo&&seat===0){
     c.strokeStyle="#7bedd3";
-    for(const {point,axis} of m.capsules!){
+    for(const {point,axis} of m.capsules!)if(axis){
       c.beginPath();c.moveTo(x(point[1]!),y(point[0]!));
       c.lineTo(x(point[1]!-.7*axis[1]!),y(point[0]!-.7*axis[0]!));c.stroke();
     }
@@ -377,7 +385,7 @@ export function bandInspector(){
     const cycle=f.scope.cycle!;
     const a=cycle.spectrum(1+k),b=cycle.spectrum(12+seat);
     if(force===a&&pressure===b)return;
-    force=a;pressure=b;string=k;mic=seat;stereo=f.meta.front==="ortf";
+    force=a;pressure=b;string=k;mic=seat;stereo=!!f.meta.front;
     [a,b].forEach((bands,i)=>{
       const peak=Math.max(...bands),hz=(bands.indexOf(peak)+1)*25;
       const button=buttons[i]!;

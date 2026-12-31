@@ -3,7 +3,7 @@ import type {start} from "./violinStage";
 import type {Layer} from "./celloHands";
 import type {Gesture} from "./celloPlayer";
 import {barEnd,catalog,field,recording,palette,names,transferTime,volumeFlow,type Field,type Cycle,type Meta} from "./violinReplay";
-import {bandInspector,compareD,exchange,plan,score,scopes,tour} from "./violinLessons";
+import {bandInspector,compareD,exchange,places,plan,score,scopes,tour} from "./violinLessons";
 import {resonances,powerText} from "./violinRadiation";
 import {timelineKeys} from "./handling";
 import {LineError,onLine,program} from "./insist";
@@ -707,10 +707,16 @@ function select(next:Take,cycle?:Cycle){
   seat.selectedIndex=mic;
   const metal=i===2;
   setup.value=String(metal?matchedWood():i);
-  const front=meta.seats[0]!;
-  const distance=Math.hypot(...meta.source.map((x,i)=>front[i]!-x));
-  seat.options[0]!.text=meta.front==="ortf"?"Front · stereo · "+distance.toFixed(2)+" m":"Front row · 2.1 m";
-  el("pressureLabel").textContent=mic===0&&meta.front==="ortf"?"Pressure · left mic":"Sound pressure";
+  places(meta).forEach((name,i)=>{
+    const distance=Math.hypot(...meta.source.map((x,j)=>meta.seats[i]![j]!-x));
+    seat.options[i]!.text=name+" · "+distance.toFixed(1)+" m";
+  });
+  el("pressureLabel").textContent=mic===0&&meta.front?"Pressure · left mic":"Sound pressure";
+  if(meta.concert)el("bowPlace").textContent=(1000*meta.station[0]!).toFixed(0);
+  if(meta.platform){
+    el("pickup").textContent="Two omnidirectional microphones stand half a metre apart and 2.4 m from the bridge, in a hall with the published size of the Great Hall of Mechanics Hall in Worcester, Massachusetts.";
+    el("others").textContent="The places on the floor and in the balcony each";
+  }
   press("gold",metal);
   el("alloy").hidden=!metal;
   if(catalog[2]){

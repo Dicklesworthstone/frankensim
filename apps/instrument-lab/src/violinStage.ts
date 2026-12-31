@@ -6,6 +6,7 @@ import {OrbitControls} from "three/examples/jsm/controls/OrbitControls.js";
 import {plate, varnishRows, bowModel, bridgeMap, recitalStage} from "./luthier";
 import {flex} from "./violinBridge";
 import {galleryLight} from "./violinLight";
+import {hallStage} from "./hallStage";
 import {rose,wavefront} from "./violinRadiation";
 import {liveHand,stance,stoppedPath,violinist,type HandStudy} from "./violinHands";
 import {palm,seatedHands,wristFrame,type Layer} from "./celloHands";
@@ -208,7 +209,7 @@ function batch(group:T.Group,movable:T.Mesh[]=[]){
   }
 }
 
-type Setup=Pick<Meta,"nut"|"bridge"|"radii"|"hair"|"station"|"sleeve"|"material"|"room"|"source"|"graduation">&{hand?:HandStudy};
+type Setup=Pick<Meta,"nut"|"bridge"|"radii"|"hair"|"station"|"sleeve"|"material"|"room"|"source"|"platform"|"panelling"|"graduation">&{hand?:HandStudy};
 async function finishPlates(){
   const pass=varnishRows();
   let start=performance.now();
@@ -707,7 +708,8 @@ type RendererAPI={createWebGPURendererClass(t:typeof import("three/webgpu"),opt:
 const [load]=Object.values(import.meta.glob<RendererAPI>("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 
 function auditorium(meta:Meta|Setup){
-  const room=recitalStage({size:meta.room,source:meta.source});
+  const {room:size,source,platform}=meta;
+  const room=platform?hallStage({size,source,platform,panelling:meta.panelling??0}):recitalStage({size,source});
   // The bakes never change. CanvasTexture tells the renderer to expect
   // new pixels every frame and prevents still-camera refinement.
   const bakes=new Map<T.CanvasTexture,T.Texture>();
@@ -729,12 +731,14 @@ function auditorium(meta:Meta|Setup){
       }
       const bake=new T.Texture(pixels);
       bake.colorSpace=original.colorSpace;bake.anisotropy=original.anisotropy;
+      bake.wrapS=original.wrapS;bake.wrapT=original.wrapT;bake.repeat.copy(original.repeat);
       bake.needsUpdate=true;bakes.set(original,bake);
     }
     p.material.map=bakes.get(original);
     if(!p.receiveShadow)p.material.color.setHex(0x827e86);
   }
-  const [width,length,height]=meta.room,[sx,sy,sz]=meta.source;
+  if(platform){batch(room);return room}   // with its own ceiling and seats
+  const [width,length,height]=size,[sx,sy,sz]=source;
   const ceiling=object(room,new T.PlaneGeometry(width,length),new T.MeshBasicMaterial({color:0x101622}));
   ceiling.position.set(width/2-sx!,height-sz!,length/2-sy!);
   ceiling.rotation.x=Math.PI/2;ceiling.castShadow=false;
@@ -799,7 +803,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   scene.traverse(child=>{if(child instanceof T.Mesh||child instanceof T.Line)objects++});
   // Size per-pipeline storage from the entire scene, counting even
   // mutually exclusive objects. Keep room for back faces and passes.
-  const capacity=2**Math.ceil(Math.log2(2*(objects+9))); // three dynamic anatomy surfaces, six room planes
+  const planes=meta.platform?16:6;
+  const capacity=2**Math.ceil(Math.log2(2*(objects+3+planes))); // three dynamic anatomy surfaces and the room
   canvas.dataset.drawBudget=objects+"/"+capacity;
   async function install(){
     const adapter=await requestAdapter();
@@ -827,9 +832,10 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
   }
   // The studio lifts the hall's dim walls. WebGL's tone curve takes them to
   // black, so give it brighter paint and a veil that starts behind the player.
+  // The plaster of the recital's hall is light enough as it is.
   function lightHall(){
     scene.fog=cinematic?null:new T.Fog(0x1d2742,2.5,9);
-    const paint=cinematic?new T.Color(0x827e86):new T.Color(2.6,1.75,.95);
+    const paint=cinematic?new T.Color(0x827e86):meta.platform?new T.Color(.62,.56,.55):new T.Color(2.6,1.75,.95);
     room?.traverse(p=>{
       if(p instanceof T.Mesh&&p.material.isMeshBasicMaterial&&p.material.map)p.material.color.copy(paint);
     });
@@ -894,7 +900,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTML
       // Fit the shadow cascades to the specimen in the analytical views.
       // Otherwise the smallest cascade covers metres of empty auditorium.
       const distance=camera.position.length();
-      const far=room?.visible?28:distance+.9;
+      const far=room?.visible?(meta.platform?48:28):distance+.9;
       const near=Math.max(.004,distance-.9);
       if(camera.near!==near||camera.far!==far){
         camera.near=near;camera.far=far;camera.updateProjectionMatrix();
