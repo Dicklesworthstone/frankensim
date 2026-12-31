@@ -378,8 +378,12 @@ def project(wet, vectors, parts, vents, interior_rule, *, volume, depth, ports_a
     return omega, solid, ports, xyz-origin, flux, neck
 
 
-def exterior(xyz, parts, vents, normal, poles, clearance, *, fluid=AIR):
-    """Seal the cutouts with projected area patches in the flux row order."""
+def exterior(xyz, parts, vents, normal, poles, clearance, *, spacing=None, fluid=AIR):
+    """Seal the cutouts with projected area patches in the flux row order.
+
+    With a spacing the poles lie one clearance below the skin instead of at
+    the given interior points, and waves may leave at any angle.
+    """
     area = []
     for nodes, tri in parts:
         if not area:
@@ -393,6 +397,8 @@ def exterior(xyz, parts, vents, normal, poles, clearance, *, fluid=AIR):
     normals = np.vstack(area)
     if normals.shape != xyz.shape:
         raise ValueError("Mismatched exterior coverage")
+    if spacing is not None:
+        return Exterior.from_skin(xyz, normals, fluid.speed, clearance, spacing), skin
     return Exterior.from_interior(xyz, normals, poles-origin, fluid.speed, clearance), skin
 
 

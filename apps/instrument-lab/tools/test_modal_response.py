@@ -213,6 +213,54 @@ class Motion(unittest.TestCase):
         with self.assertRaises(ValueError):
             outgoing_field(model, history, rays, rate, 72)
 
+    def test_g1_flexing_float_radiates_at_every_angle(self):
+        """A round float in sea water, moving in flexural patterns, against the spherical series."""
+        from scipy.special import eval_legendre, spherical_jn, spherical_yn
+        from radiating_surface import Exterior, delays
+        R, speed, density, rate = .5, 1500., 1025., 96000
+        count = 2400
+        z = 1-(2*np.arange(count)+1)/count
+        angle = np.pi*(3-np.sqrt(5))*np.arange(count)
+        r = np.sqrt(1-z*z)
+        unit = np.column_stack((r*np.cos(angle), r*np.sin(angle), z))
+        area = 4*np.pi*R*R/count
+        xyz, normals = R*unit, area*unit
+        ray = np.array([0., np.sin(.45), np.cos(.45)])  # clear of every nodal circle
+        order = np.array([0, 1, 2, 3, 4, 6])
+        flux = area*eval_legendre(order, z[:, None])
+        skin = Exterior.from_skin(xyz, normals, speed, .15, .15)
+        plain = Exterior(xyz, normals, (R-.15)*unit[::20], speed)
+        worst = {}
+        for name, surface in (("oblique", skin), ("normal", plain)):
+            error = []
+            for ka in (1., 2., 3., 4.):
+                omega = np.full(len(order), ka*speed/R)
+                for distance in (.8, 40.):
+                    receiver = distance*ray
+                    p, = surface.pressure_per_acceleration(omega, flux, xyz, [receiver], density)
+                    def hankel(x, derivative):
+                        return spherical_jn(order, x, derivative)-1j*spherical_yn(order, x, derivative)
+                    exact = (-density*R/ka*hankel(ka*distance/R, False)/hankel(ka, True)
+                             * eval_legendre(order, np.cos(.45)))
+                    error.append(20*np.log10(abs(p/exact)))
+                    if name == "oblique":
+                        # The retarded kernel is the same law, sampled in time.
+                        offset = receiver-xyz
+                        path = np.linalg.norm(offset, axis=1)
+                        gain, time = 1/(4*np.pi*path), (path-distance+R)*rate/speed
+                        h = surface.impulse(time, gain, offset/path[:, None], 1/path, flux, delays, rate)
+                        single = delays(time, gain, flux)
+                        h[:len(single)] += single
+                        sampled = density*(np.exp(-1j*omega[0]*np.arange(len(h))/rate) @ h)
+                        np.testing.assert_allclose(sampled*np.exp(1j*ka), p, atol=.01*abs(p).max())
+            worst[name] = abs(np.array(error)).max(axis=0)
+        self.assertLess(worst["oblique"].max(), 1.)
+        self.assertGreater(worst["normal"][:5].max(), 2.)  # the sixth also leaks between patterns
+        wide = skin.outgoing(np.geomspace(1e-3, 1e9, 200))
+        self.assertTrue(np.all(wide.real > 0) and np.all(wide.imag > 0))
+        with self.assertRaises(ValueError):
+            Exterior.from_skin(xyz, normals, speed, 0., .15)
+
     def test_signed_shaft_work_and_radiation_budget(self):
         torque = np.array([[2., 1.], [-2., -1.]])
         speed = torque*[3., -1.]

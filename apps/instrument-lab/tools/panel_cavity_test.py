@@ -67,6 +67,18 @@ class PanelCavity(unittest.TestCase):
             loss = (4000*36+9e4*1200*dv)/(mass*omega)
             row, = vary_thickness(basis, edges, q, np.array([dv]), lambda k, _: card[k])
             np.testing.assert_allclose(row, [omega, loss, 1/np.sqrt(mass)], rtol=1e-13)
+            # Turn the sheet, its motion and its fibres together: nothing
+            # may change. Turn the fibres alone and the soft axis works.
+            for angle in (np.pi/2, .6):
+                c, s = np.cos(angle), np.sin(angle)
+                turn = np.array([[c, -s, 0.], [s, c, 0.], [0., 0., 1.]])
+                same, = vary_thickness(basis, edges @ turn[:2, :2].T, np.einsum("ij,tvjm->tvim", turn, q),
+                                       np.array([dv]), lambda k, _: card[k], (-s, c))
+                np.testing.assert_allclose(same, row, rtol=1e-12)
+            soft, = vary_thickness(basis, edges, q, np.array([dv]), lambda k, _: card[k], (1., 0.))
+            np.testing.assert_allclose(soft[0], np.sqrt((4000**2+1e9*dv/(1-.3**2/12))/mass), rtol=1e-13)
+        with self.assertRaises(ValueError):
+            vary_thickness(basis, edges, q, np.array([0.]), lambda k, _: card[k], (1., 1.))
 
     def test_g1_conveyor_cable_and_fibre_tow(self):
         # A symmetric cable carries a block at the midpoint. Choose kL/2

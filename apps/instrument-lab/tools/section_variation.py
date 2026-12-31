@@ -3,7 +3,7 @@ import numpy as np
 from scipy.linalg import eigh
 
 
-def vary_thickness(basis, edges, q, dv, get):
+def vary_thickness(basis, edges, q, dv, get, grain=(0., 1.)):
     """Reproject a bonded orthotropic sheet after a change of gauge.
 
     Applications include a tapered cooling fin, a laminated access cover
@@ -11,21 +11,30 @@ def vary_thickness(basis, edges, q, dv, get):
     angular frequency, damping rate (both 1/s) and any signed observations.
     Per triangle supply edges from vertex zero (two rows in metres), q
     (three vertices, XYZ translations per mode) and the signed change in
-    volume dv in m³. Material axis 1 is Y, axis 2 is X. Use the same SI
-    property card as the original sheet.
+    volume dv in m³. Material axis 1 is the unit XY vector grain, axis 2
+    lies across it. Use the same SI property card as the original sheet.
 
     Only translations are available. Update consistent mass, membrane
     stiffness and structural loss, keeping bending and rotary terms fixed.
     """
+    along = np.asarray(grain, float)
+    if along.shape != (2,) or not np.isclose(along @ along, 1., atol=1e-9):
+        raise ValueError("Expected a unit grain direction in the sheet")
     rho = get("density", "kg/m^3")
     # Consistent triangle mass. Integrals of barycentric products
     # are area/6 at the same vertex and area/12 across an edge.
     total = q.sum(axis=1)
     dm = rho/12*(np.einsum("tfcm,tfcn,t->mn", q, q, dv, optimize=True)
                  + np.einsum("tcm,tcn,t->mn", total, total, dv, optimize=True))
-    # Grain along Y, transverse X, engineering shear.
+    # Strain along and across the grain, engineering shear.
     grad = np.einsum("tab,tbcm->tacm", np.linalg.inv(edges), q[:, 1:, :2]-q[:, :1, :2])
-    strain = np.stack((grad[:, 1, 1], grad[:, 0, 0], grad[:, 0, 1]+grad[:, 1, 0]), axis=1)
+    across = np.array([along[1], -along[0]])
+
+    def part(a, b):
+        return np.einsum("a,tacm,c->tm", a, grad, b)
+
+    strain = np.stack((part(along, along), part(across, across),
+                       part(across, along)+part(along, across)), axis=1)
 
     def change(form):
         return np.einsum("tam,ab,tbn,t->mn", strain, form, strain, dv, optimize=True)

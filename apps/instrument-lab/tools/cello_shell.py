@@ -40,6 +40,7 @@ class ShellMesh:
     cavity_limit: float = CAVITY_LIMIT  # rad/m, also used for plug mass matching
     upper_hz: float | None = 5000.  # band kept with a frame. None: as far as the shell's basis
     fastening: float = 0.  # energy lost per second in joints and mountings [1/s]
+    oblique: bool = False  # poles one clearance below the skin, waves leaving at any angle
 
 
 # Fitted, not measured on this cello: the loss factors of one measured cello
@@ -369,9 +370,13 @@ def exterior(xyz, mesh=DEFAULT):
     parts = list(geometry(source))
     outside = [(nodes, tri) for _, nodes, tri, face in parts if face]
     top = [(nodes, tri) for name, nodes, tri, _ in parts if name.startswith("top-")]
-    points, _ = cavity_points(source, step=mesh.pole_step, rib_nodes=mesh.rib_nodes)
+    points = spacing = None
+    if mesh.oblique:
+        spacing = mesh.pole_step
+    else:
+        points, _ = cavity_points(source, step=mesh.pole_step, rib_nodes=mesh.rib_nodes)
     return enclosure.exterior(xyz, outside, vent_layout(top, mesh), [0., -1., 0.],
-                              points, mesh.clearance)
+                              points, mesh.clearance, spacing=spacing)
 
 
 def modes(path, wires, elements=None, metal=None, *, lined=False, matched=False, mesh=DEFAULT,
