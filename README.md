@@ -608,8 +608,9 @@ stiffer plate. That bracket has 12.26, 12.43 and 12.60 J on the same three grids
 Its steps do not shrink, so the report gives no estimate: members four cells wide
 are still too coarse for one. With 64 steps on a grid twice as fine, members of at
 least 0.09375 m, six cells, give 12.29, 12.39 and 12.42 J at 64, 128 and 256 cells:
-about 12.45 J, give or take 0.03 J. A width below two cells is refused, with the mesh level that would
-resolve it.
+about 12.45 J, give or take 0.03 J, or 18.5 to 19.1 % above the limit. That study is
+[bracket-2d-member-width.fsim](examples/marquee/bracket-2d-member-width.fsim); it takes a minute or
+a few. A width below two cells is refused, with the mesh level that would resolve it.
 
 The `bracket-*` variants add a projected hard-area mode, sampled
 von Mises limits, protected regions and independent load families. Each run
