@@ -7,9 +7,11 @@ that plays them. They are compiled into one program. A server ran it for the pie
 trumpet yourself.
 
 Nothing in the sound is recorded, sampled, equalised or corrected. The recording named on the page decided the notes, their times, how
-strongly each is played against its neighbours and how the long ones swell. It did not decide the tone, the level or the tuning, with three
-exceptions that are named below: six passing notes, how light or heavy the lips are on nineteen quick ones and three low Fs, and how they
-change during five notes.
+strongly each is played against its neighbours and how the long ones swell. It decided nothing about the level or the tuning as a whole, and
+about the tone only what is named below. Five passing notes follow its pitch and brightness, and one short high F its pitch. The weight of
+the lips on nineteen quick notes and five low Fs, and its course during five notes, follow its tone. And where listeners chose between two
+ways of playing or two places in the church, its tone was what they compared: that settled the breath, the church, the seat where the page
+opens, and the lips of the opening call.
 
 ## What to look for
 
@@ -82,8 +84,8 @@ weight. During the piece the pressure of the air inside pushes on each shape, an
 | Bell from the bow to the rim | 185 g | 295 g |
 | The bell sliding on its braces | 590 Hz | 398 Hz |
 | Next rings | 3,640 and 6,231 Hz | 2,455 and 4,202 Hz |
-| Rim's travel on the piece's held D (587 Hz), rms | 6.4 µm | 0.7 µm |
-| Rim's travel on its held low F (349 Hz), rms | 1.6 µm | 3.2 µm |
+| Rim's travel on the piece's held Ds (587 Hz), rms | 7.5 µm | 0.8 µm |
+| Rim's travel on its held low Fs (349 Hz), rms | 1.6 µm | 3.4 µm |
 | Moving mass of a piston | 45 g | 70 g |
 | Piston half way down and half way up after the finger starts | 14 and 20 ms | 16 and 25 ms |
 
@@ -93,14 +95,15 @@ others measured (J. Acoust. Soc. Am. 138, 2015). Both metals have the same shape
 thickness, braces, springs and loss, so that only the numbers of the metal differ.
 
 Measured on steady notes blown more softly than the piece, the metal changes the pitch by less than a cent, and the whole sound by 0.4 dB
-at the most. In the piece the brass bell takes 0.8 to 1.6 dB more than the gold one from the harmonics of a held D above the sixth. On the
-other held notes no harmonic up to the eighteenth differs by more than 1 dB. That is a small difference, and it is what these equations
-give. The page does not enlarge it.
+at the most. In the piece the brass bell takes about 0.5 to 1.5 dB more than the gold one from the harmonics of a held D above the sixth,
+more the higher they lie. On the other notes over 0.45 s no harmonic up to the eighteenth differs by more than 1 dB. That is a small
+difference, and it is what these equations give. The page does not enlarge it.
 
 A trumpet of solid gold would weigh about 1.7 kg and not 1.1 kg, an estimate from the drawn parts. The left arm would carry that. The
-silver plating of the brass trumpet is drawn and not solved, and so are the enamel plate in the tuning slide's brace and the engraving. How the two metals pass heat and how rough they are changes nothing that
-can be heard here, and that is left out. Only motions that are the same all round the bell are solved. The rim can also bend into an oval,
-and a bell that is not perfectly round would excite that. It is missing.
+silver plating of the brass trumpet is drawn and not solved, and so are the enamel plate in the tuning slide's brace and the engraving.
+How the two metals pass heat and how rough they are changes nothing that can be heard here, and that is left out. Only motions that are
+the same all round the bell are solved. The rim can also bend into an oval, and a bell that is not perfectly round would excite that. It
+is missing.
 
 ## The solve
 
@@ -116,14 +119,15 @@ One run of 80.6 s starts from rest and takes 192,000 steps a second. It holds:
 
 ## Beside a trumpet in a dead room
 
-The University of Iowa recorded a Bach Stradivarius 37 in an anechoic chamber, every semitone at two loudnesses, mezzo-forte and
-fortissimo, with one microphone 1.5 m away (theremin.music.uiowa.edu, Electronic Music Studios). No church and no organ stand between
+The University of Iowa recorded a Bach Stradivarius 37 in an anechoic chamber, every semitone at three loudnesses, with one microphone 1.5 m
+away (theremin.music.uiowa.edu, Electronic Music Studios). Mezzo-forte and fortissimo are used here. No church and no organ stand between
 that trumpet and the listener, so the solved tone can be checked against it. A bell sends its high harmonics ahead in a beam. That beam
 was solved for this bell in open air and taken out of the recorded notes, for a microphone straight ahead. Which way it stood is not
 stated, but the recorded notes carry the marks of the beam as it is within about 10 degrees of the axis.
 
-Each of the 53 held notes of the tune was then set beside the recorded note of the same name, at the loudness that comes nearest. In the
-middle case that is louder than the recorded fortissimo, by a little more than the whole step that leads there from mezzo-forte. Over the
+Each of the tune's 53 notes of 0.25 s and more, the trills left out, was then set beside the recorded note of the same name, at the loudness
+that comes nearest. In the middle case that is louder than the recorded fortissimo, by 1.2 to 1.6 times the step that leads there from
+mezzo-forte, depending on how many harmonics are counted. No such note was recorded: each harmonic is carried on along that step. Over the
 first twelve harmonics they differ by 2.0 dB (rms, in the middle case; harmonics more than 45 dB under the strongest count a fifth). The
 recorded trumpet's own notes differ by 1.3 dB from one semitone to the next, and by 2.1 dB over three semitones.
 
@@ -133,7 +137,8 @@ in any one place were tried, and none of them takes this away. In gold the diffe
 
 The page draws this in **Tone**, there as it was recorded, with the beam in both. Its films keep eleven harmonics of each note. Over
 those the solved trumpet and the real one differ by 2.2 dB in brass and by 2.3 dB in gold, and notes of the real one three semitones apart
-by 2.0 dB. In the air that cannot steepen the difference is 7.3 dB. The levels used are in
+by 2.0 dB. In the air that cannot steepen the difference is 7.3 dB. Beside the recorded fortissimo itself, with nothing carried on, it is 4.2 dB
+in brass and in gold, and 7.5 dB in that air. The levels used are in
 `data/instruments/measured-tones/trumpet-bach37-iowa.json`, and a test of the page repeats the comparison.
 
 These recordings enter the performance in four places only: how loud the notes are against each other (Lung pressure, in the table
@@ -211,7 +216,7 @@ In the opening call no organ hides anything, so its 18 notes were read more fine
 four bands from 300 Hz to 8 kHz, after the middle difference over all 18 had been thrown away, and 14 strengths were moved for it. In the
 flourish at 4.7 s the low F has gained 6 dB in the list, and the B♭4 after it, which had covered it, lost 7. Inside the three held notes the
 breath follows the recorded course of three groups of harmonics (1 to 3, 4 to 8, 9 to 18), each weighed against its own mean in the note.
-AI models that can hear put the call with these strengths nearer to the recording than the one before in 31 of 48 answers. The first note
+AI models that can hear put the call with these strengths nearer to the recording than with the first reading in 31 of 48 answers. The first note
 of the piece is blown in more gently than that reading asks, by 9 dB in the list at its start. A start gentler still by 1 dB, and by
 2.5 dB after 0.14 s, was heard in short stretches around that note and put nearer in all 24 answers. The note also ends 5 dB softer, and
 the B♭4s at 2.3 and 2.9 s stop 26 and 12 ms sooner. Over the whole call the changes together were put nearer in 13 of 24, which does not
@@ -393,7 +398,7 @@ both channels of the recording. On 14 notes of the call and 12 of the tune the t
 | Breath as the tongue lets go | 35 % above the note's own where nothing else is written, gone after 0.04 s. None in the opening call, but 3 % on its low F at 2.6 s and 20 % on the F4 and the B♭4 of the climb at 4.7 s | chosen on the model alone; without it the high F of the tune speaks 75 ms late, and light lips speak at once. How much stronger or weaker it is on each tongued note is read from the recording |
 | Opening of a held note | grows to full strength in 0.08 s, from 1.9 dB under it where nothing could be read | read from the recording, note by note; the time is one value for all |
 | Breath inside a short tongued note | on notes under 0.28 s. At the onset a part of it is still to come, 10 % in the tune and 3 % in the opening call, and is there 0.03 s later. From 0.02 s after the onset to the end it falls by 14 % | read from the recording, the fall as one value for all: there such a note is brightest 0.03 to 0.06 s after its start and then loses 2 to 4 dB above 3 kHz. Between 54 and 61 s its harmonics from 6 to 10 kHz need 16 and 17 ms in the two channels to come within 3 dB of their level. The solved ones need 11 ms with 3 % still to come, and 17 ms with 10 %. By ear the two are even: AI models that can hear put the tune with 10 % nearer in 30 of 64 answers. The call with 10 % was put nearer in 9 of 24, so there it stays at 3 % |
-| Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension, and the breath follows a little. On 31 notes each crest and trough has its own time and size, elsewhere they are 6 cents either way and differ from one another by 28 % in size and 10 % in length | times and sizes are read from the recording, with the slow drift of the pitch under them. How far a tension bends each note (2.0 to 3.7 cents for one percent, up to 5.0 with the light lips of the call) was measured on the model alone. So was how the breath follows: on each pitch in the way that lets the tone from 0.7 to 10 kHz pulse least. The church blurs a swing of pitch, so the lips swing farther than a listener hears. How much farther was set note by note and swing by swing, until two microphones beside the player, 1.7 m above the boards, heard the swing that the recording's two channels have. In the middle case it was 4.0 and 5.1 cents there (rms, 3 to 9 swings a second), and 4.4 and 5.2 in the recording. Where the page opens, the 27 long notes of the tune swing by 6.6 cents in either microphone, and by 5.3 and 6.5 in the recording, all four read from the second to the fifth harmonic. The low F at 17.2 s is left to the general rule. In the recording its pitch rises a little, and lips asked for that rise (9 cents) vibrate here in groups of three unequal cycles, which sounds rough |
+| Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension, and the breath follows a little. On 28 notes each crest and trough has its own time and size, elsewhere they are 6 cents either way and differ from one another by 28 % in size and 10 % in length | times and sizes are read from the recording, with the slow drift of the pitch under them. How far a tension bends each note (2.0 to 3.7 cents for one percent, up to 5.0 with the light lips of the call) was measured on the model alone. So was how the breath follows: on each pitch in the way that lets the tone from 0.7 to 10 kHz pulse least. The church blurs a swing of pitch, so the lips swing farther than a listener hears. How much farther was set note by note and swing by swing, until two microphones beside the player, 1.7 m above the boards, heard the swing that the recording's two channels have. In the middle case it was 4.0 and 5.1 cents there (rms, 3 to 9 swings a second), and 4.4 and 5.2 in the recording. Where the page opens, the 27 long notes of the tune swing by 6.6 cents in either microphone, and by 5.3 and 6.5 in the recording, all four read from the second to the fifth harmonic. The low F at 17.2 s is left to the general rule. In the recording its pitch rises a little, and lips asked for that rise (9 cents) vibrate here in groups of three unequal cycles, which sounds rough |
 | Letting a note go | the breath begins to fall when 60 % of the note has passed, but no sooner than 0.22 s before the written end, or 0.16 s on a note whose swell is read. It is gone 0.06 s after the end | chosen so that a held note loses its sound above 2.5 kHz nearly as late as in the recording |
 | Lean at the start of a held note | 3.6 % more breath, strongest 0.12 s after the onset | read from the recording, one value for all notes over 0.45 s. There a held note stands 2.8 dB over its middle from 5 to 11 kHz for its first 0.2 s, and has settled after 0.4 s |
 | Breath in a trill | one breath through the whole trill, stronger than on other notes, and stronger and weaker over several notes. The valves change the note. It is 12 % stronger in the first way of the next row, and 17 % stronger in the second | rule; the breathing muscles do not follow ten notes a second. The extra breath belongs to the closer lips of the next row. How much it is was read from the recording. With the 17 % those two trills weigh as much beside the rest of the piece as they do there, within 1.5 dB in the mean of the two, in four bands from 0.35 to 9 kHz. With both values the five trills stand 0.7 dB over the notes around them (0.7 to 6 kHz), and in the recording's two channels 0.6 and 0.3 dB |
@@ -422,11 +427,11 @@ FrankenSim's compiled engine, whose own body carries them out. The trumpet itsel
 or `recital-gold.txt`, and `recital-film.json` lists the places whose pressure the page draws. The whole piece takes 239 s that way on one
 core of a server.
 
-A second program, written in Python from the same equations, checks the first. It was given the same list of notes, with a tongue that
-let go in 2 ms. Every stroke of a valve (162) and every release of the tongue (121) came within 1 ms. At the bell 147 held notes agreed
-within 0.12 dB in level, 0.4 cents in pitch and 0.18 dB in their partials. The starts agreed less well, because one of the tongues let go
-0.2 ms later: in steps of 10 ms the level of the first 60 ms differed by 0.6 dB in the middle case, and by more than 4 dB on one note in
-ten.
+A second program, written in Python from the same equations, checks the first. Both were given an earlier list of the piece's notes, with a
+tongue that let go in 2 ms. Every stroke of a valve (162) and every release of the tongue (121) came within 1 ms. At the bell the 147 notes
+longer than 0.07 s agreed within 0.12 dB in level, 0.4 cents in pitch and 0.18 dB in their partials. The starts agreed less well, because
+one of the tongues let go 0.2 ms later: in steps of 10 ms the level of the first 60 ms differed by 0.6 dB in the middle case, and by more
+than 4 dB on one note in ten.
 
 ## The church
 
@@ -438,8 +443,8 @@ within 0.25 dB up to 5 kHz, and 0.7 dB up to 10 kHz, of the same reading from 96
 straight ahead, so a listener to the side hears a darker trumpet and less of each tongue stroke.
 
 The page opens beside the player: two microphones 1.5 m from the bell and 1.2 m above the boards, on the side of the wall behind the
-platform and a little behind the bell, 103 degrees off its axis. A second pair stands 1.8 m from the bell and 38 degrees off its axis. A third stands 4.2 m
-straight ahead and 2.0 m high, a little above the beam. The fourth lies 10 m down the nave, also to the side.
+platform and a little behind the bell, 103 degrees off its axis. A second pair stands 1.8 m from the bell and 38 degrees off its axis. A
+third stands 4.2 m straight ahead and 2.0 m high, a little above the beam. The fourth lies 10 m down the nave, also to the side.
 
 The size of the church, the place of the listener and the strength of the breath are choices. AI models that can hear made them, by
 nearness to the recording. The place and the breath belong together, because a trumpet sounds darker from its side and wants more breath
@@ -481,8 +486,8 @@ seconds, one of them the call, and four models give 36 answers.
 | 20 Pa in the call and 17.5 Pa in the tune, against 20 Pa throughout | 34 of 36 |
 | the same, heard from 120 degrees, against 106 degrees, both 1.7 m above the boards | 15 of 27 |
 
-At 20 Pa the models heard a metallic, nasal edge in the tune. When both players' harmonics were laid over one and the same organ, 22 of 36
-answers put 20 Pa nearer, which guessing gives one time in four. A trumpeter plays a call louder than the tune that follows, and in the
+When both players' harmonics were laid over one and the same organ, 22 of 36 answers put the tune nearer at 20 Pa, which guessing gives one
+time in four. A trumpeter plays a call louder than the tune that follows, and in the
 recording the low harmonics of the call stand about 4 dB higher over the tune than in the solved piece at one breath.
 
 In the tune the angles sound much alike. The height matters more. The boards mirror the sound, so a microphone near the bell hears each
@@ -536,8 +541,8 @@ as it is. In both churches the two walls nearest the bell are 8 and 10 m from it
 end of the nave are farther off and answer later and more weakly, so the sound drops at once when a note stops. What is left then fades
 slowly, because the sound travels farther from one wall to the next. The recording does the same. After a note of the call its octave from
 2.8 to 5.6 kHz stands 7.2 dB under the note between 40 and 80 ms, and 8.7 dB between 130 and 200 ms. In the church of 26 by 64 by 22 m,
-where the page opens, these are 6.2 and 8.8 dB. When the size was chosen, with the call as it was played then, they were 4.9 and 8.4 dB in this church and 3.1
-and 7.0 dB in the one of 18 by 44 by 16 m.
+where the page opens, these are 6.2 and 8.8 dB. When the size was chosen, with the call as it was played then, they were 4.9 and 8.4 dB
+in this church and 3.1 and 7.0 dB in the one of 18 by 44 by 16 m.
 
 In the church of 26 by 64 by 22 m, at 117 degrees, the tune was then heard with more breath, in both microphones.
 
@@ -550,9 +555,9 @@ In the church of 26 by 64 by 22 m, at 117 degrees, the tune was then heard with 
 Between 17.5 and 19.25 Pa the answers are close to guessing. Beside the trumpet in the dead room the harder breath is a little nearer, 2.1
 dB off and not 2.3, so the tune was given 19.25 Pa for the choices that follow. At 21 Pa the trills are nearer than at 17.5 Pa in the right
 microphone (19 of 20) and in the left one (26 of 32, beside the recording's left channel). Against 19.25 Pa, beside the true left channel
-too, 48 of the 64 answers were marked as a guess and the other 16 were even, so the trills keep the tune's breath. The call was heard with 12.9 and with 14 Pa, each
-against 11.7 Pa. It was put nearer with 12.9 Pa in 28 of 48 answers. Guessing gives as many or more one time in six. With 14 Pa it was put
-nearer in 9 of 24. So the call is blown at 12.9 Pa.
+too, 48 of the 64 answers were marked as a guess and the other 16 were even, so the trills keep the tune's breath. The call was heard with
+12.9 and with 14 Pa, each against 11.7 Pa. It was put nearer with 12.9 Pa in 28 of 48 answers. Guessing gives as many or more one time in
+six. With 14 Pa it was put nearer in 9 of 24. So the call is blown at 12.9 Pa.
 
 With this breath the place was also heard 1.5 m above the boards, against the one at 1.2 m. The higher one was put nearer in 1 of 40
 answers about the trills, 15 of 64 about the tune and 13 of 24 about the call, so the page opens at 1.2 m. Steps of 5 cm change which
@@ -605,8 +610,8 @@ These changes are fitted to the recording. Nine other notes were corrected in th
 what they had. Lips that settle through all 34 held notes of the tune were tried too. They were about even at 19.25 Pa (6 to 5) and lost at
 21 Pa (3 to 11).
 
-At the end the whole performance was heard this way against the one before all of these changes: 15 listeners to 1 in the tune, in eight
-stretches from 6.4 to 76.5 s, with 88 answers to 7, and 5 to 1 in the call, with 32 to 14.
+At the end the whole performance was heard this way with all of these choices and without them: 15 listeners to 1 for them in the tune, in
+eight stretches from 6.4 to 76.5 s, with 88 answers to 7, and 5 to 1 in the call, with 32 to 14.
 
 The walls are brick, the floor in front of the platform carries pews with people in them, and the ceiling is plaster on lath. Each
 absorbs as table 15.1 of D. E. Hall's *Musical Acoustics* says (2nd edition, as printed at
@@ -643,8 +648,8 @@ are as uneven as the piece's.
 
 Two things are reduced. The piece takes four steps for each of its 48,000 samples a second and the playable trumpet takes two, because a
 block of 128 samples must be ready within 2.67 ms. To measure what that changes, the whole piece was solved again at two steps, from the
-same orders. Over 144 held notes the pitch at the bell moves by 0.1 cents in the middle case and 1.1 cents at the most. The level moves by
-0.2 dB at the most. The partials move by 0.4 dB (rms over a note) in the middle case and 1.9 dB at the most.
+same orders. Over the 144 notes longer than 0.07 s the pitch at the bell moves by 0.1 cents in the middle case and 1.1 cents at the most.
+The level moves by 0.2 dB at the most. The partials move by 0.4 dB (rms over a note) in the middle case and 1.9 dB at the most.
 
 The other is the turbulent noise of the jet between the lips. With it the engine needs 1.8 times as long, so the playable trumpet runs
 without it. Over 8 held notes of the opening the noise adds 0.4 dB between 8 and 16 kHz (0.5 dB at the most) and changes the bands below
@@ -654,12 +659,26 @@ The gold bell has seven solved shapes under 7 kHz and the brass bell three. The 
 runs as fast as brass. Over 12 held notes of the opening the four left out move the pitch by 0.3 cents at the most and no partial by
 more than 0.2 dB. Between brass and gold a single partial differs by up to 2.4 dB on the same notes.
 
-Before it went on the page it had to play 601 keys: every note tongued, soft and loud, every note four times in quick succession, and
-slurs of 1 to 7 semitones up and back. Two came out more than 40 cents off. Half of the notes sound within 60 ms of the key. The body needs
-that time: the lungs have to press and the tongue has to move.
+Before it went on the page it had to play 1,807 keys in brass and the same 1,807 in gold: each of the 31 notes tongued at five strengths,
+four times in quick succession at three, and slurred by 1, 2, 5, 7 and 12 semitones up and down at five. No held or slurred note settled
+more than 27 cents off. Of the 372 quick ones two came out more than 40 cents off, the same two in both metals. One was a loud A♭4, more
+than a whole tone too high. The other was a very soft E3 that needed 70 ms to find its pitch.
 
-The breath runs out too. A C5 held at medium strength sounds for more than 33 and less than 36 seconds on one filling of the lungs, 4
-litres. Then the lips stop, and the player breathes in when the key is let go.
+A tongued note needs time: the lungs have to press and the tongue has to move. At the bell it comes within 10 dB of its level 17 to 36 ms
+after the key, 23 ms in the middle case. The browser adds the time in which it keeps sound ready. In Chromium on a Mac the sound came 36 to
+58 ms after the key, in five trials. In a slur the lips cross to the new note in 30 ms, as in the trills of the piece, and the breath gives
+way while they do: not at all in the softest slur and to 35 percent in the loudest. These numbers were chosen by trials on the model alone.
+With more breath a loud slur stays on the resonance it comes from, and with less a soft one stops the lips. Half of the slurs stand within
+60 cents of their new note after 20 ms, nine in ten after 60 ms. One of the 1,280 took longer than 0.2 s in brass, and two did in gold.
+
+A MIDI controller's pitch wheel and vibrato turn the lips, and what the pitch then does depends on the tube. For each note it was measured
+on the brass trumpet how far the lips can turn before they lose it, and the wheel goes 85 percent of that way. Fully down it takes a note
+9 to 185 cents lower, the low ones the farthest, and fully up at most 86 cents higher. Full vibrato swings by 11 to 116 cents. All 31
+notes kept sounding under the wheel, the vibrato and both together, at five strengths. A breath controller or an expression pedal sets the
+breath while the key is down, and without breath the lips stop.
+
+The breath runs out too. A C5 held at medium strength sounds for 35 seconds on one filling of the lungs, 4 litres. Then the lips stop, and
+the player breathes in when the key is let go.
 
 ## What still differs from a trumpet
 
