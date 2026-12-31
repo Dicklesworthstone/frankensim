@@ -710,19 +710,19 @@ def resistance(tones, wires, tuning, radii):
     return np.sqrt(tension*density)/np.tanh(1j*np.pi*partial*np.sqrt((1+stiff)/(1+stiff*partial**2))+loss/(2*first))
 
 
-def voicing(responses, wires, body, radii, tuning=OPEN, stops=32):
+def voicing(responses, wires, body, radii, tuning=OPEN, stops=32, *, place=BOW, rate=RATE):
     """Level (dB, A-weighted) of one even bow stroke at each stop of each string.
 
     responses holds, for each ear, the pressure per unit force on each notch.
     The bowed string is an ideal one that lets go once a period, at one hair
-    speed and one contact point. Its notch moves the others, and they push
+    speed and one contact point, `place` metres from the bridge. Its notch moves the others, and they push
     back: a note whose partials an open string shares loses them to it.
     """
     size = 1 << 18
     ears = [np.fft.rfft(np.asarray(r[:8], float), size, axis=1) for r in responses]
     omega, damping, shapes = body[:, 0], body[:, 1], body[:, 2:10]
     pairs = (shapes[:, :, None]*shapes[:, None]).reshape(-1, 64)
-    hz = np.fft.rfftfreq(size, 1/RATE)
+    hz = np.fft.rfftfreq(size, 1/rate)
     square = hz**2
     ear = (12194**2*square**2/((square+20.6**2)*np.sqrt((square+107.7**2)*(square+737.9**2))
                                * (square+12194**2)))**2
@@ -731,7 +731,7 @@ def voicing(responses, wires, body, radii, tuning=OPEN, stops=32):
         for k in range(stops):
             open_hz = 440*2**((tuning[i]-69)/12)*2**(k/12)
             tones = open_hz*np.arange(1, int(6000/open_hz))
-            force = np.sqrt(tension*density)/(BOW/length*2**(k/12))/(tones/open_hz)
+            force = np.sqrt(tension*density)/(place/length*2**(k/12))/(tones/open_hz)
             # No finger lands on the same hundredth of a semitone twice, and it rocks. An open string stays where it is.
             bends = np.linspace(.99, 1.01, 9) if k else np.ones(1)
             asked = (tones[:, None]*bends).ravel()
@@ -767,7 +767,7 @@ def even_bow(notes, duration, level, tuning=OPEN):
     return np.clip(10**(wanted/20), 1/FURTHEST, FURTHEST)
 
 
-def hair_plan(lengths, durations, place=OPENS, step=.001):
+def hair_plan(lengths, durations, place=OPENS, step=.001, *, hair=HAIR, retake=RETAKE, reserve=RESERVE, nearest=0.):
     """Where on the hair each stroke begins, and the last one ends, planned over the whole piece, m from the tip.
 
     Each stroke would like its own length. The bow turns at the end of every
@@ -775,25 +775,31 @@ def hair_plan(lengths, durations, place=OPENS, step=.001):
     changes the lengths, in decibels squared times seconds, as little as it can.
     A retake repeats the direction and has its own price. A long note needs
     the end of the bow that the strokes before it have to reach, and stops
-    a hand's breadth before the other end.
+    a hand's breadth before the other end. `retake` is one price or one for
+    each stroke. `nearest` is how near to the tip each turn may lie, one
+    distance or one for the start and the end of each stroke. Without a
+    `place` the piece opens wherever that suits it.
     """
-    grid = np.arange(HAIR[0], HAIR[1]+step/2, step)
+    grid = np.arange(hair[0], hair[1]+step/2, step)
+    prices = np.broadcast_to(retake, len(lengths))
+    nearest = np.broadcast_to(nearest, len(lengths)+1)
     travel = grid[None, :]-grid[:, None]                       # [from, to]
     far = 1e9
     cost = np.full((2, len(grid)), far)                        # [last direction, place]
-    cost[1, np.argmin(abs(grid-place))] = 0.               # as if after an up-bow, toward the frog: the piece opens on a down-bow
+    opens = grid >= nearest[0]-1e-9 if place is None else np.argmin(abs(grid-place))
+    cost[1, opens] = 0.               # as if after an up-bow, toward the frog: the piece opens on a down-bow
     history = []
-    for length, duration in zip(lengths, durations):
+    for length, duration, price, end in zip(lengths, durations, prices, nearest[1:]):
         with np.errstate(divide="ignore"):
             change = duration/1000*np.minimum((20*np.log10(np.abs(travel)/length))**2, far)
         new, back = np.empty_like(cost), []
-        inside = RESERVE*(duration > LONG)
-        for way, allowed in enumerate(((travel < 0) & (grid >= HAIR[0]+inside), (travel > 0) & (grid <= HAIR[1]-inside))):
-            before = np.minimum(cost[1-way], cost[way]+RETAKE)
-            total = np.where(allowed, before[:, None]+change, far)
+        inside = reserve*(duration > LONG)
+        for way, allowed in enumerate(((travel < 0) & (grid >= hair[0]+inside), (travel > 0) & (grid <= hair[1]-inside))):
+            before = np.minimum(cost[1-way], cost[way]+price)
+            total = np.where(allowed & (grid >= end-1e-9), before[:, None]+change, far)
             origin = total.argmin(0)
             new[way] = total[origin, np.arange(len(grid))]
-            back.append((origin, cost[way]+RETAKE < cost[1-way]))
+            back.append((origin, cost[way]+price < cost[1-way]))
         history.append(back)
         cost = new
     way, k = np.unravel_index(cost.argmin(), cost.shape)
@@ -1680,6 +1686,22 @@ def rehearsal(notes, strokes, duration, wires, tuning, slurred=()):
     return np.array(rows, float)
 
 
+def rehearse(solver, folder, draft, settings, rows, share, most):
+    """Weights by the millisecond after each start in `rows` has been tried until it speaks."""
+    card, loads = (folder/f"{name}.f64" for name in ("starts", "rehearsed"))
+    with card.open("xb") as f:
+        np.concatenate([[len(rows), len(TRIES), GOOD, most], np.ravel(TRIES), np.ravel(rows),
+                        share]).astype("<f8").tofile(f)
+    told = subprocess.run([solver, draft, loads, *settings, "--rehearse-starts", card],
+                          check=True, timeout=3500, stderr=subprocess.PIPE, text=True).stderr
+    cost = np.array([[float(v) for v in line.split()[-2:]] for line in told.splitlines()
+                     if line.startswith("start ")])
+    for name, lost in (("first try", cost[:, 1]), ("rehearsed", cost[:, 0])):
+        print(f"{name}: {np.sum(lost >= 1.3*GOOD)} of {len(lost)} starts chatter,"
+              f" quartiles {(1e3*np.percentile(lost, [25, 50, 75])).round(1)} ms, worst {1e3*lost.max():.0f} ms", flush=True)
+    return np.fromfile(loads, "<f8").reshape(-1, 4)
+
+
 def practised(args, notes, strokes, control, wires, tuning, settings, draft):
     """Weight on every string at every millisecond, once each start has been tried until it speaks.
 
@@ -1695,17 +1717,8 @@ def practised(args, notes, strokes, control, wires, tuning, settings, draft):
     slurred = {b for b, _, _ in transfers(notes, strokes)}
     entries = sorted({*strokes, *slurred})
     rows = rehearsal(notes, entries, duration, wires, tuning, slurred)
-    card, loads = (args.output/f"{name}.f64" for name in ("starts", "rehearsed"))
-    np.concatenate([[len(rows), len(TRIES), GOOD, MOST], np.ravel(TRIES), np.ravel(rows),
-                    starts(notes, entries, duration, slurred)]).astype("<f8").tofile(card)
-    told = subprocess.run([args.solver, draft, loads, *settings, "--rehearse-starts", card],
-                          check=True, timeout=3500, stderr=subprocess.PIPE, text=True).stderr
-    cost = np.array([[float(v) for v in line.split()[-2:]] for line in told.splitlines()
-                     if line.startswith("start ")])
-    for name, lost in (("first try", cost[:, 1]), ("rehearsed", cost[:, 0])):
-        print(f"{name}: {np.sum(lost >= 1.3*GOOD)} of {len(lost)} starts chatter,"
-              f" quartiles {(1e3*np.percentile(lost, [25, 50, 75])).round(1)} ms, worst {1e3*lost.max():.0f} ms", flush=True)
-    return np.fromfile(loads, "<f8").reshape(-1, 4)
+    return rehearse(args.solver, args.output, draft, settings, rows,
+                    starts(notes, entries, duration, slurred), MOST)
 
 
 def run(args):

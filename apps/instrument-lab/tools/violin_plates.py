@@ -4,6 +4,12 @@ J. Waddle, The Strad, May 2010, pp. 58–59, figs. 4 and 6. CT of the
 1704 Betts supplies two densities, thickness extrema and a back mass.
 The original midsurfaces, zoning, notch positions and fitted bridge
 sections stay in place. All other dimensions describe the Guarneri.
+
+The scan's table runs the bridge's grain from the feet to the strings. A
+violin bridge is cut with its grain across, from foot to foot. Its largest
+facets, 5 mm on a side, are also too stiff for a part that bends in its own
+narrow waist: one level of cuts, then two, bring its rocking on fixed feet
+from 5.6 to 3.5 kHz with the grain turned. Reinicke (1973) saw 3 kHz.
 """
 import argparse
 from pathlib import Path
@@ -19,7 +25,39 @@ SOURCE = ROOT/"data/matdb/seed-v1"
 SPRUCE = "spruce-norway-merhar2025-shell"
 MAPLE = "violin-maple-sycamore-sonderegger2013-shell"
 DENSITY = {"bs-spruce": 429, "bs-maple": 545, "spruce": 475}
-BAND = 6200
+BAND = 14000  # wood, Hz
+AIR = 6200  # pressure modes inside, Hz
+BRIDGE_CUTS = 2
+
+
+def finer(rows, part, times):
+    """Cut every triangle of one flat part into four, a few times over.
+
+    The scan's vertices keep their numbers, so each glued seam still holds.
+    """
+    k = next(i for i, row in enumerate(rows) if row.startswith(f"component\t{part}\t"))
+    head = rows[k].split("\t")
+    regions, count, faces = map(int, head[4:7])
+    first = k+1+regions
+    kept, cells = rows[first:first+count], rows[first+count:first+count+faces]
+    nodes = np.array([row.split("\t")[1:] for row in kept], float)
+    tri = np.array([row.split("\t")[1:4] for row in cells], int)
+    region = {tuple(row.split("\t")[4:]) for row in cells}
+    if regions != 1 or len(region) != 1 or np.ptp(nodes[:, 3:], axis=0).any():
+        raise ValueError(f"{part} is not one flat sheet")
+    for _ in range(times):
+        sides = np.sort(tri[:, [[0, 1], [1, 2], [2, 0]]].transpose(1, 0, 2).reshape(-1, 2), axis=1)
+        sides, own = np.unique(sides, axis=0, return_inverse=True)
+        p, q, r = own.reshape(3, -1)+len(nodes)
+        x, y, z = tri.T
+        nodes = np.vstack((nodes, nodes[sides].mean(axis=1)))
+        tri = np.concatenate([np.stack(cell, axis=1) for cell in
+                              ((x, p, r), (p, y, q), (r, q, z), (p, q, r))])
+    head[5:7] = str(len(nodes)), str(len(tri))
+    return [*rows[:k], "\t".join(head), rows[k+1], *kept,
+            *("node\t"+"\t".join(f"{v:.12f}" for v in node) for node in nodes[count:]),
+            *("\t".join(("tri", *map(str, cell), *next(iter(region)))) for cell in tri),
+            *rows[first+count+faces:]]
 
 
 def graduation(parts):
@@ -101,6 +139,8 @@ def table(source):
             if part in thickness:
                 fields[2] = "bs-"+fields[2]
                 fields[3] = f"{thickness[part]:.12f}"
+        elif fields[0] == "region" and part == "bridge":
+            fields[1:] = "1.000000000", "0.000000000", "0.000000000"
         elif fields[0] == "node" and part in move:
             point = np.array(fields[1:4], float)+move[part][index]
             fields[1:4] = [f"{x:.12f}" for x in point]
@@ -108,16 +148,21 @@ def table(source):
         elif fields[0] == "cavity":
             fields[1] = f"{float(fields[1])+volume:.12f}"
         result.append("\t".join(fields))
-    return ("\n".join(result)+"\n").encode()
+    return ("\n".join(finer(result, "bridge", BRIDGE_CUTS))+"\n").encode()
 
 
 def seating(plates):
     """Retain attachment coordinates in SI for the viewer and strain probe."""
     from violin import G, MESH, digest
     from violin_frame import bridge_sections
+    # The viewer draws the scan's own bridge, whose vertices come first.
+    scan = next((p, t) for name, _, _, p, t, _ in components(MESH.table.read_bytes())
+                if name == "bridge")
     nodes = {}
     taper = None
     for name, _, gauge, xyz, tri, _ in components(plates.read_bytes()):
+        if name == "bridge":
+            xyz, tri = xyz[:len(scan[0])], scan[1]
         if name in ("rib", "soundpost", "bridge", "bass-bar"):
             nodes[name] = xyz[:, :3].ravel().tolist()
         if name == "bridge":

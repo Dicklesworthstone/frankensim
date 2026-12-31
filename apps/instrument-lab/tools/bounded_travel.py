@@ -53,7 +53,9 @@ def travel(target, lower, upper, weight, left, right):
         x += np.clip(a + p/w, lo, hi)
         if x[0] > right+tolerance or x[-1] < left-tolerance:
             raise ValueError("trajectory cannot fit within the travel limits")
-        low, high = _ordinate(x, p, left), _ordinate(x, p, right)
+        # The graph lies on a stop over a whole stretch of p where every
+        # displacement is at a limit. Cut at the ends that face inward.
+        low, high = _ordinate(x, p, left), -_ordinate(-x[::-1], -p[::-1], -right)
         cuts.append((low, high))
         i, j = x.searchsorted(left, side="right"), x.searchsorted(right)
         first = min(right, max(left, x[0]))

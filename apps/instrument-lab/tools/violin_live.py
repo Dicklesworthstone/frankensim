@@ -17,15 +17,17 @@ def export(basis, target, *, plates=None, seated=False):
     # Keep the live player's 26 mm neutral contact and reproject the
     # eight directions there, including the paths to both microphones.
     wires = v.instrument(True)[0]
-    model = v.assembly(basis, wires, Path(os.environ["BEAM_ELEMENTS"]), {}, concert=True,
-                       recoil=plates is not None, plates=plates, seated=seated)
-    # rad/s, loss/s, four tangential then four normal notch velocities.
     card = json.loads((v.DATA/"instruments/descriptions/violin/cannone-live.json").read_text())
     if plates is not None:
-        from violin_plates import BAND, seating
+        from violin_plates import AIR, seating
         card = card["graduated"]
-        if BAND != card["cavity_hz"]:
+        if AIR != card["cavity_hz"]:
             raise ValueError("Wrong cavity band for the live player")
+    # rad/s, loss/s, four tangential then four normal notch velocities.
+    # A keyboard cannot wait for the wood above the band of its air.
+    model = v.assembly(basis, wires, Path(os.environ["BEAM_ELEMENTS"]), {}, concert=True,
+                       recoil=plates is not None, plates=plates, seated=seated,
+                       band=card.get("cavity_hz"))
     if model[0].shape != (card["body_modes"], 10):
         raise ValueError("Wrong live violin basis")
     modes = model[0]

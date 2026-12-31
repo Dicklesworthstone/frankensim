@@ -10,13 +10,15 @@ import numpy as np
 from scipy.io import wavfile
 
 import cello_shell as shell
-from cello_prelude import DATA, hair_card
+from cello_prelude import DATA, EARS, OMNIDIRECTIONAL, SEAT, hair_card, recital_offset, rehearse, voicing
 from elastic_alloy import axial_load, circular_rigidity, drawn_radius, fibre_section, point_inertia
 from enclosed_fluid import cylinder_impedance
-from modal_response import (ReceiverPlan, cardioid, crossed_pair, cube_directions,
+from occupied_room import WORCESTER, port_response
+from modal_response import (ReceiverPlan, cardioid, cube_directions,
                             record_loads, room_response)
 from room_boundary import air_propagation, diffuse_wall
-from violin_player import CONCERT_EFFORT, CONCERT_STATION, HANDOVER_MS, OPEN, GOLD_OPEN, perform
+from violin_player import (ARM, CONCERT_EFFORT, CONCERT_STATION, HANDOVER_MS, OPEN, GOLD_OPEN,
+                           perform, rehearsal)
 from cello_alloy import yellow_gold, shielded_effusivity
 from violin_frame import Fittings
 
@@ -51,6 +53,11 @@ def instrument(steel=False, station=None, metal=None, *, concert=False):
     if steel or metal is not None:
         sections[-1] = ("violin-string-super-sensitive-e-pickering1985-music-wire-section", .000132)
     lengths = np.linalg.norm(NUT-BRIDGE, axis=1)
+    # What the strings lose on a played violin, at the nut, the notch and in
+    # the winding. The matched study keeps strings that lose nothing.
+    own = np.zeros((4, 2))
+    if concert:
+        own = np.loadtxt(DATA/"instruments/descriptions/violin/mounted-string-loss.tsv", skiprows=3)[:, 1:3]
     omega = np.arange(1, 512)*2*np.pi*RATE/1024
     fluid = np.zeros((4, 512), dtype="<c16")
     wires = []
@@ -67,7 +74,7 @@ def instrument(steel=False, station=None, metal=None, *, concert=False):
         q = c["shear_modulus"]/(c["kelvin_voigt_shear_viscosity"]
                                 * c["shear_viscosity_constant_loss_reference_omega"])
         if metal is None:
-            wires.append([length, tension, mu, ei, 0., 0., station, twist/(2*length), mu*twist/2, q])
+            wires.append([length, tension, mu, ei, *own[i], station, twist/(2*length), mu*twist/2, q])
         else:
             # Draw each wire to keep the steel-E setup's static preload.
             hz = 440*2**((GOLD_OPEN[i]-69)/12)
@@ -80,7 +87,7 @@ def instrument(steel=False, station=None, metal=None, *, concert=False):
 
 
 def assembly(basis, wires, elements, observation, metal=None, *, concert=False, recoil=False,
-             plates=None, seated=False):
+             plates=None, seated=False, band=None):
     if not elements:
         raise ValueError("Specify --elements or BEAM_ELEMENTS pointing to the fs-plate integrator")
     if recoil and not concert:
@@ -93,7 +100,11 @@ def assembly(basis, wires, elements, observation, metal=None, *, concert=False, 
             raise ValueError("Graduated plates require the free Concert frame")
         if plates.read_bytes() != study.table(MESH.table.read_bytes()):
             raise ValueError("Graduated plates do not match this outline and seating")
-        mesh = replace(mesh, table=plates, upper_hz=study.BAND, cavity_limit=2*np.pi*study.BAND/shell.C)
+        # Waves leave this skin at every angle, from poles 15 mm below it. The
+        # pressure on the exact surface is met within .7 dB up to 4.2 kHz.
+        mesh = replace(mesh, table=plates, upper_hz=band or study.BAND,
+                       cavity_limit=2*np.pi*study.AIR/shell.C,
+                       oblique=True, clearance=.015, pole_step=.020)
         densities = study.DENSITY
     supports = None
     if seated:
@@ -119,7 +130,7 @@ def bow(wires):
 
 
 def hands(wires, bars, pressure, metal, concert=False, *, performer=None, folder=None,
-          commands=None, trial=None):
+          commands=None, trial=None, answer=None):
     if performer is not None and (not concert or folder is None):
         raise ValueError("The articulated reading needs Concert and a pose directory")
     if concert:
@@ -131,7 +142,7 @@ def hands(wires, bars, pressure, metal, concert=False, *, performer=None, folder
 
             def strokes(limits=None):
                 return perform(wires, bars, pressure*CONCERT_EFFORT, concert=True,
-                               score_cues=True, limits=limits)
+                               score_cues=True, limits=limits, answer=answer)
 
             radii = np.array([r for _,r in instrument(steel=True,concert=True)[2]])
             x,control,clock,notes = play(performer,folder,wires,radii,NUT,BRIDGE,bow(wires)[3],
@@ -167,23 +178,27 @@ def wolf_weight(wires):
 
 
 def solve(out, binary, wires, fluid, body, bars, pressure, metal=None, concert=False, *,
-          performer=None, rehearse=False, grip=None, incline=False, seated=False):
+          performer=None, rehearse_grip=False, grip=None, incline=False, seated=False,
+          practise=False, weights=None, answer=None):
     if incline and not (concert and performer):
         raise ValueError("Hand inclination requires the Concert player")
-    commands = out/"grip-commands.f64" if rehearse else None
+    commands = out/"grip-commands.f64" if rehearse_grip else None
     trial = np.memmap(grip,"<f8","r").reshape(-1,5) if grip is not None else None
     position, controls, clock, notes = hands(wires, bars, pressure, metal, concert,
                                              performer=performer, folder=out,
-                                             commands=commands, trial=trial)
+                                             commands=commands, trial=trial, answer=answer)
     axial, ribbon, transverse, offsets = bow(wires)
-    with (out/"drive.bin").open("xb") as f:
-        for row in ([len(position)-1, len(body)], axial, [AFTERLENGTH], wires, body,
-                    np.column_stack((position, controls.reshape(len(position), 16))), ribbon):
-            np.asarray(row, dtype="<f8").tofile(f)
-        fluid.tofile(f)
-        if metal is not None:
-            np.full(4, shielded_effusivity(metal), dtype="<f8").tofile(f)
-        np.array(transverse, dtype="<f8").tofile(f)
+
+    def write(path):
+        with path.open("xb") as f:
+            for row in ([len(position)-1, len(body)], axial, [AFTERLENGTH], wires, body,
+                        np.column_stack((position, controls.reshape(len(position), 16))), ribbon):
+                np.asarray(row, dtype="<f8").tofile(f)
+            fluid.tofile(f)
+            if metal is not None:
+                np.full(4, shielded_effusivity(metal), dtype="<f8").tofile(f)
+            np.array(transverse, dtype="<f8").tofile(f)
+
     sleeve = wolf_weight(wires) if concert else ()
     print(len(notes), "notes", clock[-1]/1000, "s", flush=True)
     axes = shell.bow_axes(BRIDGE[:, :2], wires[:, 6], wires[:, 0], MESH)
@@ -193,7 +208,20 @@ def solve(out, binary, wires, fluid, body, bars, pressure, metal=None, concert=F
                 *(["--fingers", out/"returns.f64"] if performer else []),
                 "--shared-bow", *map(str, offsets), *tilt, *map(str, roll),
                 *(["--incline"] if incline else []), "--board"]
-    if rehearse:
+    if practise:
+        # The solver keeps the instrument as every start found it, and goes
+        # back to it until the string speaks. Another run plays the weights
+        # it leaves in rehearsed.f64.
+        write(out/"plan.bin")
+        rehearse(binary, out, out/"plan.bin", settings, *rehearsal(controls, notes, wires), ARM)
+        return
+    if weights is not None:
+        practised = np.fromfile(weights, "<f8")
+        if practised.size != controls[:, :, 3].size:
+            raise ValueError("These weights were practised on other bars")
+        controls[:, :, 3] = practised.reshape(-1, 4)
+    write(out/"drive.bin")
+    if rehearse_grip:
         subprocess.run([binary, out/"drive.bin", out/"grip.f64", *settings,
                         "--rehearse-grip", commands], check=True, timeout=3200)
         return
@@ -202,6 +230,8 @@ def solve(out, binary, wires, fluid, body, bars, pressure, metal=None, concert=F
         motion["seated"] = True
     if trial is not None:
         motion["trial"] = trial
+    if weights is not None:
+        motion["weights"] = digest(weights)
     np.savez(out/"hands.npz", position=position, controls=controls, bars=clock, notes=notes,
              **motion, **({"sleeve": sleeve} if sleeve else {}), **({"incline": True} if incline else {}))
     subprocess.run([binary, out/"drive.bin", out/"ports.bin", *settings,
@@ -226,9 +256,38 @@ _C = np.cos(np.pi/6)
 FRAME = [[1., 0., 0.], [0., -.5, _C], [0., -_C, -.5]]
 
 
-def front_pair(distance=1.85):
-    # Fitted listening position to preserve bass attacks in bar 99.
-    return crossed_pair(SOURCE, [0., 1., .12], distance, spacing=.17, opening=np.deg2rad(110.))
+# In the recital the player stands where the cellist sits, on the platform of
+# Mechanics Hall, and the same main pair hears both.
+# Axes of the hall: from the stage wall to the audience, across to a listener's
+# right, up. The left capsule of the pair comes first. Two more people listen, one in
+# a chair on the floor, ears 1.2 m up, and one in the balcony. Their places are choices.
+STAND = (*SEAT[:2], SOURCE[2])
+FACING = np.array([[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]]) @ np.array(FRAME)
+LISTENERS = [[10., -2.5, 1.2-SOURCE[2]], [18., 5., 4.6]]
+
+
+def pair_offsets():
+    """From the violin to the left and to the right capsule."""
+    return [recital_offset(0., aside) for aside in sorted(EARS)]
+
+
+def heard_at(model, offsets):
+    """Pressure at each place of the hall per unit force at each notch."""
+    return [port_response(model, WORCESTER, STAND, d, FACING, pressure=OMNIDIRECTIONAL, rate=RATE) for d in offsets]
+
+
+def main_pair(model):
+    return heard_at(model, pair_offsets())
+
+
+def recital_card():
+    """The hall for the page: across, depth and height from its corner, as a listener sees them."""
+    (depth, across, height), (x, y, z) = WORCESTER.size, STAND
+    x0, x1, y0, y1 = WORCESTER.platform
+    left, right, *others = ([y+d[1], x+d[0], z+d[2]] for d in [*pair_offsets(), *LISTENERS])
+    return dict(room=[across, depth, height], source=[y, x, z], platform=[y0, y1, x0, x1],
+                panelling=WORCESTER.panelling, front="pair", seats=[left, *others],
+                capsules=[dict(point=p) for p in (left, right)])
 
 
 def hall(model, order, seat=0, *, capsule=None):
@@ -282,17 +341,14 @@ def pressure_bank(out, count, kernels):
     return channels
 
 
-def concert_kernels(model, order, *, front_only=False):
-    kernels = [hall(model, order, capsule=p) for p in front_pair()]
-    if not front_only:
-        kernels.extend(hall(model, order, seat) for seat in (1, 2))
-    return kernels
+def concert_kernels(model, *, front_only=False):
+    return heard_at(model, [*pair_offsets(), *([] if front_only else LISTENERS)])
 
 
 def listen(out, model, order, seat=0, concert=False):
     if concert:
         count = replay_count(out, model)
-        channels = pressure_bank(out, count, concert_kernels(model, order, front_only=seat == 0))
+        channels = pressure_bank(out, count, concert_kernels(model, front_only=seat == 0))
         return channels[:2].T if seat == 0 else channels[seat+1]
     count = replay_count(out, model)
     green = receiver(model, order, seat)
@@ -317,9 +373,12 @@ def main():
     practice.add_argument("--rehearse-grip", action="store_true",
                           help="try muscle efforts at bow lifts and write grip.f64")
     practice.add_argument("--grip", type=Path, help="replay a grip.f64 rehearsal")
+    practice.add_argument("--practise", action="store_true",
+                          help="try every start under other weights until the string speaks and write rehearsed.f64")
+    practice.add_argument("--weights", type=Path, help="play the rehearsed.f64 of a practice")
     p.add_argument("--elements", type=Path, default=os.environ.get("BEAM_ELEMENTS"))
     p.add_argument("--station", type=float,
-                   help="bow station from bridge, m (Concert .020, matched wood .026, gold .028)")
+                   help="bow station from bridge, m (Concert .028, matched wood .026, gold .028)")
     p.add_argument("--bars", type=int, default=257)
     p.add_argument("--pressure", type=float, default=1.)
     p.add_argument("--steel", action="store_true")
@@ -341,19 +400,25 @@ def main():
         p.error("--performer needs --solver and --concert")
     if args.incline and not args.performer:
         p.error("--incline needs --performer")
-    if (args.rehearse_grip or args.grip) and not args.performer:
-        p.error("Grip rehearsal and replay need --performer")
+    if (args.rehearse_grip or args.grip or args.practise or args.weights) and not args.performer:
+        p.error("Rehearsal and replay need --performer")
     if args.rehearse_grip and args.room is not None:
         p.error("Rehearsal selects efforts only. Run --grip to record.")
+    if args.practise and args.room is not None:
+        p.error("Practice finds weights only. Run --weights to record.")
     metal = yellow_gold() if args.gold else None
     wires, fluid, sections = instrument(args.steel, args.station, metal, concert=args.concert)
     model = assembly(args.basis, wires, args.elements, {}, metal, concert=args.concert,
                      recoil=args.recoil, plates=args.plates, seated=args.seated)
     if args.solver:
         args.out.mkdir()
+        # The player knows how loud this violin answers at every stop, as the main pair hears it.
+        answer = voicing(main_pair(model), wires, model[0], [r for _, r in sections], OPEN,
+                         place=wires[0, 6], rate=RATE) if args.performer else None
         solve(args.out, args.solver, wires, fluid, model[0], args.bars, args.pressure, metal, args.concert,
-              performer=args.performer, rehearse=args.rehearse_grip, grip=args.grip, incline=args.incline,
-              seated=args.seated)
+              performer=args.performer, rehearse_grip=args.rehearse_grip, grip=args.grip,
+              incline=args.incline, seated=args.seated, practise=args.practise, weights=args.weights,
+              answer=answer)
     if args.room is not None:
         wave = listen(args.out, model, args.room, concert=args.concert)
         with (args.out/f"room{args.room}.wav").open("xb") as f:

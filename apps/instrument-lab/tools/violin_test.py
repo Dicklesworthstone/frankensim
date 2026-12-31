@@ -7,11 +7,14 @@ import numpy as np
 from scipy.io import wavfile
 
 from bounded_travel import travel
-from violin import (BRIDGE, MESH, RATE, G, SOURCE, PressureBank, bow, cardioid,
-                    front_pair, instrument, shell, hands as plan, AFTERLENGTH, wolf_weight)
+from modal_response import crossed_pair
+from violin import (BRIDGE, FACING, MESH, RATE, G, SOURCE, PressureBank, bow, cardioid,
+                    instrument, pair_offsets, recital_card, shell, hands as plan, AFTERLENGTH, wolf_weight)
 from cello_alloy import yellow_gold
 from violin_frame import Fittings, bridge_depth
-from violin_player import OPEN, GOLD_OPEN, RING_MS, score, events, perform, tempo
+from violin_player import (CATCH, CONCERT_EFFORT, DYNAMICS, GOLD_OPEN, MEZZO_FORTE, OPEN, RING_MS, SEATED, VIBRATO,
+                           directions, distribute, events, perform, readings, recital_pulse, rehearsal,
+                           score, tempo)
 from violin_fields import cycle_starts, edge_states, encode, unisons
 
 
@@ -48,6 +51,12 @@ class BoundedTravel(unittest.TestCase):
         with self.assertRaises(ValueError):
             travel([.4], 0., .5, 1., 0., [.6, np.nan])
 
+    def test_carriage_waits_at_the_stop(self):
+        """G1. A feed that may stand still keeps the carriage on the rail."""
+        # Three feeds of 400 mm share 600 mm. The third step stays where it is.
+        x = travel([.4, .4, 0., .4], [.05, .05, 0., .05], [.5, .5, .2, .5], 1., 0., .6)
+        np.testing.assert_allclose(x, [0., .2, .4, .4, .6], atol=1e-14)
+
 
 class Chaconne(unittest.TestCase):
     def test_crossing_inside_stroke(self):
@@ -76,7 +85,8 @@ class Chaconne(unittest.TestCase):
         for j in (3, 12):
             a, b, k = notes[j, :3]
             self.assertIn(a, starts)
-            self.assertGreater(np.ptp(control[a:b, k, 0]), .01)
+            # As little as the recital's hand rolls here (bwv1004-chaconne-vibrato.tsv).
+            self.assertGreater(np.ptp(control[a:b, k, 0]), .005)
         # Come over the inner strings onto the open fifth. D is still
         # loaded when A arrives, and A stays under the entering E.
         a, b = notes[11, :2]
@@ -117,6 +127,8 @@ class Chaconne(unittest.TestCase):
         calls = notes[notes[:,4] == 69][5:9]
         self.assertEqual(calls[:,3].tolist(), [65,62,65,69])
         travel = np.array([control[a:z,k,2].sum() for a,z,k,_,_ in calls])
+        # Which way the bow goes here follows from the plan of the whole piece.
+        travel *= -np.sign(travel[1])
         self.assertTrue(np.all(travel[::2] > -.4*travel[1::2]))
         self.assertTrue(np.all(travel[1::2] < 0))
         # One extra A in the first sweep of the chorale. The finger
@@ -192,6 +204,27 @@ class Chaconne(unittest.TestCase):
                 np.testing.assert_allclose(parts[part][1][b, :3], skin, atol=1e-7, rtol=0.)
                 seated.add(part)
         self.assertEqual(seated, {"rib", "bridge", "bass-bar", "soundpost"})
+        # Grain from foot to foot, on facets small enough to bend at the
+        # waist. Cutting them moves no vertex of the scan and adds no wood.
+        rows = source.decode().splitlines()
+        k = next(i for i, row in enumerate(rows) if row.startswith("component\tbridge\t"))
+        np.testing.assert_array_equal(np.array(rows[k+1].split()[1:], float), [1., 0., 0.])
+        scan, coarse = next((p, t) for name, p, t, _ in shell.geometry(MESH.table.read_bytes())
+                            if name == "bridge")
+        fine, faces = next((p, t) for name, p, t, _ in shell.geometry(source) if name == "bridge")
+        self.assertEqual(len(faces), 16*len(coarse))
+
+        def area(points, tri):
+            a, b, c = points[tri, :3].transpose(1, 0, 2)
+            return np.linalg.norm(np.cross(b-a, c-a), axis=1).sum()/2
+
+        self.assertAlmostEqual(area(fine, faces)/area(fine, coarse), 1., places=9)
+        # Only the feet moved, to meet the thinner top.
+        moved = np.linalg.norm(fine[:len(scan), :3]-scan[:, :3], axis=1)
+        self.assertGreater(moved.max(), 0.)
+        self.assertEqual(moved[scan[:, 1] < scan[:, 1].max()-.006].max(), 0.)
+        side = np.linalg.norm(fine[faces, :3]-fine[np.roll(faces, 1, axis=1), :3], axis=2)
+        self.assertLess(side.max(), .0021)
 
     def test_sleeve(self):
         """G1. Match displacement and the slope jump at the G sleeve."""
@@ -235,9 +268,30 @@ class Chaconne(unittest.TestCase):
         self.assertLess(depth[xyz[:, 1] < -.05].mean(), depth[xyz[:, 1] > -.03].mean())
         self.assertAlmostEqual(area @ depth[faces].mean(axis=1), area @ t, places=16)
 
+    def test_the_recital_hall(self):
+        """G1. Everyone sits inside, and the left ear is where a listener's left is."""
+        card = recital_card()
+        room, source = np.array(card["room"]), np.array(card["source"])
+        places = np.array([card["source"], *card["seats"], *(c["point"] for c in card["capsules"])])
+        self.assertTrue(((places > .5) & (places < room-.5)).all())
+        x0, x1, z0, z1 = card["platform"]
+        self.assertTrue(x0 < source[0] < x1 and z0 < source[1] < z1)
+        left, right = (np.array(c["point"]) for c in card["capsules"])
+        self.assertAlmostEqual(np.linalg.norm(left-source), np.linalg.norm(right-source))
+        self.assertAlmostEqual(np.linalg.norm(left-source), 2.4, delta=.02)
+        # The scroll points at the audience, the strings up. From there E is on
+        # the left and G on the right.
+        self.assertLess(left[0], right[0])
+        ears = np.array(pair_offsets()) @ FACING
+        treble, bass = BRIDGE[3]-BRIDGE[0], ears[0]-ears[1]
+        self.assertGreater(treble @ bass, 0)
+        scroll, belly = np.array([0., 0., 1.]), np.array([0., -1., 0.])
+        self.assertGreater(ears.mean(axis=0) @ scroll, 1.)
+        self.assertGreater(np.array([0., 0., 1.]) @ FACING @ belly, .8)
+
     def test_stereo_arrivals(self):
         """G1. The on-axis centre arrives equally, a side image does not."""
-        (left, a), (right, b) = front_pair()
+        (left, a), (right, b) = crossed_pair(SOURCE, [0., 1., .12], 1.85, spacing=.17, opening=np.deg2rad(110.))
         self.assertAlmostEqual(np.linalg.norm(left-right), .17)
         self.assertAlmostEqual(a @ b, np.cos(np.deg2rad(110)))
         self.assertAlmostEqual(np.linalg.norm(left-SOURCE), np.linalg.norm(right-SOURCE))
@@ -284,7 +338,7 @@ class Chaconne(unittest.TestCase):
     def test_concert_reading(self):
         """G3. Preserve the written pitches through the shift and re-bowing."""
         wires = instrument(True, concert=True)[0]
-        np.testing.assert_array_equal(wires[:, 6], .020)
+        np.testing.assert_array_equal(wires[:, 6], .028)
         x, c, bars, notes = plan(wires, 257, 1., None, concert=True)
         _, _, study, matched = plan(instrument(True)[0], 257, 1., None)
         expected = [OPEN[k]+s for _, _, k, s in matched]
@@ -310,12 +364,12 @@ class Chaconne(unittest.TestCase):
         np.testing.assert_allclose(c[-RING_MS:, 0, 0], 2**(-7/12))
         # The bow lifts between the last two Ds. The finger stays down.
         turn = bars[-2]
-        self.assertFalse(c[turn-90:turn, :, 3].any())
+        self.assertFalse(c[turn-90:turn-SEATED, :, 3].any())
         self.assertTrue(np.all(c[turn-90:turn, 0, 0] < .7))
         self.assertLess(c[turn-140, 0, 2]*c[turn+90, 0, 2], 0)
         a, z, _, _ = notes[3]
         self.assertEqual((a, z), (2455, 3180))
-        self.assertFalse(np.any(c[z-70:z, :, 3]))
+        self.assertFalse(np.any(c[z-70:z-SEATED, :, 3]))
         # Open fifth in the theme. The two strings meet the hair in
         # succession. The wrist can rock F below A without moving A.
         for bar in (1, 5, 249):
@@ -334,7 +388,7 @@ class Chaconne(unittest.TestCase):
             if bar == 126:
                 self.assertTrue(c[bass-60, 2:, 3].all())
             else:
-                self.assertFalse(c[bass-300:bass, :, 3].any())
+                self.assertFalse(c[bass-300:bass-SEATED, :, 3].any())
             self.assertTrue(c[bass+40, :2, 3].all())
             self.assertEqual([r[2:] for r in chord[-3:]], [(2, 0), (3, 0), (3, 0)])
             self.assertLess(chord[-3][0], chord[-2][0])
@@ -349,7 +403,7 @@ class Chaconne(unittest.TestCase):
             self.assertEqual([r[2:] for r in fifth], [(1, 7), (2, 7)])
             a, z, _, _ = fifth[0]
             self.assertEqual(fifth[1][:2], (a, z))
-            self.assertFalse(c[a-40:a, :, 3].any())
+            self.assertFalse(c[a-40:a-SEATED, :, 3].any())
             self.assertTrue(np.all(c[a+30:z-60, 1:3, 3] > 0))
             self.assertTrue(np.all(np.ptp(c[a:z, 1:3, 0], axis=0) > .01))
         # A slur continues through a short clearance onto the open D.
@@ -400,7 +454,9 @@ class Chaconne(unittest.TestCase):
         for bar, tick in ((65, 0), (65, 30), (69, 42), (71, 18)):
             a, z = at(bar, tick), at(bar, tick+6)
             self.assertGreater(c[a+50, :, 3].sum(), 0)
-            self.assertFalse(c[z-35:z, :, 2:].any())
+            # The hair is back on the string just before the next pull.
+            self.assertFalse(c[z-35:z, :, 2].any())
+            self.assertFalse(c[z-35:z-SEATED, :, 3].any())
         for bar, tick in ((67, 36), (70, 0), (71, 0)):
             a = at(bar, tick)
             self.assertGreater(c[a-35, 0, 2]*c[a+35, 0, 2], 0)
@@ -417,7 +473,7 @@ class Chaconne(unittest.TestCase):
             for tick in (6, 12, 18, 24):
                 a, z = at(b, tick), at(b, tick+6)
                 self.assertGreater(c[a+40, 0, 3], 0)
-                self.assertFalse(c[z-60:z, :, 3].any())
+                self.assertFalse(c[z-60:z-SEATED, :, 3].any())
                 self.assertFalse(c[z-60:z, :, 2].any())
         for b, t, end, pitch in [(132, 24, 72, 64), (133, 24, 72, 62),
                                   (178, 0, 24, 74), (178, 24, 60, 76),
@@ -443,7 +499,7 @@ class Chaconne(unittest.TestCase):
         self.assertTrue(c[z-50:z+50, 1:3, 3].all())
         for b in (133, 209):
             a = at(b, 24)
-            self.assertFalse(c[a-500:a, :, 3].any())
+            self.assertFalse(c[a-500:a-SEATED, :, 3].any())
             self.assertTrue(c[a+80, :, 3].any())
         a = at(133, 60)
         self.assertGreater(c[a-40, 0, 2]*c[a+40, 0, 2], 0)
@@ -455,7 +511,7 @@ class Chaconne(unittest.TestCase):
             for tick in ticks:
                 a = at(b, tick)
                 self.assertLess(c[a-30, 0, 2]*c[a+30, 0, 2], 0.)
-        self.assertFalse(c[at(255, 0)-460:at(255, 0), :, 3].any())
+        self.assertFalse(c[at(255, 0)-460:at(255, 0)-SEATED, :, 3].any())
         self.assertIn((at(255, 36), at(255, 42), 2, 7), notes)
         # Carry the ascent through the open D, recovering the hair on
         # G5. A reversal at every note would break up this run.
@@ -475,8 +531,130 @@ class Chaconne(unittest.TestCase):
         turns = nz[1:][np.diff(np.sign(stroke[nz])) != 0]
         np.testing.assert_array_equal(turns, [1481, 2931])
         self.assertTrue(np.all(c[a:z, :2, 0] < 1))
-        self.assertFalse(c[z-325:z, :, 3].any())
+        self.assertFalse(c[z-325:z-SEATED, :, 3].any())
         self.assertGreater(c[z+70, 0, 3], 0)
+
+    def test_a_hook_spares_the_long_note(self):
+        """G3. In a dotted figure the long notes keep their hair: two notes go one way, then two the other."""
+        long, short = np.full(1000, .4), np.full(330, .4)
+        draws, spans, a = [], [], 0
+        for v in [long, short]*6:
+            spans.append((a, a+len(v)))
+            draws.append(v)
+            a += len(v)
+        limit = np.full(len(draws)+1, .595)
+        never = np.ones(len(draws), bool)
+        lost = {}
+        for name, turned in (("hooked", ~never), ("alternate", never)):
+            sign = directions(draws, spans, limit, turned)
+            way = abs(np.diff(distribute(draws, concert=True, limit=limit, sign=sign)))
+            lost[name] = 20*np.log10([d/v.sum()*1000 for d, v in zip(way, draws)])
+            hooks = np.flatnonzero(sign[1:] == sign[:-1])
+            self.assertEqual(len(hooks) > 0, name == "hooked")
+        self.assertLess(abs(lost["hooked"]).max(), 2.5)
+        self.assertGreater(np.ptp(lost["alternate"][2:-2]), 4)
+        # Quick notes never share a direction, whatever that costs.
+        quick = [np.full(n, .4) for n in (300, 100)*6]
+        ends = np.cumsum([0]+[len(v) for v in quick])
+        sign = directions(quick, list(zip(ends, ends[1:])), limit, ~never)
+        self.assertTrue((sign[1:] != sign[:-1]).all())
+
+    def test_pull_within_the_arm(self):
+        """G3. No start asks for more than the hair can hold under the arm's weight."""
+        wires = instrument(True, concert=True)[0]
+        impedance = np.sqrt(wires[:, 1]*wires[:, 2])
+        hz = 440*2**((np.array(OPEN)-69)/12)
+        _, control, _, _, starts, _ = perform(wires, 257, CONCERT_EFFORT, concert=True, score_cues=True)
+        speed, weight, length = abs(control[:, 0, 2]), control[:, :, 3], control[:, :, 0]
+        caught = []
+        for a in sorted(starts)[1:]:
+            gain = 1000*np.diff(speed[a-1:a+60])
+            t = int(gain.argmax())
+            lead = np.flatnonzero((weight[a:a+60] > 0).mean(axis=0) > .5)
+            # F beta/(Z T a) where the hair gains speed fastest.
+            beta = wires[lead, 6]/wires[lead, 0]/length[a+t, lead]
+            caught.extend(weight[a+t, lead]*beta*hz[lead]/length[a+t, lead]/(impedance[lead]*gain[t]))
+        self.assertGreater(len(caught), 2300)
+        # A pair divides what the arm has while its second string takes over.
+        self.assertGreater(min(caught), .5*CATCH)
+        self.assertGreater(np.percentile(caught, 10), .9*CATCH)
+        # The hair stays on the strings through a change of bow, except
+        # where it has to jump over one.
+        lifted = weight.sum(axis=1) == 0
+        landings = np.flatnonzero(lifted[:-1] & ~lifted[1:])
+        flights = [a-np.flatnonzero(~lifted[:a+1])[-1] for a in landings[1:]]
+        self.assertLess(np.sum(np.array(flights) < 20), .2*len(starts))
+
+    def test_recital_follows_its_marks(self):
+        """G3. The hair moves as the marks and the readings of the recital ask, on the recital's own clock."""
+        pulse = recital_pulse()
+        self.assertEqual(pulse[0], ((1, 24), 0.))
+        self.assertTrue(np.all(np.diff([72*b+t for (b, t), _ in pulse]) > 0))
+        self.assertGreater(np.diff([s for _, s in pulse]).min(), .1)
+        wires = instrument(True, concert=True)[0]
+        way, control, _, notes, _, _ = perform(wires, 257, CONCERT_EFFORT, concert=True, score_cues=True)
+        speed, clock = control[:, 0, 2], tempo(257, True, score_cues=True)
+        # Told that every second stop speaks 4 dB louder, the player gives it less hair.
+        uneven = np.tile([4., 0.], (4, 16))
+        known = perform(wires, 257, CONCERT_EFFORT, concert=True, score_cues=True, answer=uneven)[1][:, 0, 2]
+        less = np.array([(10*np.log10(np.mean(known[a+60:z-40]**2)/np.mean(speed[a+60:z-40]**2)), uneven[i, int(round(stop))])
+                         for a, z, i, stop in notes if z-a > 300])
+        apart = np.median(less[less[:, 1] == 0, 0])-np.median(less[less[:, 1] == 4, 0])
+        self.assertGreater(apart, 1.5)
+        self.assertLess(apart, 4.)
+        self.assertGreater(way.min(), .04)
+        self.assertLess(way.max(), .61)
+        # Beat by beat, within the 5 dB by which the accents spread them.
+        beats = clock[::48]
+        drawn = np.array([np.sqrt(np.mean(speed[a:b]**2)) for a, b in zip(beats, beats[1:])])
+        place = 1+(np.arange(len(drawn))+1.5)/3
+        marked = MEZZO_FORTE*10**(np.interp(place, *DYNAMICS)/20)
+        self.assertGreater(np.corrcoef(np.log(drawn+.01), np.log(marked))[0, 1], .85)
+        # Inside a held note of one stroke, as it was read.
+        told, read = readings(), []
+        for b, t, n, *_ in events(concert=True):
+            a, z = (clock[int(2*(72*(b-1)+u-24))] for u in (t, t+n))
+            course = speed[a+60:z-60]
+            if (b, t) in told and z-a > 600 and (np.all(course > 0) or np.all(course < 0)):
+                levels = told[b, t][0]
+                middles = a+70+(z-a-120)*(np.arange(len(levels))+.5)/len(levels)
+                read.append(np.corrcoef(20*np.log10(abs(speed[middles.astype(int)])+1e-3), levels)[0, 1])
+        self.assertGreater(len(read), 60)
+        self.assertGreater(np.median(read), .85)
+        # The hand rolls wide where the recital's does and hardly where it does not.
+        told = {(int(b), int(k)): np.mean([float(c) for c in cents.split()]) for b, k, cents, _ in
+                (row.split("\t") for row in VIBRATO.read_text().splitlines() if not row.startswith("#"))}
+        at = {clock[int(2*(72*(b-1)+t-24))]: told[b, t] for b, t, *_ in events(concert=True) if (b, t) in told}
+        rolled = []
+        for a, z, i, stop in notes:
+            if stop and a in at and z-a > 500:
+                cents = -1731.2*np.log(control[a+100:z-60, i, 0])
+                u = np.arange(len(cents))
+                rolled.append((at[a], (cents-np.polyval(np.polyfit(u, cents, 1), u)).std()*2**.5))
+        rolled = np.array(rolled)
+        self.assertGreater(len(rolled), 200)
+        self.assertGreater(np.corrcoef(rolled.T)[0, 1], .8)
+
+    def test_starts_to_practise(self):
+        """G3. Each note is judged once, from hair laid on before it, in an order the solver can keep."""
+        wires = instrument(True, concert=True)[0]
+        _, control, _, notes, _, _ = perform(wires, 40, CONCERT_EFFORT, concert=True, score_cues=True)
+        rows, share = rehearsal(control, notes, wires)
+        laid, begins, ends, string = rows[:, :4].astype(int).T
+        self.assertTrue(np.all((0 < laid) & (laid <= begins) & (begins < ends) & (ends < len(control)-1)))
+        self.assertTrue(np.all(np.diff(laid) >= 0))
+        self.assertEqual(len(set(zip(begins, string))), len(rows))
+        # Nothing of one start is left to judge when the next hair is laid on.
+        first = np.flatnonzero(np.r_[True, np.diff(laid) > 0])
+        self.assertTrue(np.all(np.maximum.reduceat(begins, first)[:-1] < laid[first][1:]))
+        # Almost every note that lasts eight periods is in the list.
+        lasting = [(a, i) for a, b, i, stop in notes if control[a:min(a+60, b), i, 3].any()
+                   and (b-a)*440*2**((OPEN[i]+stop-69)/12) >= 8000]
+        heard = [np.any((string == i) & (abs(begins-a) < 60)) for a, i in lasting]
+        self.assertGreater(np.mean(heard), .99)
+        # The tried weight comes and goes smoothly.
+        self.assertEqual((share.min(), share.max()), (0., 1.))
+        self.assertLess(abs(np.diff(share)).max(), .12)
 
     def test_written_voices_and_rolls(self):
         """G3. Do not lose an inner voice when resolving the two signs."""

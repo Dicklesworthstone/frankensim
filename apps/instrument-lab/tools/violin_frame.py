@@ -72,8 +72,12 @@ class Fittings:
             start = end
         else:
             raise ValueError("Missing bridge")
-        nominal = next(float(s.split()[3]) for s in source.decode().splitlines()
-                       if s.startswith("component\tbridge\t"))
+        rows = iter(source.decode().splitlines())
+        nominal = next(float(s.split()[3]) for s in rows if s.startswith("component\tbridge\t"))
+        # The fibre direction of the same wood follows on the next row.
+        grain = np.array(next(rows).split()[1:4], float)
+        if grain[2] != 0.:
+            raise ValueError("Bridge fibres outside its plane")
         edges, area, depth = bridge_sections(self.source, nodes, tri, nominal)
         dv = area*(depth-nominal)
         # The signed volume change redistributes the maple of the
@@ -87,7 +91,7 @@ class Fittings:
                 if line.startswith("component\t"):
                     _, name, tag, gauge, *_ = line.split()
                     self.areal_mass[name] = density[tag]*(depth if name == "bridge" else float(gauge))
-        return vary_thickness(wet, edges, (dry @ wet[:, 3:].T)[tri], dv, get)
+        return vary_thickness(wet, edges, (dry @ wet[:, 3:].T)[tri], dv, get, grain[:2])
 
     def collect(self, name, nodes, normals, modes):
         p = nodes[:, :3]

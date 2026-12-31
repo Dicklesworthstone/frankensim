@@ -14,8 +14,8 @@ from scipy.io import wavfile
 from scipy.spatial import ConvexHull
 
 from violin import (BRIDGE, NUT, MESH, RATE, ROOM, SOURCE, SEATS, FULL_SCALE,
-                    PressureBank, assembly, bow, concert_kernels, digest, front_pair,
-                    hands as plan, instrument, listen, replay_count, shell, wolf_weight)
+                    PressureBank, assembly, bow, concert_kernels, digest,
+                    hands as plan, instrument, listen, recital_card, replay_count, shell, wolf_weight)
 from cello_alloy import yellow_gold, shielded_effusivity
 from violin_player import SCORE, GOLD_OPEN
 from modal_response import MotionSampler, outgoing_field
@@ -273,7 +273,7 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False, *, reco
     if concert:
         if replay_count(src, model) != samples:
             raise ValueError("wrong concert clock")
-        bank = PressureBank(samples, concert_kernels(model, order))
+        bank = PressureBank(samples, concert_kernels(model))
         # Each block fills the microphone views before the simultaneous
         # pressure and motion samples enter the scope and cycle windows.
         left, _, gallery, box = bank.channels
@@ -325,7 +325,9 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False, *, reco
     limits = np.maximum(1e-22, abs(scope).max(axis=0))
     # Scales describe codes, never plot limits. Both setups share SI
     # axes in the viewer. Layout is time-major for on-demand pages.
-    bridge = observation["bridge"]
+    # The viewer draws the scan's vertices. A finer bridge keeps them first.
+    bridge = observation["bridge"][:, :next(len(p) for name, p, *_ in shell.geometry(MESH.table.read_bytes())
+                                            if name == "bridge")]
     direction = observation["directions"]
     resistance = observation["resistance"]
     watts, directivity = radiated_power(mean_square, resistance, body[:, 1])
@@ -363,18 +365,16 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False, *, reco
         from violin_hands import CARD
         meta["supports"] = CARD["supports"]
     if concert:
-        pair = front_pair()
         meta.update(concert=True, sleeve=dict(string=sleeve[0], distance=sleeve[1], mass=sleeve[2]),
-                    front="ortf", seats=[pair[0][0].tolist(), *SEATS[1:]],
-                    capsules=[dict(point=p.tolist(), axis=a.tolist()) for p, a in pair],
+                    **recital_card(),
                     bridgeSections=digest(MESH.table.parent/"bridge-sections.tsv"),
                     bridgeSilhouette=digest(MESH.table.parent/"bridge-silhouette.tsv"),
                     cavityHz=5000)
         if recoil:
             meta["recoil"] = True
         if plates is not None:
-            from violin_plates import BAND, seating
-            meta.update(cavityHz=BAND, graduation=seating(plates))
+            from violin_plates import AIR, seating
+            meta.update(cavityHz=AIR, graduation=seating(plates))
             with (dest/"plates.tsv").open("xb") as out:
                 out.write(plates.read_bytes())
     if gold:
