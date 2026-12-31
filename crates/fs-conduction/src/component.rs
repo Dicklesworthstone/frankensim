@@ -1430,7 +1430,7 @@ impl<'m> ConductionBody<'m> {
                     None,
                     old,
                     dt_s,
-                    self.config,
+                    self.step_config(old, dt_s, inputs)?,
                     &[],
                     primal,
                 )?
@@ -1498,6 +1498,25 @@ impl<'m> ConductionBody<'m> {
         Ok(response)
     }
 
+    /// The settings of a step from `old`. Its energy check is no finer than
+    /// what the receipt books as rounding, `(n + 16) eps` of the heat held at
+    /// both ends and brought in: two cubic metres of hot steel hold about
+    /// 2 GJ, and the last bit of that is worth more than 1e-8 J.
+    fn step_config(
+        &self,
+        old: &[f64],
+        dt_s: f64,
+        inputs: &[f64],
+    ) -> Result<StepConfig, ConductionError> {
+        let units = (self.weights.len() + 16) as f64 * f64::EPSILON;
+        let heat_j = heat_in_j(&self.patches, dt_s, inputs);
+        let rounding_j = units * (2.0 * self.energy_j(old)?.abs() + heat_j.abs());
+        Ok(StepConfig {
+            energy_tolerance_j: self.config.energy_tolerance_j.max(rounding_j),
+            ..self.config
+        })
+    }
+
     /// The owner's tangent at `old` under the held port inputs.
     fn linearize<'a>(
         &'a self,
@@ -1520,7 +1539,7 @@ impl<'m> ConductionBody<'m> {
             None,
             old,
             dt_s,
-            self.config,
+            self.step_config(old, dt_s, inputs)?,
             self.nonlinear,
             &[],
         )
@@ -2193,7 +2212,7 @@ impl Component for ConductionBody<'_> {
                     &stage_scratch.load,
                     neumann_out_w,
                     dt_s,
-                    self.config,
+                    self.step_config(old, dt_s, inputs)?,
                     policy,
                     &mut nl_scratch,
                     new,
@@ -2228,13 +2247,12 @@ impl Component for ConductionBody<'_> {
             source: &source,
             ..self.problem()
         };
+        let config = self.step_config(old, dt_s, inputs)?;
         let step = match self.nonlinear {
-            None => self
-                .solver
-                .advance(cx, problem, None, old, dt_s, self.config)?,
+            None => self.solver.advance(cx, problem, None, old, dt_s, config)?,
             Some(policy) => {
                 self.solver
-                    .advance_nonlinear(cx, problem, None, old, dt_s, self.config, policy)?
+                    .advance_nonlinear(cx, problem, None, old, dt_s, config, policy)?
                     .step
             }
         };
@@ -2519,7 +2537,7 @@ impl StageResidual for ConductionBody<'_> {
                     old,
                     z,
                     dt_s,
-                    self.config,
+                    self.step_config(old, dt_s, inputs)?,
                     neumann_out_w,
                     &mut scratch.delta,
                     &mut scratch.storage,
@@ -2559,7 +2577,7 @@ impl StageResidual for ConductionBody<'_> {
                     old,
                     z,
                     dt_s,
-                    self.config,
+                    self.step_config(old, dt_s, inputs)?,
                     neumann_out_w,
                     &mut scratch.delta,
                     &mut scratch.storage,
@@ -2601,9 +2619,10 @@ impl StageResidual for ConductionBody<'_> {
             source: &source,
             ..self.problem()
         };
+        let config = self.step_config(old, dt_s, inputs)?;
         let step = self
             .solver
-            .stage_endpoint(cx, problem, old, z, dt_s, self.config)?;
+            .stage_endpoint(cx, problem, old, z, dt_s, config)?;
         let receipt = self.step_receipt(cx, problem, old, dt_s, inputs, &step)?;
         new.clear();
         new.extend_from_slice(&step.temperature);
@@ -2651,7 +2670,7 @@ impl PortTangent for ConductionBody<'_> {
                     neumann_out_w,
                     &stage_scratch.delta,
                     dt_s,
-                    self.config,
+                    self.step_config(old, dt_s, inputs)?,
                     policy,
                     &mut nl_scratch,
                     &mut stage_scratch.storage,

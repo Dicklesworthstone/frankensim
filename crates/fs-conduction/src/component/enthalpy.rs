@@ -252,9 +252,14 @@ impl<'m, 'c> EnthalpyBody<'m, 'c> {
             source: &source,
             ..self.problem()
         };
-        let step = self
-            .solver
-            .linearize_step(cx, problem, None, old, dt_s, self.config)?;
+        let step = self.solver.linearize_step(
+            cx,
+            problem,
+            None,
+            old,
+            dt_s,
+            self.step_config(old, dt_s, inputs),
+        )?;
         let mut rows = vec![0.0; self.width * self.width];
         let mut unit = vec![0.0; self.width];
         let mut weights = vec![0.0; self.masses.len()];
@@ -273,6 +278,26 @@ impl<'m, 'c> EnthalpyBody<'m, 'c> {
 
     fn check_width(&self, vector: &str, length: usize) -> Result<(), ConductionError> {
         check_width(self.width, self.ports.len(), vector, length)
+    }
+
+    /// The settings of a step from `old`. As in `ConductionBody`, the energy
+    /// check is no finer than the rounding of the heat held and brought in.
+    fn step_config(&self, old: &[f64], dt_s: f64, inputs: &[f64]) -> EnthalpyStepConfig {
+        let units = (self.masses.len() + 16) as f64 * f64::EPSILON;
+        let held_j: f64 = self
+            .masses
+            .iter()
+            .zip(old)
+            .map(|(m, h)| (m * h).abs())
+            .sum();
+        let heat_j: f64 = inputs.iter().map(|q| (dt_s * q).abs()).sum();
+        let rounding_j = units * (2.0 * held_j + heat_j);
+        let mut config = self.config;
+        // A sum that overflows is the owner's to refuse.
+        if rounding_j.is_finite() {
+            config.energy_tolerance_j = config.energy_tolerance_j.max(rounding_j);
+        }
+        config
     }
 
     /// Whether the identity binds all of this body: the solver is fixed by
@@ -386,9 +411,14 @@ impl Component for EnthalpyBody<'_, '_> {
             source: &source,
             ..self.problem()
         };
-        let step = self
-            .solver
-            .advance(cx, problem, None, old, dt_s, self.config)?;
+        let step = self.solver.advance(
+            cx,
+            problem,
+            None,
+            old,
+            dt_s,
+            self.step_config(old, dt_s, inputs),
+        )?;
         let receipt = self.step_receipt(cx, problem, old, dt_s, inputs, &step)?;
         port_readings(&self.patches, &step.temperature, outputs);
         new.clear();
@@ -598,9 +628,14 @@ impl StageResidual for EnthalpyBody<'_, '_> {
             source: &source,
             ..self.problem()
         };
-        let step = self
-            .solver
-            .stage_endpoint(cx, problem, old, z, dt_s, self.config)?;
+        let step = self.solver.stage_endpoint(
+            cx,
+            problem,
+            old,
+            z,
+            dt_s,
+            self.step_config(old, dt_s, inputs),
+        )?;
         let receipt = self.step_receipt(cx, problem, old, dt_s, inputs, &step)?;
         new.clear();
         new.extend_from_slice(&step.specific_enthalpy_j_kg);

@@ -6405,6 +6405,12 @@ temperatures. The loads reach the owner as the nodal outward flux `q` with
 (factored once by Cholesky), so the owner's own Neumann rows put `Q_i` back on
 vertex `i`. What that solve rounds away is in the receipt's numerical loss.
 
+The step's energy check (`StepConfig::energy_tolerance_j`) is never finer than
+the rounding the receipt books, `(n + 16) eps` of the heat held at both ends of
+the step and brought in. A fixed 1e-8 J refused every step of a body holding
+gigajoules, whose heat a double knows to about 1e-6 J. A caller's larger
+tolerance stands; small bodies are checked as before.
+
 `PatchPort::Volume(name)` is a scalar heat port on the whole body. Its signed
 input is total power `Q` [W], applied as the owner's uniform source `Q/V`
 [W/m³]. Its output is the geometric P1 volume mean of the END temperature:
@@ -6453,6 +6459,11 @@ and 1e-12 J:
   The kit's transpose law allows rounding only, and at 1e-13 the first run
   broke it at 4 s by 5e-13 relative. A caller's VJP is the transpose of its
   JVP to its own solve tolerance, not to rounding.
+- A block of 3 x 2 x 2 m (about 14 GJ) steps, passes the kit, its stage laws
+  and the tangent check with either conductivity, and stores its heat to within
+  the rounding its receipt states; a solve stopped at 1e-3 is still refused by
+  its energy balance. `tests/enthalpy_component.rs` holds the same claim for
+  a block of 96 t of the synthetic card.
 - A heater through the kernel steps the body bit for bit as the owner's
   `advance_nonlinear` steps itself, over eight steps, with the window's
   energy residual within 1e-9 of the stored energy.
@@ -6777,7 +6788,8 @@ Newton solve.
 
 The state is the nodal specific enthalpy [J/kg] in vertex order; the stored
 energy is the owner's inventory `Σ m_v h_v`. A step is the owner's unchanged
-`advance` with no interfaces. The receipt books the owner's
+`advance` with no interfaces, its energy check no finer than the rounding of
+the heat held and brought in, as in `ConductionBody`. The receipt books the owner's
 `stored_energy_change_j`, the heat it did not store as numerical loss, and
 the Newton residual norm against the target the owner stopped at: the
 larger of the policy's absolute tolerance and its relative tolerance times

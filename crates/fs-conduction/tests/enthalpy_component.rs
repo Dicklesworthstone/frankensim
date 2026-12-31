@@ -206,13 +206,14 @@ fn owned_mesh() -> ConductionMesh {
 /// Two end faces, `left` (x = 0) and `right` (x = L), each with its own
 /// law, and an insulated remainder.
 fn boundary(mesh: &ConductionMesh, left: ThermalBc, right: ThermalBc) -> &'static ThermalBoundary {
+    let length_m = mesh.positions().iter().map(|p| p[0]).fold(0.0, f64::max);
     leak(
         ThermalBoundaryBuilder::new(mesh)
             .region("left", |face| on_box_face(face.centroid[0], 0.0), left)
             .unwrap()
             .region(
                 "right",
-                |face| on_box_face(face.centroid[0], LENGTH_M),
+                |face| on_box_face(face.centroid[0], length_m),
                 right,
             )
             .unwrap()
@@ -407,6 +408,63 @@ fn an_enthalpy_body_of_a_card_conforms_and_its_tangent_is_the_derivative_of_its_
             let floor_k_w = (8.0 * f64::EPSILON * 400.0 + 1.0e-9) / difference_step_w;
             check_port_tangent(&body, &case, 1.0e-6, floor_k_w, cx)
                 .unwrap_or_else(|failure| panic!("tangent at {dt_s} s, {heat_w:?} W: {failure}"));
+        }
+    });
+}
+
+/// Claim, declared before the first run: a block 100 times as long, wide and
+/// high, 96 t with about 3 GJ above 250 K, steps although that heat is known
+/// only to 5e-7 J, passes the kit, its stage laws and the tangent check, and
+/// stores the heat it is given to within the rounding its receipt states.
+#[test]
+fn an_enthalpy_block_of_metres_steps_although_its_heat_is_not_known_to_the_energy_check() {
+    with_cx(|cx| {
+        let (complex, positions) = box_grid([3, 2, 2], [100.0 * LENGTH_M, 2.0, 2.0]);
+        let mesh = leak(ConductionMesh::new(complex, positions).unwrap());
+        let parts = Parts {
+            mesh,
+            boundary: boundary(mesh, ThermalBc::adiabatic(), ThermalBc::adiabatic()),
+            ..parts()
+        };
+        let body = body(cx, parts, &["left", "right"]);
+        let old: Vec<f64> = mesh
+            .positions()
+            .iter()
+            .map(|p| h_of(310.0 + 10.0 * p[0]))
+            .collect();
+        let stale = vec![1.0e5; old.len()];
+        for (dt_s, heat_w) in [
+            (100.0, [2.0e4, -5.0e3]),
+            (3600.0, [0.0, 0.0]),
+            (1800.0, [-1.0e4, 1.0e4]),
+        ] {
+            let at = format!("{dt_s} s, {heat_w:?} W");
+            let case = Case {
+                state: &old,
+                stale: &stale,
+                dt_s,
+                inputs: &heat_w,
+            };
+            let observed = check_component(&body, &case, cx)
+                .unwrap_or_else(|failure| panic!("{at}: {failure}"));
+            let Observed::Stepped { receipt, .. } = observed else {
+                panic!("{at}: the body asked for a shorter step");
+            };
+            assert!(receipt.energy_tolerance_j > 1.0e-6, "{at}: {receipt:?}");
+            assert!(
+                receipt.numerical_loss_j.abs() <= receipt.energy_tolerance_j,
+                "{at}: {receipt:?}"
+            );
+            let (mut end, mut means) = (Vec::new(), [0.0; 2]);
+            body.propose(&old, dt_s, &heat_w, &mut end, &mut means, cx)
+                .unwrap();
+            check_stage_residual(&body, &case, &end, 1.0e-6, 1.0e-3, cx)
+                .unwrap_or_else(|failure| panic!("stage of {at}: {failure}"));
+            let difference_step_w =
+                heat_w.iter().fold(1.0_f64, |m, q| m.max(q.abs())) * f64::EPSILON.cbrt();
+            let floor_k_w = (8.0 * f64::EPSILON * 400.0 + 1.0e-9) / difference_step_w;
+            check_port_tangent(&body, &case, 1.0e-6, floor_k_w, cx)
+                .unwrap_or_else(|failure| panic!("tangent of {at}: {failure}"));
         }
     });
 }

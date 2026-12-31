@@ -102,13 +102,14 @@ fn mesh() -> &'static ConductionMesh {
 /// Two insulated end faces, `left` (x = 0) and `right` (x = L), and an
 /// insulated remainder; each end has its own law.
 fn boundary(mesh: &ConductionMesh, left: ThermalBc, right: ThermalBc) -> &'static ThermalBoundary {
+    let length_m = mesh.positions().iter().map(|p| p[0]).fold(0.0, f64::max);
     leak(
         ThermalBoundaryBuilder::new(mesh)
             .region("left", |face| on_box_face(face.centroid[0], 0.0), left)
             .unwrap()
             .region(
                 "right",
-                |face| on_box_face(face.centroid[0], LENGTH_M),
+                |face| on_box_face(face.centroid[0], length_m),
                 right,
             )
             .unwrap()
@@ -1176,6 +1177,87 @@ fn a_temperature_dependent_body_conforms_and_its_tangent_differentiates_its_newt
             check_stage_residual(&body, &case, &end, 1.0e-6, 1.0e-8, cx)
                 .unwrap_or_else(|failure| panic!("stage at {dt_s} s, {heat_w:?} W: {failure}"));
         }
+    });
+}
+
+/// Claims, declared before the first run. A block 100 times as long, wide and
+/// high holds about 14 GJ, whose last bit is 2e-6 J: it steps all the same,
+/// passes the kit, its stage laws and the tangent check, with a constant and
+/// with a temperature-dependent conductivity, and stores the heat it is given
+/// to within the rounding its receipt states. The balance still refuses a
+/// solve that stops early.
+#[test]
+fn a_block_of_metres_steps_although_its_heat_is_not_known_to_the_energy_check() {
+    with_cx(|cx| {
+        let (complex, positions) = box_grid([3, 2, 2], [100.0 * LENGTH_M, 2.0, 2.0]);
+        let mesh = leak(ConductionMesh::new(complex, positions).unwrap());
+        let metres = |parts: Parts| Parts {
+            mesh,
+            boundary: boundary(mesh, ThermalBc::adiabatic(), ThermalBc::adiabatic()),
+            ..parts
+        };
+        let ports = ["left", "right"];
+        let dependent = metres(dependent_parts());
+        let bodies = [
+            body(cx, metres(parts()), &ports),
+            try_dependent(cx, dependent, &ports, converged(), newton()).unwrap(),
+        ];
+        let old: Vec<f64> = mesh
+            .positions()
+            .iter()
+            .map(|p| 300.0 + 20.0 * p[0])
+            .collect();
+        let stale = vec![1000.0; old.len()];
+        for (index, body) in bodies.iter().enumerate() {
+            for (dt_s, heat_w) in [
+                (100.0, [2.0e4, -5.0e3]),
+                (3600.0, [0.0, 0.0]),
+                (1800.0, [-1.0e4, 1.0e4]),
+            ] {
+                let at = format!("body {index}, {dt_s} s, {heat_w:?} W");
+                let case = Case {
+                    state: &old,
+                    stale: &stale,
+                    dt_s,
+                    inputs: &heat_w,
+                };
+                let observed = check_component(body, &case, cx)
+                    .unwrap_or_else(|failure| panic!("{at}: {failure}"));
+                let Observed::Stepped { receipt, .. } = observed else {
+                    panic!("{at}: the body asked for a shorter step");
+                };
+                assert!(receipt.energy_tolerance_j > 1.0e-5, "{at}: {receipt:?}");
+                assert!(
+                    receipt.numerical_loss_j.abs() <= receipt.energy_tolerance_j,
+                    "{at}: {receipt:?}"
+                );
+                let (end, _) = step(body, &old, dt_s, &heat_w, cx);
+                check_stage_residual(body, &case, &end, 1.0e-6, 1.0e-3, cx)
+                    .unwrap_or_else(|failure| panic!("stage of {at}: {failure}"));
+                let difference_step_w =
+                    heat_w.iter().fold(1.0_f64, |m, q| m.max(q.abs())) * f64::EPSILON.cbrt();
+                let floor_k_w = (8.0 * f64::EPSILON * 400.0 + 1.0e-9) / difference_step_w;
+                check_port_tangent(body, &case, 1.0e-6, floor_k_w, cx)
+                    .unwrap_or_else(|failure| panic!("tangent of {at}: {failure}"));
+            }
+        }
+
+        let mut early = config();
+        early.linear.tolerance = 1.0e-3;
+        let early = ConductionBody::new(
+            solver(cx, mesh),
+            problem(metres(parts())),
+            &ports.map(PatchPort::Mean),
+            early,
+        )
+        .unwrap();
+        let (mut new, mut means) = (Vec::new(), [0.0; 2]);
+        let refused = early.propose(&old, 100.0, &[2.0e4, -5.0e3], &mut new, &mut means, cx);
+        assert!(
+            matches!(&refused, Err(ConductionError::Config { what, .. })
+                if what.contains("transient energy residual")),
+            "{refused:?}"
+        );
     });
 }
 
