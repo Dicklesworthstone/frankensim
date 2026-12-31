@@ -366,7 +366,7 @@ fn a_solid_refuses_typed_mass_or_density_other_shapes_dimensions_and_states_off_
             "off_card.json",
             "{\"name\": \"source-cold-finished\", \"value\": \"1\"",
             "{\"name\": \"source-cold-finished\", \"value\": \"0\"",
-            "material inertia source",
+            "bodies[0].solid: this card gives density for source-cold-finished = 1, not for 0",
         ),
         (
             "bad_kind.json",

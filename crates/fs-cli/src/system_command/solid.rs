@@ -25,7 +25,7 @@ use fs_mbd_material::thermal::{ThermalExpansionBinding, expand_body};
 use fs_mbd_material::{RegionBinding, ResolvedBody, VolumeMoments, resolve_body};
 
 use crate::cards::{MAX_CARD_PACK_BYTES, MAX_CARD_PACK_SOURCE_BYTES};
-use crate::material_state_input::state_point;
+use crate::material_state_input::{state_point, unanswered};
 
 use super::materials::read_pack;
 use super::{Element, J, fields, num, number_or, positive, quote, triple};
@@ -191,7 +191,10 @@ pub(super) fn solid(row: &J, scene: &Path, what: &str) -> Result<Solid, String> 
         1,
         || false,
     )
-    .map_err(|error| format!("{what}: {error}"))?;
+    .map_err(|error| {
+        let why = unanswered(DENSITY_PROPERTY, &[&point], pack.card().claims());
+        format!("{what}: {}", why.unwrap_or_else(|| error.to_string()))
+    })?;
     let hot = expansion(row, &body, pack.card(), &point, selection, what)?;
     let inertia = hot
         .as_ref()
