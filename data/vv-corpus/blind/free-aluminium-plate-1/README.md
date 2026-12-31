@@ -123,9 +123,11 @@ described there.
 The frequencies are those of `frankensim frequency-deck plate-42x48x1.inp`, a debug build of commit
 `e787e79a000f986ef2084e3ad34330db5cec834a`. That commit is candidate `e03b827da4` of the commits that bring
 the `frequency-deck` command to `main`, with this folder added; it ran on the rch farm worker vmi1227854 on
-2026-12-29, and `frequency-deck-answer.txt` is its answer. Until those commits are on `main`, the command and
-`examples/frequency-deck/plate_decks.py`, which `case.py` imports to write the deck, are not in this
-repository's history; when they land, a line here names the commit.
+2026-12-29, and `frequency-deck-answer.txt` is its answer. The command reached `main` in `df53825614`, and
+`examples/frequency-deck/plate_decks.py`, which `case.py` imports to write the deck, in `a9d92b9849`
+(2026-12-31). A later commit, `db27e1e227`, changed how the command treats a part without supports: it counts
+the rigid motions piece by piece and starts its search just above rounding. These predictions have not been
+made again with the program on `main`.
 
 The command counts the modes below a frequency exactly (Sylvester inertia) and gives each an interval that
 holds an eigenvalue of the discrete model. The six rigid motions come first, so its modes 7 to 32 are this
