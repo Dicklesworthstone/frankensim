@@ -2758,6 +2758,9 @@ mod tests {
             ("aluminum 6063-T6", 2713.0, 172.0),
             ("aluminum A380", 2713.0, 159.0),
             ("aluminum 7050-T7451", 2823.0, 379.0),
+            // Their conductivity cards have a density too, and no stiffness.
+            ("aluminum A356-T6", 2685.0, 152.0),
+            ("aluminum 356-T6", 2685.0, 103.0),
             ("steel 4130", 7833.4, 517.11),
             ("stainless 17-4PH", 7806.0, 1172.0),
             ("Inconel 718", 8221.0, 1000.0),

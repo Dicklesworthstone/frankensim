@@ -582,6 +582,28 @@ const STIFF: &[BuiltIn] = &[
         tolerance: (0.107, ANY_ALUMINUM),
     },
     BuiltIn {
+        name: "aluminum A356-T6",
+        file: "aluminum-a356-t6-cast-mil-hdbk-5j.fsmcdpk",
+        bytes: include_bytes!(
+            "../../../../examples/packs/aluminum-a356-t6-cast-mil-hdbk-5j.fsmcdpk"
+        ),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-5J Table 3.9.5.0(b), typical values without an uncertainty",
+        ),
+    },
+    BuiltIn {
+        name: "aluminum 356-T6",
+        file: "aluminum-356-t6-cast-mil-hdbk-5j.fsmcdpk",
+        bytes: include_bytes!(
+            "../../../../examples/packs/aluminum-356-t6-cast-mil-hdbk-5j.fsmcdpk"
+        ),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-5J Table 3.9.4.0(b), typical values without an uncertainty",
+        ),
+    },
+    BuiltIn {
         name: "mild steel",
         file: "steel-mild-carbon-structural-a36-nist-ncstar-1-3.fsmcdpk",
         bytes: include_bytes!(
@@ -858,8 +880,6 @@ const WEIGHTS: &[Weight] = &[
     weight!("unfilled epoxy", "epoxy-cast-unfilled-mil-hdbk-700a"),
     weight!("aluminum 206-T6", "aluminum-206-t6-cast-ornl-2017"),
     weight!("aluminum 319-T7", "aluminum-319-t7-cast-ornl-2017"),
-    weight!("aluminum 356-T6", "aluminum-356-t6-cast-mil-hdbk-5j"),
-    weight!("aluminum A356-T6", "aluminum-a356-t6-cast-mil-hdbk-5j"),
     weight!("mild steel", "steel-structural-nist-ncstar-1-3d"),
     weight!(
         "phosphor bronze C51000",
@@ -1736,14 +1756,18 @@ fn called(
 
 /// Whether a card or a property table says how heavy its material is in a room.
 fn weighs(file: &str, bytes: &[u8]) -> bool {
-    let density = |pack: fs_matdb_store::CatalogPack| {
+    states(file, bytes, "density", fs_qty::Density::DIMS)
+}
+
+/// Whether a card or a property table has a value of `property` in a room.
+fn states(file: &str, bytes: &[u8], property: &str, dims: fs_qty::Dims) -> bool {
+    let known = |pack: fs_matdb_store::CatalogPack| {
         let claims = pack.claims_pack()?.claims();
-        let dims = fs_qty::Density::DIMS;
-        let known = crate::material_command::find::in_a_room(claims, "density", dims);
+        let known = crate::material_command::find::in_a_room(claims, property, dims);
         Some(!known.is_empty())
     };
     let pack = crate::discover::decode_pack(Path::new(file), bytes);
-    pack.ok().and_then(density).unwrap_or(false)
+    pack.ok().and_then(known).unwrap_or(false)
 }
 
 /// Those of `cards` that have all the words `wanted`, or one of the names `same`.
@@ -1799,7 +1823,8 @@ pub(crate) fn weighed_in_catalog(name: &str, file: &Path) -> String {
 
 /// The cards that a name on a command line fits, as a short file beside `file` would find them: file name and content. If none
 /// of them has a density, the built-in cards that say how stiff a material is are asked too, then `WEIGHTS`: stainless 304 has
-/// one card for its conductivity and another for its weight. If one of them has, only a stiff card without a density joins it.
+/// one card for its conductivity and another for its weight. If one of them has, a stiff card without a density joins it, and
+/// one with a density takes its place if it is not stiff itself: two densities would be one too many.
 /// If there is none, what is wrong with the name and what to write instead.
 pub(crate) fn cards_called(
     name: &str,
@@ -1816,12 +1841,17 @@ pub(crate) fn cards_called(
         Ok(mut found) if any_weighs(&found) => {
             // Stainless 316 conducts and weighs by one card, and is stiff and strong by another that leaves its weight out.
             let stiff = called(&line, name, file, STIFF, Some(&[]));
-            for card in stiff.into_iter().flatten() {
-                let own = STIFF.iter().any(|stiff| stiff.file == card.0);
-                if own && !weighs(&card.0, &card.1) {
-                    found.push(card);
-                }
+            let own = |card: &(String, Vec<u8>, _)| STIFF.iter().any(|stiff| stiff.file == card.0);
+            let stiff = stiff.into_iter().flatten().filter(own);
+            let (whole, more): (Called, Called) = stiff.partition(|card| weighs(&card.0, &card.1));
+            let bends = |card: &(String, Vec<u8>, _)| {
+                states(&card.0, &card.1, "young-modulus", fs_qty::Stress::DIMS)
+            };
+            // Of cast A356 the card with the conductivity gives a weight and no stiffness, the handbook's gives both.
+            if !whole.is_empty() && !found.iter().any(bends) {
+                found = whole;
             }
+            found.extend(more);
             found
         }
         first => match (first, called(&line, name, file, STIFF, Some(WEIGHTS))) {
@@ -2381,6 +2411,8 @@ mod tests {
             (["Inconel 718", "inconel"], 202.7, 0.29),
             (["aluminum 7050", "7050-T7451"], 71.0, 0.33),
             (["aluminum 5052", "AA5052"], 69.6, 0.33),
+            (["aluminum A356-T6", "A356"], 71.7, 0.33),
+            (["aluminum 356-T6", "cast aluminum 356"], 71.0, 0.33),
             (["aluminum 5052-H32", "5052-H34"], 69.6, 0.33),
             (["stainless 316", "SS 316"], 199.9, 0.27),
             (["copper C11000", "copper"], 117.2, 0.33),

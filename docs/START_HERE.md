@@ -138,7 +138,7 @@ The force is spread over the flat faces at that place. `weight along -z` is the 
 `;` stands between several loads that act together. A sharp inner edge has no largest stress, and the answer says when
 that is the case: give such an edge the radius it has in the real part.
 
-`aluminum 6063-T6` (most extruded profiles), `aluminum 5052-H32` (sheet metal), `aluminum A380` (die castings),
+`aluminum 6063-T6` (most extruded profiles), `aluminum 5052-H32` (sheet metal), `aluminum A380` (die castings), `aluminum A356-T6` and `aluminum 356-T6` (castings),
 `aluminum 7050-T7451`, `aluminum 7075-T6`, `stainless 304`, `stainless 316`, `stainless 17-4PH`, `mild steel` (with the
 least yield strength that A 36 asks for), `steel 1025`, `steel 4130`, `titanium Ti-6Al-4V`, `Inconel 718` and
 `polycarbonate` come with the program too. `aluminum 5052` without its temper gets the strength of the softest one. `steel 1020`,

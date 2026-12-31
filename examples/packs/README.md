@@ -23,6 +23,8 @@ or in `packs` next to its folder, as here. The dozen-line heatsink (`frankensim 
 | `steel-1025-mil-hdbk-5j.fsmcdpk` | 51.9 W/(m K) at 0 C only | AISI 1025, for the weight, stiffness and strength of a part; MIL-HDBK-5J, Table 2.2.1.0(b) | public domain |
 | `aluminum-6063-t6-mil-hdbk-694a.fsmcdpk` | 200.5 W/(m K) at 25 C only | extruded 6063 in the T6 temper, for the weight, stiffness and strength of a part; MIL-HDBK-694A, Table VI and page 87 | public domain |
 | `aluminum-a380-die-cast-mil-hdbk-694a.fsmcdpk` | 100.2 W/(m K) at 25 C only | die cast A380, for the weight, stiffness and typical strength of a part; MIL-HDBK-694A, Tables VI and XVI | public domain |
+| `aluminum-a356-t6-cast-mil-hdbk-5j.fsmcdpk` | 152.3 W/(m K) at 25 C only | cast A356 in the T6 temper, for the weight, stiffness and least strength (class 12) of a part; MIL-HDBK-5J, Table 3.9.5.0(b) | public domain |
+| `aluminum-356-t6-cast-mil-hdbk-5j.fsmcdpk` | 152.3 W/(m K) at 25 C only | cast 356 in the T6 temper, for the weight, stiffness and strength of a part; MIL-HDBK-5J, Table 3.9.4.0(b) | public domain |
 | `aluminum-5052-mil-hdbk-5j.fsmcdpk` | 137.4 W/(m K) at 295 K, 100 to 295 K | 5052 sheet and plate, for the weight and stiffness of a part of any temper, with the strength of the softest one; MIL-HDBK-5J, Figure 3.5.1.0 and Table 3.5.1.0(b1) | public domain |
 | `aluminum-5052-h32-mil-hdbk-5j.fsmcdpk` | none | 5052-H32 sheet and plate, for the weight, stiffness and strength of a part; MIL-HDBK-5J, Table 3.5.1.0(b1) | public domain |
 | `aluminum-5052-h34-mil-hdbk-5j.fsmcdpk` | none | 5052-H34 sheet and plate, for the weight, stiffness and strength of a part; MIL-HDBK-5J, Table 3.5.1.0(b1) | public domain |
@@ -125,6 +127,10 @@ cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/steel-1025-mil-hd
   --material-state "Carbon steel AISI 1025" sheet annealed 0 --out steel-1025-mil-hdbk-5j.fsmcdpk
 cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-6063-t6-mil-hdbk-694a/manifest.tsv \
   --material-state "Aluminum 6063" wrought T6 0 --out aluminum-6063-t6-mil-hdbk-694a.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-a356-t6-cast-mil-hdbk-5j/manifest.tsv \
+  --material-state "Aluminum A356" cast T6 0 --out aluminum-a356-t6-cast-mil-hdbk-5j.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-356-t6-cast-mil-hdbk-5j/manifest.tsv \
+  --material-state "Aluminum 356" cast T6 0 --out aluminum-356-t6-cast-mil-hdbk-5j.fsmcdpk
 cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-a380-die-cast-mil-hdbk-694a/manifest.tsv \
   --material-state "Aluminum A380" die-cast as-cast 0 --out aluminum-a380-die-cast-mil-hdbk-694a.fsmcdpk
 cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-5052-mil-hdbk-5j/manifest.tsv \
@@ -265,8 +271,6 @@ The table of `mild steel` also has the yield strength that ASTM A 36 asks for, 2
 | `unfilled epoxy` | `epoxy-cast-unfilled-mil-hdbk-700a.fsmcdpk` | 1255 | 11.6 percent | public domain |
 | `aluminum 206-T6` | `aluminum-206-t6-cast-ornl-2017.fsmcdpk` | 2760 | not stated | numbers with their citation; no licence |
 | `aluminum 319-T7` | `aluminum-319-t7-cast-ornl-2017.fsmcdpk` | 2760 | not stated | numbers with their citation; no licence |
-| `aluminum 356-T6` | `aluminum-356-t6-cast-mil-hdbk-5j.fsmcdpk` | 2685 | not stated | public domain |
-| `aluminum A356-T6` | `aluminum-a356-t6-cast-mil-hdbk-5j.fsmcdpk` | 2685 | not stated | public domain |
 | `mild steel` | `steel-structural-nist-ncstar-1-3d.fsmcdpk` | 7860 | not stated | public domain |
 | `phosphor bronze C51000` | `phosphor-bronze-c51000-wrought-mil-hdbk-698a.fsmcdpk` | 8858 | not stated | public domain |
 | `pure aluminum` | `aluminum-pure-nbs-c447.fsmcdpk` | 2700 | not stated | public domain |
