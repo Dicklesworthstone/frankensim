@@ -22,12 +22,11 @@ use fs_session::{CapabilityToken, Charge, Enforcement, Governor, SessionError, S
 use crate::import::json_string;
 use crate::solve::{
     CandidateOpReadError, CompletedStage, EDGE_SCAN_CAP, EvidenceReadError, EvidenceWork,
-    InvocationWorkExceeded, JsonCursor, MAX_SOLVE_VISIBLE_OP_IDS, MAX_SOLVE_VISIBLE_OP_PAGES,
-    SolveDriverState, SolveOutcome, SolveRefusal, SolveRunId, SolveRunStatus, StageSummary,
-    VisibleOpScanError, cancelled_fresh_refusal_named, cancelled_resume_refusal_named,
-    dump_trace_spans, invocation_work_refusal_named, parse_hash_string,
-    read_artifact_info_controlled, read_candidate_op, read_op_edges_controlled,
-    read_visible_op_page, resume_identity, resume_ledger,
+    JsonCursor, SolveDriverState, SolveOutcome, SolveRefusal, SolveRunId, SolveRunStatus,
+    StageSummary, VisibleOpScanError, cancelled_fresh_refusal_named,
+    cancelled_resume_refusal_named, dump_trace_spans, invocation_work_refusal_named,
+    parse_hash_string, read_artifact_info_controlled, read_candidate_op, read_op_edges_controlled,
+    read_run_op_ids, resume_identity, resume_ledger,
 };
 
 #[cfg(test)]
@@ -852,105 +851,66 @@ pub(crate) fn discover_and_attest_resume<A: ResumeAttestor>(
     let first = A::Stage::from_ordinal(0).map(StageDescriptor::name);
     let cancel_err = || cancelled_resume_refusal_named(run, first, schema);
     let work_err = |e| invocation_work_refusal_named(Some(run), first, e);
-    let mut cursor = None;
-    let mut page_index = 0usize;
-    let mut candidate_index = 0usize;
-    let mut visible_ids = 0usize;
     let mut best: Option<A::Verified> = None;
     let mut best_is_ambiguous = false;
     let mut candidates: Vec<(SolveDriverState, ContentHash, i64)> = Vec::new();
     let trace_export = std::env::var_os("FS_CLI_TRACE_EXPORT").is_some();
     let t_scan = std::time::Instant::now();
-    let run_bytes: &[u8] = run.as_bytes().as_slice();
     let mut seen_for_run = 0usize;
     let mut rejections: BTreeMap<String, usize> = BTreeMap::new();
-    loop {
-        if page_index >= MAX_SOLVE_VISIBLE_OP_PAGES {
-            return Err(work_err(InvocationWorkExceeded::VisiblePages {
-                limit: MAX_SOLVE_VISIBLE_OP_PAGES,
-            }));
+    let ids = read_run_op_ids(ledger, run, work).map_err(|error| match error {
+        VisibleOpScanError::Cancelled => cancel_err(),
+        VisibleOpScanError::WorkEnvelope(error) => work_err(error),
+        VisibleOpScanError::Ledger(error) => {
+            resume_ledger("scanning the ledger for the run failed", error)
         }
-        let page =
-            read_visible_op_page(ledger, cursor, work, page_index).map_err(
-                |error| match error {
-                    VisibleOpScanError::Cancelled => cancel_err(),
-                    VisibleOpScanError::WorkEnvelope(error) => work_err(error),
-                    VisibleOpScanError::Ledger(error) => {
-                        resume_ledger("scanning the ledger for the run failed", error)
-                    }
-                },
-            )?;
-        page_index = page_index.saturating_add(1);
-        if page.truncated != page.next_cursor.is_some() {
-            return Err(resume_ledger(
-                "scanning the ledger for the run failed",
-                LedgerError::Invalid {
-                    field: "visible_op_page".to_string(),
-                    problem: "controlled page truncation and continuation disagree".to_string(),
-                },
-            ));
-        }
-        for id in page.op_ids {
-            if visible_ids >= MAX_SOLVE_VISIBLE_OP_IDS {
-                return Err(work_err(InvocationWorkExceeded::VisibleIds {
-                    limit: MAX_SOLVE_VISIBLE_OP_IDS,
-                }));
-            }
-            visible_ids = visible_ids.saturating_add(1);
-            let this_candidate = candidate_index;
-            candidate_index = candidate_index.saturating_add(1);
-            let Some(candidate) = read_candidate_op(ledger, id, work, this_candidate).map_err(
-                |error| match error {
-                    CandidateOpReadError::Cancelled => cancel_err(),
-                    CandidateOpReadError::WorkEnvelope(error) => work_err(error),
-                    CandidateOpReadError::Ledger(error) => {
-                        resume_ledger("scanning the ledger for the run failed", error)
-                    }
-                },
-            )?
-            else {
-                continue;
-            };
-            let this_run = candidate.row.session.as_deref() == Some(run_bytes);
-            if this_run {
-                seen_for_run = seen_for_run.saturating_add(1);
-            }
-            let rejection = if candidate.branch != MAIN_BRANCH {
-                Some("op is not on the main branch".to_string())
-            } else if candidate.exec_mode != ExecMode::Deterministic {
-                Some("op did not execute deterministically".to_string())
-            } else {
-                stage_discovery_rejection_for::<A::Stage>(&candidate.row, run, schema).err()
-            };
-            if let Some(reason) = rejection {
-                if this_run {
-                    *rejections.entry(reason).or_insert(0) += 1;
+    })?;
+    for (this_candidate, &id) in ids.iter().enumerate() {
+        let Some(candidate) =
+            read_candidate_op(ledger, id, work, this_candidate).map_err(|error| match error {
+                CandidateOpReadError::Cancelled => cancel_err(),
+                CandidateOpReadError::WorkEnvelope(error) => work_err(error),
+                CandidateOpReadError::Ledger(error) => {
+                    resume_ledger("scanning the ledger for the run failed", error)
                 }
+            })?
+        else {
+            continue;
+        };
+        seen_for_run = seen_for_run.saturating_add(1);
+        let rejection = if candidate.branch != MAIN_BRANCH {
+            Some("op is not on the main branch".to_string())
+        } else if candidate.exec_mode != ExecMode::Deterministic {
+            Some("op did not execute deterministically".to_string())
+        } else {
+            stage_discovery_rejection_for::<A::Stage>(&candidate.row, run, schema).err()
+        };
+        if let Some(reason) = rejection {
+            *rejections.entry(reason).or_insert(0) += 1;
+            continue;
+        }
+        let mut saw_state = false;
+        let edges = read_op_edges_controlled(ledger, id, work, this_candidate).map_err(
+            |error| match error {
+                EvidenceReadError::Cancelled => cancel_err(),
+                EvidenceReadError::WorkEnvelope(error) => work_err(error),
+                EvidenceReadError::Ledger(error) => {
+                    resume_ledger("reading solve operation edges failed", error)
+                }
+            },
+        )?;
+        if edges.truncated {
+            return Err(resume_identity(format!(
+                "operation {id} exceeds the complete {EDGE_SCAN_CAP}-edge resume scan"
+            )));
+        }
+        for (descriptor_index, edge) in edges.edges.iter().enumerate() {
+            if edge.role != EdgeRole::Out {
                 continue;
             }
-            let mut saw_state = false;
-            let edges =
-                read_op_edges_controlled(ledger, id, work, this_candidate).map_err(|error| {
-                    match error {
-                        EvidenceReadError::Cancelled => cancel_err(),
-                        EvidenceReadError::WorkEnvelope(error) => work_err(error),
-                        EvidenceReadError::Ledger(error) => {
-                            resume_ledger("reading solve operation edges failed", error)
-                        }
-                    }
-                })?;
-            if edges.truncated {
-                return Err(resume_identity(format!(
-                    "operation {id} exceeds the complete {EDGE_SCAN_CAP}-edge resume scan"
-                )));
-            }
-            for (descriptor_index, edge) in edges.edges.iter().enumerate() {
-                if edge.role != EdgeRole::Out {
-                    continue;
-                }
-                let Some(info) =
-                    read_artifact_info_controlled(ledger, &edge.artifact, work, descriptor_index)
-                        .map_err(|error| match error {
+            let Some(info) =
+                read_artifact_info_controlled(ledger, &edge.artifact, work, descriptor_index)
+                    .map_err(|error| match error {
                         EvidenceReadError::Cancelled => cancel_err(),
                         EvidenceReadError::WorkEnvelope(error) => work_err(error),
                         EvidenceReadError::Ledger(error) => resume_ledger(
@@ -958,39 +918,28 @@ pub(crate) fn discover_and_attest_resume<A: ResumeAttestor>(
                             error,
                         ),
                     })?
-                else {
-                    continue;
-                };
-                if info.kind != schema.stage_state_kind {
-                    continue;
-                }
-                saw_state = true;
-                let state = attestor.decode_state(ledger, run, edge.artifact, work)?;
-                validate_state_shape_for::<A::Stage>(&state, run, schema.cores)?;
-                candidates.push((state, edge.artifact, id));
+            else {
+                continue;
+            };
+            if info.kind != schema.stage_state_kind {
+                continue;
             }
-            if !saw_state {
-                *rejections
-                    .entry("op retains no driver-state artifact".to_string())
-                    .or_insert(0) += 1;
-            }
+            saw_state = true;
+            let state = attestor.decode_state(ledger, run, edge.artifact, work)?;
+            validate_state_shape_for::<A::Stage>(&state, run, schema.cores)?;
+            candidates.push((state, edge.artifact, id));
         }
-        match page.next_cursor {
-            Some(next) => {
-                if visible_ids >= MAX_SOLVE_VISIBLE_OP_IDS {
-                    return Err(work_err(InvocationWorkExceeded::VisibleIds {
-                        limit: MAX_SOLVE_VISIBLE_OP_IDS,
-                    }));
-                }
-                cursor = Some(next);
-            }
-            None => break,
+        if !saw_state {
+            *rejections
+                .entry("op retains no driver-state artifact".to_string())
+                .or_insert(0) += 1;
         }
     }
     if trace_export {
         eprintln!(
-            "TRACE export: op scan {:.3}s ({visible_ids} ops, {} candidates)",
+            "TRACE export: op scan {:.3}s ({} ops, {} candidates)",
             t_scan.elapsed().as_secs_f64(),
+            ids.len(),
             candidates.len()
         );
     }

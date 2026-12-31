@@ -12,7 +12,9 @@ frankensim --json study data/reference-project/cooling-uncertainty-lhs.fsim stud
 The tracked example declares three independent hypercubes with ten strata per
 coordinate, totaling thirty native import/solve/QoI pipelines. Counts need not
 be powers of two. The product must exactly equal `:samples`, whose native limit
-remains 256. Marginals are the native study's explicit uniform laws; dependence
+remains 256. The file allows 600 s for all of them, writing the ledger
+included; a study that runs out of time keeps its solves and is resumed as
+below. Marginals are the native study's explicit uniform laws; dependence
 must be `independent`. The existing parameter bindings, material domains,
 geometry quarantine, physical solve limits and advisory decision gate apply.
 

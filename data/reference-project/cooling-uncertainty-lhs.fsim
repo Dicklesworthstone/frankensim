@@ -5,7 +5,7 @@
   :project "cooling-reference.fsim"
   :samples 30
   :seed 29
-  :wall-time 120s
+  :wall-time 600s
   :method latin-hypercube
   :lhs (replicated-latin-hypercube :replicates 3 :samples-per-replicate 10)
   :correlation independent

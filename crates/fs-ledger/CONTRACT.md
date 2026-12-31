@@ -462,7 +462,10 @@ validation.
 - Time travel (`travel` module, schema v2): `fork`/`branches`/`branch_diff`
   (a fork is a new op-log branch sharing every artifact by hash; visibility
   = own ops + ancestors' up to each fork point), `begin_op_on` (branch +
-  recorded `ExecMode`), `visible_op_ids_page_controlled` (re-attests the
+  recorded `ExecMode`), `op_ids_of_session` (a branch's own
+  operations of one session, newest first; the session index answers, so the
+  history of other sessions does not add to its cost),
+  `visible_op_ids_page_controlled` (re-attests the
   database-lineage identity; walks at most 64 fixed-size ancestry rows;
   captures the first-page global operation-ID high-water before any segment ID
   query; selects at most `cap+1` descending IDs from each ancestry segment;

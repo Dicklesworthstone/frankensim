@@ -11,8 +11,8 @@ use fs_ledger::{EdgeRole, Ledger, LedgerError, OpOutcome};
 
 use super::*;
 use crate::solve::{
-    EvidenceWork, InvocationWorkLedger, SolveDriverState, SolveOutcome, SolveRefusal, SolveRunId,
-    SolveRunStatus, resume_identity,
+    EvidenceWork, InvocationWorkLedger, MAX_SOLVE_VISIBLE_OP_IDS, SolveDriverState, SolveOutcome,
+    SolveRefusal, SolveRunId, SolveRunStatus, resume_identity,
 };
 
 const DEMO_TYPE_ID: u64 = 0x6673_636c_6964_656d; // b"fsclidem"
@@ -610,6 +610,38 @@ fn a_run_made_twice_is_read_as_the_first() {
     let read = attest(&ledger, run, &DEMO_SCHEMA).expect("the same run twice is not two runs");
     let ops: Vec<i64> = read.state.completed.iter().map(|done| done.op_id).collect();
     assert_eq!(ops, [1, 2, 3]);
+}
+
+/// What other runs have stored in the same ledger neither costs a reader anything nor stands in the way, however much it is.
+#[test]
+fn a_run_is_found_as_quickly_in_a_ledger_full_of_others() {
+    let src = b"11".as_slice();
+    let (_, run) = demo_id(src);
+    let ledger = mem();
+    let clock = &mut step_clock(0.25);
+    let made = run_demo(&ledger, src, 10.0, clock, DemoPipe::new(src), None).0;
+    made.expect("runs");
+    let read = || {
+        let before = ledger.read_queries();
+        let found = attest(&ledger, run, &DEMO_SCHEMA).expect("the run is there");
+        (found.artifact, ledger.read_queries() - before)
+    };
+    let alone = read();
+    let explicits = FiveExplicits {
+        seed: b"another",
+        versions: "{}",
+        budget: "{}",
+        capability: "{}",
+    };
+    ledger.begin().unwrap();
+    for t in 0..=i64::try_from(MAX_SOLVE_VISIBLE_OP_IDS).unwrap() {
+        let op = ledger
+            .begin_op(Some(b"another run"), "{}", &explicits, t)
+            .unwrap();
+        ledger.finish_op(op, OpOutcome::Ok, None, t + 1).unwrap();
+    }
+    ledger.commit().unwrap();
+    assert_eq!(read(), alone);
 }
 
 fn copy_stage(

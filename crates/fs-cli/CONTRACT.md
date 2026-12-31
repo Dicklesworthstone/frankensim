@@ -6701,9 +6701,12 @@ total of the summary and every raw,
 promotion, PLY, and report artifact against the smaller of the project memory
 budget value and a 512 MiB hard admitted-input/work envelope. This is a
 deterministic per-candidate resource-admission bound, not a claim that peak
-allocations fit within that value. One invocation examines at most 8,192
-visible operation IDs in at most 128 64-row pages and charges a single 1 GiB
-cumulative work ledger. This is a deterministic conservative byte-equivalent
+allocations fit within that value. The operations of a run are found by the
+ledger's index on the session: what other runs have stored in the same ledger
+is not read and does not count. The search for a project's import goes through
+the history, the newest first. Either examines at most 8,192
+operation IDs, the search for an import in at most 128 64-row pages, and an
+invocation charges a single 1 GiB cumulative work ledger. This is a deterministic conservative byte-equivalent
 admission/work measure, not exact CPU accounting: controlled
 operation/artifact input bytes are charged once, accepted UTF-8 copies and
 direct byte-comparison passes add their processed bytes, derived render/receipt

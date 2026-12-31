@@ -875,6 +875,33 @@ impl Ledger {
         Ok(ids)
     }
 
+    /// Ids of `branch`'s own operations that were recorded under exactly `session`, the newest first.
+    ///
+    /// The index on the session answers this, so its cost follows the operations of that session, not the length of the
+    /// history.
+    ///
+    /// # Errors
+    /// [`LedgerError::Sql`] on engine errors.
+    pub fn op_ids_of_session(&self, branch: i64, session: &[u8]) -> Result<Vec<i64>, LedgerError> {
+        let what = "operations of a session";
+        self.note_read_query();
+        let rows = self
+            .conn
+            .query_with_params(
+                "SELECT id, branch FROM ops WHERE session = ?1",
+                &[blob_param(session)],
+            )
+            .map_err(|error| sql_err(what, &error))?;
+        let mut ids = Vec::new();
+        for row in &rows {
+            if row_i64(row, 1, what)? == branch {
+                ids.push(row_i64(row, 0, what)?);
+            }
+        }
+        ids.sort_unstable_by(|left, right| right.cmp(left));
+        Ok(ids)
+    }
+
     /// Return one cancellation-aware descending keyset page of operation IDs
     /// visible from a branch.
     ///
@@ -2062,6 +2089,34 @@ mod tests {
             LedgerError::Corrupt { detail, .. }
                 if detail.contains("nonpositive operation ID 0")
         ));
+    }
+
+    #[test]
+    fn the_operations_of_a_session_are_its_own_newest_first() {
+        let ledger = mem();
+        let side = ledger.fork("side", MAIN_BRANCH).unwrap();
+        let explicits = FiveExplicits {
+            seed: b"s",
+            versions: "{}",
+            budget: "{}",
+            capability: "{}",
+        };
+        let mode = ExecMode::Deterministic;
+        let record = |session: Option<&[u8]>, branch| {
+            let begun = ledger.begin_op_on(branch, mode, session, "{}", &explicits, 0);
+            begun.unwrap()
+        };
+        let first = record(Some(b"run"), MAIN_BRANCH);
+        // Neither a longer name, nor a shorter one, nor an operation without a session.
+        for other in [Some(b"run2".as_slice()), Some(b"ru"), None] {
+            record(other, MAIN_BRANCH);
+        }
+        let second = record(Some(b"run"), side);
+        let third = record(Some(b"run"), MAIN_BRANCH);
+        let found = |branch, session: &[u8]| ledger.op_ids_of_session(branch, session).unwrap();
+        assert_eq!(found(MAIN_BRANCH, b"run"), [third, first]);
+        assert_eq!(found(side, b"run"), [second]);
+        assert!(found(MAIN_BRANCH, b"none").is_empty());
     }
 
     #[test]

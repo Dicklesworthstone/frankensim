@@ -267,15 +267,9 @@ pub(crate) fn retained_study_receipts(
     receipt_kind: &str,
 ) -> Result<Vec<fs_blake3::ContentHash>, fs_ledger::LedgerError> {
     let mut out = Vec::new();
-    for id in ledger
-        .visible_op_ids(fs_ledger::MAIN_BRANCH, None)?
-        .into_iter()
-        .rev()
-    {
+    for id in ledger.op_ids_of_session(fs_ledger::MAIN_BRANCH, study_id.as_bytes())? {
         let Some(row) = ledger.op(id)? else { continue };
-        if row.session.as_deref() != Some(study_id.as_bytes().as_slice())
-            || row.outcome.as_deref() != Some("ok")
-        {
+        if row.outcome.as_deref() != Some("ok") {
             continue;
         }
         for edge in ledger.op_artifact_edges_bounded(id, 64)?.edges {

@@ -10021,6 +10021,35 @@ pub(crate) fn read_visible_op_page(
     }
 }
 
+/// The operations recorded for `run`, the newest first. The ledger's index on the session answers, so what other runs
+/// have stored beside it costs nothing.
+pub(crate) fn read_run_op_ids(
+    ledger: &Ledger,
+    run: SolveRunId,
+    work: EvidenceWork<'_>,
+) -> Result<Vec<i64>, VisibleOpScanError> {
+    let checkpoint = |units| {
+        work.checkpoint(SolveEvidencePhase::VisibleOpPage, Some(0), units)
+            .map_err(|_| VisibleOpScanError::Cancelled)
+    };
+    checkpoint(0)?;
+    let ids = ledger
+        .op_ids_of_session(MAIN_BRANCH, run.as_bytes())
+        .map_err(VisibleOpScanError::Ledger)?;
+    checkpoint(1)?;
+    if ids.len() > MAX_SOLVE_VISIBLE_OP_IDS {
+        return Err(VisibleOpScanError::WorkEnvelope(
+            InvocationWorkExceeded::VisibleIds {
+                limit: MAX_SOLVE_VISIBLE_OP_IDS,
+            },
+        ));
+    }
+    work.charge(OP_ID_WORK_BYTES * ids.len() as u64)
+        .map_err(VisibleOpScanError::WorkEnvelope)?;
+    checkpoint(u64::MAX)?;
+    Ok(ids)
+}
+
 pub(crate) fn read_op_edges_controlled(
     ledger: &Ledger,
     op: i64,
