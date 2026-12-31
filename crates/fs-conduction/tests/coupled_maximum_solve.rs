@@ -185,6 +185,34 @@ fn exhausted_work_keeps_the_checked_field_and_does_not_repeat_preparation() {
     });
 }
 
+/// The bound cannot fall below the rounding of the stored system. Short restarts never bring the
+/// recurrence below its own cutoff there, so only the bound can say that the work is in vain.
+/// Restarts of two steps are the shortest that converge here; of one step, they stand still.
+#[test]
+fn a_goal_below_rounding_ends_the_coupled_solve_soon() {
+    let mut fixture=Fixture::new(false,false);
+    let (complex,positions)=unit_cube(3);
+    fixture.mesh=ConductionMesh::new(complex,positions).unwrap();
+    fixture.boundary=ThermalBoundaryBuilder::new(&fixture.mesh)
+        .region("air",|_| true,ThermalBc::robin(0.5,300.0).unwrap()).unwrap().finish().unwrap();
+    fixture.source=ScalarField::Uniform(5.0);
+    with_cx(|cx| {
+        let analyzer=fixture.base(cx).with_robin_feedback(cx,&["air"],&[198.0],&[0.4],feedback_config()).unwrap();
+        let initial=vec![300.0;fixture.mesh.vertex_count()];
+        let mut config=controls();config.check_every=2;config.max_primal_iterations=20_000;
+        let met=analyzer.solve_maximum_to_goal(cx,&initial,&fixture.vertices(),config).unwrap();
+        assert_eq!(met.stop,LinearGoalStop::GoalTolerance);
+        config.absolute_tolerance=1e-28;
+        let kept=analyzer.solve_maximum_to_goal(cx,&initial,&fixture.vertices(),config).unwrap();
+        assert!(matches!(kept.stop,LinearGoalStop::NoProgress|LinearGoalStop::DefectCorrectionBudget),
+            "{:?} after {} iterations",kept.stop,kept.primal_iterations);
+        assert!(kept.primal_iterations<=3*(met.primal_iterations+200+100),
+            "{} iterations against {} for a goal within reach",kept.primal_iterations,met.primal_iterations);
+        assert!(kept.analysis.algebraic_half_width_k()<=met.analysis.algebraic_half_width_k());
+        assert_eq!(kept.analysis,analyzer.analyze_maximum(cx,&kept.temperature,&fixture.vertices()).unwrap());
+    });
+}
+
 #[test]
 fn missing_coupled_inverse_does_not_fall_back_to_frozen_solid_success() {
     let fixture=Fixture::new(false,false);

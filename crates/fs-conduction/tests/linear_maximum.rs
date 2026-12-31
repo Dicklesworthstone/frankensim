@@ -315,6 +315,29 @@ fn maximum_control_preserves_the_best_field_under_one_shared_work_budget() {
 }
 
 #[test]
+fn maximum_control_stops_soon_when_the_goal_lies_below_rounding() {
+    let f = Fixture::new(8);
+    with_cx(|cx| {
+        let initial = f.values();
+        let analyzer = LinearGoalAnalyzer::new_for_maximum(
+            cx, f.problem(), None, linear(), &initial, policy(256)).unwrap();
+        let mut config = solve_policy(1e-8, 20_000);
+        config.check_every = 8;
+        let met = analyzer.solve_maximum_to_goal(cx, &initial, &f.vertices(), config).unwrap();
+        assert_eq!(met.stop, LinearGoalStop::GoalTolerance);
+        config.absolute_tolerance = 1e-40;
+        let kept = analyzer.solve_maximum_to_goal(cx, &initial, &f.vertices(), config).unwrap();
+        assert!(matches!(kept.stop, LinearGoalStop::NoProgress | LinearGoalStop::DefectCorrectionBudget),
+            "{:?} after {} iterations", kept.stop, kept.primal_iterations);
+        assert!(kept.primal_iterations <= 3 * (met.primal_iterations + 200 + 100),
+            "{} iterations against {} for a goal within reach", kept.primal_iterations, met.primal_iterations);
+        // Nothing of the answer is lost: the field kept is the better one of the two.
+        assert!(kept.analysis.algebraic_half_width_k() <= met.analysis.algebraic_half_width_k());
+        assert_eq!(kept.analysis, analyzer.analyze_maximum(cx, &kept.temperature, &f.vertices()).unwrap());
+    });
+}
+
+#[test]
 fn maximum_control_cannot_pass_without_an_inverse_but_prescribed_regions_need_no_work() {
     let mut f = Fixture::new(4);
     f.material = ConductivityModel::constant_tensor([

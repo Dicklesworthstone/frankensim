@@ -3078,6 +3078,12 @@ The method shares the existing linear-goal defect-correction loop, its one
 primal iteration budget, bounded check cadence, best-field retention and
 post-observer cancellation gate. It returns `LinearMaximumSolve`, with an
 explicit missing-bound, exhausted-budget or no-progress outcome when needed.
+A goal below the rounding of the stored system cannot be met. An attempt whose
+best bound has not fallen by a tenth in 200 iterations, and is still above the
+goal, therefore ends, here and in the coupled solve with Robin feedback; the
+defect corrections left over may still try, and the best checked field and its
+bound are returned (`frankensim-pf4hb`). A bound that meets the goal while the
+caller refuses its field does not count as stalled.
 An inner iterate outside the material's sampled temperature span cannot be
 checked; like a non-finite iterate it ends that attempt as a broken trial, and
 the best checked field survives instead of the whole solve being refused.

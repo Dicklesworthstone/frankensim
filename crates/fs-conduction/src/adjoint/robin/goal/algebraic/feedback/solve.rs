@@ -11,7 +11,7 @@ use fs_sparse::Csr;
 
 use super::{ConductionError, Cx, LinearRobinFeedbackAnalyzer, LinearRobinMaximumAnalysis,
     invalid, poll, zeros};
-use super::super::{LinearGoalSolve, LinearGoalSolveConfig, LinearGoalStop};
+use super::super::{LinearGoalSolve, LinearGoalSolveConfig, LinearGoalStop, solve::Stall};
 
 impl LinearRobinFeedbackAnalyzer<'_> {
     /// Area-weighted wall temperatures in this analyzer's bound port order.
@@ -198,6 +198,7 @@ impl LinearRobinFeedbackAnalyzer<'_> {
             }
             let start_bound = best_bound;
             let mut state = FgmresState::new(&defect, config.check_every.min(operator.n()));
+            let mut stall = Stall::new(best_bound, result.primal_iterations);
             loop {
                 poll(cx, result.primal_iterations)?;
                 let before = state.iters;
@@ -245,6 +246,7 @@ impl LinearRobinFeedbackAnalyzer<'_> {
                 if state.iters == before || state.history.len() == cycles_before
                     || !state.rel_residual().is_finite()
                     || state.rel_residual() <= f64::EPSILON
+                    || stall.reached(best_bound, config.absolute_tolerance, result.primal_iterations)
                 {
                     break;
                 }

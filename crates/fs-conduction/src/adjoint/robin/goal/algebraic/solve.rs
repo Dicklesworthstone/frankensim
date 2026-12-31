@@ -8,6 +8,35 @@ use super::{
     invalid, poll,
 };
 
+/// Primal iterations without the best checked bound falling by a tenth after
+/// which a correction attempt ends. A goal below the rounding of the stored
+/// system is out of reach, and no recurrence notices it: without this limit an
+/// attempt spends the whole budget there. The reachable goals of a heatsink of
+/// 13,905 vertices took 63 and 71 iterations (`frankensim-pf4hb`).
+const STALL_ITERATIONS: usize = 200;
+
+/// Watches the best checked bound of one correction attempt.
+pub(super) struct Stall {
+    bound: f64,
+    since: usize,
+}
+
+impl Stall {
+    pub(super) fn new(bound: f64, iterations: usize) -> Self {
+        Self { bound, since: iterations }
+    }
+
+    /// Whether the attempt has stalled after `iterations` in all. A bound that
+    /// meets the goal never counts as stalled, because its field may still wait
+    /// for the caller's admission.
+    pub(super) fn reached(&mut self, best_bound: f64, goal: f64, iterations: usize) -> bool {
+        if best_bound <= goal || best_bound <= 0.9 * self.bound {
+            *self = Self::new(best_bound, iterations);
+        }
+        iterations - self.since >= STALL_ITERATIONS
+    }
+}
+
 /// Explicit accuracy and work policy for a goal of a fixed linear thermal model.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinearGoalSolveConfig {
@@ -236,6 +265,7 @@ impl LinearGoalAnalyzer<'_> {
             }
             let start_bound = best_bound;
             let mut state = CgState::new(&op, &pre, &defect);
+            let mut stall = Stall::new(best_bound, result.primal_iterations);
             loop {
                 poll(cx, result.primal_iterations)?;
                 let before = state.iters;
@@ -284,6 +314,7 @@ impl LinearGoalAnalyzer<'_> {
                 }
                 if state.iters == before || !state.rel_residual().is_finite()
                     || state.rel_residual() <= f64::MIN_POSITIVE
+                    || stall.reached(best_bound, config.absolute_tolerance, result.primal_iterations)
                 {
                     break;
                 }
