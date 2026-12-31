@@ -70,8 +70,10 @@ pub use gmsh::{
     parse_gmsh_bytes, parse_gmsh_bytes_with_limits, parse_gmsh_with_limits, write_gmsh_msh2,
 };
 pub use inp_bdf::{
-    FeBoundaryCondition, FeElement, FeMaterial, FeModel, FeNode, InpBdfReceipt, parse_abaqus_inp,
-    parse_nastran_bdf,
+    FeBoundaryCondition, FeElement, FeFrequencyStep, FeMaterial, FeMechanicalCondition, FeModel,
+    FeNode, FeSection, FeTemperature, InpBdfReceipt, NASTRAN_ALL_ELEMENTS,
+    NASTRAN_COORDINATE_SYSTEMS, NASTRAN_QUIET_CONTROL, NASTRAN_QUIET_PARAM, NASTRAN_ROTATION,
+    parse_abaqus_inp, parse_nastran_bdf,
 };
 pub use quarantine::{
     CensusRefusal, IMPORT_CENSUS_SEMANTICS_VERSION, ImportCensusPolicy, ImportCensusReport,

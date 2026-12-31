@@ -519,6 +519,74 @@ fn test_xdmf_refuses_cell_types_without_lossless_mapping() {
     );
 }
 
+/// The ten-node tetrahedron and twenty-node hexahedron of quadratic finite elements are written,
+/// read back and checked like the linear cells; a wrong node count is refused, and XDMF refuses
+/// them, since their XDMF node orders are not checked here.
+#[test]
+fn test_vtu_quadratic_tetra_and_hexahedron_round_trip() {
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ];
+    let edges = [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)];
+    let mut grid = UnstructuredGrid::new();
+    for p in corners {
+        grid.add_point(p[0], p[1], p[2]);
+    }
+    for (a, b) in edges {
+        let mid: Vec<f64> = (0..3)
+            .map(|k| 0.5 * (corners[a][k] + corners[b][k]))
+            .collect();
+        grid.add_point(mid[0], mid[1], mid[2]);
+    }
+    let tetra: Vec<usize> = (0..10).collect();
+    grid.add_cell(CellType::QuadraticTetra, &tetra);
+    let base = grid.num_points();
+    for k in 0..20 {
+        grid.add_point(
+            2.0 + f64::from(k % 3),
+            f64::from(k / 3 % 3),
+            f64::from(k / 9),
+        );
+    }
+    let brick: Vec<usize> = (base..base + 20).collect();
+    grid.add_cell(CellType::QuadraticHexahedron, &brick);
+    grid.add_array(DataArray::new_cell_int32("element", vec![1, 2]));
+
+    let xml = VtuWriter::write_ascii(&grid).expect("write VTU");
+    let report = VtuChecker::check(&xml).expect("check VTU");
+    assert_eq!((report.num_points, report.num_cells), (30, 2));
+    let parsed = VtuChecker::parse_ascii(&xml).expect("parse grid");
+    assert_eq!(parsed.cells_types, vec![24, 25]);
+    assert_eq!(parsed.cells_connectivity, grid.cells_connectivity);
+    assert_eq!(parsed.cells_offsets, vec![10, 30]);
+    assert_eq!(CellType::from_type_id(24), Some(CellType::QuadraticTetra));
+    assert_eq!(CellType::QuadraticHexahedron.fixed_point_count(), Some(20));
+
+    let mut short = UnstructuredGrid::new();
+    for k in 0..10 {
+        short.add_point(f64::from(k), 0.0, 0.0);
+    }
+    short.add_cell(CellType::QuadraticHexahedron, &(0..10).collect::<Vec<_>>());
+    assert_eq!(
+        short.validate(),
+        Err(VtuError::CellPointCountMismatch {
+            cell: 0,
+            expected: 20,
+            found: 10,
+        })
+    );
+    assert_eq!(
+        XdmfWriter::write_xdmf_with_binary(&grid, "quadratic.bin"),
+        Err(VtuError::UnsupportedXdmfCellType {
+            cell: 0,
+            type_id: 24,
+        })
+    );
+}
+
 #[test]
 fn test_field_registry() {
     assert!(!FIELD_REGISTRY.is_empty());

@@ -10654,6 +10654,470 @@ same JSON for either display. A decision on a point tolerance applies only
 to the listed pairs. Without a tolerance the fit is not assessed. A modal
 comparison sets no acceptance limit.
 
+## Steady heat from an Abaqus or CalculiX deck (`heat-deck <deck.inp>`, `frankensim-7wkb2`)
+
+`fs_io::parse_abaqus_inp` reads the deck, with its `*INCLUDE` files put in place as `static-deck`
+does (see "Decks split across files" below). `fs_conduction::solve` then finds its steady
+temperature field, with one conductivity model for each solid section. The command reads:
+
+- linear tetrahedra (`DC3D4`, and `C3D4`, which CalculiX uses for heat transfer);
+- `*SOLID SECTION`, whose material must have one constant isotropic `*CONDUCTIVITY`;
+- `*BOUNDARY` on degree of freedom 11, held on each boundary face whose three corners it
+  prescribes;
+- `*FILM` on faces F1 to F4, with a film coefficient and a sink temperature;
+- `*DFLUX`, either on faces S1 to S4 as a flux into the part, or as `BF` when every element
+  has the same value.
+
+Any other card that could change the field is refused by name. That covers other elements, a
+transient step or a second step, a temperature table, an orthotropic conductivity, `*CFLUX`,
+`*RADIATE` and `*SFILM`. The command also refuses:
+
+- a prescribed node that is not part of a boundary face;
+- a film or flux on an inner face;
+- two different conditions on one node or face;
+- a deck with no temperature datum.
+
+Output requests, mechanical properties, structural supports and loads (`*ELASTIC`, `*CLOAD`,
+`*DLOAD`, `*BOUNDARY` on displacements), a thermal `*EXPANSION` and `*INITIAL CONDITIONS` cannot
+change the steady field. They are named as without effect. A step's `*TEMPERATURE` prescribes
+the temperatures the step solves for, so it is refused and `*BOUNDARY` on degree of freedom 11
+named instead (`frankensim-extreal-program-f85xj.11.10`). A deck with a `*STATIC` step is
+refused and pointed to `static-deck`. A face with no condition is insulated, as in Abaqus.
+
+The answer gives the extreme temperatures and their node numbers. It gives the heat through each
+prescribed set, taken from the reactions of the assembled operator, and the heat through each
+film and flux. It also gives the energy balance and the solver residual. JSON
+(`frankensim.heat-deck.v1`) adds every nodal temperature. All numbers are in the deck's own units.
+
+This is FrankenSim's linear-tetrahedron solve of the deck, not the result of the program the
+deck was written for. Discretization error is not estimated. `src/heat_deck.rs` tests:
+
+- exact linear fields for a prescribed slab, a film and a surface flux (G1);
+- the same film deck in millimetres (G3);
+- a body flux against 362.5 at the slab's middle;
+- the Abaqus face numbering, through four face areas;
+- `examples/heat-deck/fin.inp` against the one-dimensional fin with a convective tip (G2, to
+  1e-4) and against an independent numpy assembly (to 1e-8);
+- the prescribed slab with stiffness, an expansion, an initial temperature, a clamp, a force and
+  gravity added, which gives the same temperatures and names those cards, and is refused once it
+  also holds a `*STATIC` step;
+- thirteen refusals.
+
+## Linear static stress from an Abaqus, CalculiX or Nastran deck (`static-deck <deck.inp|deck.bdf>`, `frankensim-xsdyy`)
+
+`fs_io::parse_abaqus_inp` reads the deck. `fs_solid::linear3` then solves one linear static
+problem on its elements: `TetLinearElasticProblem` for linear tetrahedra, `QuadraticTetProblem`
+for quadratic ones, `Hex8ElasticProblem` with B-bar on 2 x 2 x 2 points for linear hexahedra,
+which is Abaqus's selectively reduced `C3D8`, and `HexElasticProblem` (serendipity HEX20 on
+3 x 3 x 3 points) for quadratic ones (`frankensim-extreal-program-f85xj.11.9`). The command reads:
+
+- elements of one kind: tetrahedra `C3D4` or `C3D10`, or hexahedra `C3D8`, `C3D20` or `C3D20R`.
+  A `C3D20R` is integrated fully, as a `C3D20` is, which is somewhat stiffer on a coarse mesh
+  than Abaqus's reduced 2 x 2 x 2 rule; the answer says so in its text and in the JSON's
+  `element_note`. `C3D8R` and `C3D8I` are refused by name, since without hourglass control or
+  incompatible modes a brick of eight nodes is far stiffer in bending than Abaqus makes it.
+  Every element must turn the way Abaqus requires (a hexahedron's first face anticlockwise seen
+  from its fifth corner), and an inside-out or flat one is refused by number;
+- `*SOLID SECTION`, whose material must have one constant isotropic `*ELASTIC`. A `*DENSITY`
+  is needed only for gravity;
+- `*BOUNDARY` on degrees of freedom 1 to 3, with or without a displacement, and the types
+  `ENCASTRE`, `PINNED`, `XSYMM`, `YSYMM` and `ZSYMM`. Solid elements have no rotations, so the
+  rotations those types hold are named as without effect;
+- `*CLOAD` forces on degrees of freedom 1 to 3;
+- `*DLOAD` pressures `P1` to `P4` on a tetrahedron and `P1` to `P6` on a hexahedron (its faces
+  S1 to S6 as Abaqus numbers them), `GRAV` and the body forces `BX`, `BY` and `BZ`.
+
+These loads become nodal forces by quadrature that is exact for the element's own shape
+functions: a degree-5 rule on the tetrahedron and a degree-4 rule on its face, and 4 x 4 x 4
+Gauss points in a hexahedron and 3 x 3 on its face. Curved quadratic elements are included. A
+pressure pushes into the face, as in Abaqus.
+
+A deck as Abaqus/CAE writes it, its mesh in a `*PART` placed by `*INSTANCE`s, its sets named
+through the instance and its pressures on `*SURFACE`s by `*DSLOAD`, is solved as the flat model
+`fs-io` makes of it (`frankensim-extreal-program-f85xj.11.12`). An instance's translation and
+rotation move its nodes, and the answer numbers nodes and elements as the model does: the first
+instance keeps its part's numbers, and a later one is numbered after it. `heat-deck` and
+`frequency-deck` read such decks the same way, `*SFILM` and `*DSFLUX` included.
+
+Temperatures strain a part whose material has one constant isotropic `*EXPANSION`, its
+coefficient alpha (`frankensim-extreal-program-f85xj.11.10`). A node's temperature change is the
+step's `*TEMPERATURE` less its `*INITIAL CONDITIONS, TYPE=TEMPERATURE`, which is zero where the
+deck gives none, as in Abaqus. A node the step gives no temperature keeps its initial one, and a
+later value for a node replaces an earlier one. The change gives the free strain alpha dT along
+x, y and z, and fs-solid's thermal solves, the ones an unheated deck uses with no free strain,
+find the stress D (strain - free strain):
+
+- a `C3D4` takes the mean of its corners' changes, which is exact, as its strain is constant;
+- the other elements take the change their own shape functions give at each point of
+  fs-solid's stiffness rule (`QuadraticThermalStrainField::AtQuadrature`: the collapsed 4 x 4 x 4
+  rule of a `C3D10`, 3 x 3 x 3 points of a `C3D20` and 2 x 2 x 2 of a `C3D8`), so a change that
+  varies across an element is not replaced by its mean. When no element's nodes differ, one
+  state an element carries the same field.
+
+A material without `*EXPANSION` does not expand, and the answer says so. fs-solid records a
+state's temperatures in kelvin and a deck's have no unit, so each is recorded as 293.15 plus the
+change, and only the strain acts. A change at or below -293.15 is refused, and so is a thermal
+strain beyond 0.05. A heated part's strain energy is not half the work of its loads and
+supports, as the free strain does work too, and the answer says so. Since a part free to expand
+puts nothing on its supports, its unbalanced force is then also measured against the force on
+supports that held it fully: E alpha dT over the largest section of the box that bounds it.
+
+Any other card that could change the answer is refused by name. That covers other elements, a
+second step, `NLGEOM`, a temperature table, `*PLASTIC`, moments, heat loads, temperatures read
+from a file (`*TEMPERATURE, FILE=`), with `OP=NEW` or through a section, and, in a step that
+changes temperatures, an expansion that is not isotropic or constant. A `*FREQUENCY` step is
+refused and pointed to `frequency-deck`. The command also refuses:
+
+- a `GRAV` direction that is not a unit vector;
+- one node held at two displacements;
+- a node or element set the deck does not define;
+- supports that leave the part free to move, which fs-solid reports as rigid modes.
+
+Output requests and `*PHYSICAL CONSTANTS` are named as without effect, and so are the heat
+properties of a material and, when the step changes no temperature, an expansion and the
+initial temperatures.
+
+The solve stops at a true relative residual of 1e-8, not fs-solid's default 1e-10. For a part
+that bends, the internal forces are far larger than the applied ones, and rounding in `b - Ax`
+then holds the residual near 1e-10. In the example cantilever the bound is 1.4e-10, and the best
+double-precision answer reaches 4.4e-11. Stopped at 1e-8, Jacobi CG gives the displacements of
+a dense solve to within 5e-11 there.
+
+The answer gives:
+
+- the largest displacement and its node;
+- the largest element-mean von Mises stress, and the largest and smallest principal stresses,
+  with their elements;
+- the force each support puts on the part, taken from the assembled operator;
+- the resultant of each load;
+- the temperature change, with how many nodes it moves and its lowest and highest value;
+- the balance of loads and support forces;
+- the strain energy beside half the work of the loads and supports;
+- the solver's iterations and residual.
+
+JSON (`frankensim.static-deck.v1`) adds every nodal displacement and every element's mean
+stress, each material's `expansion` and the `temperature_change` (`null` when nothing changes).
+All numbers are in the deck's own units.
+
+This is FrankenSim's small-displacement, linear elastic solve of the deck, not the result of the
+program the deck was written for. Stresses are element means. Discretization error is not
+estimated. `src/static_deck.rs` tests:
+
+- a bar in tension, held on its three planes of symmetry, exact on linear and quadratic
+  tetrahedra and hexahedra; its `C3D20R` twin gives the `C3D20` answer to the bit, with its
+  note (G1);
+- a quadratic bar hanging under its own weight, exact on `C3D10` and `C3D20` given its exact
+  displacement on the held end (G1). Its support carries the weight on `C3D4` and `C3D8` too;
+- the load rules: exactness on monomials of degree 5 and 4, the face edge-node table, and
+  gravity and pressure on a curved quadratic element against its volume and closed surface. On
+  hexahedra, the faces S1 to S6 of the Abaqus manual on the unit cube, and on a curved HEX20 and
+  a skewed HEX8 a closed surface and the divergence theorem's volume;
+- `examples/static-deck/cantilever.inp` against an independent numpy solve of the same mesh
+  (tip displacement, energy and largest von Mises stress, to 1e-6), within 2.2 % of a
+  Timoshenko beam (G2);
+- a cantilever of four `C3D20` or `C3D8` bricks against an independent numpy solve of the same
+  mesh (tip displacement and energy to 1e-6; 6 % below a Timoshenko beam, which finer meshes of
+  either element approach), and the same to the bit as a Nastran deck of the same `CHEXA` (G2,
+  G3);
+- temperatures on all four elements (G1): a bar heated evenly, free to expand as
+  alpha dT (x, y, z) without stress; the same bar held at both ends, with the stress -E alpha dT,
+  the push E alpha dT A on each end and the energy E (alpha dT)^2 V / 2; and a change that rises
+  linearly through it, which bends it without stress, exactly as
+  alpha g (x z, y z, (z^2 - x^2 - y^2) / 2) on `C3D10` and `C3D20`, and leaves its supports
+  unloaded on every element;
+- only the change of temperature acting (G3): 20 to 120 degrees, 0 to 100, and 40 then 100 give
+  the same answer to the bit, and an expansion and initial temperatures without a step's
+  `*TEMPERATURE` give the unheated answer to the bit and are named;
+- a deck in Abaqus/CAE layout (G3): the bar in tension, its mesh in a part, held through the
+  instance's sets and pulled by a `*DSLOAD` on a surface of the same faces, gives the flat deck's
+  answer to the bit on all four elements, and so does its gravity written with no element set
+  against gravity on every element by name. Moved and turned a quarter about z by its instance,
+  and clamped, its displacements, load and reaction are the clamped flat bar's turned the same
+  way, to 1e-6 of the largest;
+- twenty-three refusals and three request refusals.
+
+### Nastran decks (`frankensim-extreal-program-f85xj.11.8`)
+
+A deck whose name ends in `.bdf`, `.dat`, `.nas`, `.blk` or `.bulk` is read by
+`fs_io::parse_nastran_bdf`; any other is read as Abaqus. The reader turns what the case control
+selects into the conditions the Abaqus reader gives, so the solve, the load rules and the answer
+are the ones above. A Nastran deck must be one subcase of `SOL 101`, of:
+
+- `CTETRA` of 4 or 10 grid points or `CHEXA` of 8 or 20, all of one kind. A tetrahedron Nastran
+  accepts turned the other way is turned by the reader, and a hexahedron mirrored; a `CHEXA` of
+  20 is put in Abaqus's order. A `CHEXA` of 8 is solved as the B-bar brick above, which is not
+  how Nastran integrates its own, and the answer says so;
+- `PSOLID` and `MAT1` with two of E, G and NU (and RHO for gravity). A property no element names
+  gives nothing a material;
+- `SPC1`, `SPC` and `SPCADD` as `SPC =` selects them, and `GRID` field PS, on components 1 to 3;
+- `FORCE`, `GRAV` and `PLOAD4` on `CTETRA` and `CHEXA` faces (a hexahedron's face is the one on
+  which G1 and G34 are opposite corners), and `LOAD` combinations of them, as `LOAD =` selects
+  them. `GRAV` accelerates by A times the length of N, which need not be a unit vector;
+- temperatures (`frankensim-extreal-program-f85xj.11.11`): the `TEMP` and `TEMPD` of the set
+  `TEMPERATURE(LOAD) =` selects (or `TEMP =`, `TEMPERATURE(BOTH) =`), strain each `MAT1` with an
+  A by A times the change from the initial temperature: that of the set
+  `TEMPERATURE(INITIAL) =` selects, or else the materials' `TREF`. They act as the Abaqus
+  temperatures above do. Every grid point needs a temperature in a selected set, and when no
+  `TEMPERATURE(INITIAL)` is given, every `MAT1` with an A the same `TREF`, since the solve holds
+  one initial temperature per node and not one per material. A deck that breaks either is
+  refused by name, and so is `TEMPERATURE(MATERIAL)`.
+
+Titles, output requests, checks, rotations, a `MAT1` thermal expansion with no temperature load,
+damping and stress limits, material axes, every set the case control does not select, an
+eigenvalue request, and heat properties are named as without effect. Any other card, such as
+`SOL 106`, a second subcase, a coordinate system, `MPC`, `RBE2` or `CONM2`, is refused by name,
+and so are `TEMP` and `TEMPD` that no `TEMPERATURE(LOAD) =` selects. `GRAV`
+becomes the load of the element's own shape functions, which is Nastran's with `PARAM,COUPMASS`
+above zero; Nastran's default lumped mass spreads the same weight over the nodes otherwise.
+`examples/static-deck/cantilever.bdf` is the example cantilever in small field, its coordinates
+in eight columns within 3e-17 m of the Abaqus deck's. The test
+`the_nastran_example_gives_the_answer_of_the_abaqus_one` holds its displacements to the Abaqus
+deck's within 1e-9 of the largest (G3) and hangs it by `GRAV` with N of length two; five
+refusals are tested in Nastran's words. `nastran_hexahedra_give_the_answer_of_the_abaqus_ones`
+writes the brick cantilevers above as `CHEXA`, every second one mirrored, with `PLOAD4` by
+opposite corners. `nastran_temperature_loads_give_the_answer_of_the_abaqus_ones` heats them too,
+evenly from `TREF` by a `TEMPD` and unevenly by a `TEMP` for every grid point from a
+`TEMPERATURE(INITIAL)` set that `TREF` does not override, and gets the Abaqus decks' answer to the
+bit on `CHEXA` of 8 and 20 (G3), with four refusals.
+
+### Decks split across files (`frankensim-extreal-program-f85xj.11.13`)
+
+`static-deck`, `frequency-deck` and `heat-deck` read a deck whose lines are spread over several
+files. An Abaqus `*INCLUDE, INPUT=<file>` line, or a Nastran `INCLUDE '<file>'` (or `INCLUDE
+<file>`) whose quoted name may run on over several lines, is replaced by the lines of the file
+it names before the deck is read. Abaqus and Nastran read an include the same way, as text put
+in place. A name is taken from the folder of the file that includes it. Includes may nest 16
+deep, and the deck and all its files together are held to the same 256 MiB. A deck that
+includes nothing is read as it stands, to the byte, so its hash does not change.
+
+The ledger keeps the bytes of the file the command was given, not of the files it includes. So
+the JSON answer of a deck that includes files ends with `included_files`: each file in the order
+it was put in place, with its path from the deck's own folder and the BLAKE3 hash of its bytes
+(the hash `b3sum` prints). The answer of a deck that includes nothing is unchanged.
+
+The command refuses, naming the file and line of the include: an `*INCLUDE` with no `INPUT=`, an
+unclosed quoted name, a file that cannot be opened, a file that includes itself directly or
+through others, and nesting deeper than 16. An included file that is not UTF-8 is refused by its
+name, and a deck over the size limit by the deck's name. When the reader cannot read a line that
+came from an included file, the refusal names that file and the line's number in it.
+
+`src/static_deck.rs` tests a bar deck split three ways (part of it in a subfolder, one include
+inside another, written in mixed case and with a quoted name). Its text is the whole deck's, its
+terminal answer is the whole deck's to the byte (G3), and its JSON answer is the whole deck's to
+the byte with the two files and their hashes added. The tests also cover: a bad number in an
+included file, named by that file and line; a Nastran include whose quoted name runs over two
+lines, beside an unquoted one; a deck with no include and CRLF line ends, read to the byte; and
+four refusals.
+
+### Answers for a viewer (`--vtu=<file>`, `frankensim-extreal-program-f85xj.11.14`)
+
+`static-deck`, `frequency-deck` and `heat-deck` take `--vtu=<file>` and also write the answer as
+an ASCII VTK XML unstructured grid (`fs_viz::vtu`), which ParaView and other viewers open. The
+Observatory's **Explore mesh fields** opens it too: it draws quadratic cells by their corners and
+shows the stress tensor as six scalar fields (`apps/observatory/MESH_FIELDS.md`). It holds:
+- the deck's nodes where the deck puts them;
+- its elements as VTK cells in the deck's node order. Abaqus's `C3D4`, `C3D8`, `C3D10` and
+  `C3D20` order is VTK's tetrahedron, hexahedron, quadratic tetrahedron and quadratic
+  hexahedron order, and Nastran's `CHEXA` is put in Abaqus's order when it is read;
+- each element's deck number.
+
+`static-deck` adds each node's displacement and each element's mean stress: six components xx,
+yy, zz, xy, yz, zx, VTK's order for a symmetric tensor, and its von Mises stress. `frequency-deck`
+adds one vector per mode, its shape scaled as in the JSON answer and named by its number and
+frequency (`mode 1 (1.641351e2)`). `heat-deck` adds each node's temperature. The numbers are the
+JSON answer's, in the deck's own units.
+
+The option is written with an equals sign because the ledger keeps the bytes of every argument
+that names a file. With an equals sign, an earlier result is not taken for an input. The JSON
+answer ends with `vtu`: the file as given and the BLAKE3 hash of its bytes. Otherwise it is the
+answer of the same solve without the option. The command refuses `--vtu` without an equals sign,
+an empty name, the option given twice, and a file it cannot write.
+
+Tests:
+- `src/static_deck.rs` writes a bar of C3D10, C3D8 and C3D20 elements. Its displacements, six
+  stresses, von Mises stresses and element numbers are the JSON answer's, number for number. Its
+  cells are the deck's elements. Each midside node lies at the middle of the edge VTK gives it,
+  and the corners turn as VTK's tetrahedron and hexahedron do. The JSON answer is the plain one
+  with the file and its hash added. The test also covers five request refusals and a file that
+  cannot be written.
+- `src/static_deck/frequency.rs` writes four C3D20 bricks with each mode's shape as the JSON
+  answer gives it.
+- `src/heat_deck.rs` writes the slab's 48 tetrahedra with each node's temperature.
+
+## Natural frequencies from an Abaqus, CalculiX or Nastran deck (`frequency-deck <deck.inp|deck.bdf>`, `frankensim-xsdyy`)
+
+The command reads the deck as `static-deck` does, with the same mesh, materials, supports and
+refusals. Every material also needs a `*DENSITY` above zero. The step must be one `*FREQUENCY`.
+Its data line gives the number of modes, the lowest frequency of interest and the highest, in
+cycles per unit of the deck's time. In the subspace eigensolver's layout
+(`EIGENSOLVER=SUBSPACE`) the highest comes second and there is no lowest. A request needs a
+number of modes or a highest frequency, and it may ask for at most 100 modes.
+
+`fs_solid::linear3` assembles the reduced stiffness K and the consistent mass M. It uses
+`TetLinearElasticProblem::assemble` for `C3D4` and `QuadraticTetProblem::assemble` for `C3D10`,
+with a 4 x 4 x 4 rule, exact for a straight element's mass, and `Hex8ElasticProblem::assemble`
+(B-bar) for `C3D8` and `HexElasticProblem::assemble` for `C3D20` and `C3D20R`, whose masses
+fs-solid integrates on 3 x 3 x 3 points, exact for a straight-sided brick. The answer notes a
+`C3D20R` and a Nastran `CHEXA` of 8, as `static-deck`'s does. `fs_modal::slice_window` then finds
+the modes of K φ = λ M φ in a window (low, end]. The frequency of each mode is √λ / 2π:
+
+- The window starts at the lowest frequency of interest, or at zero. From zero, fs-solid's
+  count of the rigid motions the supports hold must reach six. A part free to move is refused,
+  unless a lowest frequency above zero leaves its rigid motions below the window.
+- The window's end comes from inertia counts, which find no modes. A count is a slice with a
+  budget of one Lanczos step: an empty window returns at once, and any other one reports its
+  count as `WindowUnresolved`. The search starts at one and a half times the smallest Rayleigh
+  quotient of the part moved as a whole along an axis; the lowest eigenvalue lies at or below
+  any Rayleigh quotient, so that window holds at least one mode. The window
+  grows fourfold while it holds too few modes. Between a window with too few and one with more
+  than twice the request plus eight, its end goes to their geometric mean. A highest frequency
+  of interest caps the end.
+- The modes harvested in the final window are numbered from the part's lowest by
+  `below_low`, the inertia count below the window. A free part's modes above a lowest frequency
+  are therefore numbered from seven.
+
+Loads, temperatures, with the expansion of any kind and the initial temperatures they act on,
+`NLGEOM` and the eigensolver's shift and controls do not change the frequencies of an unloaded
+part with constant properties. The command names them as without effect, together with the
+cards `static-deck` names. A held degree of freedom is held at zero whatever displacement the deck gives it, as in
+an Abaqus frequency step, and the command names such displacements too.
+
+The answer gives each mode's frequency, the interval [√(λ − r), √(λ + r)] / 2π from fs-modal's
+M⁻¹-norm residual bound r, and its effective mass along x, y and z: the square of the
+participation factor φᵀ M r of the translation r. It also names the node of each mode's largest
+motion. Finally it states the share of the movable mass rᵀ M r that the modes found carry along
+each axis, with the total mass. JSON (`frankensim.frequency-deck.v1`) adds every mode's
+eigenvalue and residual. It also adds every mode shape, mass-normalized, with its largest
+component positive.
+
+This is FrankenSim's modal analysis of the unloaded part with a consistent mass, not the result
+of the program the deck was written for. The residual bound and the inertia counts are computed
+in floating point, not by interval arithmetic. They come with fs-modal's no-claims: an interval
+holds at least one eigenvalue, overlapping intervals are not paired with eigenvalues, and mode
+shapes carry no error bound. Discretization error is not estimated, and there is no prestress.
+`src/static_deck/frequency.rs` tests:
+
+- `examples/frequency-deck/cantilever.inp` against a dense generalized eigensolve of the same
+  stiffness and mass in numpy, to 1e-8 in frequency and 1e-6 in effective mass, for eight
+  modes. These are bending in pairs, torsion, which carries no mass along any axis, and
+  stretching. The fundamental lies within 1 % above the Euler-Bernoulli beam's (G2);
+- a free bar asked for its modes above 1 Hz. They are numbered 7 to 9 and agree with the dense
+  solve, and its movable mass is its whole mass (G2);
+- one free node of a tetrahedron, whose frequencies are √(10G/ρ)/2π twice and
+  √(10(λ + 2G)/ρ)/2π, and whose three modes carry its whole movable mass, ρV/10, to 1e-10 (G1);
+- a held bar against numpy, and scaled. Four times the density halves the frequencies and
+  quadruples the effective masses, and four times the modulus doubles the frequencies (G3).
+  Ranges by lowest, by highest and in the subspace layout keep the mode numbers, and loads and
+  heating change nothing;
+- a cantilever of four `C3D20` or `C3D8` bricks against a dense eigensolve of the same
+  stiffness and mass in numpy and scipy, to 1e-8 in its four lowest frequencies, near the
+  Euler-Bernoulli beam's 163.6 Hz, and the same to the bit as a Nastran deck of the same
+  `CHEXA` (G2, G3);
+- twelve refusals and two request refusals.
+
+### Nastran decks (`frankensim-extreal-program-f85xj.11.8`)
+
+A Nastran deck is read as `static-deck` reads one, and must be one subcase of `SOL 103`. Its
+`METHOD =` selects an `EIGRL`, whose V1, V2 and ND are the lowest and highest frequencies of
+interest and the number of modes. A V1 below zero, which decks give to take in the rigid motions
+of a free part, asks from zero. The loads and temperatures the case control selects, the `EIGRL`
+solver controls and how it scales the mode shapes are named as without effect; the shapes are always
+mass-normalized. Nastran lumps the mass unless `PARAM,COUPMASS` is above zero, and this command
+always uses the consistent mass. When the deck leaves Nastran to lump it, the answer says so in
+the text and in the JSON's `mass.note`. The test
+`the_nastran_example_gives_the_frequencies_of_the_abaqus_one` holds the eight frequencies of
+`examples/frequency-deck/cantilever.bdf` to the Abaqus deck's within 1e-9 (G3). It also checks
+that the deck without `PARAM,COUPMASS,1` gives the same frequencies and the note, that V1 = −1
+asks from zero, and that a `TEMPERATURE(LOAD)` gives the same frequencies to the bit and is named.
+Five refusals are tested in Nastran's words.
+
+## Sound-quality metrics of a recording (`sound <recording.wav>`, `frankensim-rwpsv`)
+
+`fs_psycho::wav::read_wav` reads the file. It takes integer PCM of 8 to 32 bits or floats of 32
+or 64 bits, with any number of channels. A file with more than one channel needs `--channel <n>`.
+A WAVE file holds fractions of full scale, not pressures, so the command refuses to run without
+one of two calibrations:
+
+- `--pa-per-full-scale <Pa>`: the pressure a full-scale sample stands for;
+- `--level <dB>`: the unweighted equivalent level of the whole channel re 20 µPa. The full
+  scale is then the one that gives the channel this level.
+
+The pressures go to fs-psycho, and the answer gives:
+
+- the level, rms and peak pressure, and the number of samples at the encoding's largest
+  magnitude, a sign of clipping;
+- ISO 532-1 stationary loudness in sones and phons, free or diffuse field (`--field`). The
+  first 0.5 s is left out when the recording is longer than 1 s;
+- DIN 45692 sharpness;
+- time-varying loudness: N5 and the largest value;
+- Daniel-Weber roughness, the mean of the whole 8192-sample blocks;
+- fluctuation strength over the first 131072 samples;
+- the ECMA-74 tone-to-noise and prominence ratios, each with its total over the prominent tones
+  and every tone it screened.
+
+A metric that the recording does not allow says why, and the others are still given. For
+example, ISO 532-1 loudness and sharpness need 48 kHz, and fluctuation strength needs 131072
+samples. The command refuses a recording longer than 120 s, a silent channel and a channel the
+file does not have. JSON is `frankensim.sound.v1`.
+
+The metrics are of the recording as calibrated. They do not judge how it sounds and do not
+replace listening. A level given with `--level` is taken as stated. `src/sound_command.rs` tests:
+
+- a 1 kHz tone at 60 dB, written as 64-bit floats, against the ISO 532-1 reference program's
+  loudness of the same samples (to 1e-9, pinned in fs-psycho);
+- fs-psycho's two tones in noise against MoSQITo's ECMA-74 tones and ratios (to 1e-9). The same
+  file, calibrated by the level the first run measured, gives back the same full scale and the
+  same numbers (G3);
+- a stereo file measured by channel, where half the amplitude is 6.02 dB less;
+- `data/listening/reed-sustained.wav` at a stated 70 dB, as the help page runs it;
+- ten request refusals and four recording refusals.
+
+## Resonances of a tube from its bore (`bore <bore.tsv>`, `frankensim-azt5s`)
+
+The file lists the tube from its input end, in either layout of `frankensim.brass-bore.v1`:
+
+- segments: `x0_m x1_m r0_m r1_m`. A segment is a cylinder when its two radii are equal and a
+  cone otherwise. Each row starts where the one before ends (to 1 µm), and a `length_m` column
+  must agree with `x1_m - x0_m`;
+- stations: `x_m` or `x_mm`, with `radius_m`, `radius_mm`, `diameter_m` or `diameter_mm`. A size
+  given in two columns must agree (to 1 µm). Two stations at one place make a step in the bore.
+
+Other columns are read past, and lines starting with `#` are comments. fs-duct computes the
+input impedance at the first row's end, with Zwikker-Kosten wall losses in Bessel form, which
+also hold in narrow tubes. The air comes from fs-material at `--temperature` (20 °C),
+`--pressure` (101.325 kPa) and `--humidity` (0 %). `--end` sets the far end:
+
+- `open` (the default): Levine-Schwinger's thin-walled unflanged pipe, below ka 3.83;
+- `flanged`: the multimodal flanged-pipe load, below ka 28;
+- `closed`: a rigid wall.
+
+The scan runs from `--from` (20 Hz) to `--to`. The default top is 2000 Hz or 99 % of where the
+end's load stops holding, whichever is lower; a `--to` beyond that point is refused. The grid has
+96 points per octave, or a linear `--step`. Each peak of |Z| on the grid is refined between the
+minima on either side by `fs_duct::resonance::refine_response_resonance`, to 1e-8 in frequency
+and 1e-4 in half-power width. The answer gives each peak's frequency, |Z|, Q and the nearest note
+at A4 = 440 Hz. A peak whose width cannot be measured keeps the grid's estimate of its frequency
+and says why it has no Q. The command refines up to 64 peaks and says when there are more. JSON
+is `frankensim.bore.v1`.
+
+These are the bore's own resonances. The model has plane waves in cylinders, spherical waves in
+cones and losses at smooth rigid walls. The open load assumes the end of a pipe of the mouth's
+radius, which a flaring bell only approximates. There are no tone holes, bends, wall vibration,
+mouthpiece flow or player, so the peaks are not the pitch a player will sound.
+`src/bore_command.rs` tests:
+
+- a 0.5 m tube of 10 mm radius closed at both ends: its peaks against n c / (2L(1 + δ)), with
+  the first-order Zwikker-Kosten δ of the same air, to 5e-4, and its Q against (1 + δ) / 2δ to
+  3 % (G2). An independent Bessel-form model of the tube agreed to 4e-5 and 1.3 %;
+- the repository's trumpet bore
+  (`data/instruments/geometry/trumpet-bach-strad37-authored-v1/bore-open.tsv`, open end, up to
+  1000 Hz). Peaks 3 to 6 lie within 3 % of the harmonics of half the second peak, the lowest
+  lies below 0.85 of that fundamental, and the first seven have a Q;
+- one tube written as segments, as stations in metres and as stations in millimetres, read as
+  the same duct, and the repository's tuba (68 stations) read whole;
+- note names and cents;
+- nine request refusals, sixteen file refusals, four scan refusals and a missing file.
+
 ## What a finished run says (`3gc12.29.81`)
 
 `study` and `run` end their own text output with a block `result`, and the JSON record has the same numbers.

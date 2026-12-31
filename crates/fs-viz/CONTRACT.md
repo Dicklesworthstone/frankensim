@@ -85,7 +85,11 @@ Layer L5 (LUMEN). Safe Rust; the scoped streamline and contour paths consume L0
   nodes.
 - `UnstructuredGrid`, `DataArray`, `VtuWriter`, and `VtuChecker` — deterministic
   ASCII VTU emission plus a separate canonical-dialect parser/checker for mesh
-  structure, declared counts, field types, finite values, and extrema.
+  structure, declared counts, field types, finite values, and extrema. Cells
+  include the quadratic ten-node tetrahedron and twenty-node hexahedron (VTK
+  types 24 and 25, nodes in Abaqus `C3D10` and `C3D20` order, which is VTK's),
+  with their node counts checked; XDMF refuses those two, since their XDMF node
+  orders are not checked here (`tests/vtu.rs`).
 - `XdmfWriter::write_xdmf_with_binary` — XDMF 3.0 light data paired with one
   little-endian raw-binary buffer. Topology and field metadata describe the
   bytes actually emitted; unsupported lossless topology mappings refuse.

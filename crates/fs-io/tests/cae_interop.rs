@@ -115,7 +115,7 @@ GRID,3,,0.0,0.05,0.0
 GRID,4,,0.0,0.0,0.05
 CTETRA,101,1,1,2,3,4
 MAT4,1,200.0,900.0,2700.0
-TEMP,1,340.0
+TEMP,1,1,340.0
 FORCE,1,1,0,100.0,0.0,0.0,1.0
 "#;
 
@@ -123,11 +123,25 @@ FORCE,1,1,0,100.0,0.0,0.0,1.0
     assert_eq!(receipt.node_count, 4);
     assert_eq!(receipt.element_count, 1);
     assert_eq!(receipt.material_count, 1);
-    assert_eq!(receipt.unsupported_card_count, 1); // FORCE
+    // No case control selects the FORCE's load set, so it is counted as not selected.
+    assert_eq!(receipt.unsupported_card_count, 1);
 
     let model = quarantined.into_inner();
+    assert_eq!(
+        model.unsupported_cards.get("FORCE (set not selected)"),
+        Some(&1)
+    );
     assert_eq!(model.materials[0].thermal_conductivity, Some(200.0));
-    assert_eq!(model.boundary_conditions.len(), 1);
+    assert_eq!(model.materials[0].specific_heat, Some(900.0));
+    assert_eq!(model.materials[0].density, Some(2700.0));
+    // TEMP gives grid point 1 a temperature of 340: SID, then grid point, then temperature.
+    assert_eq!(
+        model.boundary_conditions,
+        vec![fs_io::FeBoundaryCondition::PrescribedTemperature {
+            set_name: "1".to_owned(),
+            temperature_k: 340.0,
+        }]
+    );
 }
 
 /// G0 regression for bead frankensim-egdbd: receipt identity must bind the

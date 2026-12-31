@@ -42,6 +42,7 @@ pub mod roughness;
 pub mod signal;
 pub mod tables;
 pub mod tonality;
+pub mod wav;
 
 use fs_math::det;
 use tables::{A0, DCB, DDF, DLL, LTQ, RAP, RNS, USL, ZUP};

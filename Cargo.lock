@@ -1181,6 +1181,7 @@ dependencies = [
  "fs-cutfem",
  "fs-dcontact",
  "fs-dfo",
+ "fs-duct",
  "fs-em",
  "fs-eproc",
  "fs-euler-disc-e2e",

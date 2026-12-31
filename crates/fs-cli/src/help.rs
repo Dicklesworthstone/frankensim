@@ -217,6 +217,11 @@ const VERBS: &[(&str, &[Verb])] = &[
                 "examples/layers/brick-wall.json",
             ),
             verb(
+                "heat-deck",
+                "steady temperatures in a part from an Abaqus or CalculiX heat-transfer deck",
+                "examples/heat-deck/fin.inp",
+            ),
+            verb(
                 "chiller-map",
                 "one operating point from a chiller's ASHRAE 205 table",
                 "<rs0001.json> --evap-flow-m3-s <m3/s> --evap-leaving-k <K> --cond-flow-m3-s <m3/s> --cond-entering-k <K> --sequence <n> --license <licence>",
@@ -267,6 +272,16 @@ const VERBS: &[(&str, &[Verb])] = &[
                 "examples/modes/plate.csv examples/modes/plate-theory.csv --from 300 --to 400",
             ),
             verb(
+                "sound",
+                "loudness, sharpness, roughness and tones of a recording",
+                "data/listening/reed-sustained.wav --level 70",
+            ),
+            verb(
+                "bore",
+                "the resonances of a tube, and the notes they fall on, from its bore",
+                "data/instruments/geometry/trumpet-bach-strad37-authored-v1/bore-open.tsv",
+            ),
+            verb(
                 "as-built",
                 "whether a finished part can lie inside its tolerance, from its measured points",
                 "examples/as-built/ball-plate.csv --tolerance 1um",
@@ -275,6 +290,18 @@ const VERBS: &[(&str, &[Verb])] = &[
                 "part",
                 "a CAD part (STEP or STL): weight, thinnest wall, natural frequencies, bending and stress under a load",
                 "examples/heatsink-fan/heatsink.stl --unit m --material aluminum-6061-T6",
+            ),
+            verb(
+                "static-deck",
+                "displacements, stresses and support forces in a part from an Abaqus, CalculiX \
+                 or Nastran static deck",
+                "examples/static-deck/cantilever.inp",
+            ),
+            verb(
+                "frequency-deck",
+                "natural frequencies and mode shapes of a part from an Abaqus, CalculiX or \
+                 Nastran frequency deck",
+                "examples/frequency-deck/cantilever.inp",
             ),
             verb(
                 "structure-run",
@@ -445,6 +472,11 @@ pub(crate) fn of(command: &str) -> Option<String> {
         "layers" => Some(crate::layers_command::USAGE),
         "as-built" => Some(crate::as_built_command::USAGE),
         "part" => Some(crate::part_command::USAGE),
+        "heat-deck" => Some(crate::heat_deck::USAGE),
+        "static-deck" => Some(crate::static_deck::USAGE),
+        "frequency-deck" => Some(crate::static_deck::frequency::USAGE),
+        "sound" => Some(crate::sound_command::USAGE),
+        "bore" => Some(crate::bore_command::USAGE),
         "modes" => Some(crate::modes_command::USAGE),
         _ => None,
     };

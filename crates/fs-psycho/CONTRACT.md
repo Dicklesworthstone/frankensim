@@ -232,6 +232,19 @@ test).
   refuses. No wall-clock in the bytes: `session` is a caller-declared
   label. Digesting the bytes happens where fs-blake3 is in scope (this
   crate's dependency set stays fs-fft + fs-math only).
+- `wav::read_wav(bytes)` (bead `frankensim-rwpsv`) reads a RIFF WAVE
+  file into a `Recording`: the sample rate, the stored width, and one
+  list per channel of fractions of full scale. It reads integer PCM of
+  8, 16, 24 and 32 bits and IEEE floats of 32 and 64 bits, plain or as
+  `WAVE_FORMAT_EXTENSIBLE`, with any channel count, and skips chunks it
+  does not need with RIFF's even-length padding. It refuses, as
+  `WavError`, a compressed format tag, a file over `MAX_WAV_BYTES`
+  (64 MiB), a chunk that runs past the end, a second `fmt ` or `data`
+  chunk, a block alignment that is not channels x width, a data chunk
+  that is empty or not whole frames, and a float sample that is not
+  finite. It does not scale: a WAVE file holds no sound level, so the
+  caller multiplies by a stated full-scale pressure. `frankensim sound`
+  (fs-cli) is its caller, with `--pa-per-full-scale` or `--level`.
 
 ## Invariants
 
@@ -414,6 +427,11 @@ The report also emits unweighted full-record `spl_db` with an explicit
 `level_unverified` fields. This observation includes attack and release and is
 independent of the stationary loudness filterbank's skip interval.
 
+`src/wav.rs` (2 unit tests): every listed encoding (PCM 8/16/24/32, float
+32/64, plain and extensible, stereo interleave, an odd-length chunk skipped
+with its pad byte) decodes to the fractions it was written from, and eight
+malformed files are refused with their reasons.
+
 ## No-claim boundaries (the bead's remaining scope — OPEN)
 
 - Fluctuation strength: single-frame API v1 (no 90%-overlap frame
@@ -429,10 +447,11 @@ independent of the stationary loudness filterbank's skip interval.
   different metric and is NOT implemented.
 - The ISO 532-1 PCM filterbank and Pareto batch require 48 kHz, without
   resampling. Standalone ECMA tonality honors the declared sample rate,
-  subject to its detection-band and resolution admission. WAV parsing is
-  the caller's job in library APIs (inputs are
-  Pa slices; the `psycho_descriptors` CLI example parses mono 48 kHz
-  PCM16/float32 WAVs for grader integration).
+  subject to its detection-band and resolution admission. The metric
+  APIs take Pa slices; `wav::read_wav` reads a file into fractions of
+  full scale, and the caller states the pressure scale (the
+  `psycho_descriptors` example keeps its own mono PCM16/float32 parser
+  for grader integration).
 - Per-frame specific loudness is computed internally but not
   returned by `loudness_time_varying` (memory scale); time-varying
   sharpness is a recorded follow-up.

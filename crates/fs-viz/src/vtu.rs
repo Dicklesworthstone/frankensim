@@ -29,6 +29,12 @@ pub enum CellType {
     Hexahedron = 12,
     Wedge = 13,
     Pyramid = 14,
+    /// Ten-node tetrahedron: the corners, then the midpoints of edges 0-1, 1-2, 2-0, 0-3, 1-3
+    /// and 2-3 (the order of an Abaqus `C3D10`).
+    QuadraticTetra = 24,
+    /// Twenty-node hexahedron: the corners, then the midpoints of edges 0-1, 1-2, 2-3, 3-0,
+    /// 4-5, 5-6, 6-7, 7-4, 0-4, 1-5, 2-6 and 3-7 (the order of an Abaqus `C3D20`).
+    QuadraticHexahedron = 25,
 }
 
 impl CellType {
@@ -56,6 +62,8 @@ impl CellType {
             12 => Some(Self::Hexahedron),
             13 => Some(Self::Wedge),
             14 => Some(Self::Pyramid),
+            24 => Some(Self::QuadraticTetra),
+            25 => Some(Self::QuadraticHexahedron),
             _ => None,
         }
     }
@@ -71,6 +79,8 @@ impl CellType {
             Self::Pyramid => Some(5),
             Self::Wedge => Some(6),
             Self::Voxel | Self::Hexahedron => Some(8),
+            Self::QuadraticTetra => Some(10),
+            Self::QuadraticHexahedron => Some(20),
             Self::PolyVertex | Self::PolyLine | Self::Polygon | Self::TriangleStrip => None,
         }
     }

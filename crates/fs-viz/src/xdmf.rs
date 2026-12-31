@@ -43,7 +43,8 @@ fn homogeneous_topology(cell_type: CellType) -> Option<(&'static str, bool)> {
         CellType::Voxel | CellType::Hexahedron => Some(("Hexahedron", false)),
         CellType::Wedge => Some(("Wedge", false)),
         CellType::Pyramid => Some(("Pyramid", false)),
-        CellType::TriangleStrip => None,
+        // Their XDMF node orders are not checked here, so they refuse rather than guess.
+        CellType::TriangleStrip | CellType::QuadraticTetra | CellType::QuadraticHexahedron => None,
     }
 }
 
@@ -58,7 +59,7 @@ fn mixed_cell_code(cell_type: CellType) -> Option<(u64, bool)> {
         CellType::Pyramid => Some((7, false)),
         CellType::Wedge => Some((8, false)),
         CellType::Voxel | CellType::Hexahedron => Some((9, false)),
-        CellType::TriangleStrip => None,
+        CellType::TriangleStrip | CellType::QuadraticTetra | CellType::QuadraticHexahedron => None,
     }
 }
 

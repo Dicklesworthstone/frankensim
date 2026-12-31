@@ -15,6 +15,7 @@ mod assimilate_joint_drift;
 mod assimilate_run;
 mod beside;
 pub mod blind_validation;
+mod bore_command;
 mod calibration;
 mod cards;
 mod chiller_map;
@@ -30,6 +31,7 @@ mod export_cmd;
 mod fan_map;
 mod frankenscript;
 pub mod frustum_parity;
+mod heat_deck;
 mod help;
 mod import;
 mod json_read;
@@ -87,7 +89,9 @@ mod rs205;
 mod run_answer;
 mod short_form;
 mod solve;
+mod sound_command;
 mod stage_driver;
+mod static_deck;
 mod step_part;
 #[cfg(feature = "structure")]
 mod structure_run;
@@ -185,6 +189,11 @@ enum Command {
     Modes(Vec<OsString>),
     AsBuilt(Vec<OsString>),
     Part(Vec<OsString>),
+    HeatDeck(Vec<OsString>),
+    StaticDeck(Vec<OsString>),
+    FrequencyDeck(Vec<OsString>),
+    Sound(Vec<OsString>),
+    Bore(Vec<OsString>),
     FanMap(Vec<OsString>),
     MoistAir(Vec<OsString>),
     PvArray(Vec<OsString>),
@@ -408,6 +417,24 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             workflow_ledger::drive_measurement("as-built", &arguments, mode, as_built_command::run)
         }
         Command::Part(arguments) => part_command::run(&arguments, mode),
+        Command::HeatDeck(arguments) => {
+            workflow_ledger::drive_measurement("heat-deck", &arguments, mode, heat_deck::run)
+        }
+        Command::StaticDeck(arguments) => {
+            workflow_ledger::drive_measurement("static-deck", &arguments, mode, static_deck::run)
+        }
+        Command::FrequencyDeck(arguments) => workflow_ledger::drive_measurement(
+            "frequency-deck",
+            &arguments,
+            mode,
+            static_deck::frequency::run,
+        ),
+        Command::Sound(arguments) => {
+            workflow_ledger::drive_measurement("sound", &arguments, mode, sound_command::run)
+        }
+        Command::Bore(arguments) => {
+            workflow_ledger::drive_measurement("bore", &arguments, mode, bore_command::run)
+        }
         Command::FanMap(arguments) => {
             workflow_ledger::drive_physics_verb("fan-map", &arguments, mode, |fwd| {
                 fan_map::run(fwd, mode)
@@ -1105,9 +1132,14 @@ pub fn run_os_with_context(
                 other => {
                     let (verb, subject, ledger_hint) = describe_command_for_card(&other);
                     let input_mode = match &other {
-                        Command::Modes(_) | Command::AsBuilt(_) | Command::Layers(_) => {
-                            OutputMode::Json
-                        }
+                        Command::Modes(_)
+                        | Command::AsBuilt(_)
+                        | Command::HeatDeck(_)
+                        | Command::StaticDeck(_)
+                        | Command::FrequencyDeck(_)
+                        | Command::Sound(_)
+                        | Command::Bore(_)
+                        | Command::Layers(_) => OutputMode::Json,
                         _ => mode,
                     };
                     let out = dispatch(other, input_mode, context);
@@ -1221,6 +1253,41 @@ fn describe_command_for_card(cmd: &Command) -> (&'static str, String, Option<Str
                 .unwrap_or_else(|| "part".into()),
             None,
         ),
+        Command::HeatDeck(args) => (
+            "heat-deck",
+            args.first()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "heat-deck".into()),
+            extract_ledger_os(args),
+        ),
+        Command::StaticDeck(args) => (
+            "static-deck",
+            args.first()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "static-deck".into()),
+            extract_ledger_os(args),
+        ),
+        Command::FrequencyDeck(args) => (
+            "frequency-deck",
+            args.first()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "frequency-deck".into()),
+            extract_ledger_os(args),
+        ),
+        Command::Sound(args) => (
+            "sound",
+            args.first()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "sound".into()),
+            extract_ledger_os(args),
+        ),
+        Command::Bore(args) => (
+            "bore",
+            args.first()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "bore".into()),
+            extract_ledger_os(args),
+        ),
         Command::KitchenRun(args) => (
             "kitchen-run",
             args.first()
@@ -1333,6 +1400,11 @@ fn parse_args(
                             | "modes"
                             | "as-built"
                             | "part"
+                            | "heat-deck"
+                            | "static-deck"
+                            | "frequency-deck"
+                            | "sound"
+                            | "bore"
                     )
                 ) =>
         {
@@ -1347,6 +1419,13 @@ fn parse_args(
         [verb, rest @ ..] if verb == "modes" => Some(Command::Modes(rest.to_vec())),
         [verb, rest @ ..] if verb == "as-built" => Some(Command::AsBuilt(rest.to_vec())),
         [verb, rest @ ..] if verb == "part" => Some(Command::Part(rest.to_vec())),
+        [verb, rest @ ..] if verb == "heat-deck" => Some(Command::HeatDeck(rest.to_vec())),
+        [verb, rest @ ..] if verb == "static-deck" => Some(Command::StaticDeck(rest.to_vec())),
+        [verb, rest @ ..] if verb == "frequency-deck" => {
+            Some(Command::FrequencyDeck(rest.to_vec()))
+        }
+        [verb, rest @ ..] if verb == "sound" => Some(Command::Sound(rest.to_vec())),
+        [verb, rest @ ..] if verb == "bore" => Some(Command::Bore(rest.to_vec())),
         [verb, rest @ ..] if verb == "fan-map" => Some(Command::FanMap(rest.to_vec())),
         [verb, rest @ ..] if verb == "moist-air" => Some(Command::MoistAir(rest.to_vec())),
         [verb, rest @ ..] if verb == "pv-array" => Some(Command::PvArray(rest.to_vec())),
@@ -2273,13 +2352,18 @@ fn is_operand(value: &str) -> bool {
 
 fn help(mode: OutputMode) -> CommandOutput {
     let usage = format!(
-        "{USAGE}\n\nBranching and selective recomputation:\n  {}\n  {}\n\n{PROGRAM_USAGE}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{COUPLED_USAGE}",
+        "{USAGE}\n\nBranching and selective recomputation:\n  {}\n  {}\n\n{PROGRAM_USAGE}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{COUPLED_USAGE}",
         recompute_fork::FORK_USAGE,
         recompute_fork::MERGE_OMITTED_NOTE,
         layers_command::USAGE,
         modes_command::USAGE,
         as_built_command::USAGE,
         part_command::USAGE,
+        heat_deck::USAGE,
+        static_deck::USAGE,
+        static_deck::frequency::USAGE,
+        sound_command::USAGE,
+        bore_command::USAGE,
         chiller_map::USAGE,
         fan_map::USAGE,
         moist_air::USAGE,

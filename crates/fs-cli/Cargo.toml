@@ -36,6 +36,7 @@ fs-couple = { path = "../fs-couple" }
 fs-cutfem = { path = "../fs-cutfem", optional = true }
 fs-dcontact = { path = "../fs-dcontact", features = ["component"] }
 fs-dfo = { path = "../fs-dfo" }
+fs-duct = { path = "../fs-duct" }
 fs-eproc = { path = "../fs-eproc" }
 fs-em = { path = "../fs-em", features = ["component"] }
 fs-euler-disc-e2e = { path = "../fs-euler-disc-e2e", default-features = false }
@@ -74,6 +75,8 @@ fs-plan = { path = "../fs-plan" }
 fs-porous = { path = "../fs-porous", features = ["porous-3d"] }
 fs-ports = { path = "../fs-ports" }
 fs-project = { path = "../fs-project" }
+# Psychoacoustic metrics of a recording for `frankensim sound`.
+fs-psycho = { path = "../fs-psycho" }
 fs-qty = { path = "../fs-qty" }
 fs-query = { path = "../fs-query" }
 fs-race = { path = "../fs-race" }
@@ -105,7 +108,6 @@ fs-vvreg = { path = "../fs-vvreg" }
 
 [dev-dependencies]
 fs-lbm = { path = "../fs-lbm", features = ["flow-test-hooks"] }
-fs-psycho = { path = "../fs-psycho" }
 fs-solid = { path = "../fs-solid", features = ["cutting-split"] }
 fs-sos = { path = "../fs-sos" }
 

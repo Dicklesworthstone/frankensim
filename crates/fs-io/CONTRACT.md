@@ -1082,3 +1082,138 @@ NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane
   remain explicitly uncertified.
 
 
+
+## Abaqus and Nastran input decks (`inp_bdf` module, beads f85xj.11.5, frankensim-7wkb2 and frankensim-xsdyy)
+
+`parse_abaqus_inp` reads:
+
+- nodes, and elements with continuation lines;
+- node and element sets, given as lists, by `GENERATE`, or by naming earlier sets;
+- materials with `*CONDUCTIVITY`, `*SPECIFIC HEAT`, `*DENSITY` and an isotropic constant
+  `*ELASTIC` (Young's modulus and Poisson's ratio);
+- `*SOLID SECTION`;
+- `*BOUNDARY` on degree of freedom 11, `*FILM`, `*DFLUX` and `*CFLUX`, into
+  `boundary_conditions`;
+- `*BOUNDARY` on degrees of freedom 1 to 3 and as `ENCASTRE`, `PINNED`, `XSYMM`, `YSYMM` or
+  `ZSYMM`, `*CLOAD` forces, and `*DLOAD` pressures `Pn`, `GRAV`, `BX`, `BY` and `BZ`, into
+  `mechanical` (`FeMechanicalCondition`);
+- `*STATIC`, and `*STEP, NLGEOM`, which is counted as its own card;
+- the `*FREQUENCY` request into `frequency` (`FeFrequencyStep`): the number of modes and the
+  lowest and highest frequencies of interest, each `None` when blank. The subspace eigensolver's
+  line (`EIGENSOLVER=SUBSPACE`) gives the highest second and has no lowest. A shift point and
+  solver controls are counted as `*FREQUENCY (shift)` and `*FREQUENCY (solver controls)` and not
+  kept, and a data line after the first is malformed;
+- an isotropic constant `*EXPANSION` into the material's `expansion`, its `ZERO` read and
+  dropped, as it changes nothing for a constant coefficient; and node temperatures, by node
+  number or node set, from `*INITIAL CONDITIONS, TYPE=TEMPERATURE` and `*TEMPERATURE` into
+  `temperatures` (`FeTemperature`, in deck order, `initial` telling them apart), bead
+  `frankensim-extreal-program-f85xj.11.10`. An expansion of another `TYPE` or with a temperature
+  table, other initial conditions, and a `*TEMPERATURE` read from a file or a results file, with
+  an amplitude, with `OP=NEW` or with values through a section are counted by name, such as
+  `*EXPANSION, TYPE=ORTHO`, `*TEMPERATURE, FILE=HEAT.ODB` or
+  `*TEMPERATURE (values through a section)`;
+- the `*PART`, `*ASSEMBLY` and `*INSTANCE` of a deck as Abaqus/CAE writes it, read as one flat
+  model (bead `frankensim-extreal-program-f85xj.11.12`). A part's mesh, sets, solid sections and
+  surfaces enter the model only through an instance, which may add its own mesh. Each instance's
+  nodes and elements are numbered after every one before it: its part's number plus the largest
+  number before the instance, so the first instance in a deck keeps its part's numbers. Its first
+  data line translates its nodes, and its second then turns them by its angle in degrees,
+  right-handed, about the axis from its first point to its second, translation first as the
+  `*INSTANCE` keyword reference states. Its part's sets, sections and surfaces are named
+  `<instance>.<name>`. `*NSET` and `*ELSET` with `INSTANCE=` take that instance's numbers and set
+  names, and a node or element named through its instance (`PART-1-1.5`) in a set, support or
+  load gets its number in the model. Supports, loads and materials inside a part or an instance
+  are counted as `*BOUNDARY (in a part)`, `*MATERIAL (in an instance)` and the like, and not kept.
+  A `*DLOAD` GRAV with no element set, the way Abaqus/CAE writes gravity, loads every element,
+  through the element set `NASTRAN_ALL_ELEMENTS` that the Nastran reader's `GRAV` uses;
+- element-based `*SURFACE`s with faces `S1` to `S6`, and `*DSLOAD` P, `*SFILM` F and `*DSFLUX` S
+  on them: each face of the surface gets the `*DLOAD` `Pn`, `*FILM` `Fn` or `*DFLUX` `Sn` load
+  with the same values. On a node-based surface, or one whose faces are not named or are not `S1`
+  to `S6`, the load is counted as `*DSLOAD (on a node-based surface)` and the like, and not kept.
+
+Keywords are matched whole and without regard to case, and names are stored in upper case. The
+following are `IoError::Malformed`, with the line number:
+
+- a number that cannot be read;
+- a node or element defined twice;
+- a missing field;
+- a set that names an unknown set;
+- `*BOUNDARY` degrees of freedom that run backwards;
+- `*ELASTIC` outside a `*MATERIAL`;
+- a part, instance or surface defined twice, or named before it is defined; an `*END PART` or
+  `*END INSTANCE` without its beginning, a `*PART`, `*INSTANCE` or `*ASSEMBLY` inside a part or
+  an instance, and a deck that ends inside one; a third line of instance motion, and a rotation
+  about an axis of no length.
+
+Every keyword is counted in `supported_cards` or in `unsupported_cards`. When only part of a card
+is read, the key names the part that was left out, once per data line, for example
+`*CONDUCTIVITY (temperature table)`, `*ELASTIC (temperature table)`, `*BOUNDARY (rotation)`,
+`*BOUNDARY (not displacement or temperature)` or `*CLOAD (moment)`. The receipt domains are
+`org.frankensim.inp.receipt.v3` and `org.frankensim.bdf.receipt.v3`. Sections, load labels,
+elastic constants, expansions, the mechanical conditions, the frequency request and the
+temperatures are part of the hash.
+
+The reader runs nothing. `fs-cli`'s `heat-deck`, `static-deck` and `frequency-deck` solve what it
+reads. The readers take one text and open no files: those commands put `*INCLUDE` and `INCLUDE`
+files in place before calling them (f85xj.11.13). An include that reaches a reader directly is
+counted as unsupported.
+
+`parse_nastran_bdf` (bead f85xj.11.8) reads the executive and case control up to `BEGIN BULK`,
+and then the bulk data to `ENDDATA`. With no `BEGIN BULK`, the whole file is bulk data. It reads:
+
+- small field (eight columns, tabs to the next eighth column), large field (a name ending in `*`,
+  sixteen columns) and free field (commas). A card continues on lines that begin with `+`, `*`, a
+  comma or a blank first field. Text after `$` is a comment. Reals may have Nastran's short
+  exponents (`7.85-9`) and `D` exponents;
+- `SOL 101` and `SOL 103` (or `SESTATIC` and `SEMODES`), one `SUBCASE`, and `SPC =`, `LOAD =`,
+  `METHOD =`, `TEMPERATURE(LOAD) =` and `TEMPERATURE(INITIAL) =`. Titles, output requests and
+  checks are counted under `NASTRAN_QUIET_CONTROL`;
+- `GRID` (blank coordinates are zero, field PS is kept). A grid point placed or moving in another
+  coordinate system keeps its coordinates as written and is counted as
+  `GRID (coordinate system)` or `GRID (displacement coordinate system)`. Then `CTETRA` (4 to
+  10 grid points; blank or zero mid-side nodes are left out) and the other solid and shell element
+  cards. Each goes into the element set `PID n` of its property, its own number when blank. A
+  `CTETRA` that turns the other way from an Abaqus `C3D4` or `C3D10` is turned, with its edge
+  nodes, and counted as `CTETRA (corners reordered)`. A `CHEXA` of 20 grid points has its edge
+  nodes put in the order of an Abaqus `C3D20`: G17 to G20, the edges of its second face, before
+  G13 to G16, those between its faces. A `CHEXA` of 8 or 20 whose first face turns clockwise seen
+  from G5 is mirrored, its two faces changing places, and counted as `CHEXA (faces reordered)`
+  (`frankensim-extreal-program-f85xj.11.9`);
+- `MAT1`, where two of E, G and NU give the third and three must agree, with RHO, and A and TREF
+  as the temperature load below takes them; `MAT4` and an
+  isotropic `MAT5` for the heat properties, whose density does not replace a `MAT1` RHO;
+  `PSOLID` into `sections`. `PARAM,WTMASS` scales every density, as Nastran scales the mass;
+- the constraint set `SPC =` selects, through `SPCADD`, from `SPC1` (also `THRU`) and `SPC`,
+  into the node sets `SPC n` and `PS c` or per grid point, with displacement conditions on
+  components 1 to 3. Rotations are counted under `NASTRAN_ROTATION`;
+- the load set `LOAD =` selects, through `LOAD` combinations scaled by S times Si, from `FORCE`
+  (F times N on a grid point), `GRAV` (A times the length of N along N, on the element set
+  `NASTRAN_ALL_ELEMENTS`) and `PLOAD4` on a `CTETRA` or `CHEXA` face. A tetrahedron's face holds
+  G1 and not G34 and is named `P1` to `P4` as Abaqus names it; a hexahedron's is the one on which
+  G1 and G34 are opposite corners, named `P1` to `P6`. Positive pressure pushes into the face, as
+  in Abaqus;
+- the `EIGRL` that `METHOD =` selects into `frequency`: V1, V2 and ND;
+- the temperature set that `TEMPERATURE(LOAD) =` selects (`TEMP` for `TEMPERATURE`, and `BOTH` or
+  no qualifier for `LOAD`), into `temperatures` (bead `frankensim-extreal-program-f85xj.11.11`).
+  Every grid point takes its `TEMP` in the set, or else the set's `TEMPD`, as a step temperature.
+  The initial temperature is that of the set `TEMPERATURE(INITIAL) =` (or `INIT`) selects, taken
+  the same way. Without one it is the `TREF` of the `MAT1`s with an A, zero where blank, which
+  must all be the same, as each material's strain is A times the change from its own reference;
+  different `TREF`s are counted under a key that says so, and give no initial temperature. Each
+  `MAT1`'s A becomes its `expansion`. A grid point the set leaves without a temperature, a
+  `TEMP` of a grid point the deck does not define and a set that does not exist are counted, as
+  `TEMPERATURE(LOAD) (a grid point without a temperature)` and the like. `TEMPERATURE(MATERIAL)`
+  is counted and not kept;
+- without a temperature load, `TEMP` and `TEMPD` into prescribed temperatures, as before, A
+  counted as `MAT1 (thermal expansion)`, and a `TEMPERATURE(INITIAL)` as acting on nothing.
+
+A set the case control does not select is counted as `(set not selected)` and not kept.
+Coordinate systems are counted under `NASTRAN_COORDINATE_SYSTEMS`, and `INCLUDE` and every other
+card under its name, and none is kept. These are `IoError::Malformed`, with the line: a field that
+cannot be read, a grid point, element, material, property or set defined twice, a missing
+required field, components that are not distinct digits 1 to 6, a continuation before any card,
+more than ten fields on one free-field line (six on a large-field one), text beyond column 80, a
+`PLOAD4` on an element the deck does not define or with corners not on it (on a hexahedron, not
+opposite corners of one face), a `GRAV` with no direction, and, with a temperature load, a
+temperature set that gives one grid point, or its `TEMPD`, twice. A free-field number longer than
+eight characters is read in full, where Nastran rounds it to eight.
