@@ -12,10 +12,10 @@ use fs_io::{
     StepBSplineCurve, StepBSplineSurface, StepBrepCurve, StepBrepEdge, StepBrepExportConfig,
     StepBrepFace, StepBrepLimits, StepBrepLoop, StepBrepOrientedEdge, StepBrepProfile,
     StepBrepRefusal, StepBrepSolid, StepBrepSurface, StepBrepTessellation, StepBrepVertex,
-    StepEntity, StepImportRefusal, StepInstance, StepLengthUnit, StepMeshDefectKind, StepValue,
-    decode_step_brep, evaluate_manufacturing_predicates, export_step_brep, import_step_brep_to_sdf,
-    parse_step, refit_sdf_to_step_brep, step_brep_import_converter_spec, step_brep_solids,
-    step_nurbs_refit_export_converter_spec, tessellate_step_brep, write_step,
+    StepEntity, StepImportRefusal, StepInstance, StepLengthUnit, StepMeshDefectKind, StepPlace,
+    StepValue, decode_step_brep, evaluate_manufacturing_predicates, export_step_brep,
+    import_step_brep_to_sdf, parse_step, refit_sdf_to_step_brep, step_brep_import_converter_spec,
+    step_brep_solids, step_nurbs_refit_export_converter_spec, tessellate_step_brep, write_step,
 };
 use fs_math::det;
 use fs_rep_mesh::{Soup, signed_enclosed_volume};
@@ -1840,7 +1840,7 @@ fn real_supplier_parts_agree_with_the_mesh_of_their_maker() {
             assert_eq!(ids.len(), solids, "{part}");
             for chord_tol_m in [1e-4, 1e-5] {
                 let (mut volume, mut slack) = (0.0, 0.0);
-                for &id in &ids {
+                for id in ids.iter().map(|one| one.solid_step_id) {
                     let (_, mesh) = mesh_solid(&bytes, Some(id), chord_tol_m, cx)
                         .unwrap_or_else(|refusal| panic!("{part}, solid #{id}: {refusal:?}"));
                     let receipt = mesh.receipt;
@@ -1869,7 +1869,7 @@ fn a_face_without_a_bound_is_refused_by_its_number() {
         let ids = step_brep_solids(&parse_step(&bytes).unwrap()).unwrap();
         assert_eq!(ids.len(), 8);
         let mut refused = 0;
-        for id in ids {
+        for id in ids.into_iter().map(|one| one.solid_step_id) {
             match mesh_solid(&bytes, Some(id), 1e-4, cx) {
                 Ok((_, mesh)) => assert!(mesh.receipt.halfedge_manifold, "solid #{id} is open"),
                 Err(StepBrepRefusal::Geometry { what, .. }) if what.contains("face #") => {
@@ -1960,6 +1960,7 @@ fn another_kind_of_solid_and_a_placement_operator_are_refused() {
         for (added, said) in [
             ("FACETED_BREP", "FACETED_BREP"),
             ("CARTESIAN_TRANSFORMATION_OPERATOR_3D", "moves a part"),
+            ("MAPPED_ITEM", "mapped item"),
         ] {
             let mut document = parse_step(&bytes).unwrap().into_document();
             let next = document.instances.iter().map(|i| i.id).max().unwrap() + 1;
@@ -2033,6 +2034,156 @@ fn an_assembly_that_moves_a_part_is_refused() {
                     assert!(format!("{refusal:?}").contains("moves a part"));
                 }
             }
+        }
+    });
+}
+
+/// The file of one solid with more lines in it. `#SHAPE`, `#CONTEXT` and `#PART` in them stand for the solid's representation,
+/// the context of that, and its product definition.
+fn with_lines(solid: &StepBrepSolid, lines: &[&str], cx: &Cx<'_>) -> Vec<u8> {
+    let bytes = step_file(solid, cx);
+    let document = parse_step(&bytes).unwrap().into_document();
+    let find = |name: &str| {
+        let mut all = document.instances.iter();
+        let found = all.find(|instance| instance.components[0].name == name);
+        found.unwrap_or_else(|| panic!("no {name}"))
+    };
+    let shape = find("ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let StepValue::Reference(context) = shape.components[0].parameters[2] else {
+        panic!("no context");
+    };
+    let part = find("PRODUCT_DEFINITION").id;
+    let added = lines
+        .concat()
+        .replace("#SHAPE", &format!("#{}", shape.id))
+        .replace("#CONTEXT", &format!("#{context}"))
+        .replace("#PART", &format!("#{part}"));
+    let mut text = String::from_utf8(bytes).unwrap();
+    let end = text.rfind("ENDSEC;").unwrap();
+    text.insert_str(end, &added);
+    text.into_bytes()
+}
+
+/// A part drawn in millimetres around the frame at (1, 0, 0) mm, and a group in metres that holds that frame at
+/// (10, 20, 30) mm, turned by a quarter about z.
+const FRAMES: &str = "#9001=CARTESIAN_POINT('',(1.,0.,0.));\
+    #9002=AXIS2_PLACEMENT_3D('',#9001,$,$);\
+    #9003=CARTESIAN_POINT('',(0.01,0.02,0.03));\
+    #9004=DIRECTION('',(0.,0.,1.));\
+    #9005=DIRECTION('',(0.,1.,0.));\
+    #9006=AXIS2_PLACEMENT_3D('',#9003,#9004,#9005);\
+    #9007=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\
+    #9008=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#9007))REPRESENTATION_CONTEXT('',''));\
+    #9021=CARTESIAN_POINT('',(0.,0.,0.));\
+    #9020=AXIS2_PLACEMENT_3D('',#9021,$,$);\
+    #9009=SHAPE_REPRESENTATION('',(#9006,#9020),#9008);\
+    #9014=SHAPE_REPRESENTATION('',(#9002),#CONTEXT);\
+    #9011=SHAPE_REPRESENTATION_RELATIONSHIP('','',#9014,#SHAPE);";
+
+/// The group as a product that uses the part, and the placement that belongs to this use.
+const USE: &str = "#9030=PRODUCT('G','Group','',$);\
+    #9031=PRODUCT_DEFINITION_FORMATION('','',#9030);\
+    #9032=PRODUCT_DEFINITION('','',#9031,$);\
+    #9033=PRODUCT_DEFINITION_SHAPE('','',#9032);\
+    #9034=SHAPE_DEFINITION_REPRESENTATION(#9033,#9009);\
+    #9040=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#9032,#PART,$);";
+const USED: &str = "#9041=PRODUCT_DEFINITION_SHAPE('','',#9040);\
+    #9042=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#9013,#9041);";
+
+/// The relation of two representations by two frames.
+fn moved(at: u64, representations: &str, frames: &str) -> String {
+    let turn = at + 100;
+    format!(
+        "#{turn}=ITEM_DEFINED_TRANSFORMATION('','',{frames});\
+         #{at}=(REPRESENTATION_RELATIONSHIP('','',{representations})\
+         REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{turn})SHAPE_REPRESENTATION_RELATIONSHIP());"
+    )
+}
+
+/// Points of the drawing and where the group has them, by hand, both in millimetres.
+const STANDS: [([f64; 3], [f64; 3]); 4] = [
+    ([1.0, 0.0, 0.0], [10.0, 20.0, 30.0]),
+    ([2.0, 0.0, 0.0], [10.0, 21.0, 30.0]),
+    ([1.0, 1.0, 0.0], [9.0, 20.0, 30.0]),
+    ([1.0, 0.0, 1.0], [10.0, 20.0, 31.0]),
+];
+
+fn assert_stands(place: &StepPlace, stands: impl Fn([f64; 3]) -> [f64; 3], said: &str) {
+    for (drawn, group) in STANDS {
+        let [x, y, z] = drawn.map(|value| 1e-3 * value);
+        let found = place.of(Point3::new(x, y, z));
+        let found = [found.x, found.y, found.z].map(|value| 1e3 * value);
+        let wanted = stands(group);
+        let apart = (0..3).map(|axis| (found[axis] - wanted[axis]).abs());
+        assert!(
+            apart.fold(0.0, f64::max) < 1e-9,
+            "{said}: {drawn:?} stands at {found:?}, not at {wanted:?}"
+        );
+    }
+}
+
+/// G0: exporters write the part or the group first, and their frames in either order. The part stands in the same place.
+#[test]
+fn a_part_stands_where_its_assembly_puts_it() {
+    with_cx(&CancelGate::new(), |cx| {
+        let solid = capsule(5.0, 20.0).0;
+        for (said, representations, frames, product) in [
+            ("part first", "#9014,#9009", "#9002,#9006", true),
+            ("without products", "#9014,#9009", "#9002,#9006", false),
+            ("group first", "#9009,#9014", "#9006,#9002", true),
+            ("frames crossed", "#9014,#9009", "#9006,#9002", true),
+        ] {
+            let relation = moved(9013, representations, frames);
+            let mut lines = vec![FRAMES, relation.as_str()];
+            if product {
+                lines.extend([USE, USED]);
+            }
+            let bytes = with_lines(&solid, &lines, cx);
+            let placed = step_brep_solids(&parse_step(&bytes).unwrap()).unwrap();
+            assert_eq!(placed.len(), 1, "{said}");
+            assert_stands(&placed[0].place, |group| group, said);
+        }
+        // Without an assembly nothing moves, to the last bit.
+        let alone = step_brep_solids(&parse_step(&step_file(&solid, cx)).unwrap()).unwrap();
+        assert_eq!((alone.len(), alone[0].place), (1, StepPlace::HERE));
+        assert!(!alone[0].product.is_empty());
+    });
+}
+
+/// G0: an outer group uses the group twice, once 100 mm along x and once turned so that x, y, z become y, z, x.
+#[test]
+fn a_group_that_is_used_twice_brings_its_part_twice() {
+    with_cx(&CancelGate::new(), |cx| {
+        let outer = "#9050=CARTESIAN_POINT('',(0.1,0.,0.));\
+            #9051=AXIS2_PLACEMENT_3D('',#9050,$,$);\
+            #9052=DIRECTION('',(1.,0.,0.));\
+            #9053=AXIS2_PLACEMENT_3D('',#9021,#9052,#9005);\
+            #9054=SHAPE_REPRESENTATION('',(#9051,#9053),#9008);";
+        let part = moved(9013, "#9014,#9009", "#9002,#9006");
+        let one = moved(9060, "#9009,#9054", "#9020,#9051");
+        let other = moved(9061, "#9009,#9054", "#9020,#9053");
+        let lines = [FRAMES, outer, part.as_str(), one.as_str(), other.as_str()];
+        let bytes = with_lines(&capsule(5.0, 20.0).0, &lines, cx);
+        let placed = step_brep_solids(&parse_step(&bytes).unwrap()).unwrap();
+        assert_eq!(placed.len(), 2);
+        assert_eq!(placed[0].solid_step_id, placed[1].solid_step_id);
+        assert_stands(&placed[0].place, |[x, y, z]| [x + 100.0, y, z], "moved");
+        assert_stands(&placed[1].place, |[x, y, z]| [z, x, y], "turned");
+    });
+}
+
+/// A part in a wrong place, or a missing one, would be a wrong answer without a word.
+#[test]
+fn an_assembly_whose_places_are_not_clear_is_refused() {
+    with_cx(&CancelGate::new(), |cx| {
+        let itself = moved(9013, "#9014,#9014", "#9002,#9002");
+        for (lines, said) in [
+            (vec![FRAMES, USE], "where a part stands"),
+            (vec![FRAMES, itself.as_str()], "contains itself"),
+        ] {
+            let bytes = with_lines(&capsule(5.0, 20.0).0, &lines, cx);
+            let refusal = step_brep_solids(&parse_step(&bytes).unwrap()).unwrap_err();
+            assert!(refusal.to_string().contains(said), "{refusal}");
         }
     });
 }

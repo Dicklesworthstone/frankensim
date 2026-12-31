@@ -141,9 +141,15 @@ that is the case: give such an edge the radius it has in the real part.
 `stainless 304`, `steel 1025`, `aluminum 7075-T6`, `titanium Ti-6Al-4V` and `printed PLA` come with the program too. The
 PLA is one print of 90 % infill, pulled along its layers. Across them a print is weaker, and no number says by how much.
 
-Save one part from the CAD program, not a whole assembly: parts that an assembly puts in place are not read yet, nor are
-most free-form (spline) faces. An STL file works too. It does not say its unit, so you have to: add `--unit mm`. The same
-file can take the place of the sizes in a heatsink file: write `shape my-part.step` instead of `base` and `fins`.
+A STEP file may hold a whole assembly. The answer then names its parts, and `--only` looks at one of them:
+
+```sh
+frankensim part examples/parts/adafruit-1782-mcp9808.step --only "MSOP8_0.65MM" --density "1850 kg/m^3"
+```
+
+Most free-form (spline) faces are not read yet. A part without them can still be taken out of an assembly that has some.
+An STL file works too. It does not say its unit, so you have to: add `--unit mm`. The same file can take the place of the
+sizes in a heatsink file: write `shape my-part.step` instead of `base` and `fins`.
 
 So far the answer is the temperature of the metal. For a chip under it, say where the chip sits and what is in between, by
 thickness and conductivity or by the resistance on a data sheet (`0.4 K/W`), with how far off that may be. The limit then

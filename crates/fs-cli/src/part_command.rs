@@ -32,7 +32,7 @@ use load::{Bends, Peak, Push};
 use solid::{Body, Material, Meshes, Shell, Side, Why};
 use vibration::Mode;
 
-pub(crate) const USAGE: &str = "frankensim part <file.step> [--material <card> | --density <value>] [--wall <length>] [--hold \
+pub(crate) const USAGE: &str = "frankensim part <file.step> [--only <part of an assembly>] [--material <card> | --density <value>] [--wall <length>] [--hold \
                                 <z=min | \"x=0, x=80\" | nothing> [--frequencies <1 to 20>] [--load <\"200 N along -z on x=max\">] \
                                 [--young <value> --poisson <ratio>]], or with an STL file and its `--unit <um|mm|cm|m|inch>`";
 const NO_CLAIM: &str = "These numbers belong to the facets in the file. A curved face is only as exact as its facets, a surface \
@@ -120,6 +120,8 @@ struct Density {
 
 struct Request<'a> {
     file: &'a Path,
+    /// One product of an assembly.
+    only: Option<&'a str>,
     unit: Option<Unit>,
     material: Option<&'a str>,
     density: Option<f64>,
@@ -197,7 +199,7 @@ struct Answer {
 
 fn parse(args: &[OsString]) -> Result<Request<'_>, String> {
     let (mut file, mut unit, mut material, mut density, mut wall) = (None, None, None, None, None);
-    let (mut hold, mut frequencies, mut load) = (None, None, None);
+    let (mut only, mut hold, mut frequencies, mut load) = (None, None, None, None);
     let (mut young, mut poisson) = (None, None);
     let mut rest = args.iter();
     while let Some(word) = rest.next() {
@@ -206,6 +208,7 @@ fn parse(args: &[OsString]) -> Result<Request<'_>, String> {
             Some("--material") => &mut material,
             Some("--density") => &mut density,
             Some("--wall") => &mut wall,
+            Some("--only") => &mut only,
             Some("--hold") => &mut hold,
             Some("--frequencies") => &mut frequencies,
             Some("--load") => &mut load,
@@ -302,6 +305,7 @@ fn parse(args: &[OsString]) -> Result<Request<'_>, String> {
     }
     Ok(Request {
         file: file.ok_or("it needs a STEP or an STL file")?,
+        only,
         unit,
         material,
         density,
@@ -314,7 +318,7 @@ fn parse(args: &[OsString]) -> Result<Request<'_>, String> {
 }
 
 /// The facets, and how they were laid if the file is a STEP file.
-fn read(file: &Path) -> Result<(Soup, Option<Laid>), Refused> {
+fn read(file: &Path, only: Option<&str>) -> Result<(Soup, Option<Laid>), Refused> {
     let shown = file.display();
     let refused = |why: String, fix: &str| {
         let what = format!("cannot read `{shown}`: {why}");
@@ -328,9 +332,15 @@ fn read(file: &Path) -> Result<(Soup, Option<Laid>), Refused> {
     }
     let bytes = std::fs::read(file).map_err(|why| unread(why.to_string()))?;
     if step_part::is_step(&bytes) {
-        let fix = "export the part from the CAD program as STL, and name its unit with `--unit`";
-        let (soup, laid) = step_part::read(&bytes, WANTED).map_err(|why| refused(why, fix))?;
+        let fix = "name one part of an assembly with `--only`, or export the part from the CAD program as STL, and name its unit \
+                   with `--unit`";
+        let (soup, laid) =
+            step_part::read(&bytes, WANTED, only).map_err(|why| refused(why, fix))?;
         return Ok((soup, Some(laid)));
+    }
+    if only.is_some() {
+        let why = "an STL file does not name its parts, so there is no `--only` in it";
+        return Err(refused(why.to_owned(), "export the assembly as STEP"));
     }
     let soup = fs_io::stl::read_stl(&bytes).map_err(|why| unread(why.to_string()))?;
     if soup.triangles.is_empty() {
@@ -1131,10 +1141,10 @@ fn density_of(name: &str, file: &Path) -> Result<Density, Refused> {
 fn answer(args: &[OsString], points: f64) -> Result<Answer, Refused> {
     let usage = |what: String| Refused::new(exit::USAGE, "cli-part-usage", what, USAGE);
     let request = parse(args).map_err(usage)?;
-    let (soup, laid) = read(request.file)?;
+    let (soup, laid) = read(request.file, request.only)?;
     let of_unit = |what, fix| Refused::new(exit::USAGE, "cli-part-unit", what, fix);
     let shown = request.file.display();
-    let unit = match (laid.map(|laid| laid.unit), request.unit) {
+    let unit = match (laid.as_ref().map(|laid| laid.unit), request.unit) {
         (Some(own), Some(asked)) if own != asked => {
             return Err(of_unit(
                 format!("`{shown}` says that its lengths are in {}", own.0),
@@ -1665,7 +1675,11 @@ impl Answer {
     }
 
     fn no_claim(&self) -> String {
-        let part = self.laid.map_or(NO_CLAIM, |_| NO_CLAIM_STEP);
+        let part = if self.laid.is_some() {
+            NO_CLAIM_STEP
+        } else {
+            NO_CLAIM
+        };
         let Some(held) = &self.held else {
             return part.to_owned();
         };
@@ -1701,7 +1715,17 @@ impl Answer {
             let _ = write!(out, ", and {flat} of surface without volume");
         }
         let _ = writeln!(out, ", {} facets.", part.facets);
-        if let Some(laid) = self.laid.filter(|laid| laid.volume_off > 0.0) {
+        if let Some(parts) = self.laid.as_ref().map(|laid| &laid.products)
+            && (parts.len() > 1 || parts.iter().any(|(_, places)| *places > 1))
+        {
+            let _ = writeln!(
+                out,
+                "Its parts are {}. `--only \"{}\"` looks at one of them.",
+                step_part::listed(parts, 12),
+                parts[0].0
+            );
+        }
+        if let Some(laid) = self.laid.as_ref().filter(|laid| laid.volume_off > 0.0) {
             let _ = writeln!(
                 out,
                 "Its round faces were meshed. The facets lie within {} {unit} of them, so the volume is right within about {} %.",
@@ -1833,9 +1857,19 @@ impl Answer {
             let volume_off = laid.volume_off * self.unit.1.powi(3);
             let _ = write!(
                 out,
-                ",\"facets_within\":{:?},\"volume_within_m3\":{volume_off:?}",
+                ",\"facets_within\":{:?},\"volume_within_m3\":{volume_off:?},\"parts\":[",
                 laid.off
             );
+            for (nth, (name, places)) in laid.products.iter().enumerate() {
+                out.push_str(if nth == 0 {
+                    "{\"name\":"
+                } else {
+                    ",{\"name\":"
+                });
+                push_json_string(&mut out, name);
+                let _ = write!(out, ",\"places\":{places}}}");
+            }
+            out.push(']');
         }
         if let Some(density) = &self.density {
             let volume = self.volume();
@@ -1906,7 +1940,7 @@ mod tests {
     }
 
     fn soup(name: &str) -> Soup {
-        read(Path::new(&example(name))).unwrap().0
+        read(Path::new(&example(name)), None).unwrap().0
     }
 
     fn supplier(name: &str) -> String {
@@ -2087,6 +2121,53 @@ mod tests {
         assert!(why.fix.contains("--density"), "{}", why.fix);
     }
 
+    /// G2: a circuit board of 18 solids, five of whose resistors are one product, against its maker's own mesh of the whole
+    /// board. The numbers of that mesh are from `1782 MCP9808.stl` of the same folder: volume, balance point and box of all
+    /// its facets, and the volume of the piece that is the chip.
+    #[test]
+    fn an_assembly_has_every_part_in_its_place() {
+        let file = example("parts/adafruit-1782-mcp9808.step");
+        let board = asked(&[&file, "--density", "1850 kg/m^3"]).unwrap();
+        let bound = board.laid.as_ref().unwrap().volume_off;
+        let volume = board.part.moments.volume;
+        assert!(
+            (volume - 393.9079).abs() <= bound + 1e-3 * 393.9079,
+            "{volume}"
+        );
+        for (axis, (at, size)) in [(10.1467, 20.32), (6.2893, 12.7), (0.8726, 3.07)]
+            .into_iter()
+            .enumerate()
+        {
+            let found = (board.part.moments.com[axis], board.part.size[axis]);
+            assert!((found.0 - at).abs() < 2e-3, "axis {axis}: {found:?}");
+            assert!((found.1 - size).abs() < 1e-4, "axis {axis}: {found:?}");
+        }
+        let page = board.text();
+        assert!(
+            page.contains("Its parts are Board, _0805MP, MSOP8_0.65MM, 5 x 0805-NO."),
+            "{page}"
+        );
+        let json = JsonValue::parse(&board.json()).unwrap();
+        let parts = json.get("parts").unwrap().as_array().unwrap();
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[3].f64_field("places"), Some(5.0));
+
+        // One part of it, by its name in small letters.
+        let chip = asked(&[&file, "--only", "msop8_0.65mm"]).unwrap();
+        let volume = chip.part.moments.volume;
+        assert!((volume - 11.8726).abs() < 1e-3 * 11.8726, "{volume}");
+        assert!(!chip.text().contains("Its parts are"), "{}", chip.text());
+        let why = asked(&[&file, "--only", "R7"]).err().unwrap();
+        assert!(
+            why.what.contains("its parts are Board, _0805MP"),
+            "{}",
+            why.what
+        );
+        let mesh = example("heatsink-fan/film/box.stl");
+        let why = asked(&[&mesh, "--unit", "mm", "--only", "Board"]).err();
+        assert!(why.unwrap().what.contains("does not name its parts"));
+    }
+
     /// `frankensim run box.stl` is the same command, and the question for the unit names the numbers of the file.
     #[test]
     fn run_hands_a_part_over_and_a_missing_unit_is_asked_for() {
@@ -2122,7 +2203,7 @@ mod tests {
             let step = asked(&[&supplier(&format!("{name}-step.step")), "--wall", "0.8"]).unwrap();
             let stl = supplier(&format!("{name}-stl.stl"));
             let stl = asked(&[&stl, "--unit", "mm"]).unwrap();
-            let laid = step.laid.unwrap();
+            let laid = step.laid.as_ref().unwrap();
             assert_eq!((step.unit.0, step.part.bodies), ("mm", bodies), "{name}");
             let bound = laid.volume_off * 1e-9;
             assert!(bound <= WANTED * step.volume(), "{name}: {bound}");

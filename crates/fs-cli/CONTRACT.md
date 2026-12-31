@@ -10468,7 +10468,13 @@ and the share that were reached; the share is a first-order bound. The file
 gives the unit, and a different `--unit` is refused. Loose surfaces are left
 out. What `fs-io` refuses is refused here with the number of the face or
 entity (`cli-part-read`): rational spline faces, inner voids, other kinds of
-solids, and assemblies that move or repeat a part.
+solids, mapped items, and assemblies whose places are not clear.
+
+The solids of an assembly stand where it puts them (`3gc12.29.140`). Each different
+solid is meshed once; the volume, its bound and the facet limit count every place.
+The answer names the products that hold solids, each with the number of its places
+(`parts` in the JSON). `--only <name>` reads one of them, without the others and
+where it stands first; an STL file has no names, so the option is refused there.
 
 The numbers belong to these facets, or to those of the STL file.
 `fs_query::MeshMoments` integrates over them, and

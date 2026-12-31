@@ -1268,79 +1268,481 @@ const OTHER_SOLIDS: [&str; 8] = [
     "SWEPT_DISK_SOLID",
 ];
 
-/// The IDs of every `MANIFOLD_SOLID_BREP` in a file whose solids all stand where they are drawn.
+/// More places than this are refused: a product used ten times in each of five levels already has 100,000.
+const MOST_PLACES: usize = 20_000;
+
+/// A turn and then a shift [m], from where a solid is drawn to its place in the assembly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StepPlace {
+    turn: [Vec3; 3],
+    shift: Vec3,
+}
+
+impl StepPlace {
+    /// Where the solid is drawn.
+    pub const HERE: Self = Self {
+        turn: [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ],
+        shift: Vec3::new(0.0, 0.0, 0.0),
+    };
+
+    /// The motion that carries one frame (its origin and its three unit axes) into the other.
+    fn between(from: (Point3, [Vec3; 3]), to: (Point3, [Vec3; 3])) -> Self {
+        if from == to {
+            return Self::HERE;
+        }
+        let row = |of: fn(Vec3) -> f64| {
+            let axes = from.1.iter().zip(to.1);
+            axes.fold(Vec3::new(0.0, 0.0, 0.0), |sum, (&a, b)| {
+                vec_add(sum, a.scale(of(b)))
+            })
+        };
+        let turned = Self {
+            turn: [row(|v| v.x), row(|v| v.y), row(|v| v.z)],
+            shift: Vec3::new(0.0, 0.0, 0.0),
+        };
+        Self {
+            shift: to.0.delta_from(turned.of(from.0)),
+            ..turned
+        }
+    }
+
+    fn turned(&self, v: Vec3) -> Vec3 {
+        let [x, y, z] = self.turn;
+        Vec3::new(x.dot(v), y.dot(v), z.dot(v))
+    }
+
+    /// Where this point of the drawn solid stands in the assembly [m].
+    #[must_use]
+    pub fn of(&self, point: Point3) -> Point3 {
+        if *self == Self::HERE {
+            return point;
+        }
+        let zero = Point3::new(0.0, 0.0, 0.0);
+        let turned = self.turned(point.delta_from(zero));
+        zero.offset(vec_add(turned, self.shift))
+    }
+
+    /// This place inside a group of parts that has its own place.
+    fn inside(&self, group: &Self) -> Self {
+        // The columns of the product are the turned columns of the inner turn.
+        let [x, y, z] = self.turn;
+        let columns = [
+            Vec3::new(x.x, y.x, z.x),
+            Vec3::new(x.y, y.y, z.y),
+            Vec3::new(x.z, y.z, z.z),
+        ]
+        .map(|column| group.turned(column));
+        let row = |of: fn(Vec3) -> f64| Vec3::new(of(columns[0]), of(columns[1]), of(columns[2]));
+        Self {
+            turn: [row(|v| v.x), row(|v| v.y), row(|v| v.z)],
+            shift: vec_add(group.turned(self.shift), group.shift),
+        }
+    }
+}
+
+/// A solid of a file at one of the places where the file puts it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepPlacedSolid {
+    /// The `MANIFOLD_SOLID_BREP`, for [`decode_step_brep`].
+    pub solid_step_id: u64,
+    /// The name of its product. Empty where the file gives none.
+    pub product: String,
+    /// Its place in the assembly.
+    pub place: StepPlace,
+}
+
+/// The items and the context of a shape representation of any kind.
+fn representation(inst: &StepInstance) -> Option<(&[StepValue], u64)> {
+    inst.components
+        .iter()
+        .find_map(|c| match c.parameters.as_slice() {
+            [
+                _,
+                StepValue::Aggregate(items),
+                StepValue::Reference(context),
+            ] if c.name.to_ascii_uppercase().ends_with("REPRESENTATION") => {
+                Some((items.as_slice(), *context))
+            }
+            _ => None,
+        })
+}
+
+/// What a file says about which product stands where inside which.
+struct Places<'a> {
+    by_id: &'a BTreeMap<u64, &'a StepInstance>,
+    source_fingerprint: u64,
+    /// Representations that are joined without a transformation are drawn in one space: representation to space.
+    space: BTreeMap<u64, u64>,
+}
+
+impl Places<'_> {
+    fn refused(&self, instance_id: u64, what: &str) -> StepBrepRefusal {
+        StepBrepRefusal::Entity {
+            source_fingerprint: self.source_fingerprint,
+            instance_id,
+            relationship: "root",
+            what: what.to_string(),
+        }
+    }
+
+    fn reference(&self, id: u64, name: &str, at: usize) -> Option<u64> {
+        match component(self.by_id.get(&id)?, name)?.get(at)? {
+            StepValue::Reference(to) => Some(*to),
+            _ => None,
+        }
+    }
+
+    /// The two representations that an instance relates.
+    fn related(&self, id: u64) -> Option<(u64, u64)> {
+        let names = [
+            "REPRESENTATION_RELATIONSHIP",
+            "SHAPE_REPRESENTATION_RELATIONSHIP",
+        ];
+        names
+            .iter()
+            .find_map(|name| Some((self.reference(id, name, 2)?, self.reference(id, name, 3)?)))
+    }
+
+    fn join(&mut self, one: u64, other: u64) {
+        if let (Some(&a), Some(&b)) = (self.space.get(&one), self.space.get(&other)) {
+            for space in self.space.values_mut().filter(|space| **space == a.max(b)) {
+                *space = a.min(b);
+            }
+        }
+    }
+
+    /// Whether the item is drawn in the space of this representation.
+    fn holds(&self, representation_id: u64, item: u64) -> bool {
+        let Some(space) = self.space.get(&representation_id) else {
+            return false;
+        };
+        let alike = self.space.iter().filter(|(_, other)| *other == space);
+        alike
+            .filter_map(|(id, _)| representation(self.by_id.get(id)?))
+            .any(|(items, _)| items.contains(&StepValue::Reference(item)))
+    }
+
+    /// An axis placement in metres, in the unit of the representation that holds it.
+    fn frame(
+        &self,
+        representation_id: u64,
+        item: u64,
+    ) -> Result<(Point3, [Vec3; 3]), StepBrepRefusal> {
+        let inst = get_inst(
+            self.by_id,
+            representation_id,
+            "root",
+            self.source_fingerprint,
+        )?;
+        let context = representation(inst).map(|(_, context)| context);
+        let unit = detect_length_unit(self.by_id, context, self.source_fingerprint)?;
+        self.frame_in(unit.to_metres(), item)
+    }
+
+    fn frame_in(&self, unit_scale: f64, item: u64) -> Result<(Point3, [Vec3; 3]), StepBrepRefusal> {
+        let reader = BrepDecoder {
+            by_id: self.by_id,
+            source_fingerprint: self.source_fingerprint,
+            unit_scale,
+            angle_scale: None,
+            limits: StepBrepLimits::default(),
+            vertices: Vec::new(),
+            vertex_map: BTreeMap::new(),
+            edges: Vec::new(),
+            edge_map: BTreeMap::new(),
+            total_control_points: 0,
+        };
+        let (origin, z, x, y) = reader.decode_axis2_placement_3d(item)?;
+        Ok((origin, [x, y, z]))
+    }
+
+    /// The space of the group, the space of the part in it, and the part's place in the group.
+    ///
+    /// `use_of` is the group and the part by the product structure. Exporters differ in which of the two they write
+    /// first, so its word goes before the order in the relation, where the part comes first.
+    fn link(
+        &self,
+        relation: u64,
+        use_of: Option<(u64, u64)>,
+    ) -> Result<(u64, u64, StepPlace), StepBrepRefusal> {
+        let unclear = || {
+            self.refused(
+                relation,
+                "a placement whose part or group is not in the file",
+            )
+        };
+        let name = "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION";
+        let turn = self.reference(relation, name, 0).ok_or_else(unclear)?;
+        let kind = "ITEM_DEFINED_TRANSFORMATION";
+        let (Some((first, second)), Some(one), Some(other)) = (
+            self.related(relation),
+            self.reference(turn, kind, 2),
+            self.reference(turn, kind, 3),
+        ) else {
+            let what = "a placement by something else than two axis placements is not read yet";
+            return Err(self.refused(relation, what));
+        };
+        let spaces = (self.space.get(&second), self.space.get(&first));
+        let (Some(&group), Some(&part)) = spaces else {
+            return Err(unclear());
+        };
+        let turned_round = match use_of {
+            None => false,
+            Some(said) if said == (group, part) => false,
+            Some(said) if said == (part, group) => true,
+            Some(_) => return Err(unclear()),
+        };
+        // Each axis placement belongs to the representation that lists it, else to the one of its own rank.
+        let crossed = self.holds(first, other)
+            && self.holds(second, one)
+            && !(self.holds(first, one) && self.holds(second, other));
+        let (at_first, at_second) = if crossed { (other, one) } else { (one, other) };
+        let (first, second) = (self.frame(first, at_first)?, self.frame(second, at_second)?);
+        Ok(if turned_round {
+            (part, group, StepPlace::between(second, first))
+        } else {
+            (group, part, StepPlace::between(first, second))
+        })
+    }
+}
+
+/// Every `MANIFOLD_SOLID_BREP` of a file in each of its places, ordered by its ID. A solid of a product that an assembly
+/// uses five times comes five times.
 ///
 /// # Errors
 /// Returns [`StepBrepRefusal`] for a file without such a solid, for a solid with inner voids or of
-/// another kind, which would be missing from the list, and for an assembly that moves or repeats a
-/// part. [`decode_step_brep`] reads no placements, so a file that has one must not be taken for a set
-/// of parts in their places.
-pub fn step_brep_solids(parsed: &ParsedStep) -> Result<Vec<u64>, StepBrepRefusal> {
-    let source_fingerprint = parsed.receipt().source_fingerprint();
+/// another kind, which would be missing from the list, and for a place that is not clear: a part would
+/// stand elsewhere or be missing.
+#[allow(clippy::too_many_lines)] // The product structure is read once, from top to bottom.
+pub fn step_brep_solids(parsed: &ParsedStep) -> Result<Vec<StepPlacedSolid>, StepBrepRefusal> {
     let by_id: BTreeMap<u64, &StepInstance> = parsed
         .document()
         .instances
         .iter()
         .map(|inst| (inst.id, inst))
         .collect();
-    let refused = |instance_id: u64, what: &str| StepBrepRefusal::Entity {
-        source_fingerprint,
-        instance_id,
-        relationship: "root",
-        what: what.to_string(),
-    };
-    // Lengths stay in the unit of the file: only whether two places differ matters here.
-    let places = BrepDecoder {
+    let mut places = Places {
         by_id: &by_id,
-        source_fingerprint,
-        unit_scale: 1.0,
-        angle_scale: None,
-        limits: StepBrepLimits::default(),
-        vertices: Vec::new(),
-        vertex_map: BTreeMap::new(),
-        edges: Vec::new(),
-        edge_map: BTreeMap::new(),
-        total_control_points: 0,
+        source_fingerprint: parsed.receipt().source_fingerprint(),
+        space: BTreeMap::new(),
     };
-    let mut solids = Vec::new();
+    let mut solids = BTreeSet::new();
+    // The part that an assembly uses, by the instance that says so.
+    let mut uses: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
     for (&id, inst) in &by_id {
         if component(inst, "BREP_WITH_VOIDS").is_some() {
-            return Err(refused(id, "a solid with inner voids is not read yet"));
+            return Err(places.refused(id, "a solid with inner voids is not read yet"));
         }
         if component(inst, "MAPPED_ITEM").is_some() {
-            return Err(refused(id, "an assembly that repeats a part is not read yet"));
+            return Err(
+                places.refused(id, "a part that is placed as a mapped item is not read yet")
+            );
         }
         // The other way to place a part. It can also scale or mirror it.
         if component(inst, "CARTESIAN_TRANSFORMATION_OPERATOR").is_some()
             || component(inst, "CARTESIAN_TRANSFORMATION_OPERATOR_3D").is_some()
         {
-            return Err(refused(id, "an assembly that moves a part is not read yet"));
+            return Err(places.refused(id, "an assembly that moves a part by an operator, which can also scale or mirror it, is not read yet"));
         }
         for kind in OTHER_SOLIDS {
             if component(inst, kind).is_some() {
-                return Err(refused(id, &format!("a solid of kind {kind} is not read here")));
-            }
-        }
-        if let Some(items) = component(inst, "ITEM_DEFINED_TRANSFORMATION") {
-            let place = |at: usize| {
-                expect_ref(items, at, id, "transform_item", source_fingerprint)
-                    .and_then(|item| places.decode_axis2_placement_3d(item))
-            };
-            let ((o, z, x, _), (p, w, u, _)) = (place(2)?, place(3)?);
-            let size = o.delta_from(Point3::new(0.0, 0.0, 0.0)).norm().max(1.0);
-            let turned = vec_sub(w, z).norm().max(vec_sub(u, x).norm());
-            if p.delta_from(o).norm() > 1e-9 * size || turned > 1e-9 {
-                return Err(refused(id, "an assembly that moves a part is not read yet"));
+                return Err(places.refused(id, &format!("a solid of kind {kind} is not read here")));
             }
         }
         if component(inst, "MANIFOLD_SOLID_BREP").is_some() {
-            solids.push(id);
+            solids.insert(id);
+        }
+        if representation(inst).is_some() {
+            places.space.insert(id, id);
+        }
+        let used = "NEXT_ASSEMBLY_USAGE_OCCURRENCE";
+        if let (Some(group), Some(part)) =
+            (places.reference(id, used, 3), places.reference(id, used, 4))
+        {
+            uses.insert(id, (group, part));
         }
     }
     if solids.is_empty() {
-        return Err(refused(0, "STEP document contains no MANIFOLD_SOLID_BREP entity"));
+        return Err(places.refused(0, "STEP document contains no MANIFOLD_SOLID_BREP entity"));
     }
-    Ok(solids)
+
+    let moved = |inst: &StepInstance| {
+        component(inst, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION").is_some()
+    };
+    for (&id, inst) in &by_id {
+        if !moved(inst)
+            && let Some((one, other)) = places.related(id)
+        {
+            places.join(one, other);
+        }
+    }
+    // The space in which a product is drawn, and its name.
+    let mut drawn: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut names: BTreeMap<u64, String> = BTreeMap::new();
+    for &id in by_id.keys() {
+        let shape = "SHAPE_DEFINITION_REPRESENTATION";
+        let of = places.reference(id, shape, 0);
+        let product = of.and_then(|of| places.reference(of, "PRODUCT_DEFINITION_SHAPE", 2));
+        let space = places
+            .reference(id, shape, 1)
+            .and_then(|to| places.space.get(&to));
+        if let (Some(product), Some(&space)) = (product, space)
+            && !uses.contains_key(&product)
+        {
+            drawn.insert(product, space);
+            let next = |id: u64| {
+                let inst = by_id.get(&id)?;
+                match inst.components.first()?.parameters.get(2)? {
+                    StepValue::Reference(to) => Some(*to),
+                    _ => None,
+                }
+            };
+            let named = next(product).and_then(next).and_then(|id| by_id.get(&id));
+            if let Some([StepValue::String(id), StepValue::String(name), ..]) =
+                named.and_then(|inst| component(inst, "PRODUCT"))
+            {
+                names.insert(
+                    space,
+                    if name.is_empty() {
+                        id.clone()
+                    } else {
+                        name.clone()
+                    },
+                );
+            }
+        }
+    }
+
+    // The parts of every group, each at its place.
+    let mut parts: BTreeMap<u64, Vec<(u64, StepPlace)>> = BTreeMap::new();
+    let mut of_use: BTreeMap<u64, u64> = BTreeMap::new();
+    for &id in by_id.keys() {
+        let name = "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION";
+        let used = places
+            .reference(id, name, 1)
+            .and_then(|of| places.reference(of, "PRODUCT_DEFINITION_SHAPE", 2));
+        if let (Some(relation), Some(used)) = (places.reference(id, name, 0), used) {
+            of_use.insert(relation, used);
+        }
+    }
+    let mut read = BTreeSet::new();
+    for (&id, inst) in &by_id {
+        if !moved(inst) {
+            continue;
+        }
+        let used = of_use.get(&id).and_then(|used| uses.get(used));
+        let used = used.and_then(|(group, part)| Some((*drawn.get(group)?, *drawn.get(part)?)));
+        let (group, part, place) = places.link(id, used)?;
+        parts.entry(group).or_default().push((part, place));
+        read.extend(places.reference(id, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION", 0));
+    }
+    let placed: BTreeSet<u64> = of_use.values().copied().collect();
+    if let Some((id, _)) = uses.iter().find(|(id, _)| !placed.contains(id)) {
+        return Err(places.refused(
+            *id,
+            "an assembly that does not say where a part stands is not read",
+        ));
+    }
+    for (&id, inst) in &by_id {
+        let kind = "ITEM_DEFINED_TRANSFORMATION";
+        if component(inst, kind).is_none() || read.contains(&id) {
+            continue;
+        }
+        // No representation says in which unit it is. That does not matter where nothing moves.
+        let frame = |at| {
+            places
+                .reference(id, kind, at)
+                .map(|item| places.frame_in(1.0, item))
+                .transpose()
+        };
+        if frame(2)? != frame(3)? {
+            return Err(places.refused(
+                id,
+                "a placement that moves a part without saying which is not read",
+            ));
+        }
+    }
+
+    // Each solid stands in the space of its product. A second list of the same solids, without a product, says nothing new.
+    let mut held: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut found = Vec::new();
+    for &solid in &solids {
+        let mut homes = BTreeSet::new();
+        for (id, space) in &places.space {
+            let lists =
+                |(items, _): (&[StepValue], u64)| items.contains(&StepValue::Reference(solid));
+            if by_id
+                .get(id)
+                .and_then(|inst| representation(inst))
+                .is_some_and(lists)
+            {
+                homes.insert(*space);
+            }
+        }
+        let known: BTreeSet<u64> = drawn
+            .values()
+            .copied()
+            .filter(|space| homes.contains(space))
+            .collect();
+        let homes = if known.is_empty() { homes } else { known };
+        match (homes.len(), homes.first()) {
+            (1, Some(&home)) => held.entry(home).or_default().push(solid),
+            (0, _) => found.push(StepPlacedSolid {
+                solid_step_id: solid,
+                product: String::new(),
+                place: StepPlace::HERE,
+            }),
+            _ => {
+                return Err(
+                    places.refused(solid, "a solid that belongs to two products is not read")
+                );
+            }
+        }
+    }
+
+    // From every group that is no part of another down to the solids.
+    let inner: BTreeSet<u64> = parts.values().flatten().map(|(part, _)| *part).collect();
+    let tops = held
+        .keys()
+        .chain(parts.keys())
+        .filter(|space| !inner.contains(space));
+    let tops: BTreeSet<u64> = tops.copied().collect();
+    let mut open: Vec<(u64, StepPlace, usize)> = tops
+        .into_iter()
+        .map(|top| (top, StepPlace::HERE, 0))
+        .collect();
+    while let Some((space, place, depth)) = open.pop() {
+        if depth > places.space.len() {
+            return Err(places.refused(space, "an assembly that contains itself is not read"));
+        }
+        for &solid in held.get(&space).into_iter().flatten() {
+            found.push(StepPlacedSolid {
+                solid_step_id: solid,
+                product: names.get(&space).cloned().unwrap_or_default(),
+                place,
+            });
+        }
+        for (part, within) in parts.get(&space).into_iter().flatten().rev() {
+            open.push((*part, within.inside(&place), depth + 1));
+        }
+        if found.len() + open.len() > MOST_PLACES {
+            return Err(StepBrepRefusal::Resource {
+                source_fingerprint: places.source_fingerprint,
+                stage: "place_solids",
+                what: format!("the assembly holds more than {MOST_PLACES} parts"),
+            });
+        }
+    }
+    found.sort_by_key(|solid| solid.solid_step_id);
+    let reached: BTreeSet<u64> = found.iter().map(|solid| solid.solid_step_id).collect();
+    if let Some(&lost) = solids.difference(&reached).next() {
+        return Err(places.refused(lost, "an assembly that contains itself is not read"));
+    }
+    Ok(found)
 }
 
 fn detect_brep_profile(
@@ -7343,13 +7745,16 @@ fn complete_orthonormal_frame(z_dir: Vec3, x_cand: Option<Vec3>) -> (Vec3, Vec3)
     (x_dir, y_dir)
 }
 
+/// The first axis of a frame that states only its z axis: x, turned into the plane, or y where z runs along x
+/// (ISO 10303-42, `first_proj_axis`). A part that an assembly places by such a frame stands turned with any other choice.
 fn fallback_perp(z_dir: Vec3) -> Vec3 {
-    let ax = if z_dir.x.abs() < 0.9 {
-        Vec3::new(1.0, 0.0, 0.0)
+    let in_plane = |axis: Vec3| vec_sub(axis, z_dir.scale(axis.dot(z_dir)));
+    let x = in_plane(Vec3::new(1.0, 0.0, 0.0));
+    if x.dot(x) > 1e-12 {
+        x
     } else {
-        Vec3::new(0.0, 1.0, 0.0)
-    };
-    cross(z_dir, ax)
+        in_plane(Vec3::new(0.0, 1.0, 0.0))
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -1012,15 +1012,23 @@ NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane
   not. Rational STEP data can still round-trip through decode and export. Cone
   angles are read in radians or degrees, whichever the file declares; any other
   angle unit refuses a file with a cone. `step_brep_solids` lists the solids of
-  a file and refuses inner voids, solids of another kind, repeated parts and
-  assemblies that move a part, because no placement is applied here. `tests/step_brep.rs` meshes
+  a file, each with its product's name in every place where the assembly puts it
+  (`StepPlace`, a turn and a shift in metres; `decode_step_brep` still returns the
+  solid where it is drawn). A place comes from `ITEM_DEFINED_TRANSFORMATION`; the
+  product structure says which of the two representations is the part, and without
+  one the first is. It refuses mapped items, parts moved by an operator, inner
+  voids, solids of another kind, and an assembly whose places are not clear: a part
+  used without a place, a placement of no part, a solid of two products, a group
+  that contains itself. `tests/step_brep.rs` meshes
   fifteen drawn solids of exactly known volume at 0.1 and 0.01 mm, and ten
   published supplier files (`data/cad-import-corpus`): nine against their
   makers' own STL meshes, the tenth refused for its rational domes. These ten
   are simpler than most files: of 60 drawn at random from the same library
   (Adafruit_CAD_Parts, 27 December 2026), 45 move a part, 37 have rational
   spline faces, and only 13 have neither these nor any other spline face, void
-  or other kind of solid. Most of the 60 are circuit boards with dozens of
+  or other kind of solid. Of another 60 (30 December), a separate script with the
+  same rules finds the places of all parts in 55; three have mapped items and two
+  have inner voids. Most of the first 60 are circuit boards with dozens of
   solids; of the seven with at most three, six have none of it. The router
   charges the combined tessellation and mesh-to-SDF estimates in metres.
 - **Pure-Rust STEP AP203/AP214/AP242 B-rep export & SDF refit (`export_step_brep`,

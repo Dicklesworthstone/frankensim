@@ -4,8 +4,8 @@ use fs_exec::Cx;
 use fs_geom::Point3;
 use fs_io::step::parse_step;
 use fs_io::step_brep::{
-    DecodedStepBrep, StepBrepLimits, StepBrepRefusal, StepBrepSurface, StepBrepTessellation,
-    StepLengthUnit, decode_step_brep, step_brep_solids, tessellate_step_brep,
+    DecodedStepBrep, StepBrepLimits, StepBrepSurface, StepBrepTessellation, StepLengthUnit,
+    StepPlace, StepPlacedSolid, decode_step_brep, step_brep_solids, tessellate_step_brep,
 };
 use fs_rep_mesh::Soup;
 
@@ -18,9 +18,12 @@ const COARSE: f64 = 1e-3;
 const MOST_TURNS: usize = 8;
 
 /// How well the facets stand for the faces of the file.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct Laid {
+    /// A solid that an assembly uses five times counts five times.
     pub(crate) solids: usize,
+    /// The names of the products that hold these solids, each with the number of its places.
+    pub(crate) products: Vec<(String, usize)>,
     /// The unit of the file, in which the facets are.
     pub(crate) unit: Unit,
     /// No facet is farther than this from its face, in that unit.
@@ -33,25 +36,64 @@ pub(crate) fn is_step(bytes: &[u8]) -> bool {
     bytes.trim_ascii_start().starts_with(b"ISO-10303-21")
 }
 
-/// `wanted` is the largest share of the volume that may lie between the round faces and their facets. Where the reader's own
-/// limits end the refinement before that, the answer is the finest mesh it reached, with the bound of that mesh.
-pub(crate) fn read(bytes: &[u8], wanted: f64) -> Result<(Soup, Laid), String> {
-    crate::kitchen_appliance::with_cx(0, |cx| lay(bytes, wanted, cx)).map_err(|why| why.to_string())
+/// A solid as its file draws it, and its places in the assembly.
+struct Drawn {
+    product: String,
+    solid: DecodedStepBrep,
+    places: Vec<StepPlace>,
 }
 
-fn lay(bytes: &[u8], wanted: f64, cx: &Cx<'_>) -> Result<(Soup, Laid), StepBrepRefusal> {
+/// `wanted` is the largest share of the volume that may lie between the round faces and their facets. Where the reader's own
+/// limits end the refinement before that, the answer is the finest mesh it reached, with the bound of that mesh. `only` names
+/// one product of an assembly, which is then read once and without the others.
+pub(crate) fn read(bytes: &[u8], wanted: f64, only: Option<&str>) -> Result<(Soup, Laid), String> {
+    crate::kitchen_appliance::with_cx(0, |cx| lay(bytes, wanted, only, cx))
+}
+
+fn lay(bytes: &[u8], wanted: f64, only: Option<&str>, cx: &Cx<'_>) -> Result<(Soup, Laid), String> {
     let limits = |chord_tol_m| StepBrepLimits {
         chord_tol_m,
         max_curve_segments: 1_024,
         max_surface_grid: 128,
         ..StepBrepLimits::default()
     };
-    let parsed = parse_step(bytes)?;
-    let solids = step_brep_solids(&parsed)?
-        .into_iter()
-        .map(|id| decode_step_brep(&parsed, Some(id), limits(COARSE), cx))
-        .collect::<Result<Vec<_>, _>>()?;
-    let source = solids[0].receipt.source_unit;
+    let parsed = parse_step(bytes).map_err(|why| why.to_string())?;
+    let mut placed = step_brep_solids(&parsed).map_err(|why| why.to_string())?;
+    if let Some(name) = only {
+        let first = placed
+            .iter()
+            .find(|one| one.product.eq_ignore_ascii_case(name.trim()))
+            .cloned();
+        let first = first.ok_or_else(|| {
+            let known = listed(&products(&placed), usize::MAX);
+            format!("it has no part `{name}`; its parts are {known}")
+        })?;
+        placed.retain(|one| one.product == first.product && one.place == first.place);
+    }
+    let products = products(&placed);
+    let mut solids: Vec<Drawn> = Vec::new();
+    for StepPlacedSolid {
+        solid_step_id,
+        product,
+        place,
+    } in placed
+    {
+        match solids.last_mut() {
+            Some(last) if last.solid.receipt.solid_step_id == solid_step_id => {
+                last.places.push(place);
+            }
+            _ => {
+                let solid = decode_step_brep(&parsed, Some(solid_step_id), limits(COARSE), cx)
+                    .map_err(|why| within(&product, &why))?;
+                solids.push(Drawn {
+                    product,
+                    solid,
+                    places: vec![place],
+                });
+            }
+        }
+    }
+    let source = solids[0].solid.receipt.source_unit;
     let name = match source {
         StepLengthUnit::Inch => "inch",
         other => other.symbol(),
@@ -65,11 +107,12 @@ fn lay(bytes: &[u8], wanted: f64, cx: &Cx<'_>) -> Result<(Soup, Laid), StepBrepR
     };
     let mut best = None;
     for _ in 0..MOST_TURNS {
-        let (soup, laid, volume) = match facets(&solids, unit, limits(tolerance), cx) {
+        let (soup, mut laid, volume) = match facets(&solids, unit, limits(tolerance), cx) {
             Ok(found) => found,
             // The mesh before this one, and its bound, still hold.
             Err(why) => return best.ok_or(why),
         };
+        laid.products.clone_from(&products);
         let share = laid.volume_off / volume.abs();
         tolerance = tolerance.min(laid.off * unit.1) * (0.8 * wanted / share).clamp(0.05, 0.5);
         best = Some((soup, laid));
@@ -80,13 +123,67 @@ fn lay(bytes: &[u8], wanted: f64, cx: &Cx<'_>) -> Result<(Soup, Laid), StepBrepR
     Ok(best.expect("there is at least one turn"))
 }
 
-/// The largest size of the box around all corners [m].
-fn span(solids: &[DecodedStepBrep]) -> f64 {
+/// A refusal with the name of the part it is about.
+fn within(product: &str, why: &dyn std::fmt::Display) -> String {
+    if product.is_empty() {
+        why.to_string()
+    } else {
+        format!("in its part `{product}`, {why}")
+    }
+}
+
+/// The products that hold solids, each with the number of its places.
+fn products(placed: &[StepPlacedSolid]) -> Vec<(String, usize)> {
+    let mut found: Vec<(&str, u64, usize)> = Vec::new();
+    for one in placed {
+        match found.iter_mut().find(|known| known.0 == one.product) {
+            None => found.push((&one.product, one.solid_step_id, 1)),
+            // A product may be drawn as several solids. The first one is counted.
+            Some(known) if known.1 == one.solid_step_id => known.2 += 1,
+            Some(_) => {}
+        }
+    }
+    let named = found
+        .into_iter()
+        .map(|(name, _, places)| (name.to_owned(), places));
+    named.collect()
+}
+
+/// `Board, 5 x 0805`, at most so many of them.
+pub(crate) fn listed(products: &[(String, usize)], most: usize) -> String {
+    let mut names: Vec<String> = products
+        .iter()
+        .take(most)
+        .map(|(name, places)| {
+            let name = if name.is_empty() {
+                "one without a name"
+            } else {
+                name
+            };
+            if *places == 1 {
+                name.to_owned()
+            } else {
+                format!("{places} x {name}")
+            }
+        })
+        .collect();
+    if products.len() > most {
+        names.push(format!("and {} more", products.len() - most));
+    }
+    names.join(", ")
+}
+
+/// The largest size of the box around all corners in their places [m].
+fn span(solids: &[Drawn]) -> f64 {
     let along = |axis: fn(Point3) -> f64| {
-        let corners = solids.iter().flat_map(|solid| &solid.solid.vertices);
+        let corners = solids.iter().flat_map(|drawn| {
+            let corners = &drawn.solid.solid.vertices;
+            let places = drawn.places.iter();
+            places.flat_map(move |place| corners.iter().map(|corner| place.of(corner.position)))
+        });
         let (low, high) =
             corners.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), corner| {
-                let x = axis(corner.position);
+                let x = axis(corner);
                 (low.min(x), high.max(x))
             });
         high - low
@@ -96,40 +193,49 @@ fn span(solids: &[DecodedStepBrep]) -> f64 {
 
 /// All solids in one soup, in the unit of the file, and their volume in that unit cubed.
 fn facets(
-    solids: &[DecodedStepBrep],
+    solids: &[Drawn],
     unit: Unit,
     limits: StepBrepLimits,
     cx: &Cx<'_>,
-) -> Result<(Soup, Laid, f64), StepBrepRefusal> {
+) -> Result<(Soup, Laid, f64), String> {
     let mut soup = Soup {
         positions: Vec::new(),
         triangles: Vec::new(),
     };
-    let (mut off, mut volume_off, mut volume) = (0.0_f64, 0.0, 0.0);
-    for decoded in solids {
-        let left = MOST_FACETS - soup.triangles.len();
+    let (mut count, mut off, mut volume_off, mut volume) = (0, 0.0_f64, 0.0, 0.0);
+    for drawn in solids {
+        let left = (MOST_FACETS - soup.triangles.len()) / drawn.places.len();
         let limits = StepBrepLimits {
             max_output_triangles: left.min(limits.max_output_triangles),
             ..limits
         };
-        let mesh = tessellate_step_brep(decoded, limits, cx)?;
+        let mesh = tessellate_step_brep(&drawn.solid, limits, cx)
+            .map_err(|why| within(&drawn.product, &why))?;
         let reach = mesh.receipt.max_chordal_deviation_m;
         off = off.max(reach);
-        volume_off += reach * round_area(decoded, &mesh);
-        volume += mesh.receipt.volume_m3;
-        let first = u32::try_from(soup.positions.len()).expect("a million facets at most");
-        let scaled = |p: &Point3| Point3::new(p.x / unit.1, p.y / unit.1, p.z / unit.1);
-        soup.positions
-            .extend(mesh.soup.positions.iter().map(scaled));
-        soup.triangles.extend(
-            mesh.soup
-                .triangles
-                .iter()
-                .map(|corners| corners.map(|corner| corner + first)),
-        );
+        let round = reach * round_area(&drawn.solid, &mesh);
+        for place in &drawn.places {
+            count += 1;
+            volume_off += round;
+            volume += mesh.receipt.volume_m3;
+            let first = u32::try_from(soup.positions.len()).expect("a million facets at most");
+            let scaled = |p: &Point3| {
+                let p = place.of(*p);
+                Point3::new(p.x / unit.1, p.y / unit.1, p.z / unit.1)
+            };
+            soup.positions
+                .extend(mesh.soup.positions.iter().map(scaled));
+            soup.triangles.extend(
+                mesh.soup
+                    .triangles
+                    .iter()
+                    .map(|corners| corners.map(|corner| corner + first)),
+            );
+        }
     }
     let laid = Laid {
-        solids: solids.len(),
+        solids: count,
+        products: Vec::new(),
         unit,
         off: off / unit.1,
         volume_off: volume_off / unit.1.powi(3),
@@ -173,8 +279,8 @@ mod tests {
     #[test]
     fn the_volume_moves_no_farther_than_its_bound() {
         let bytes = supplier("adafruit-4056-usbc-microb-cable-step.step");
-        let (coarse, wide) = read(&bytes, 1e-2).unwrap();
-        let (fine, narrow) = read(&bytes, 1e-4).unwrap();
+        let (coarse, wide) = read(&bytes, 1e-2, None).unwrap();
+        let (fine, narrow) = read(&bytes, 1e-4, None).unwrap();
         assert_eq!((wide.solids, wide.unit.0), (2, "mm"));
         let (one, other) = (volume(&coarse), volume(&fine));
         assert!(wide.volume_off <= 1e-2 * one, "{}", wide.volume_off);
@@ -191,9 +297,13 @@ mod tests {
     /// The two domes of the loudspeaker have no bound, so there is no mesh of it either.
     #[test]
     fn a_part_with_an_unbounded_face_is_refused_whole() {
-        let why = read(&supplier("adafruit-3923-mini-oval-speaker-step.step"), 1e-2);
+        let why = read(
+            &supplier("adafruit-3923-mini-oval-speaker-step.step"),
+            1e-2,
+            None,
+        );
         assert!(why.err().unwrap().contains("face #"));
-        assert!(read(b"ISO-10303-21; not a file", 1e-2).is_err());
+        assert!(read(b"ISO-10303-21; not a file", 1e-2, None).is_err());
         assert!(is_step(b"\r\nISO-10303-21;") && !is_step(b"solid box"));
     }
 }

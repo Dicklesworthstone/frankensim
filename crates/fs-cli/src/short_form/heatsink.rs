@@ -1567,7 +1567,7 @@ impl Body {
         let step = step_part::is_step(&stl);
         let (soup, (unit, metres), off) = if step {
             // The first mesh is within a thousandth of the size. A finer one only makes the study longer.
-            let (soup, laid) = step_part::read(&stl, f64::INFINITY).map_err(|why| {
+            let (soup, laid) = step_part::read(&stl, f64::INFINITY, None).map_err(|why| {
                 line.refused(
                     format!("cannot read `{}`: {why}", path.display()),
                     format!("export the part as STL, and write for example {WRITE}"),
