@@ -5652,6 +5652,13 @@ temperature, so a thermal run can use them. ABS had no card before.
 | [`zortrax-z-petg-printed-solid-2025`](zortrax-z-petg-printed-solid-2025/manifest.tsv) | 20 to 59 C | 0.198 |
 | [`zortrax-z-pla-printed-solid-2025`](zortrax-z-pla-printed-solid-2025/manifest.tsv) | 20 to 49 C | 0.183 |
 
+What a printed part weighs, how far it gives and what it bears:
+[`pla-printed-90-percent-infill-pastor-artigues-2020`](pla-printed-90-percent-infill-pastor-artigues-2020/manifest.tsv), a
+[paper under CC BY 4.0](https://doi.org/10.3390/ma13010015). Six specimens of 90 % infill, pulled along their
+layers: 2.39 GPa to 16 %, Poisson ratio 0.37, tensile strength 30.8 MPa. Prusa's data sheet
+gives 2.3 GPa for its own PLA (`prusament-pla-mk3-printed-2022`). A print is weaker across its
+layers; the paper did not measure that. The density, 1240 kg/m3, is that of the filament.
+
 **Two laboratories disagree by almost half.** `formfutura-petg-a1-plate` and
 `bambu-pla-basic-a1-plate`, also printed solid, read 0.290 and 0.267. For PETG the
 maker of an unprinted resin

@@ -585,6 +585,17 @@ const STIFF: &[BuiltIn] = &[
         ),
     },
     BuiltIn {
+        name: "printed PLA",
+        file: "pla-printed-90-percent-infill-pastor-artigues-2020.fsmcdpk",
+        bytes: include_bytes!(
+            "../../../../examples/packs/pla-printed-90-percent-infill-pastor-artigues-2020.fsmcdpk"
+        ),
+        tolerance: (
+            0.163,
+            "Pastor-Artigues and others (2020), Table 3: six prints of 90 % infill pulled along their layers, the farthest 16 % from the mean",
+        ),
+    },
+    BuiltIn {
         name: "stainless 304",
         file: "stainless-304-nist-nasa-mil-hdbk-5j.fsmcdpk",
         bytes: include_bytes!(

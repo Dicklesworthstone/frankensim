@@ -1,0 +1,11 @@
+frankensim.matdb-manifest.v3
+pack_id	pla-printed-90-percent-infill-pastor-artigues-2020
+redistribution	permitted	Selected measurements with the paper's conditions. © 2019 the authors, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+citation	Ma-Magdalena Pastor-Artigues, Francesc Roure-Fernández, Xavier Ayneto-Gubert, Jordi Bonada-Bo, Elsa Pérez-Guindal and Irene Buj-Corral, Elastic Asymmetry of PLA Material in FDM-Printed Parts: Considerations Concerning Experimental Characterisation for Use in Numerical Simulations, Materials 13 (2020) 15, Tables 1 to 3. https://doi.org/10.3390/ma13010015
+license	CC-BY-4.0
+source	pastor-artigues-2020	properties.tsv	material-tsv-v1
+property	young_modulus	young-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+property	tensile_strength_along_the_layers	tensile-strength-along-the-layers	dimensional
+property	density	density	dimensional
+axis	temperature	temperature	absolute-temperature

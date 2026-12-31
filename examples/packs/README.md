@@ -21,6 +21,7 @@ or in `packs` next to its folder, as here. The dozen-line heatsink (`frankensim 
 | `copper-pure-nasa.fsmcdpk` | 398 W/(m K) at 300 K, 273 to 1350 K | annealed, 99.999 percent; NASA-CR-71699, Table I-4 | public domain |
 | `steel-mild-carbon-structural-a36-nist-ncstar-1-3.fsmcdpk` | 50.2 W/(m K) at 300 K, 273 to 973 K, to 20 percent | structural steel of unknown composition; NIST NCSTAR 1-3E, Eq. 7-15 | public domain |
 | `steel-1025-mil-hdbk-5j.fsmcdpk` | 51.9 W/(m K) at 0 C only | AISI 1025, for the weight, stiffness and strength of a part; MIL-HDBK-5J, Table 2.2.1.0(b) | public domain |
+| `pla-printed-90-percent-infill-pastor-artigues-2020.fsmcdpk` | none | printed PLA, for the weight, stiffness and strength of a part; Pastor-Artigues and others (2020), Tables 1 to 3 | CC BY 4.0 |
 | `stainless-304-nist-nasa-mil-hdbk-5j.fsmcdpk` | 15.3 W/(m K) at 300 K, 200 to 900 K | annealed 304; NIST up to 300 K, NASA-CR-71699 Table I-19 from 400 K | public domain |
 | `stainless-303-ho-chu-1977.fsmcdpk` | 14.9 W/(m K) at 300 K, 250 to 1500 K, to 5 percent | quench-annealed; Ho and Chu, CINDAS Report 45 (1977), Table 1 | numbers with their citation; no licence |
 | `stainless-304-304l-ho-chu-1977.fsmcdpk` | 14.9 W/(m K) at 300 K, 250 to 1500 K, to 5 percent | quench-annealed; 304 and 304L; Ho and Chu, CINDAS Report 45 (1977), Table 2 | numbers with their citation; no licence |
@@ -109,6 +110,8 @@ cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/steel-mild-carbon
   --material-state "Structural steel A36" plate unspecified 0 --out steel-mild-carbon-structural-a36-nist-ncstar-1-3.fsmcdpk
 cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/steel-1025-mil-hdbk-5j/manifest.tsv \
   --material-state "Carbon steel AISI 1025" sheet annealed 0 --out steel-1025-mil-hdbk-5j.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/pla-printed-90-percent-infill-pastor-artigues-2020/manifest.tsv \
+  --material-state "Printed PLA" printed 90-percent-infill 0 --out pla-printed-90-percent-infill-pastor-artigues-2020.fsmcdpk
 cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/stainless-304-nist-nasa-mil-hdbk-5j/manifest.tsv \
   --material-state "Stainless steel 304" sheet annealed 0 --out stainless-304-nist-nasa-mil-hdbk-5j.fsmcdpk
 cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/stainless-303-ho-chu-1977/manifest.tsv \

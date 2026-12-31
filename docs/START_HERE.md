@@ -138,6 +138,9 @@ The force is spread over the flat faces at that place. `weight along -z` is the 
 `;` stands between several loads that act together. A sharp inner edge has no largest stress, and the answer says when
 that is the case: give such an edge the radius it has in the real part.
 
+`stainless 304`, `steel 1025`, `aluminum 7075-T6`, `titanium Ti-6Al-4V` and `printed PLA` come with the program too. The
+PLA is one print of 90 % infill, pulled along its layers. Across them a print is weaker, and no number says by how much.
+
 Save one part from the CAD program, not a whole assembly: parts that an assembly puts in place are not read yet, nor are
 most free-form (spline) faces. An STL file works too. It does not say its unit, so you have to: add `--unit mm`. The same
 file can take the place of the sizes in a heatsink file: write `shape my-part.step` instead of `base` and `fins`.

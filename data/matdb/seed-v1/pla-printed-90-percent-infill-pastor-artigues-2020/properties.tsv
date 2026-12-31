@@ -1,0 +1,15 @@
+frankensim.matdb-source.v1
+observation	tension	Printed PLA, 90 % infill, pulled along the layers	ASTM D638 at 5 mm/min with two extensometers, Table 3 of the paper	Printed with a 0.4 mm nozzle at 205 C and 50 mm/s in layers of 0.1 mm, rectangular pattern at 45 degrees (Table 2). Six specimens: 2.0636 to 2.7764 GPa and 29.82 to 31.55 MPa; the Poisson ratio of three: 0.36 to 0.38. The values are the means, and the stated share reaches the specimen farthest from the mean. The strength is the largest stress, at 1.9 % strain; the paper gives no yield strength in tension. Across the layers nothing was measured, and a print is weaker there. In bending the same print gave 2.64 GPa, in compression 1.446 GPa. The paper names no temperature; 294 K stands for its room temperature.
+observation	filament	The PLA filament before printing	ISO 1183, the machine maker's value in Table 1 of the paper	Specific gravity 1.24 of the solid plastic. A print with less than full infill weighs less than this density says.
+scalar	young-modulus	tension	young_modulus	2.3888	GPa	constant
+uncertainty	young-modulus	relative	0.163	1	not-given	-
+validity	young-modulus	temperature	294	294	K
+scalar	poisson-ratio	tension	poisson_ratio	0.37	1	constant
+uncertainty	poisson-ratio	relative	0.028	1	not-given	-
+validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-strength	tension	tensile_strength_along_the_layers	30.77	MPa	constant
+uncertainty	tensile-strength	relative	0.031	1	not-given	-
+validity	tensile-strength	temperature	294	294	K
+scalar	density	filament	density	1240	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	294	294	K

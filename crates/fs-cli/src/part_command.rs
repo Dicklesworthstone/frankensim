@@ -160,8 +160,10 @@ struct Loads {
     yields: Option<Yields>,
 }
 
-/// The lowest yield strength that a card states.
+/// The lowest yield strength that a card states, or without one the lowest tensile strength.
 struct Yields {
+    /// Not a yield strength: the material may break without yielding first.
+    tensile: bool,
     pascal: f64,
     property: String,
     card: String,
@@ -701,7 +703,7 @@ fn elastic_of(name: &str, file: &Path) -> Result<Elastic, Refused> {
 }
 
 /// The lowest yield strength that the cards of a material state at room temperature. That of a rivet hole or of shear is
-/// another matter.
+/// another matter. If they state none, their lowest tensile strength.
 fn yields_of(name: &str, file: &Path) -> Result<Option<Yields>, Refused> {
     let mut lowest: Option<Yields> = None;
     for (card, pack) in cards_of(name, file, "leave out `--load`")? {
@@ -713,15 +715,22 @@ fn yields_of(name: &str, file: &Path) -> Result<Option<Yields>, Refused> {
         for (_, claim) in claims.claims_ordered() {
             let published = claim.key.name().replace('_', "-");
             let has = |word: &str| published.split('-').any(|known| known == word);
-            if has("yield") && !has("shear") && !has("bearing") {
-                names.insert(published);
+            if has("shear") || has("bearing") {
+                continue;
+            }
+            if has("yield") {
+                names.insert((false, published));
+            } else if has("tensile") && (has("strength") || has("ultimate")) {
+                names.insert((true, published));
             }
         }
-        for property in names {
+        for (tensile, property) in names {
             for (sample, _) in find::in_a_room(claims, &property, Stress::DIMS) {
                 let pascal = sample.value;
-                if pascal > 0.0 && lowest.as_ref().is_none_or(|known| pascal < known.pascal) {
+                let lower = |known: &Yields| (tensile, pascal) < (known.tensile, known.pascal);
+                if pascal > 0.0 && lowest.as_ref().is_none_or(lower) {
                     lowest = Some(Yields {
+                        tensile,
                         pascal,
                         property: property.clone(),
                         card: card.clone(),
@@ -1326,6 +1335,16 @@ impl Loads {
         }
         out.push_str("  yields         ");
         let _ = match (&self.yields, self.largest()) {
+            (Some(strength), Some(peak)) if strength.tensile => writeln!(
+                out,
+                "not told: no yield strength is known here. {} states {} as {}, {}{} times the largest stress. A brittle material \
+                 pulled in several directions at once breaks earlier",
+                strength.card,
+                megapascal(strength.pascal),
+                strength.property,
+                if peak.settled() { "" } else { "at most " },
+                figure(strength.pascal / peak.pascal)
+            ),
             (Some(yields), Some(peak)) => {
                 let times = yields.pascal / peak.pascal;
                 let (about, or_less) = match (times < 1.0, peak.settled()) {
@@ -1395,7 +1414,11 @@ impl Loads {
             peak(bends.near),
             bends.clear
         );
-        match &self.yields {
+        let stated = self.yields.as_ref();
+        if stated.is_some_and(|strength| strength.tensile) {
+            out.push_str("null,\"tensile_strength\":");
+        }
+        match stated {
             None => out.push_str("null"),
             Some(yields) => {
                 let _ = write!(out, "{{\"pascal\":{:?},\"property\":", yields.pascal);
@@ -2289,7 +2312,34 @@ mod tests {
             let loads = own.held.as_ref().unwrap().loads.as_ref().unwrap();
             close(loads.yields.as_ref().unwrap().pascal, mpa * 1e6);
         }
-        let mild = ask(&["--material", "mild steel"]).err().unwrap();
+        // A print has a tensile strength and no yield strength: the answer does not call it yielding.
+        let printed = ask(&["--material", "PLA", "--load", "60 N along x on x=max"]).unwrap();
+        let held = printed.held.as_ref().unwrap();
+        let strength = held.loads.as_ref().unwrap().yields.as_ref().unwrap();
+        assert!(strength.tensile);
+        close(strength.pascal, 30.77e6);
+        let page = printed.text();
+        for said in [
+            "yields         not told",
+            "states 30.77 MPa as tensile-strength-along-the-layers",
+        ] {
+            assert!(page.contains(said), "{said}: {page}");
+        }
+        let json = JsonValue::parse(&printed.json()).unwrap();
+        let load = json.get("held").unwrap().get("load").unwrap();
+        assert!(load.get("yield").unwrap().f64_field("pascal").is_none());
+        // 60 N on 60 mm^2 are 1 MPa, and more where the clamp keeps the plastic from thinning.
+        let strength = load.get("tensile_strength").unwrap();
+        let times = strength.f64_field("times_this_load").unwrap();
+        assert!((10.0..31.0).contains(&times), "{times}");
+
+        let mild = ask(&[
+            "--material",
+            "mild steel",
+            "--load",
+            "600 N along x on x=max",
+        ]);
+        let mild = mild.err().unwrap();
         assert!(mild.what.contains("states no density"), "{}", mild.what);
         assert!(mild.fix.contains("steel 1025"), "{}", mild.fix);
 
