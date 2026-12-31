@@ -43,7 +43,7 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
     <p class="controllers"><span id="midiState" role="status"></span> <span id="gesture"></span></p>
     <p id="touchReadout" hidden>Choose a finger and play to measure its stroke.</p>
     <p id="articulationHelp" hidden>Legato starts on the key and lifts gently. Detached lands from above and lifts quickly. You control the length of each note. MIDI CC 68 selects legato for new notes. Release velocity overrides the lift speed.</p>
-    <p>Play A W S E D F T G Y H U J K from middle C. Z and X move an octave. Hold Space for sustain or Shift for a silent key. Drag the pedal slider for half-pedalling. Swipe across the keys to glide.</p>`;
+    <p>Play <span id="playLetters">A W S E D F T G Y H U J K</span> from middle C. <span id="octaveLetters">Z and X</span> move an octave. Hold Space for sustain or Shift for a silent key. Drag the pedal slider for half-pedalling. Swipe across the keys to glide.</p>`;
   const keyboard=host.querySelector<HTMLElement>(".keys")!;
   const scroll=keyboard.parentElement!;
   const keys=new Map<number,HTMLButtonElement>();
@@ -70,6 +70,14 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
     controls:{lastKey:60,soft:false,middle:false},blow:undefined,press:undefined,guides:undefined,sample:0};
   const show=(s:string)=>{if(!signal.aborted)write("liveState",s);};
   const error=(e:unknown)=>show(e instanceof Error?e.message:String(e));
+  // The computer's keys play by their place, so a French or German keyboard has other letters there. Some browsers tell which.
+  let printed=(code:string)=>code.slice(3);
+  const letters=(from=0)=>[...codes].slice(from).map(c=>printed("Key"+c.toUpperCase())).join(" ");
+  void (navigator as Navigator&{keyboard?:{getLayoutMap?():Promise<{get(code:string):string|undefined}>}}).keyboard?.getLayoutMap?.().then(map=>{
+    if(signal.aborted)return;
+    printed=code=>{const s=map.get(code)?.trim().toUpperCase()??"";return s.length===1?s:code.slice(3);};
+    write("playLetters",letters());write("octaveLetters",printed("KeyZ")+" and "+printed("KeyX"));
+  },()=>{});
   const speed=byId<HTMLInputElement>("hammer");
   const digit=byId<HTMLSelectElement>("digit");
   digit.onchange=()=>digit.blur();
@@ -299,7 +307,7 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
       off("Key");
       octave=clamp(octave+(id==="KeyX"?12:-12),12,96);
       if(!hasPointer())reveal(octave+6);
-      show(octave===12?"H U J K play A0 A♯0 B0 C1":"A plays "+keyName(octave));
+      show(octave===12?letters(9)+" play A0 A♯0 B0 C1":printed("KeyA")+" plays "+keyName(octave));
     }
   }
   window.addEventListener("keydown",input,{signal});window.addEventListener("keyup",input,{signal});
