@@ -2547,8 +2547,19 @@ mod tests {
             );
             let f_coarse = r_coarse.proven_floor_kg().expect("coarse floor");
             let f_fine = r_fine.proven_floor_kg().expect("fine floor");
-            assert!(f_coarse <= r_coarse.ideal_mass_kg * (1.0 + 1e-6));
-            assert!(f_fine <= r_fine.ideal_mass_kg * (1.0 + 1e-6));
+            // The ideal mass is the PDHG primal, which stops once its relative gap to the
+            // feasible dual is below `gap_tol`; the floor is that dual, outward-verified. So
+            // the floor may stand above the ideal mass by up to the solver's own gap.
+            let gap = s_coarse.pdhg_settings.gap_tol;
+            for (floor, ideal) in [
+                (f_coarse, r_coarse.ideal_mass_kg),
+                (f_fine, r_fine.ideal_mass_kg),
+            ] {
+                assert!(
+                    floor <= ideal * (1.0 + gap),
+                    "proven floor {floor} kg above ideal {ideal} kg by more than the gap {gap}"
+                );
+            }
 
             // 2. Doubling the load doubles both ideal weight and proven floor.
             let s_double = make_cantilever(5, 3, 40_000.0, false, 2_048);
@@ -2588,9 +2599,14 @@ mod tests {
                 r_coarse.ideal_mass_kg
             );
 
-            // 5. Drawing and cut list render cleanly.
+            // 5. Drawing and cut list render cleanly. The title block shows the proven
+            // floor itself; "Proven floor: unproven" is what it shows without one.
             let svg = render_truss_svg(&s_two, &r_two);
-            assert!(svg.contains("<svg") && svg.contains("Proven floor:"));
+            let shown = format!("Proven floor ~{f_two:.4} kg");
+            assert!(
+                svg.contains("<svg") && svg.contains(&shown),
+                "no `{shown}` in the drawing"
+            );
             let csv = format_cut_list_csv(&r_two);
             assert!(csv.lines().count() >= 2);
         });
