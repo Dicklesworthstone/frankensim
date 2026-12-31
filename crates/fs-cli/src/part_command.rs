@@ -1158,13 +1158,19 @@ fn density_of(name: &str, file: &Path) -> Result<Density, Refused> {
         1 => Ok(found.remove(0).0),
         0 => {
             let names: Vec<&str> = cards.iter().map(|(card, _)| card.as_str()).collect();
+            let whole = match crate::short_form::weighed_in_catalog(name, file) {
+                known if known.is_empty() => known,
+                known => format!(
+                    "the catalog has {known}: write the whole name of the one you mean; or "
+                ),
+            };
             Err(refused(
                 format!(
                     "`{}` states no density at room temperature",
                     names.join("`, `")
                 ),
                 format!(
-                    "{own}, or take a built-in material that has one: {}. `frankensim material find density` lists the cards that have one",
+                    "{whole}{own}, or take a built-in material that has one: {}. `frankensim material find density` lists the cards that have one",
                     crate::short_form::weighed().join(", ")
                 ),
             ))
@@ -2133,6 +2139,37 @@ mod tests {
             positions,
             triangles,
         }
+    }
+
+    /// The built-in mild steel says how it conducts, not what it weighs. Of the catalog's cards only one that weighs is offered.
+    #[test]
+    fn a_card_without_a_density_names_those_of_the_catalog_that_have_one() {
+        let folder =
+            std::env::temp_dir().join(format!("frankensim-part-catalog-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("catalog")).unwrap();
+        for (name, bytes) in [
+            (
+                "steel-mild-heavy",
+                &include_bytes!("../../../examples/packs/steel-1025-mil-hdbk-5j.fsmcdpk")[..],
+            ),
+            (
+                "steel-mild-light",
+                &include_bytes!(
+                    "../../../examples/packs/steel-mild-carbon-structural-a36-nist-ncstar-1-3.fsmcdpk"
+                )[..],
+            ),
+        ] {
+            std::fs::write(folder.join(format!("catalog/{name}.fsmcdpk")), bytes).unwrap();
+        }
+        let part = folder.join("part.stl");
+        let why = density_of("mild steel", &part).err().unwrap();
+        let offer =
+            "the catalog has `steel-mild-heavy`: write the whole name of the one you mean; or give";
+        assert!(why.fix.starts_with(offer), "{}", why.fix);
+        close(density_of("steel mild heavy", &part).unwrap().si, 7861.0);
+        std::fs::remove_dir_all(&folder).unwrap();
+        let alone = density_of("mild steel", &part).err().unwrap();
+        assert!(alone.fix.starts_with("give the density"), "{}", alone.fix);
     }
 
     /// A triangular block with legs of 30 mm, 20 mm deep. Beside its two edges of 45 degrees every way through is short, the

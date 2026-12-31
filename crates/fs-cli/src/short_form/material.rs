@@ -1516,6 +1516,31 @@ pub(crate) fn weighed() -> Vec<&'static str> {
     names
 }
 
+/// The cards of the catalog that have a density and all the words of `name` in theirs, those that begin with it first. Empty
+/// without a catalog.
+pub(crate) fn weighed_in_catalog(name: &str, file: &Path) -> String {
+    let wanted = tokens(name);
+    let fits = |card: &str| {
+        let has = tokens(card);
+        wanted.iter().all(|word| has.contains(word))
+    };
+    let mut cards: Vec<String> = crate::beside::catalog_cards(file, fits)
+        .into_iter()
+        .filter(|(card, bytes)| weighs(card, bytes))
+        .map(|(card, _)| card.trim_end_matches(".fsmcdpk").to_owned())
+        .collect();
+    cards.sort_by_key(|card| tokens(card).first() != wanted.first());
+    let more = match cards.len().saturating_sub(MOST_OFFERED) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    cards.truncate(MOST_OFFERED);
+    if cards.is_empty() {
+        return String::new();
+    }
+    format!("`{}`{more}", cards.join("`, `"))
+}
+
 /// The cards that a name on a command line fits, as a short file beside `file` would find them: file name and content. If none
 /// of them has a density, the built-in cards that say how stiff a material is are asked too: stainless 304 has one card for its
 /// conductivity and another for its weight. If there is none, what is wrong with the name and what to write instead.
