@@ -1250,6 +1250,90 @@ mod tests {
         }
     }
 
+    /// Olson and Hazell's rib-stiffened plate (J. Sound Vib. 50 (1977) 43-61), clamped on all
+    /// four edges, as `examples/frequency-deck/olson-hazell-plate.inp` meshes it in 648 C3D20
+    /// bricks: its six lowest frequencies are those of an independent solve of the same mesh
+    /// (numpy and scipy, `plate_decks.py` beside the deck; G2), and its mass is the
+    /// plate's and the rib's. The test holds the solver to that model. The model stands 6 to 11 %
+    /// above the frequencies Olson and Hazell measured, for the reasons the example's README
+    /// gives; those are printed, not held.
+    #[test]
+    fn the_rib_stiffened_plate_agrees_with_an_independent_solve() {
+        let path = format!(
+            "{}/../../examples/frequency-deck/olson-hazell-plate.inp",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let deck = std::fs::read_to_string(&path).expect("the example deck");
+        let start = std::time::Instant::now();
+        let answer = solve_deck(&deck).expect("the plate solves");
+        let seconds = start.elapsed().as_secs_f64();
+        assert_eq!((answer.nodes.len(), answer.elements), (4794, 648));
+        assert_eq!(numbers(&answer), (1..=6).collect::<Vec<_>>());
+        let want = [
+            757.371_271_448,
+            801.741_219_872,
+            1_038.331_782_902,
+            1_054.318_978_085,
+            1_462.979_246_191,
+            1_469.862_990_793,
+        ];
+        let got = frequencies(&answer);
+        for (got, want) in got.iter().zip(want) {
+            near(*got, want, 1e-7, "plate frequency");
+        }
+        // 203 x 203 x 1.37 mm of plate and 203 x 6.35 x 12.7 mm of rib, at 2820 kg/m3.
+        near(answer.total_mass, 0.205_372_887_3, 1e-9, "total mass");
+        let measured = [689.0, 725.0, 961.0, 986.0, 1376.0];
+        let above: Vec<String> = got
+            .iter()
+            .zip(measured)
+            .map(|(got, measured)| format!("{:+.1}%", 100.0 * (got / measured - 1.0)))
+            .collect();
+        println!("{{\"plate_hz\":{got:?},\"above_measured\":{above:?},\"solve_s\":{seconds:.1}}}");
+    }
+
+    /// NAFEMS FV52 (NAFEMS R0015): a "solid" plate of 10 x 10 x 1 m, held along z on the four
+    /// edges of its bottom face only, as `examples/frequency-deck/nafems-fv52.inp` meshes it in
+    /// 4 x 4 x 1 C3D20 bricks. Three rigid motions remain, and the deck asks for the seven modes
+    /// above 1 Hz: they are numbered from four, and they are those of an independent solve of the
+    /// same mesh (numpy and scipy, `plate_decks.py`; G2). Divided by the benchmark's frequencies,
+    /// they give the ratios that Altair's verification problem OS-V 0455 prints for OptiStruct's
+    /// 20-node bricks on a 4 x 4 x 1 mesh, to its four decimals.
+    #[test]
+    fn the_nafems_solid_plate_gives_the_frequencies_of_two_other_solvers() {
+        let path = format!(
+            "{}/../../examples/frequency-deck/nafems-fv52.inp",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let deck = std::fs::read_to_string(&path).expect("the example deck");
+        let answer = solve_deck(&deck).expect("the plate solves");
+        assert_eq!((answer.nodes.len(), answer.elements), (155, 16));
+        assert_eq!(numbers(&answer), (4..=10).collect::<Vec<_>>());
+        let want = [
+            44.796_272_088,
+            110.542_680_643,
+            110.542_680_811,
+            169.095_461_490,
+            193.924_657_059,
+            206.637_809_179,
+            206.637_809_185,
+        ];
+        let got = frequencies(&answer);
+        for (got, want) in got.iter().zip(want) {
+            near(*got, want, 1e-7, "plate frequency");
+        }
+        near(answer.total_mass, 8.0e5, 1e-12, "total mass");
+        let nafems = [45.897, 109.44, 109.44, 167.89, 193.59, 206.19, 206.19];
+        let optistruct = [0.9760, 1.0101, 1.0101, 1.0072, 1.0017, 1.0022, 1.0022];
+        for ((got, nafems), printed) in got.iter().zip(nafems).zip(optistruct) {
+            let ratio = got / nafems;
+            assert!(
+                (ratio - printed).abs() <= 5e-5,
+                "ratio {ratio} against OptiStruct's {printed}"
+            );
+        }
+    }
+
     /// Hexahedra (G2): a cantilever of four C3D20 or C3D8 bricks, clamped at x = 0, has the four
     /// lowest frequencies of an independent dense eigensolve of the same stiffness and consistent
     /// mass (numpy and scipy; HEX20 on 3 x 3 x 3 points, the B-bar HEX8 on 2 x 2 x 2), and a mass
