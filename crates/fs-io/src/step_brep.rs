@@ -9,7 +9,8 @@
 //!    `RATIONAL_B_SPLINE_CURVE`, `SURFACE_CURVE`, `SEAM_CURVE`), and analytic & NURBS
 //!    surfaces (`PLANE`, `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `SPHERICAL_SURFACE`,
 //!    `TOROIDAL_SURFACE`, `B_SPLINE_SURFACE_WITH_KNOTS`, `RATIONAL_B_SPLINE_SURFACE`).
-//!    Meshes every face within a stated chord bound (trimmed round faces in `round_face`).
+//!    Meshes every face within a stated chord bound (trimmed round and spline faces in
+//!    `round_face`).
 //!    Performs crack-free shared-edge adaptive tessellation with exact hole bridging
 //!    and routes through [`crate::import_step_tessellation`] to produce a receipt-backed
 //!    `Evidence<TiledSdf>` while refusing leaky or non-manifold solids with localized
@@ -49,6 +50,9 @@ use std::f64::consts::{PI, TAU};
 use std::fmt::Write as _;
 
 mod round_face;
+mod spline_sheet;
+
+use spline_sheet::SplineSheet;
 
 /// Versioned semantics label for the native STEP `ADVANCED_BREP` decoder & tessellator.
 pub const STEP_BREP_DECODER_VERSION: &str = "step-advanced-brep-v3";
@@ -3363,13 +3367,88 @@ struct MeshedFaces {
     max_dev_m: f64,
 }
 
+/// How the spline faces of a solid are meshed.
+enum Splines {
+    /// Each is a plain patch between its own four sides, so one grid does for all: how many parts
+    /// each edge has, and how far each face may be from its surface between the grid points.
+    Grid {
+        segments: Vec<usize>,
+        bounds: Vec<f64>,
+    },
+    /// At least one is trimmed, weighted or closed. Each is meshed like a trimmed round face.
+    Sheets(Vec<Option<SplineSheet>>),
+}
+
+fn spline_sheets(
+    solid: &StepBrepSolid,
+    source_fingerprint: u64,
+    cx: &Cx<'_>,
+) -> Result<Splines, StepBrepRefusal> {
+    let sheets = solid.faces.iter().map(|face| match &face.surface {
+        StepBrepSurface::BSpline(bs) => {
+            SplineSheet::new(bs, face.step_id, source_fingerprint, cx).map(Some)
+        }
+        _ => Ok(None),
+    });
+    Ok(Splines::Sheets(sheets.collect::<Result<_, _>>()?))
+}
+
+/// Raise `parts` where a spline face needs more samples on an edge than it has. Returns whether
+/// any did.
+fn split_spline_edges(
+    solid: &StepBrepSolid,
+    sheets: &[Option<SplineSheet>],
+    (edge_samples, positions): (&[Vec<u32>], &[Point3]),
+    limits: StepBrepLimits,
+    parts: &mut [usize],
+    source_fingerprint: u64,
+    cx: &Cx<'_>,
+) -> Result<bool, StepBrepRefusal> {
+    let mut wanted = vec![1_usize; parts.len()];
+    for (face, sheet) in solid.faces.iter().zip(sheets) {
+        let Some(sheet) = sheet else {
+            continue;
+        };
+        check_cx(cx, "spline_edges")?;
+        let finer =
+            round_face::finer_edges(face, sheet, edge_samples, positions, limits.chord_tol_m)
+                .map_err(|what| StepBrepRefusal::Geometry {
+                    source_fingerprint,
+                    stage: "spline_edges",
+                    what: format!("face #{} is a spline surface, and {what}", face.step_id),
+                })?;
+        for (edge, times) in finer {
+            let segments = (edge_samples[edge].len() - 1).saturating_mul(times);
+            if segments > limits.max_curve_segments {
+                return Err(StepBrepRefusal::Resource {
+                    source_fingerprint,
+                    stage: "spline_edges",
+                    what: format!(
+                        "edge #{} on the spline face #{} needs {segments} segments for {} m, more than {}",
+                        solid.edges[edge].step_id,
+                        face.step_id,
+                        limits.chord_tol_m,
+                        limits.max_curve_segments
+                    ),
+                });
+            }
+            wanted[edge] = wanted[edge].max(times);
+        }
+    }
+    for (part, times) in parts.iter_mut().zip(&wanted) {
+        *part *= times;
+    }
+    Ok(wanted.iter().any(|&times| times > 1))
+}
+
 /// Sample every edge once and mesh every face between its samples. Returns `None` if a round face
-/// needs finer edges, which are then marked in `fine`.
+/// needs finer edges, which are then marked in `fine`, or a spline face more of them, which is
+/// then written in `parts`.
 fn mesh_faces(
     solid: &StepBrepSolid,
     limits: StepBrepLimits,
-    (spline_segments, spline_bounds): (&[usize], &[f64]),
-    fine: &mut [bool],
+    splines: &Splines,
+    (fine, parts): (&mut [bool], &mut [usize]),
     source_fingerprint: u64,
     cx: &Cx<'_>,
 ) -> Result<Option<MeshedFaces>, StepBrepRefusal> {
@@ -3389,8 +3468,18 @@ fn mesh_faces(
         if fine[ei] {
             sampling.chord_tol_m *= round_face::EDGE_SHARE;
         }
+        let segments = match splines {
+            Splines::Grid { segments, .. } => segments[ei],
+            Splines::Sheets(_) => 0,
+        };
         let (pts, dev) = sample_edge_curve(
-            solid, edge, sampling, spline_segments[ei], &mut positions, source_fingerprint, cx,
+            solid,
+            edge,
+            sampling,
+            (segments, parts[ei]),
+            &mut positions,
+            source_fingerprint,
+            cx,
         )?;
         if !dev.is_finite() || dev > limits.chord_tol_m {
             return Err(StepBrepRefusal::Resource {
@@ -3402,6 +3491,19 @@ fn mesh_faces(
         max_dev_m = max_dev_m.max(dev);
         edge_samples.push(pts);
     }
+    if let Splines::Sheets(sheets) = splines
+        && split_spline_edges(
+            solid,
+            sheets,
+            (&edge_samples, &positions),
+            limits,
+            parts,
+            source_fingerprint,
+            cx,
+        )?
+    {
+        return Ok(None);
+    }
 
     // Step 2: Tessellate each ADVANCED_FACE respecting exact shared edge vertices.
     let mut triangles: Vec<[u32; 3]> = Vec::new();
@@ -3412,9 +3514,14 @@ fn mesh_faces(
         if fi.is_multiple_of(POLL_STRIDE) {
             check_cx(cx, "tessellate_faces")?;
         }
+        let (sheet, spline_bound) = match splines {
+            Splines::Grid { bounds, .. } => (None, bounds[fi]),
+            Splines::Sheets(sheets) => (sheets[fi].as_ref(), 0.0),
+        };
         let made = tessellate_face(
             solid,
             face,
+            sheet,
             &edge_samples,
             &mut positions,
             limits,
@@ -3435,7 +3542,7 @@ fn mesh_faces(
         // The spline term bounds interpolation at exact surface vertices.
         // The convex combination of actual vertex offsets costs at most
         // the largest such offset, including at shared trims.
-        let dev = surf_dev + spline_bounds[fi];
+        let dev = surf_dev + spline_bound;
         if !dev.is_finite() || dev > limits.chord_tol_m {
             return Err(StepBrepRefusal::Geometry {
                 source_fingerprint,
@@ -3487,7 +3594,11 @@ pub fn tessellate_step_brep(
     limits.validate(source_fingerprint)?;
 
     let solid = &decoded.solid;
-    let (spline_segments, spline_bounds) = spline_grid(solid, limits, source_fingerprint, cx)?;
+    let mut splines = match spline_grid(solid, limits, source_fingerprint, cx) {
+        Ok((segments, bounds)) => Splines::Grid { segments, bounds },
+        Err(StepBrepRefusal::Geometry { .. }) => spline_sheets(solid, source_fingerprint, cx)?,
+        Err(other) => return Err(other),
+    };
     // The edges of a trimmed round face are sampled finer from the start, those of any other round
     // face once it asks for it. Then the solid is meshed again. Edges only get finer, so this ends.
     let mut fine = vec![false; solid.edges.len()];
@@ -3496,21 +3607,31 @@ pub fn tessellate_step_brep(
             fine[edge] = true;
         }
     }
+    let mut parts = vec![1_usize; solid.edges.len()];
     let MeshedFaces {
         positions,
         triangles,
         face_ids,
         max_dev_m,
     } = loop {
-        if let Some(meshed) = mesh_faces(
+        match mesh_faces(
             solid,
             limits,
-            (&spline_segments, &spline_bounds),
-            &mut fine,
+            &splines,
+            (&mut fine, &mut parts),
             source_fingerprint,
             cx,
-        )? {
-            break meshed;
+        ) {
+            Ok(Some(meshed)) => break meshed,
+            Ok(None) => {}
+            // It has four sides, but they are not those of the patch.
+            Err(StepBrepRefusal::Geometry {
+                stage: "spline_grid",
+                ..
+            }) if matches!(splines, Splines::Grid { .. }) => {
+                splines = spline_sheets(solid, source_fingerprint, cx)?;
+            }
+            Err(other) => return Err(other),
         }
     };
 
@@ -3615,12 +3736,14 @@ pub fn import_step_brep_to_sdf(
     })
 }
 
+/// `spline_segments` is the number of segments on a grid of plain spline patches, or 0. Otherwise the
+/// edge has `parts` times as many as its own bend asks for.
 #[allow(clippy::too_many_lines)] // Adaptive chord-bounded curve sampler across all curve kinds.
 fn sample_edge_curve(
     solid: &StepBrepSolid,
     edge: &StepBrepEdge,
     limits: StepBrepLimits,
-    spline_segments: usize,
+    (spline_segments, parts): (usize, usize),
     positions: &mut Vec<Point3>,
     source_fingerprint: u64,
     cx: &Cx<'_>,
@@ -3634,8 +3757,9 @@ fn sample_edge_curve(
     match &edge.curve {
         StepBrepCurve::Line { .. } => {
             let mut verts = vec![v_start];
-            for i in 1..spline_segments {
-                let t = i as f64 / spline_segments as f64;
+            let segments = spline_segments.max(parts);
+            for i in 1..segments {
+                let t = i as f64 / segments as f64;
                 verts.push(positions.len() as u32);
                 positions.push(p_start.offset(p_end.delta_from(p_start).scale(t)));
             }
@@ -3667,7 +3791,7 @@ fn sample_edge_curve(
                     .max(2.0) as usize
             };
             let needed = (abs_sweep / dtheta_max).ceil().max(min_for_arc as f64) as usize;
-            let n = needed.clamp(min_for_arc.max(2), limits.max_curve_segments);
+            let n = needed.clamp(min_for_arc.max(2), limits.max_curve_segments) * parts;
             let mut verts = Vec::with_capacity(n + 1);
             verts.push(v_start);
             for k in 1..n {
@@ -3726,7 +3850,7 @@ fn sample_edge_curve(
                     .max(2.0) as usize
             };
             let needed = (abs_sweep / dtheta_max).ceil().max(min_for_arc as f64) as usize;
-            let n = needed.clamp(min_for_arc.max(2), limits.max_curve_segments);
+            let n = needed.clamp(min_for_arc.max(2), limits.max_curve_segments) * parts;
             let mut verts = Vec::with_capacity(n + 1);
             verts.push(v_start);
             for k in 1..n {
@@ -3747,20 +3871,32 @@ fn sample_edge_curve(
         StepBrepCurve::BSpline(bs) => {
             bs.validate(source_fingerprint)?;
             let (t0, t1) = bs.domain();
-            let factors = spline_factors(&bs.knots, bs.degree, edge.step_id, source_fingerprint, cx)?;
-            let mut curvature = 0.0_f64;
-            for (i, p) in bs.control_points.windows(3).enumerate() {
-                if i.is_multiple_of(POLL_STRIDE) {
-                    check_cx(cx, "spline_edge_bound")?;
+            let factors =
+                spline_factors(&bs.knots, bs.degree, edge.step_id, source_fingerprint, cx);
+            let (mut curvature, mut kink) = (0.0_f64, 0.0_f64);
+            match factors {
+                Ok(factors) => {
+                    for (i, p) in bs.control_points.windows(3).enumerate() {
+                        if i.is_multiple_of(POLL_STRIDE) {
+                            check_cx(cx, "spline_edge_bound")?;
+                        }
+                        curvature = curvature.max(second_difference(p[0], p[1], p[2], &factors, i));
+                    }
+                    if bs.weights.iter().any(|&w| w != 1.0) {
+                        curvature = rational_bend(bs, &factors);
+                    }
                 }
-                curvature = curvature.max(second_difference(p[0], p[1], p[2], &factors, i));
-            }
-            if bs.weights.iter().any(|&w| w != 1.0) {
-                curvature = rational_bend(bs, &factors);
+                // Arcs joined at knots of full multiplicity: bounded arc by arc.
+                Err(StepBrepRefusal::Geometry { .. }) => {
+                    [curvature, kink] =
+                        SplineSheet::bend_of_curve(bs, edge.step_id, source_fingerprint, cx)?;
+                }
+                Err(other) => return Err(other),
             }
             let n = if spline_segments == 0 {
                 (det::sqrt(curvature / (8.0 * limits.chord_tol_m)).ceil() as usize)
                     .clamp(8, limits.max_curve_segments)
+                    * parts
             } else {
                 spline_segments
             };
@@ -3784,7 +3920,8 @@ fn sample_edge_curve(
                 verts.push(id);
             }
             verts.push(v_end);
-            Ok((verts, (offset + curvature / (8.0 * (n * n) as f64)).next_up()))
+            let chord = curvature / (8.0 * (n * n) as f64) + kink / (4.0 * n as f64);
+            Ok((verts, (offset + chord).next_up()))
         }
     }
 }
@@ -3834,6 +3971,7 @@ fn split_planar_edges(
 fn tessellate_face(
     solid: &StepBrepSolid,
     face: &StepBrepFace,
+    sheet: Option<&SplineSheet>,
     edge_samples: &[Vec<u32>],
     positions: &mut Vec<Point3>,
     limits: StepBrepLimits,
@@ -3939,6 +4077,15 @@ fn tessellate_face(
             source_fingerprint,
             cx,
         ),
+        StepBrepSurface::BSpline(_) if sheet.is_some() => round_face::mesh_round_face(
+            face,
+            sheet,
+            edge_samples,
+            positions,
+            limits,
+            source_fingerprint,
+            cx,
+        ),
         StepBrepSurface::BSpline(bs) => tessellate_bspline_face(
             face,
             bs,
@@ -3949,7 +4096,15 @@ fn tessellate_face(
             cx,
         ),
         StepBrepSurface::Sphere { .. } | StepBrepSurface::Torus { .. } => {
-            round_face::mesh_round_face(face, edge_samples, positions, limits, source_fingerprint, cx)
+            round_face::mesh_round_face(
+                face,
+                None,
+                edge_samples,
+                positions,
+                limits,
+                source_fingerprint,
+                cx,
+            )
         }
     }
 }
@@ -4135,7 +4290,15 @@ fn tessellate_cylinder_face(
     }
 
     // Any other outline (a fillet, a slot, a hole in the side), or rings too coarse to join directly.
-    round_face::mesh_round_face(face, edge_samples, positions, limits, source_fingerprint, cx)
+    round_face::mesh_round_face(
+        face,
+        None,
+        edge_samples,
+        positions,
+        limits,
+        source_fingerprint,
+        cx,
+    )
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Coherent cone-face ring/apex stitcher.
@@ -4248,7 +4411,15 @@ fn tessellate_cone_face(
         }
     }
 
-    round_face::mesh_round_face(face, edge_samples, positions, limits, source_fingerprint, cx)
+    round_face::mesh_round_face(
+        face,
+        None,
+        edge_samples,
+        positions,
+        limits,
+        source_fingerprint,
+        cx,
+    )
 }
 
 /// Tessellate a tensor-product `B_SPLINE_SURFACE_WITH_KNOTS` face.

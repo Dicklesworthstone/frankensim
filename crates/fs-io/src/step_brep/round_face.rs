@@ -1,8 +1,11 @@
-//! Meshes one trimmed cylinder, cone, sphere or torus of a STEP solid.
+//! Meshes one trimmed cylinder, cone, sphere, torus or spline surface of a STEP solid.
 //!
 //! The face is laid out in a plane: angle and height for a cylinder or cone, both angles for a
-//! torus, and for a sphere its stereographic picture from a point that is not on the face. Every
-//! corner of a triangle keeps its own place there, so the two sides of a seam may share a vertex.
+//! torus, both parameters for a spline, and for a sphere its stereographic picture from a point
+//! that is not on the face. Every corner of a triangle keeps its own place there, so the two sides
+//! of a seam may share a vertex. A side of a spline surface that is a single point is laid out as
+//! the line it is among the parameters. It is one vertex, and each triangle there sees it halfway
+//! between its two other corners.
 //!
 //! The outline is cut into triangles. Their edges are turned until no corner lies in the circle
 //! through its neighbour (Lawson's flips, which end in a Delaunay triangulation). Then the inner
@@ -13,11 +16,12 @@
 //! How far a triangle may stray is bounded, not sampled. On a sphere it is the distance from the
 //! centre to the triangle. Elsewhere it is the second-order remainder of the surface over the
 //! triangle's box in the plane, plus the distance of its corners from the surface.
+//! [`SplineSheet`] gives that remainder for a spline.
 
 use super::{
     POLL_STRIDE, StepBrepFace, StepBrepLimits, StepBrepRefusal, StepBrepSurface,
     assemble_loop_vertices, check_cx, cross, orient2d_f64, point_in_polygon_2d, signed_area_2d,
-    triangulate_2d_loops, unwrap_angle, vec_add,
+    spline_sheet::SplineSheet, triangulate_2d_loops, unwrap_angle, vec_add,
 };
 use fs_exec::Cx;
 use fs_geom::{Point3, Vec3};
@@ -36,31 +40,38 @@ type Place = [f64; 2];
 type Triangle = ([u32; 3], [Place; 3]);
 
 #[derive(Debug, Clone, Copy)]
-enum Kind {
+enum Kind<'a> {
     Cylinder,
     Cone { slope: f64 },
     Sphere,
     Torus { tube: f64 },
+    Spline(&'a SplineSheet),
 }
 
 /// The plane a face is laid out in.
 #[derive(Debug, Clone, Copy)]
-struct Sheet {
+struct Sheet<'a> {
     origin: Point3,
     axis: Vec3,
     x: Vec3,
     y: Vec3,
     /// Of the cylinder, of the sphere, of the cone at its origin, or of the middle of the tube.
     radius: f64,
-    kind: Kind,
+    kind: Kind<'a>,
     /// How far the outline reaches from the origin, the measure for what counts as rounding.
     reach: f64,
     /// -1 on a face seen from inside. The angle then runs backwards, so its loops still turn left.
     sense: f64,
 }
 
-impl Sheet {
-    fn new(face: &StepBrepFace, rings: &[Vec<u32>], positions: &[Point3]) -> Option<Self> {
+impl<'a> Sheet<'a> {
+    /// `spline` is the surface of a spline face, cut into its pieces.
+    fn new(
+        face: &StepBrepFace,
+        spline: Option<&'a SplineSheet>,
+        rings: &[Vec<u32>],
+        positions: &[Point3],
+    ) -> Option<Self> {
         let (origin, axis, x, y, radius, kind) = match face.surface {
             StepBrepSurface::Cylinder {
                 origin,
@@ -102,7 +113,13 @@ impl Sheet {
                 major_radius,
                 Kind::Torus { tube: minor_radius },
             ),
-            StepBrepSurface::Plane { .. } | StepBrepSurface::BSpline(_) => return None,
+            StepBrepSurface::BSpline(_) => {
+                let spline = spline?;
+                let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+                    .map(|[x, y, z]| Vec3::new(x, y, z));
+                (spline.origin(), z, x, y, spline.size, Kind::Spline(spline))
+            }
+            StepBrepSurface::Plane { .. } => return None,
         };
         let reach = rings
             .iter()
@@ -174,7 +191,39 @@ impl Sheet {
             Kind::Sphere => [false, false],
             Kind::Torus { .. } => [true, true],
             Kind::Cylinder | Kind::Cone { .. } => [true, false],
+            Kind::Spline(spline) => spline.closed,
         }
+    }
+
+    /// The place a spline has by itself, or back: on a face seen from inside the first is mirrored.
+    fn own(self, [a, b]: Place) -> Place {
+        [self.sense * a, b]
+    }
+
+    /// The box around some places, as a spline has them by itself.
+    fn own_box(self, places: &[Place]) -> [Place; 2] {
+        let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for &place in places {
+            let place = self.own(place);
+            for axis in 0..2 {
+                low[axis] = low[axis].min(place[axis]);
+                high[axis] = high[axis].max(place[axis]);
+            }
+        }
+        [low, high]
+    }
+
+    fn on_pole(self, p: Point3) -> bool {
+        matches!(self.kind, Kind::Spline(spline) if spline.on_pole(p))
+    }
+
+    /// The collapsed side a point is on, next to `beside`: which place is fixed there, and its value.
+    fn pole_beside(self, p: Point3, beside: Place) -> Option<(usize, f64)> {
+        let Kind::Spline(spline) = self.kind else {
+            return None;
+        };
+        let (axis, value) = spline.pole_beside(p, self.own(beside))?;
+        Some((axis, if axis == 0 { self.sense * value } else { value }))
     }
 
     /// How high the tip of a cone is above its origin.
@@ -192,7 +241,11 @@ impl Sheet {
         (off <= 1e-6 * self.reach).then_some(off)
     }
 
-    fn place(self, p: Point3) -> Place {
+    /// The place of a point. On a spline it is looked for from the last one first.
+    fn place(self, p: Point3, last: Option<Place>) -> Place {
+        if let Kind::Spline(spline) = self.kind {
+            return self.own(spline.place(p, last.map(|last| self.own(last))));
+        }
         let d = p.delta_from(self.origin);
         let (x, y, z) = (d.dot(self.x), d.dot(self.y), d.dot(self.axis));
         match self.kind {
@@ -204,7 +257,9 @@ impl Sheet {
                 self.sense * det::atan2(y, x),
                 det::atan2(z, det::sqrt(x * x + y * y) - self.radius),
             ],
-            Kind::Cylinder | Kind::Cone { .. } => [self.sense * det::atan2(y, x), z],
+            Kind::Cylinder | Kind::Cone { .. } | Kind::Spline(_) => {
+                [self.sense * det::atan2(y, x), z]
+            }
         }
     }
 
@@ -216,6 +271,7 @@ impl Sheet {
                 let whole = vec_add(flat, self.axis.scale(self.radius * (1.0 - far)));
                 return self.origin.offset(whole.scale((1.0 + far).recip()));
             }
+            Kind::Spline(spline) => return spline.point(self.own([a, b])),
             Kind::Cylinder => (self.radius, b),
             Kind::Cone { slope } => (self.radius + slope * b, b),
             Kind::Torus { tube } => {
@@ -229,10 +285,11 @@ impl Sheet {
     }
 
     /// Upper bounds of the second derivatives by angle twice, by both, and by the other place twice,
-    /// for the other place between `low` and `high`.
+    /// for the other place between `low` and `high`. A sphere and a spline are bounded otherwise.
     fn bends(self, low: f64, high: f64) -> [f64; 3] {
         match self.kind {
-            Kind::Cylinder | Kind::Sphere => [self.radius, 0.0, 0.0],
+            Kind::Sphere | Kind::Spline(_) => [f64::INFINITY; 3],
+            Kind::Cylinder => [self.radius, 0.0, 0.0],
             Kind::Cone { slope } => {
                 let widest = (self.radius + slope * low)
                     .abs()
@@ -263,6 +320,16 @@ impl Sheet {
                 .fold(0.0, f64::max);
             return off.max(self.radius - point_triangle_distance(self.origin, a, b, c));
         }
+        if let Kind::Spline(spline) = self.kind {
+            let off = places
+                .iter()
+                .zip(&corners)
+                .map(|(&place, p)| self.point(place).delta_from(*p).norm())
+                .fold(0.0, f64::max);
+            let [low, high] = self.own_box(places);
+            let sides = [high[0] - low[0], high[1] - low[1]];
+            return off + spline.bend(low, high).over(sides) / 8.0;
+        }
         // Towards the tip a cone's triangle only gets smaller, so its far side is its worst place.
         let mut off = 0.0_f64;
         let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
@@ -284,8 +351,14 @@ impl Sheet {
         off + (aa * a * a + 2.0 * ab * a * b + bb * b * b) / 8.0
     }
 
-    /// How much an edge bends: what halving it gains.
-    fn bend_of(self, places: [Place; 2], ends: [Point3; 2]) -> f64 {
+    /// How much an edge of a triangle bends: what halving it gains.
+    fn bend_of(self, places: [Place; 2], ends: [Point3; 2], triangle: &[Place; 3]) -> f64 {
+        if let Kind::Spline(spline) = self.kind {
+            let [low, high] = self.own_box(triangle);
+            let [p, q] = places;
+            let sides = [(p[0] - q[0]).abs(), (p[1] - q[1]).abs()];
+            return spline.bend(low, high).over(sides);
+        }
         if matches!(self.kind, Kind::Sphere) {
             let d = ends[1].delta_from(ends[0]);
             return d.dot(d);
@@ -305,6 +378,10 @@ impl Sheet {
         match self.kind {
             Kind::Sphere => [1.0, 1.0],
             Kind::Torus { tube } => [det::sqrt(self.radius), det::sqrt(tube)],
+            Kind::Spline(spline) => {
+                let [low, high] = self.own_box(places);
+                spline.bend(low, high).stretch(self.reach)
+            }
             Kind::Cylinder | Kind::Cone { .. } => {
                 let (low, high) = places
                     .iter()
@@ -323,9 +400,40 @@ struct Outline {
     vertex: Vec<u32>,
     place: Vec<Place>,
     loops: Vec<Vec<u32>>,
+    poles: Poles,
 }
 
+/// The vertices that are a whole collapsed side, each with the place that is fixed there.
+type Poles = BTreeMap<u32, usize>;
+
 impl Outline {
+    /// Lay a collapsed side out between the sample before it and the one after it.
+    fn along_side(
+        &mut self,
+        sheet: Sheet<'_>,
+        (vertex, point): (u32, Point3),
+        between: [Place; 2],
+        ring: &mut Vec<u32>,
+    ) -> Result<usize, String> {
+        let [Some((axis, here)), Some((_, there))] =
+            between.map(|beside| sheet.pole_beside(point, beside))
+        else {
+            return Err("a loop leaves its collapsed side".into());
+        };
+        if (here - there).abs() > 1e-9 {
+            return Err("a loop winds round it through its collapsed side".into());
+        }
+        let along = 1 - axis;
+        let wide = (between[1][along] - between[0][along]).abs();
+        for mut place in between.into_iter().take(if wide > 1e-9 { 2 } else { 1 }) {
+            place[axis] = here;
+            let node = self.node(vertex, place);
+            ring.push(node);
+        }
+        self.poles.insert(vertex, axis);
+        Ok(along)
+    }
+
     fn node(&mut self, vertex: u32, place: Place) -> u32 {
         self.vertex.push(vertex);
         self.place.push(place);
@@ -349,7 +457,7 @@ fn shifted(place: Place, axis: usize, turns: f64) -> Place {
 
 /// Lay the loops out so that exactly one goes round the face and the others are holes in it.
 fn outline(
-    sheet: Sheet,
+    sheet: Sheet<'_>,
     rings: &[Vec<u32>],
     positions: &mut Vec<Point3>,
 ) -> Result<Outline, String> {
@@ -361,8 +469,13 @@ fn outline(
         let tip = ring
             .iter()
             .position(|&v| sheet.at_tip(positions[v as usize]).is_some());
-        // The tip last: there the angle may jump.
-        let start = tip.map_or(0, |at| at + 1);
+        let on_pole = |v: u32| sheet.on_pole(positions[v as usize]);
+        let pole = ring.iter().position(|&v| on_pole(v));
+        if ring.iter().filter(|&&v| on_pole(v)).count() > 2 {
+            return Err("a loop comes to its collapsed sides more than twice".into());
+        }
+        // The tip last: there the angle may jump. So it may along a side that is one point.
+        let start = tip.or(pole).map_or(0, |at| at + 1);
         let near = |mut place: Place, last: Place| {
             for axis in 0..2 {
                 if turns[axis] {
@@ -372,24 +485,57 @@ fn outline(
             place
         };
         let mut nodes: Vec<u32> = Vec::with_capacity(ring.len());
+        // The collapsed side just met, and where the loop goes on after the first of two.
+        let (mut met, mut second) = (None, None);
         for step in 0..ring.len() {
             let v = ring[(start + step) % ring.len()];
-            let mut place = sheet.place(positions[v as usize]);
-            if let Some(&last) = nodes.last() {
+            if on_pole(v) {
+                met = Some((v, positions[v as usize]));
+                continue;
+            }
+            let (passed, last) = (met.take(), nodes.last().map(|&last| out.at(last)));
+            let mut place = sheet.place(positions[v as usize], last);
+            if let Some(last) = last {
                 if tip.is_some() && step + 1 == ring.len() {
-                    place[0] = 0.5 * (out.at(nodes[0])[0] + out.at(last)[0]);
+                    place[0] = 0.5 * (out.at(nodes[0])[0] + last[0]);
                 } else {
-                    place = near(place, out.at(last));
+                    place = near(place, last);
+                }
+                if let Some(pole) = passed {
+                    let along = out.along_side(sheet, pole, [last, place], &mut nodes)?;
+                    second = Some((nodes.len() - 1, along));
                 }
             }
             let node = out.node(v, place);
             nodes.push(node);
         }
+        if let Some((from, along)) = second.filter(|&(_, along)| turns[along]) {
+            // Along a collapsed side of a closed surface there are two ways. The face is on the left.
+            let turned = |out: &Outline, way: f64| -> Vec<Place> {
+                let mut places = out.places(&nodes);
+                for place in &mut places[from..] {
+                    *place = shifted(*place, along, way);
+                }
+                places
+            };
+            let way = [0.0, 1.0, -1.0]
+                .into_iter()
+                .find(|&way| signed_area_2d(&turned(&out, way)) > 0.0);
+            let places = turned(&out, way.unwrap_or(0.0));
+            for (&node, place) in nodes.iter().zip(places) {
+                out.place[node as usize] = place;
+            }
+        }
+        if let (Some(pole), Some(&first), Some(&last)) = (met, nodes.first(), nodes.last()) {
+            let between = [last, first].map(|node| out.at(node));
+            out.along_side(sheet, pole, between, &mut nodes)?;
+        }
         let (Some(&first), Some(&last)) = (nodes.first(), nodes.last()) else {
             continue;
         };
-        if tip.is_none() {
-            let again = near(sheet.place(positions[ring[0] as usize]), out.at(last));
+        if tip.is_none() && pole.is_none() {
+            let last = out.at(last);
+            let again = near(sheet.place(positions[ring[0] as usize], Some(last)), last);
             let turned = [0, 1].map(|axis| {
                 if turns[axis] {
                     ((again[axis] - out.at(first)[axis]) / TAU).round()
@@ -457,7 +603,7 @@ fn outline(
 
 /// Cut a face that goes once round: between its two rims, or from its one rim to the tip of a cone.
 fn cut(
-    sheet: Sheet,
+    sheet: Sheet<'_>,
     round: &[(Vec<u32>, usize, f64)],
     out: &mut Outline,
     positions: &mut Vec<Point3>,
@@ -554,23 +700,31 @@ fn cut(
 }
 
 /// Triangles by their edges.
-struct Net {
-    sheet: Sheet,
+struct Net<'a> {
+    sheet: Sheet<'a>,
     stretch: [f64; 2],
     triangles: Vec<Triangle>,
     /// The triangle to the left of each edge.
     left: BTreeMap<(u32, u32), usize>,
+    poles: Poles,
 }
 
-impl Net {
-    fn new(sheet: Sheet, stretch: [f64; 2], triangles: Vec<Triangle>) -> Result<Self, String> {
+impl<'a> Net<'a> {
+    fn new(
+        sheet: Sheet<'a>,
+        stretch: [f64; 2],
+        triangles: Vec<Triangle>,
+        poles: Poles,
+    ) -> Result<Self, String> {
         let mut net = Self {
             sheet,
             stretch,
             triangles,
             left: BTreeMap::new(),
+            poles,
         };
         for n in 0..net.triangles.len() {
+            net.triangles[n] = net.placed(net.triangles[n]);
             let [a, b, c] = net.triangles[n].0;
             for edge in [(a, b), (b, c), (c, a)] {
                 if edge.0 == edge.1 || net.left.insert(edge, n).is_some() {
@@ -581,7 +735,41 @@ impl Net {
         Ok(net)
     }
 
+    /// A corner on a collapsed side is put halfway between the other two.
+    fn placed(&self, (corners, mut places): Triangle) -> Triangle {
+        for k in 0..3 {
+            if let Some(&axis) = self.poles.get(&corners[k]) {
+                let along = 1 - axis;
+                places[k][along] = 0.5 * (places[(k + 1) % 3][along] + places[(k + 2) % 3][along]);
+            }
+        }
+        (corners, places)
+    }
+
+    /// The places of the ends of an edge. To a collapsed side it goes straight.
+    fn ends(&self, [a, b]: [u32; 2], [p, q]: [Place; 2]) -> [Place; 2] {
+        let end = |v: u32, own: Place, mut other: Place| match self.poles.get(&v) {
+            Some(&axis) => {
+                other[axis] = own[axis];
+                other
+            }
+            None => own,
+        };
+        [end(a, p, q), end(b, q, p)]
+    }
+
+    /// Whether a triangle at a collapsed side has its other two corners side by side, in order.
+    fn opens(&self, triangle: Triangle) -> bool {
+        let (_, [p, q, r]) = self.placed(triangle);
+        let wide = [q, r]
+            .iter()
+            .map(|x| (x[0] - p[0]).abs().max((x[1] - p[1]).abs()))
+            .fold(0.0, f64::max);
+        orient2d_f64(p, q, r) > 1e-9 * wide * wide
+    }
+
     fn put(&mut self, n: usize, triangle: Triangle) {
+        let triangle = self.placed(triangle);
         let [a, b, c] = triangle.0;
         for edge in [(a, b), (b, c), (c, a)] {
             self.left.insert(edge, n);
@@ -631,19 +819,31 @@ impl Net {
                 continue;
             };
             let ([_, _, c], [pa, pb, pc]) = self.starting(m, a);
-            let ([_, _, d], [qb, _, qd]) = self.starting(n, b);
+            let ([_, _, d], [qb, qa, qd]) = self.starting(n, b);
             let tip = |v: u32| self.sheet.at_tip(positions[v as usize]).is_some();
+            let pole = |v: u32| self.poles.contains_key(&v);
             if m == n
                 || c == d
                 || self.left.contains_key(&(c, d))
                 || self.left.contains_key(&(d, c))
                 || [a, b, c, d].into_iter().any(tip)
+                || pole(c)
+                || pole(d)
             {
                 continue;
             }
             // The far corner as the first triangle would place it; they may differ by a turn.
-            let pd = [qd[0] + pb[0] - qb[0], qd[1] + pb[1] - qb[1]];
-            if !self.should_turn([pa, pb, pc, pd]) {
+            let (here, there) = if pole(b) { (pa, qa) } else { (pb, qb) };
+            let pd = [qd[0] + here[0] - there[0], qd[1] + here[1] - there[1]];
+            let should = if pole(a) || pole(b) {
+                // An edge to a collapsed side goes only where it has nothing on one side of it.
+                let new = [([a, d, c], [pa, pd, pc]), ([d, b, c], [pd, pb, pc])];
+                !(self.opens(self.triangles[m]) && self.opens(self.triangles[n]))
+                    && new.into_iter().all(|triangle| self.opens(triangle))
+            } else {
+                self.should_turn([pa, pb, pc, pd])
+            };
+            if !should {
                 continue;
             }
             self.lift(m);
@@ -704,10 +904,79 @@ impl Net {
     }
 }
 
-/// Mesh a trimmed round face between its sampled edges, which it leaves as they are.
+/// How many times more samples each edge of a spline face needs, so that no triangle has to be
+/// smaller than the edge it lies on. A straight edge may need them too: what counts is how far its
+/// chords are from the surface between the places of their ends.
+pub(super) fn finer_edges(
+    face: &StepBrepFace,
+    spline: &SplineSheet,
+    edge_samples: &[Vec<u32>],
+    positions: &[Point3],
+    tolerance: f64,
+) -> Result<Vec<(usize, usize)>, String> {
+    let mut wanted = Vec::new();
+    for edge in face.loops.iter().flat_map(|lp| &lp.edges) {
+        let samples = &edge_samples[edge.edge_index];
+        let mut places: Vec<Option<Place>> = Vec::with_capacity(samples.len());
+        let mut last: Option<Place> = None;
+        let mut off = 0.0_f64;
+        for &v in samples {
+            let p = positions[v as usize];
+            if spline.on_pole(p) {
+                places.push(None);
+                continue;
+            }
+            let mut place = spline.place(p, last);
+            off = off.max(spline.point(place).delta_from(p).norm());
+            if let Some(last) = last {
+                for axis in 0..2 {
+                    if spline.closed[axis] {
+                        place[axis] = unwrap_angle(place[axis], last[axis]);
+                    }
+                }
+            }
+            last = Some(place);
+            places.push(last);
+        }
+        let mut most = 0.0_f64;
+        for n in 1..samples.len() {
+            // Beside a collapsed side an edge goes straight on to it.
+            let (p, q) = match (places[n - 1], places[n]) {
+                (Some(p), Some(q)) => (p, q),
+                (Some(p), None) | (None, Some(p)) => {
+                    let end = samples[if places[n].is_none() { n } else { n - 1 }];
+                    let mut q = p;
+                    if let Some((axis, value)) = spline.pole_beside(positions[end as usize], p) {
+                        q[axis] = value;
+                    }
+                    (p, q)
+                }
+                (None, None) => continue,
+            };
+            let low = [p[0].min(q[0]), p[1].min(q[1])];
+            let high = [p[0].max(q[0]), p[1].max(q[1])];
+            let bend = spline.bend(low, high);
+            most = most.max(bend.over([high[0] - low[0], high[1] - low[1]]) / 8.0);
+        }
+        let left = EDGE_SHARE * (tolerance - off);
+        if left <= 0.0 {
+            return Err(format!(
+                "one of its edges lies {off} m beside it, more than the {tolerance} m allowed"
+            ));
+        }
+        let times = det::sqrt(most / left).ceil();
+        if times > 1.0 {
+            wanted.push((edge.edge_index, times.min(1e6) as usize));
+        }
+    }
+    Ok(wanted)
+}
+
+/// Mesh a trimmed round or spline face between its sampled edges, which it leaves as they are.
 /// Returns the triangles and how far they may be from the surface.
 pub(super) fn mesh_round_face(
     face: &StepBrepFace,
+    spline: Option<&SplineSheet>,
     edge_samples: &[Vec<u32>],
     positions: &mut Vec<Point3>,
     limits: StepBrepLimits,
@@ -730,7 +999,7 @@ pub(super) fn mesh_round_face(
         .filter(|ring| ring.len() >= 3)
         .collect();
     let rings = rings.as_slice();
-    let mut sheet = Sheet::new(face, rings, positions)
+    let mut sheet = Sheet::new(face, spline, rings, positions)
         .ok_or_else(|| refused("not meshed as a round face".into()))?;
     let laid = if matches!(sheet.kind, Kind::Sphere) {
         let mut laid = Err("it has no edge to start from".to_string());
@@ -780,15 +1049,23 @@ pub(super) fn mesh_round_face(
         .into_iter()
         .map(|t| (t, t.map(|node| laid.at(node))))
         .collect();
-    let mut net = Net::new(sheet, stretch, triangles).map_err(refused)?;
+    let mut net = Net::new(sheet, stretch, triangles, BTreeMap::new()).map_err(refused)?;
     let edges = net.left.keys().copied().collect();
     net.flip(edges, &nodes, cx)?;
+    // A triangle that stands on a collapsed side has two corners in one point: it is an edge.
+    let is_edge = |(t, places): &Triangle| {
+        [(0, 1), (1, 2), (2, 0)].iter().any(|&(k, next)| {
+            let same_side = |&axis: &usize| places[k][axis] == places[next][axis];
+            t[k] == t[next] && laid.poles.get(&t[k]).is_some_and(same_side)
+        })
+    };
     let triangles = net
         .triangles
         .into_iter()
         .map(|(t, places)| (t.map(|node| laid.vertex[node as usize]), places))
+        .filter(|triangle| !is_edge(triangle))
         .collect();
-    let mut net = Net::new(sheet, stretch, triangles).map_err(refused)?;
+    let mut net = Net::new(sheet, stretch, triangles, laid.poles).map_err(refused)?;
     let edges = net.left.keys().copied().collect();
     net.flip(edges, positions, cx)?;
     refine(
@@ -815,7 +1092,7 @@ pub(super) fn mesh_round_face(
 
 /// Halve inner edges until no triangle may stray further than the tolerance.
 fn refine(
-    net: &mut Net,
+    net: &mut Net<'_>,
     positions: &mut Vec<Point3>,
     limits: StepBrepLimits,
     source_fingerprint: u64,
@@ -838,7 +1115,7 @@ fn refine(
         let mut rim = 0.0_f64;
         for k in 0..3 {
             let (a, b) = (corners[k], corners[(k + 1) % 3]);
-            let (p, q) = (places[k], places[(k + 1) % 3]);
+            let [p, q] = net.ends([a, b], [places[k], places[(k + 1) % 3]]);
             let ends = [positions[a as usize], positions[b as usize]];
             if !net.left.contains_key(&(b, a)) {
                 // No triangle on an edge of the outline strays less than the edge does by itself.
@@ -846,7 +1123,7 @@ fn refine(
                 rim = rim.max(net.sheet.strays(&[p, q, q], [from, to, to]));
                 continue;
             }
-            let bend = net.sheet.bend_of([p, q], ends);
+            let bend = net.sheet.bend_of([p, q], ends, &places);
             if bend > 0.0 && longest.is_none_or(|(most, _)| bend > most) {
                 longest = Some((bend, a));
             }
@@ -858,11 +1135,6 @@ fn refine(
             )));
         };
         let ([a, b, c], [pa, pb, pc]) = net.starting(n, first);
-        let m = net.left[&(b, a)];
-        let ([_, _, d], [qb, qa, qd]) = net.starting(m, b);
-        if c == d {
-            return Err(refused("two of its triangles lie on each other".into()));
-        }
         if net.triangles.len() + 2 > limits.max_output_triangles {
             return Err(StepBrepRefusal::Resource {
                 source_fingerprint,
@@ -874,8 +1146,16 @@ fn refine(
             });
         }
         let half = |p: Place, q: Place| [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])];
-        let (pm, qm) = (half(pa, pb), half(qa, qb));
+        let [from, to] = net.ends([a, b], [pa, pb]);
+        let pm = half(from, to);
         let middle = positions.len() as u32;
+        let m = net.left[&(b, a)];
+        let ([_, _, d], [qb, qa, qd]) = net.starting(m, b);
+        if c == d {
+            return Err(refused("two of its triangles lie on each other".into()));
+        }
+        let [from, to] = net.ends([a, b], [qa, qb]);
+        let qm = half(from, to);
         positions.push(net.sheet.point(pm));
         net.lift(n);
         net.lift(m);

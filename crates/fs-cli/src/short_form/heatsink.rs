@@ -3936,11 +3936,14 @@ keep hottest point below 75 C
         for (from, to) in [
             ("adafruit-5128-macropad-keyplate-step.step", "plate.step"),
             ("adafruit-5128-macropad-keyplate-stl.stl", "maker.stl"),
-            ("adafruit-3923-mini-oval-speaker-step.step", "speaker.step"),
             ("adafruit-4056-usbc-microb-cable-step.step", "cable.step"),
         ] {
             std::fs::write(folder.join(to), std::fs::read(sources.join(from)).unwrap()).unwrap();
         }
+        // One of its holes with a radius that is 1 mm too large.
+        let plate = std::fs::read_to_string(folder.join("plate.step")).unwrap();
+        let wrong = plate.replacen(",2.54);", ",3.54);", 1);
+        std::fs::write(folder.join("wrong.step"), wrong).unwrap();
         let file = folder.join("part.txt");
         let text = "\
 heatsink
@@ -3978,7 +3981,7 @@ keep hottest point below 75 C
         assert!(read(&file, &text.replace("plate.step", "plate.step, mm")).is_ok());
         for (to, what) in [
             ("plate.step, in", "lengths are in mm"),
-            ("speaker.step", "face #"),
+            ("wrong.step", "face #"),
             ("cable.step", "holds 2 solids"),
             ("maker.stl", "does not say its unit"),
         ] {

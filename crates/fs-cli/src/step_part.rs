@@ -294,15 +294,12 @@ mod tests {
         assert!(narrow.off < wide.off && fine.triangles.len() > coarse.triangles.len());
     }
 
-    /// The two domes of the loudspeaker have no bound, so there is no mesh of it either.
+    /// The loudspeaker has weighted spline faces at the tight bends of its wires.
     #[test]
-    fn a_part_with_an_unbounded_face_is_refused_whole() {
-        let why = read(
-            &supplier("adafruit-3923-mini-oval-speaker-step.step"),
-            1e-2,
-            None,
-        );
-        assert!(why.err().unwrap().contains("face #"));
+    fn a_loudspeaker_is_read_whole_and_a_broken_file_is_refused() {
+        let file = supplier("adafruit-3923-mini-oval-speaker-step.step");
+        let (_, laid) = read(&file, 1e-2, None).unwrap();
+        assert_eq!(laid.solids, 8);
         assert!(read(b"ISO-10303-21; not a file", 1e-2, None).is_err());
         assert!(is_step(b"\r\nISO-10303-21;") && !is_step(b"solid box"));
     }

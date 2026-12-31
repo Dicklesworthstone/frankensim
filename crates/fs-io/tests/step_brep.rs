@@ -489,8 +489,69 @@ fn cubic_roof_chord_bound_covers_off_center_witnesses_and_charges_sdf_separately
     });
 }
 
+/// G0: a patch with one weight of 0.7. The witnesses are summed here from its control points, and
+/// the mesh must come within its bound of each.
 #[test]
-fn cubic_roof_refuses_exhausted_caps_unsupported_weights_and_cancellation_before_routing() {
+fn weighted_roof_comes_within_its_bound_of_every_witness() {
+    with_cx(&CancelGate::new(), |cx| {
+        let bytes = spline_roof_mm(0.01, 0.7, cx);
+        let bernstein = |t: f64| {
+            let s = 1.0 - t;
+            [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t]
+        };
+        for chord_tol_m in [1e-4, 1e-5] {
+            let (decoded, mesh) = mesh_solid(&bytes, None, chord_tol_m, cx).unwrap();
+            let bound = mesh.receipt.max_chordal_deviation_m;
+            assert!(bound > 0.0 && bound <= chord_tol_m, "{bound}");
+            assert!(mesh.receipt.halfedge_manifold);
+            assert_eq!(mesh.receipt.betti_numbers, [1, 0, 1]);
+            let roof: Vec<_> = mesh
+                .soup
+                .triangles
+                .iter()
+                .zip(&mesh.face_ids)
+                .filter(|&(_, &face)| {
+                    matches!(
+                        decoded.solid.faces[face].surface,
+                        StepBrepSurface::BSpline(_)
+                    )
+                })
+                .map(|(triangle, _)| triangle.map(|v| mesh.soup.positions[v as usize]))
+                .collect();
+            for u in [0.0, 0.137, 0.25, 0.333, 0.619, 0.75, 0.983, 1.0] {
+                for v in [0.0, 0.217, 0.333, 0.5, 0.793, 1.0] {
+                    let (a, b) = (bernstein(u), bernstein(v));
+                    let (mut sum, mut whole) = ([0.0; 3], 0.0);
+                    for i in 0..4 {
+                        for j in 0..4 {
+                            let weight = if (i, j) == (1, 1) { 0.7 } else { 1.0 };
+                            let share = a[i] * b[j] * weight;
+                            let bow = match (i, j) {
+                                (1, 1 | 2) => 0.01,
+                                (2, 1 | 2) => -0.01,
+                                _ => 0.0,
+                            };
+                            whole += share;
+                            sum[0] += share * 0.1 * i as f64 / 3.0;
+                            sum[1] += share * 0.1 * j as f64 / 3.0;
+                            sum[2] += share * bow;
+                        }
+                    }
+                    let [x, y, z] = sum.map(|part| part / whole);
+                    let p = Point3::new(x, y, z);
+                    let off = roof
+                        .iter()
+                        .map(|&[a, b, c]| fs_rep_mesh::point_triangle_distance(p, a, b, c))
+                        .fold(f64::INFINITY, f64::min);
+                    assert!(off <= bound, "{p:?} is {off} m off, bound {bound} m");
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn cubic_roof_refuses_exhausted_caps_and_cancellation_before_routing() {
     let gate = CancelGate::new();
     let bytes = with_cx(&gate, |cx| {
         let flat = spline_roof_mm(0.0, 1.0, cx);
@@ -522,18 +583,6 @@ fn cubic_roof_refuses_exhausted_caps_unsupported_weights_and_cancellation_before
                 "{limits:?} {err:?}"
             );
         }
-        let weighted = spline_roof_mm(0.01, 0.7, cx);
-        let err = import_step_brep_to_sdf(&weighted, None, capped, 0.01, cx).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                StepBrepRefusal::Geometry {
-                    stage: "spline_chord_bound",
-                    ..
-                }
-            ),
-            "{err:?}"
-        );
         bytes
     });
     gate.request();
@@ -1654,8 +1703,281 @@ fn quarter_bar(r: f64, height: f64) -> (StepBrepSolid, f64) {
     (s.0, PI * r * r / 4.0 * height)
 }
 
-/// Distance of a point from the endless surface that a face is cut from.
-fn off_surface(surface: &StepBrepSurface, p: Point3) -> f64 {
+/// A quarter circle from +x to +y as a rational quadratic: x, y and weight of its control points.
+const QUARTER: [[f64; 3]; 3] = [
+    [1.0, 0.0, 1.0],
+    [1.0, 1.0, std::f64::consts::FRAC_1_SQRT_2],
+    [0.0, 1.0, 1.0],
+];
+
+/// An eighth of a ball. Its round face is one weighted patch with a side that is a single point.
+/// `across` swaps the two parameters.
+fn ball_eighth(r: f64, across: bool) -> (StepBrepSolid, f64) {
+    let mut s = Drawing::new();
+    let middle = s.vertex([0.0; 3]);
+    let tips = [[r, 0.0, 0.0], [0.0, r, 0.0], [0.0, 0.0, r]].map(|tip| s.vertex(tip));
+    let spokes = tips.map(|tip| s.line(middle, tip));
+    let normals = [UP, ALONG_X, [0.0, 1.0, 0.0]];
+    let arcs = [0, 1, 2].map(|i| s.arc(tips[i], tips[(i + 1) % 3], [0.0; 3], normals[i]));
+    for i in 0..3 {
+        let edges = [
+            (spokes[(i + 1) % 3], true),
+            (arcs[i], false),
+            (spokes[i], false),
+        ];
+        s.plane([0.0; 3], normals[i].map(|x| -x), &[&edges]);
+    }
+    // By latitude from the equator to the pole, then by longitude.
+    let mut control_points = QUARTER
+        .map(|[out, up, _]| {
+            QUARTER
+                .map(|[x, y, _]| mm([r * out * x, r * out * y, r * up]))
+                .to_vec()
+        })
+        .to_vec();
+    if across {
+        control_points = (0..3)
+            .map(|j| control_points.iter().map(|row| row[j]).collect())
+            .collect();
+    }
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let patch = StepBrepSurface::BSpline(StepBSplineSurface {
+        degree_u: 2,
+        degree_v: 2,
+        control_points,
+        weights: QUARTER
+            .map(|a| QUARTER.map(|b| a[2] * b[2]).to_vec())
+            .to_vec(),
+        knots_u: knots.clone(),
+        knots_v: knots,
+        u_closed: false,
+        v_closed: false,
+    });
+    s.face(patch, across, &[&arcs.map(|arc| (arc, true))]);
+    (s.0, PI * r.powi(3) / 6.0)
+}
+
+/// Four quarter circles: x, y and weight of their control points, and the knots.
+fn circle() -> (Vec<[f64; 3]>, Vec<f64>) {
+    let mut points = vec![QUARTER[0]];
+    for turn in 0..4 {
+        for [x, y, w] in &QUARTER[1..] {
+            points.push([[*x, *y, *w], [-y, *x, *w], [-x, -y, *w], [*y, -x, *w]][turn]);
+        }
+    }
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    (points, knots)
+}
+
+/// The wall of a round bar as one closed spline surface. Its seam is the line at y = 0, x = r.
+fn spline_wall(r: f64, height: f64) -> StepBrepSurface {
+    let (around, knots_u) = circle();
+    let line = |[x, y, _]: &[f64; 3]| [0.0, height].map(|z| mm([r * x, r * y, z])).to_vec();
+    StepBrepSurface::BSpline(StepBSplineSurface {
+        degree_u: 2,
+        degree_v: 1,
+        control_points: around.iter().map(line).collect(),
+        weights: around.iter().map(|p| vec![p[2]; 2]).collect(),
+        knots_u,
+        knots_v: vec![0.0, 0.0, 1.0, 1.0],
+        u_closed: true,
+        v_closed: false,
+    })
+}
+
+/// Half a ball. Its dome is one spline surface, closed along a seam that ends in the pole.
+fn spline_dome(r: f64) -> (StepBrepSolid, f64) {
+    let mut s = Drawing::new();
+    let rim = s.ring(r, 0.0);
+    let (from, pole) = (s.0.edges[rim].start_vertex, s.vertex([0.0, 0.0, r]));
+    let seam = s.arc(from, pole, [0.0; 3], [0.0, -1.0, 0.0]);
+    let (around, knots_u) = circle();
+    let up = |[x, y, _]: &[f64; 3]| {
+        QUARTER
+            .map(|[out, up, _]| mm([r * out * x, r * out * y, r * up]))
+            .to_vec()
+    };
+    let dome = StepBrepSurface::BSpline(StepBSplineSurface {
+        degree_u: 2,
+        degree_v: 2,
+        control_points: around.iter().map(up).collect(),
+        weights: around
+            .iter()
+            .map(|p| QUARTER.map(|q| p[2] * q[2]).to_vec())
+            .collect(),
+        knots_u,
+        knots_v: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        u_closed: true,
+        v_closed: false,
+    });
+    s.face(dome, true, &[&[(rim, true), (seam, true), (seam, false)]]);
+    s.plane([0.0; 3], [0.0, 0.0, -1.0], &[&[(rim, false)]]);
+    (s.0, 2.0 / 3.0 * PI * r.powi(3))
+}
+
+/// A round bar of radius `r` whose wall is a closed spline surface of radius `wall`, cut along
+/// its seam.
+fn spline_bar(r: f64, wall: f64, height: f64) -> (StepBrepSolid, f64) {
+    let mut s = Drawing::new();
+    let (low, high) = (s.ring(r, 0.0), s.ring(r, height));
+    let (from, to) = (s.0.edges[low].start_vertex, s.0.edges[high].start_vertex);
+    let seam = s.line(from, to);
+    let edges = [(low, true), (seam, true), (high, false), (seam, false)];
+    s.face(spline_wall(wall, height), true, &[&edges]);
+    s.plane([0.0; 3], [0.0, 0.0, -1.0], &[&[(low, false)]]);
+    s.plane([0.0, 0.0, height], UP, &[&[(high, true)]]);
+    (s.0, PI * r * r * height)
+}
+
+/// Half a round bar. Its round side lies across the seam of the spline surface it is cut from.
+fn spline_half_bar(r: f64, height: f64) -> (StepBrepSolid, f64) {
+    let mut s = Drawing::new();
+    let ends = [-r, r].map(|y| [0.0, height].map(|z| s.vertex([0.0, y, z])));
+    let up = ends.map(|[low, high]| s.line(low, high));
+    let arc = [0, 1].map(|k| s.arc(ends[0][k], ends[1][k], [0.0, 0.0, height * k as f64], UP));
+    let flat = [0, 1].map(|k| s.line(ends[1][k], ends[0][k]));
+    let round = [
+        (arc[0], true),
+        (up[1], true),
+        (arc[1], false),
+        (up[0], false),
+    ];
+    s.face(spline_wall(r, height), true, &[&round]);
+    let back_side = [
+        (flat[0], true),
+        (up[0], true),
+        (flat[1], false),
+        (up[1], false),
+    ];
+    s.plane([0.0; 3], [-1.0, 0.0, 0.0], &[&back_side]);
+    s.plane(
+        [0.0; 3],
+        [0.0, 0.0, -1.0],
+        &[&[(flat[0], false), (arc[0], false)]],
+    );
+    s.plane(
+        [0.0, 0.0, height],
+        UP,
+        &[&[(arc[1], true), (flat[1], true)]],
+    );
+    (s.0, PI * r * r / 2.0 * height)
+}
+
+/// h and k of the hollow roof z = h + k x², in millimetres.
+const ROOF: [f64; 2] = [10.0, 0.03];
+
+fn roof_height([x, _]: [f64; 2]) -> f64 {
+    ROOF[0] + ROOF[1] * x * x
+}
+
+/// A block with that roof, a spline of two pieces, and a round hole straight down. The
+/// upper rim of the hole is one closed curve of four rational arcs of degree four.
+fn drilled_roof(side: f64, hole: f64) -> (StepBrepSolid, f64) {
+    let [h, k] = ROOF;
+    let mut s = Drawing::new();
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|c| c.map(|x| x * side));
+    let low = corners.map(|[x, y]| s.vertex([x, y, 0.0]));
+    let high = corners.map(|[x, y]| s.vertex([x, y, roof_height([x, y])]));
+    let foot = [0, 1, 2, 3].map(|i| s.line(low[i], low[(i + 1) % 4]));
+    let brow = [0, 1, 2, 3].map(|i| {
+        let (from, to) = (high[i], high[(i + 1) % 4]);
+        if i % 2 == 1 {
+            return s.line(from, to);
+        }
+        let ([x, y], top) = (corners[i], roof_height(corners[i]));
+        let points = [[x, y, top], [0.0, y, h - k * side * side], [-x, y, top]];
+        let curve = StepBSplineCurve {
+            degree: 2,
+            control_points: points.map(mm).to_vec(),
+            weights: vec![1.0; 3],
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            closed: false,
+        };
+        s.edge(from, to, StepBrepCurve::BSpline(curve))
+    });
+    let post = [0, 1, 2, 3].map(|i| s.line(low[i], high[i]));
+    let normals = [
+        [0.0, -1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0],
+    ];
+    for (i, normal) in normals.into_iter().enumerate() {
+        let edges = [
+            (foot[i], true),
+            (post[(i + 1) % 4], true),
+            (brow[i], false),
+            (post[i], false),
+        ];
+        s.plane(normal.map(|x| x * side), normal, &[&edges]);
+    }
+
+    // With the circle at X / W and Y / W, the rim is (X W, Y W, h W² + k X²) / W².
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for quarter in 0..4 {
+        let circle = QUARTER.map(|[x, y, w]| {
+            let [x, y] = [[x, y], [-y, x], [-x, -y], [y, -x]][quarter];
+            [hole * x * w, hole * y * w, w]
+        });
+        for at in usize::from(quarter > 0)..=4 {
+            let product = |a: usize, b: usize| -> f64 {
+                (0..=at.min(2))
+                    .filter(|i| at - i <= 2)
+                    .map(|i| {
+                        let share = [1.0, 2.0, 1.0][i] * [1.0, 2.0, 1.0][at - i];
+                        share / [1.0, 4.0, 6.0, 4.0, 1.0][at] * circle[i][a] * circle[at - i][b]
+                    })
+                    .sum()
+            };
+            let weight = product(2, 2);
+            let height = h * weight + k * product(0, 0);
+            points.push(mm(
+                [product(0, 2), product(1, 2), height].map(|x| x / weight)
+            ));
+            weights.push(weight);
+        }
+    }
+    let knots = [0, 1, 2, 3, 4]
+        .iter()
+        .flat_map(|&t| vec![f64::from(t); if t % 4 == 0 { 5 } else { 4 }])
+        .collect();
+    let start = s.vertex([hole, 0.0, roof_height([hole, 0.0])]);
+    let rim = StepBSplineCurve {
+        degree: 4,
+        control_points: points,
+        weights,
+        knots,
+        closed: true,
+    };
+    let rim = s.edge(start, start, StepBrepCurve::BSpline(rim));
+    let ring = s.ring(hole, 0.0);
+    let wall = cylinder([0.0; 3], UP, ALONG_X, hole);
+    s.face(wall, false, &[&[(rim, true)], &[(ring, false)]]);
+    let bottom = back(&foot.map(|e| (e, true)));
+    s.plane([0.0; 3], [0.0, 0.0, -1.0], &[&bottom, &[(ring, true)]]);
+    let top = roof_height([side, 0.0]);
+    let along = [[-side, top], [-side / 2.0, h], [side / 2.0, h], [side, top]];
+    let roof = StepBrepSurface::BSpline(StepBSplineSurface {
+        degree_u: 2,
+        degree_v: 1,
+        control_points: along
+            .map(|[x, z]| [-side, side].map(|y| mm([x, y, z])).to_vec())
+            .to_vec(),
+        weights: vec![vec![1.0; 2]; 4],
+        knots_u: vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0],
+        knots_v: vec![0.0, 0.0, 1.0, 1.0],
+        u_closed: false,
+        v_closed: false,
+    });
+    s.face(roof, true, &[&brow.map(|e| (e, true)), &[(rim, false)]]);
+    let square = h * 4.0 * side * side + k * 4.0 / 3.0 * side.powi(4);
+    let gone = h * PI * hole * hole + k * PI / 4.0 * hole.powi(4);
+    (s.0, square - gone)
+}
+
+/// Distance of a point from the endless surface that a face is cut from; `off_spline` gives it, in
+/// millimetres, for the one spline surface of a drawing.
+fn off_surface(surface: &StepBrepSurface, off_spline: fn([f64; 3]) -> f64, p: Point3) -> f64 {
     let from_axis = |origin: Point3, axis: Vec3| {
         let d = p.delta_from(origin);
         let along = d.dot(axis);
@@ -1694,8 +2016,12 @@ fn off_surface(surface: &StepBrepSurface, p: Point3) -> f64 {
             let r = r - major_radius;
             (det::sqrt(r * r + z * z) - minor_radius).abs()
         }
-        StepBrepSurface::BSpline(_) => unreachable!("no spline face is drawn here"),
+        StepBrepSurface::BSpline(_) => off_spline([p.x, p.y, p.z].map(|x| x * 1e3)) * 1e-3,
     }
+}
+
+fn no_spline(_: [f64; 3]) -> f64 {
+    unreachable!("no spline face is drawn here")
 }
 
 /// Mesh one solid of a file, or the only one.
@@ -1727,6 +2053,7 @@ fn assert_within_its_bound(
     name: &str,
     bytes: &[u8],
     (exact_mm3, betti): (f64, [usize; 3]),
+    off_spline: fn([f64; 3]) -> f64,
     chord_tol_m: f64,
     cx: &Cx<'_>,
 ) {
@@ -1758,7 +2085,8 @@ fn assert_within_its_bound(
                 let p = a
                     .offset(ab.scale(f64::from(i) / 4.0))
                     .offset(ac.scale(f64::from(j) / 4.0));
-                farthest = farthest.max(off_surface(&decoded.solid.faces[face].surface, p));
+                let surface = &decoded.solid.faces[face].surface;
+                farthest = farthest.max(off_surface(surface, off_spline, p));
             }
         }
     }
@@ -1805,9 +2133,52 @@ fn round_faces_hold_the_exact_volume_within_the_stated_bound() {
         for (name, (solid, volume), betti) in &shapes {
             let bytes = step_file(solid, cx);
             for chord_tol_m in [1e-4, 1e-5] {
-                assert_within_its_bound(name, &bytes, (*volume, *betti), chord_tol_m, cx);
+                let facts = (*volume, *betti);
+                assert_within_its_bound(name, &bytes, facts, no_spline, chord_tol_m, cx);
             }
         }
+    });
+}
+
+/// G0: the same for faces cut from a weighted, closed, trimmed or collapsed spline surface.
+#[test]
+fn spline_faces_hold_the_exact_volume_within_the_stated_bound() {
+    let ball: fn([f64; 3]) -> f64 = |[x, y, z]| (det::sqrt(x * x + y * y + z * z) - 8.0).abs();
+    let bar: fn([f64; 3]) -> f64 = |[x, y, _]| (det::sqrt(x * x + y * y) - 8.0).abs();
+    let roof: fn([f64; 3]) -> f64 = |[x, y, z]| (z - roof_height([x, y])).abs();
+    let solid = [1, 0, 1];
+    let shapes = [
+        ("eighth of a ball", ball_eighth(8.0, false), solid, ball),
+        ("the same, other way", ball_eighth(8.0, true), solid, ball),
+        ("dome with a seam", spline_dome(8.0), solid, ball),
+        ("bar with a seam", spline_bar(8.0, 8.0, 12.0), solid, bar),
+        ("bar across a seam", spline_half_bar(8.0, 12.0), solid, bar),
+        ("drilled roof", drilled_roof(10.0, 4.0), [1, 2, 1], roof),
+    ];
+    with_cx(&CancelGate::new(), |cx| {
+        for (name, (drawing, volume), betti, off) in &shapes {
+            let bytes = step_file(drawing, cx);
+            for chord_tol_m in [1e-4, 1e-5] {
+                assert_within_its_bound(name, &bytes, (*volume, *betti), *off, chord_tol_m, cx);
+            }
+        }
+    });
+}
+
+/// The edges of this bar lie 0.2 mm outside the spline surface its wall is said to be.
+#[test]
+fn a_spline_face_whose_edges_lie_beside_it_is_refused_by_its_number() {
+    with_cx(&CancelGate::new(), |cx| {
+        let bytes = step_file(&spline_bar(8.0, 7.8, 12.0).0, cx);
+        let refusal = mesh_solid(&bytes, None, 1e-4, cx).unwrap_err();
+        let StepBrepRefusal::Geometry { stage, what, .. } = &refusal else {
+            panic!("{refusal:?}");
+        };
+        assert_eq!(*stage, "spline_edges", "{what}");
+        assert!(
+            what.contains("face #") && what.contains("beside it"),
+            "{what}"
+        );
     });
 }
 
@@ -1828,6 +2199,9 @@ fn real_supplier_parts_agree_with_the_mesh_of_their_maker() {
             ("adafruit-2719-oled-24in", 2),
             ("adafruit-3258-microusb-panel-mount", 2),
             ("adafruit-3898-400mah-battery", 2),
+            // The tight bends of its two wires are weighted spline surfaces. They close both ways,
+            // and all of their inner side is one point.
+            ("adafruit-3923-mini-oval-speaker", 8),
             ("adafruit-4056-usbc-microb-cable", 2),
             ("adafruit-413-large-solenoid", 5),
             ("adafruit-5128-macropad-bottom", 1),
@@ -1858,27 +2232,6 @@ fn real_supplier_parts_agree_with_the_mesh_of_their_maker() {
                 );
             }
         }
-    });
-}
-
-/// The two domes of this loudspeaker are rational spline surfaces, for which no bound exists here.
-#[test]
-fn a_face_without_a_bound_is_refused_by_its_number() {
-    with_cx(&CancelGate::new(), |cx| {
-        let bytes = corpus("adafruit-3923-mini-oval-speaker-step.step");
-        let ids = step_brep_solids(&parse_step(&bytes).unwrap()).unwrap();
-        assert_eq!(ids.len(), 8);
-        let mut refused = 0;
-        for id in ids.into_iter().map(|one| one.solid_step_id) {
-            match mesh_solid(&bytes, Some(id), 1e-4, cx) {
-                Ok((_, mesh)) => assert!(mesh.receipt.halfedge_manifold, "solid #{id} is open"),
-                Err(StepBrepRefusal::Geometry { what, .. }) if what.contains("face #") => {
-                    refused += 1;
-                }
-                Err(other) => panic!("solid #{id}: {other:?}"),
-            }
-        }
-        assert_eq!(refused, 2);
     });
 }
 
@@ -1941,7 +2294,8 @@ fn a_cone_is_read_in_the_angle_unit_of_its_file() {
     with_cx(&CancelGate::new(), |cx| {
         let exact = drilled(Hole::Rings).1;
         let bytes = drilled_with_angles_in("DEGREE", "0.0174532925199433", "59.", cx);
-        assert_within_its_bound("cone in degrees", &bytes, (exact, [1, 0, 1]), 1e-4, cx);
+        let facts = (exact, [1, 0, 1]);
+        assert_within_its_bound("cone in degrees", &bytes, facts, no_spline, 1e-4, cx);
         let bytes = drilled_with_angles_in("GRAD", "0.015707963267949", "65.5555555555556", cx);
         let refusal = mesh_solid(&bytes, None, 1e-4, cx).unwrap_err();
         assert!(

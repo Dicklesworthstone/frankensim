@@ -2240,8 +2240,12 @@ mod tests {
         assert_eq!(why.code, "cli-part-unit");
         assert!(why.what.contains("in mm"), "{}", why.what);
 
-        let speaker = supplier("3923-mini-oval-speaker-step.step");
-        let why = asked(&[&speaker]).err().unwrap();
+        // One of its holes with a radius that is 1 mm too large.
+        let name = format!("frankensim-beside-{}.step", std::process::id());
+        let wrong = std::env::temp_dir().join(name);
+        let text = std::fs::read_to_string(&plate).unwrap();
+        std::fs::write(&wrong, text.replacen(",2.54);", ",3.54);", 1)).unwrap();
+        let why = asked(&[wrong.to_str().unwrap()]).err().unwrap();
         assert_eq!(why.code, "cli-part-read");
         assert!(why.what.contains("face #"), "{}", why.what);
         assert!(why.fix.contains("STL"), "{}", why.fix);

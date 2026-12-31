@@ -1006,10 +1006,24 @@ NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane
   trims, derivative control nets bound interpolation over every grid cell.
   With normalized parameters and `n` subdivisions, the chord charge is at most
   `(Muu + 2 Muv + Mvv)/(8 n²)` plus the largest offset at a shared vertex.
-  Each `M` bounds a second partial derivative in metres. Unsupported weights,
-  knots or trims and insufficient subdivision budgets refuse before SDF import.
-  Rational spline edges are bounded and meshed; a rational spline surface is
-  not. Rational STEP data can still round-trip through decode and export. Cone
+  Each `M` bounds a second partial derivative in metres. Insufficient
+  subdivision budgets refuse before SDF import.
+  If any spline face of a solid is something else (weighted, closed, trimmed by
+  other edges, with an inner knot of full multiplicity, or with a side that is
+  one point), all its spline faces are meshed like trimmed round ones, in their
+  two parameters (`step_brep/spline_sheet.rs`). The surface is cut into its
+  Bezier pieces, rational ones halved twice, and the control points of the
+  homogeneous derivatives bound each piece's second derivatives. A triangle
+  with the parameter box `a` by `b` is charged `(Suu a² + 2 Suv a b + Svv b²)/8`
+  over the pieces it touches, `J a/4` for each line it crosses where the slope
+  jumps by at most `J`, the distance between the two sides of a seam it crosses,
+  and the largest distance of its corners from the surface. The edges get as many samples as
+  this bound needs along them. An edge that lies farther from its surface than
+  the tolerance refuses at stage `spline_edges`, a surface torn at a knot at
+  stage `spline_pieces`. A corner within 1e-4 of the surface's size of a collapsed
+  side is on it, and its distance is charged. A loop that comes to such sides more
+  than twice, or a single loop round a closed surface that ends in a point inside
+  the face, refuses at stage `round_face`. Cone
   angles are read in radians or degrees, whichever the file declares; any other
   angle unit refuses a file with a cone. `step_brep_solids` lists the solids of
   a file, each with its product's name in every place where the assembly puts it
@@ -1020,9 +1034,9 @@ NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane
   voids, solids of another kind, and an assembly whose places are not clear: a part
   used without a place, a placement of no part, a solid of two products, a group
   that contains itself. `tests/step_brep.rs` meshes
-  fifteen drawn solids of exactly known volume at 0.1 and 0.01 mm, and ten
-  published supplier files (`data/cad-import-corpus`): nine against their
-  makers' own STL meshes, the tenth refused for its rational domes. These ten
+  21 drawn solids of exactly known volume at 0.1 and 0.01 mm, and ten
+  published supplier files (`data/cad-import-corpus`) against their
+  makers' own STL meshes. These ten
   are simpler than most files: of 60 drawn at random from the same library
   (Adafruit_CAD_Parts, 27 December 2026), 45 move a part, 37 have rational
   spline faces, and only 13 have neither these nor any other spline face, void
