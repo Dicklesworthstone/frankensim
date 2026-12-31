@@ -10125,7 +10125,10 @@ added fields with `--json`.
   name the refusal lists the cards that have it and takes none. `part --material`
   finds the catalog in the same way. It needs no material state, so a property
   table (`FSMATPK`) serves as well as a card, and its refusals list only
-  materials with a density at room temperature.
+  materials with a density at room temperature. If the built-in cards of a name
+  state no density, a built-in density card of the same material is read with
+  them, and the answer names it. A word that several of these cards share, such
+  as `polyethylene`, is refused with each card and its density.
 - An assembly with a purely thermal part that is one steady conductance
   (`:fidelity (one-d-field 1)`) is run with `--analysis stationary` when the command
   line names no analysis: a run admits no other for that part.
@@ -10523,6 +10526,8 @@ flat face in it is refused (`cli-part-hold`), with the places of the largest
 faces across that axis. Density, Young's modulus and Poisson ratio come from
 the card, or from `--density`, `--young` and `--poisson`. A card that lacks
 one, and several cards that disagree, are refused (`cli-part-material`).
+`--poisson` alone stands for the ratio of the card, which may have none; the
+answer says so. Two values of a card that agree in four digits are one.
 
 `src/part_command/solid.rs` meshes the solid between the facets with
 `fs-mesh` at a chosen distance between points, raises it to ten-node

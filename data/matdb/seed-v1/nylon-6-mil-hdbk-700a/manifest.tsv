@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	nylon-6-mil-hdbk-700a
+redistribution	permitted	Work of the US Government (Department of Defense Handbook); retain handbook number, revision, table and page
+citation	MIL-HDBK-700A, Plastics, Department of Defense Handbook, 17 March 1975, Table II (Plastics properties chart), row 8 (specific gravity, ASTM D792), p. 67; https://everyspec.com/MIL-HDBK/MIL-HDBK-0700-0799/MIL_HDBK_700A_1835/
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	primary	properties.tsv	material-tsv-v1

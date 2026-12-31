@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	printed	Nylon type 6, unmodified	MIL-HDBK-700A Table II, specific gravity by ASTM D792	Printed 1.12 to 1.14. The card holds the middle of the range, and half its width as the uncertainty; specific gravity is taken as g/cm3.
+scalar	density	printed	density	1130	kg/m3	constant
+uncertainty	density	relative	0.0088	1	not-given	-
+validity	density	temperature	293	293	K

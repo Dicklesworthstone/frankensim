@@ -1,0 +1,12 @@
+frankensim.matdb-source.v1
+observation	weighed	Gray cast iron of 18 brake discs	Hydrostatic weighing, Table 4	Printed 7.111 to 7.192 g/cm3. Left out: 7.319 for one of the nine compositions, between neighbours of 7.143 and 7.117, which looks like a misprint of 7.139. The card holds the middle of the range over three grades (3.25 to 3.75 percent carbon, flake graphite, 93 to 95 percent pearlite), and half its width as the uncertainty. No temperature is stated; 293 K stands for room temperature.
+observation	ultrasound	Gray cast iron of 18 brake discs	Speeds of longitudinal and transverse ultrasound, Table 4	Printed 106.5 to 135 GPa by composition, and Poisson's ratios of 0.26 and 0.27. This is the stiffness at very small strain. The card holds the middle of the range over three grades (3.25 to 3.75 percent carbon, flake graphite, 93 to 95 percent pearlite), and half its width as the uncertainty. No temperature is stated; 293 K stands for room temperature.
+scalar	density	weighed	density	7151.5	kg/m3	constant
+uncertainty	density	relative	0.0057	1	not-given	-
+validity	density	temperature	293	293	K
+scalar	young-modulus	ultrasound	young_modulus	120.75	GPa	constant
+uncertainty	young-modulus	relative	0.118	1	not-given	-
+validity	young-modulus	temperature	293	293	K
+scalar	poisson-ratio	ultrasound	poisson_ratio	0.265	1	constant
+uncertainty	poisson-ratio	relative	0.0189	1	not-given	-
+validity	poisson-ratio	temperature	293	293	K

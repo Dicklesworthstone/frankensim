@@ -1,0 +1,16 @@
+frankensim.matdb-source.v1
+observation	weighed	SAE 1020 steel, one cold-drawn bar of 1 inch diameter	Mass and dimensions of 18 specimens cut from the bar, set I	Average 7.851 g/cm3 with a standard deviation of 0.002 g/cm3 over the specimens. That is how far the pieces of one bar differ, not how far bars do. The paper names no temperature; 293 K stands for room temperature.
+observation	resonance	SAE 1020 steel, one cold-drawn bar of 1 inch diameter	Longitudinal resonance of the bars, and torsional resonance for the shear modulus, Table 4	The stiffness at very small strain. The paper states no uncertainty for the moduli. The paper names no temperature; 293 K stands for room temperature.
+observation	poisson	SAE 1020 steel, one cold-drawn bar of 1 inch diameter	Table 4: from Young's and the shear modulus, and from how the speed of sound depends on the diameter	The two ways gave 0.269 and 0.292. The card holds the middle, and half the difference as the uncertainty. The paper names no temperature; 293 K stands for room temperature.
+scalar	density	weighed	density	7851	kg/m3	constant
+uncertainty	density	relative	0.000255	1	not-given	-
+validity	density	temperature	293	293	K
+scalar	young-modulus	resonance	young_modulus	208.4	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	293	293	K
+scalar	shear-modulus	resonance	shear_modulus	82.09	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	293	293	K
+scalar	poisson-ratio	poisson	poisson_ratio	0.2805	1	constant
+uncertainty	poisson-ratio	relative	0.041	1	not-given	-
+validity	poisson-ratio	temperature	293	293	K

@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	printed	ABS, unfilled extrusion and molding grades without flame retardant	MIL-HDBK-700A Table II, specific gravity by ASTM D792	Printed 1.01 to 1.08. That spans four columns: extrusion 1.02 to 1.06, high impact 1.01 to 1.04, high heat resistant 1.05 to 1.08, medium impact 1.03 to 1.06. The card holds the middle of the range, and half its width as the uncertainty; specific gravity is taken as g/cm3.
+scalar	density	printed	density	1045	kg/m3	constant
+uncertainty	density	relative	0.0335	1	not-given	-
+validity	density	temperature	293	293	K

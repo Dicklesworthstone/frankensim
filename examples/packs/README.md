@@ -225,3 +225,56 @@ cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/lead-pure-ho-1972
 cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/silicon-high-purity-thermal-reference/manifest.tsv \
   --material-state "High-purity silicon" solid crystalline 0 --out silicon-high-purity.fsmcdpk
 ```
+
+## Cards that `frankensim part` weighs with
+
+`frankensim part --material <name>` takes these for materials whose card above says how they conduct and not what they
+weigh, and for a few names that no other card has. Each is the card or property table of the same name in
+`data/matdb/seed-v1`, as `scripts/release/build_catalog.py` packs it. `gray-cast-iron-brake-disc-zyska-2024.fsmcdpk`
+(Zyska and others 2024, Table 4, CC BY 4.0; state `"Gray (grey) cast iron" cast pearlitic 0`), `steel-4140-mil-hdbk-5j.fsmcdpk` and
+`steel-4340-mil-hdbk-5j.fsmcdpk` (MIL-HDBK-5J, Table 2.3.1.0(g2), public domain) also serve brackets; the states of the steels
+are `"Alloy steel AISI 4140" wrought quenched-and-tempered 0` and the same with 4340. So does `steel-1020-cold-drawn-nbs-1960.fsmcdpk`
+(Spinner, Reichard and Tefft 1960, Table 4, public domain; state `"Carbon steel SAE (AISI) 1020" wrought cold-drawn 0`).
+
+| Name | Card | Density, kg/m3 | Its uncertainty | Licence |
+| --- | --- | ---: | --- | --- |
+| `ABS` | `abs-mil-hdbk-700a.fsmcdpk` | 1045 | 3.4 percent | public domain |
+| `PETG` | `formfutura-petg-a1-plate.fsmcdpk` | 1270 | not stated | CC BY 4.0 |
+| `PLA` | `bambu-pla-basic-a1-plate.fsmcdpk` | 1240 | not stated | CC BY 4.0 |
+| `PTFE` | `ptfe-mil-hdbk-700a.fsmcdpk` | 2170 | 1.4 percent | public domain |
+| `acetal` | `acetal-delrin-nasa-cr-71897.fsmcdpk` | 1430 | 0.8 percent | NASA: public use permitted |
+| `acrylic` | `acrylic-plexiglas-nasa-cr-71897.fsmcdpk` | 1190 | 0.8 percent | NASA: public use permitted |
+| `high density polyethylene` | `polyethylene-hdpe-alathon-nasa-cr-71897.fsmcdpk` | 950 | 0.8 percent | NASA: public use permitted |
+| `low density polyethylene` | `polyethylene-low-density-mil-hdbk-700a.fsmcdpk` | 917.5 | 0.8 percent | public domain |
+| `natural rubber` | `natural-rubber-density-nist-srd81.fsmcdpk` | 976.5 | 2.9 percent | numbers with their citation; no licence |
+| `nylon 6` | `nylon-6-mil-hdbk-700a.fsmcdpk` | 1130 | 0.9 percent | public domain |
+| `nylon 66` | `nylon-101-nasa-cr-71897.fsmcdpk` | 1120 | 0.8 percent | NASA: public use permitted |
+| `polypropylene` | `polypropylene-dow-nasa-cr-71897.fsmcdpk` | 902 | 0.8 percent | NASA: public use permitted |
+| `polystyrene` | `polystyrene-styron-nasa-cr-71897.fsmcdpk` | 1050 | 0.8 percent | NASA: public use permitted |
+| `rigid PVC` | `pvc-rigid-boltaron-6200-nasa-cr-71897.fsmcdpk` | 1430 | 0.8 percent | NASA: public use permitted |
+| `unfilled epoxy` | `epoxy-cast-unfilled-mil-hdbk-700a.fsmcdpk` | 1255 | 11.6 percent | public domain |
+| `aluminum 206-T6` | `aluminum-206-t6-cast-ornl-2017.fsmcdpk` | 2760 | not stated | numbers with their citation; no licence |
+| `aluminum 319-T7` | `aluminum-319-t7-cast-ornl-2017.fsmcdpk` | 2760 | not stated | numbers with their citation; no licence |
+| `aluminum 356-T6` | `aluminum-356-t6-cast-mil-hdbk-5j.fsmcdpk` | 2685 | not stated | public domain |
+| `aluminum A356-T6` | `aluminum-a356-t6-cast-mil-hdbk-5j.fsmcdpk` | 2685 | not stated | public domain |
+| `mild steel` | `steel-structural-nist-ncstar-1-3d.fsmcdpk` | 7860 | not stated | public domain |
+| `phosphor bronze C51000` | `phosphor-bronze-c51000-wrought-mil-hdbk-698a.fsmcdpk` | 8858 | not stated | public domain |
+| `pure aluminum` | `aluminum-pure-nbs-c447.fsmcdpk` | 2700 | not stated | public domain |
+| `pure copper` | `copper-pure-nbs-c447.fsmcdpk` | 8960 | not stated | public domain |
+| `pure titanium` | `titanium-nbs-c447-table-67.fsmcdpk` | 4540 | not stated | public domain |
+| `gold` | `gold-pure-nbs-c447.fsmcdpk` | 19300 | not stated | public domain |
+| `lead` | `lead-pure-nbs-c447.fsmcdpk` | 11340 | not stated | public domain |
+| `silver` | `silver-nbs-c447-table-67.fsmcdpk` | 10490 | not stated | public domain |
+| `tin` | `tin-pure-nbs-c447.fsmcdpk` | 7300 | not stated | public domain |
+| `tungsten` | `tungsten-nbs-c447-table-67.fsmcdpk` | 19300 | not stated | public domain |
+| `zinc` | `zinc-pure-nbs-c447.fsmcdpk` | 7140 | not stated | public domain |
+| `Douglas fir` | `douglas-fir-coast-fpl-gtr282.fsmcdpk` | 537.6 | not stated | public domain |
+| `red oak` | `oak-northern-red-fpl-gtr282.fsmcdpk` | 705.6 | not stated | public domain |
+| `southern pine` | `pine-loblolly-fpl-gtr282.fsmcdpk` | 571.2 | not stated | public domain |
+| `spruce` | `spruce-white-fpl-gtr282.fsmcdpk` | 403.2 | not stated | public domain |
+| `sugar maple` | `maple-sugar-fpl-gtr282.fsmcdpk` | 705.6 | not stated | public domain |
+| `western red cedar` | `cedar-western-red-fpl-gtr282.fsmcdpk` | 358.4 | not stated | public domain |
+| `white oak` | `oak-white-fpl-gtr282.fsmcdpk` | 761.6 | not stated | public domain |
+| `white pine` | `pine-eastern-white-fpl-gtr282.fsmcdpk` | 392.0 | not stated | public domain |
+| `yellow poplar` | `yellow-poplar-fpl-gtr282.fsmcdpk` | 470.4 | not stated | public domain |
+| `borosilicate glass` | `glass-borosilicate-duran-ntrs-19860021558.fsmcdpk` | 2230 | not stated | NASA: public use permitted |

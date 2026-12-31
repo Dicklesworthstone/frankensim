@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	printed	White spruce, clear wood at 12 percent moisture content	FPL-GTR-282 Table 5-3a, 12% row	Specific gravity 0.36 is ovendry mass over volume at 12% moisture, so the density is 1000 * 0.36 * 1.12. A species average; wood of one species varies widely.
+scalar	density	printed	density	403.2	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	moisture_content	12	12	%

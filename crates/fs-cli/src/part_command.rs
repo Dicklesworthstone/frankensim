@@ -34,7 +34,7 @@ use vibration::Mode;
 
 pub(crate) const USAGE: &str = "frankensim part <file.step> [--only <part of an assembly>] [--material <card> | --density <value>] [--wall <length>] [--hold \
                                 <z=min | \"x=0, x=80\" | nothing> [--frequencies <1 to 20>] [--load <\"200 N along -z on x=max\">] \
-                                [--young <value> --poisson <ratio>]], or with an STL file and its `--unit <um|mm|cm|m|inch>`";
+                                [[--young <value>] --poisson <ratio>]], or with an STL file and its `--unit <um|mm|cm|m|inch>`";
 const NO_CLAIM: &str = "These numbers belong to the facets in the file. A curved face is only as exact as its facets, a surface \
                         that cuts through itself is not noticed, and a wall may be thinner between the places looked at";
 const NO_CLAIM_STEP: &str = "These numbers belong to facets laid on the faces of the solids in the file. Loose surfaces are left \
@@ -148,8 +148,10 @@ struct Request<'a> {
     /// How many frequencies are asked for.
     frequencies: Option<usize>,
     load: Option<&'a str>,
-    /// Young's modulus [Pa] and the Poisson ratio.
-    elastic: Option<(f64, f64)>,
+    /// Young's modulus [Pa]. It comes with a Poisson ratio.
+    young: Option<f64>,
+    /// The Poisson ratio, alone if a card brings the modulus.
+    poisson: Option<f64>,
 }
 
 /// How stiff the material is.
@@ -158,7 +160,10 @@ struct Elastic {
     /// The lowest and the highest modulus the source allows for.
     range: Option<(f64, f64)>,
     poisson: f64,
+    /// The card, or `None` for numbers on the command line.
     card: Option<String>,
+    /// The card gives the modulus, and the command line the Poisson ratio.
+    own_ratio: bool,
 }
 
 /// A plane: the axis, and the coordinate in the unit of the file.
@@ -266,22 +271,25 @@ fn parse(args: &[OsString]) -> Result<Request<'_>, String> {
             Err(why) => Err(why),
         })
         .transpose()?;
-    let elastic = match (young, poisson) {
-        (None, None) => None,
-        (Some(young), Some(poisson)) => {
-            let modulus = find::si(young, Stress::DIMS)?;
-            if !(modulus > 0.0 && modulus.is_finite()) {
-                return Err(format!("`{young}` is no stiffness; write it as `70 GPa`"));
-            }
-            let ratio = poisson.parse::<f64>().ok();
+    if young.is_some() && poisson.is_none() {
+        return Err("`--young` needs `--poisson` beside it".into());
+    }
+    let young = young
+        .map(|text| match find::si(text, Stress::DIMS) {
+            Ok(value) if value > 0.0 && value.is_finite() => Ok(value),
+            Ok(_) => Err(format!("`{text}` is no stiffness; write it as `70 GPa`")),
+            Err(why) => Err(why),
+        })
+        .transpose()?;
+    let poisson = poisson
+        .map(|text| {
+            let ratio = text.parse::<f64>().ok();
             let ratio = ratio.filter(|ratio| (0.0..0.5).contains(ratio));
-            let ratio = ratio.ok_or_else(|| {
-                format!("`{poisson}` is no Poisson ratio of a solid; most lie between 0.2 and 0.45")
-            })?;
-            Some((modulus, ratio))
-        }
-        _ => return Err("`--young` and `--poisson` go together".into()),
-    };
+            ratio.ok_or_else(|| {
+                format!("`{text}` is no Poisson ratio of a solid; most lie between 0.2 and 0.45")
+            })
+        })
+        .transpose()?;
     let frequencies = frequencies
         .map(|text| {
             let wanted = text.parse::<usize>().ok();
@@ -314,10 +322,10 @@ fn parse(args: &[OsString]) -> Result<Request<'_>, String> {
         }
         _ => {}
     }
-    if elastic.is_some() && !asks {
+    if poisson.is_some() && !asks {
         return Err("`--young` and `--poisson` are for `--frequencies` and `--load`".into());
     }
-    if asks && material.is_none() && (density.is_none() || elastic.is_none()) {
+    if asks && material.is_none() && (density.is_none() || young.is_none()) {
         return Err(
             "the answer depends on the material: add `--material <card>`, or `--density`, `--young` and `--poisson`"
                 .into(),
@@ -333,7 +341,8 @@ fn parse(args: &[OsString]) -> Result<Request<'_>, String> {
         hold,
         frequencies,
         load,
-        elastic,
+        young,
+        poisson,
     })
 }
 
@@ -700,24 +709,49 @@ fn cards_of(name: &str, file: &Path, own: &str) -> Result<Vec<(String, CatalogPa
     Ok(cards)
 }
 
-/// How stiff a card says its material is at room temperature. Cards that disagree leave the choice to the reader.
-fn elastic_of(name: &str, file: &Path) -> Result<Elastic, Refused> {
+/// Adds a value unless one that prints alike is there: a card may give a number and again a curve through it. Of two such
+/// the one with an uncertainty stays. `of` tells the value, and whether it has an uncertainty.
+fn keep<T>(kept: &mut Vec<T>, new: T, of: impl Fn(&T) -> (f64, bool)) {
+    let alike = |known: &&mut T| figure(of(known).0) == figure(of(&new).0);
+    match kept.iter_mut().find(alike) {
+        Some(known) if !of(known).1 => *known = new,
+        Some(_) => {}
+        None => kept.push(new),
+    }
+}
+
+/// How stiff a card says its material is at room temperature. Cards that disagree leave the choice to the reader. A Poisson
+/// ratio on the command line stands for that of the card, which may have none.
+fn elastic_of(name: &str, file: &Path, ratio: Option<f64>) -> Result<Elastic, Refused> {
     let own = "give the stiffness itself, such as `--young \"70 GPa\" --poisson 0.33`";
     let (mut found, mut lacks) = (Vec::<Elastic>::new(), Vec::new());
+    let mut ratio_alone = false;
     for (card, pack) in cards_of(name, file, own)? {
         let Some(claims) = pack.claims_pack() else {
             continue;
         };
         let given = |name, dims| -> Vec<PropertySample> {
-            let stated = find::in_a_room(claims.claims(), name, dims);
-            stated.into_iter().map(|(sample, _)| sample).collect()
+            let mut kept = Vec::new();
+            for (sample, _) in find::in_a_room(claims.claims(), name, dims) {
+                keep(&mut kept, sample, |sample| {
+                    (sample.value, find::stated_range(sample).is_some())
+                });
+            }
+            kept
         };
         let young = given("young-modulus", Stress::DIMS);
-        let poisson = given("poisson-ratio", Dimensionless::DIMS);
+        let poisson = match ratio {
+            Some(ratio) => vec![ratio],
+            None => given("poisson-ratio", Dimensionless::DIMS)
+                .iter()
+                .map(|sample| sample.value)
+                .collect(),
+        };
         let (young, poisson) = match (young.as_slice(), poisson.as_slice()) {
-            ([young], [poisson]) => (young, poisson),
+            ([young], &[poisson]) => (young, poisson),
             (young, poisson) => {
                 let (n, of) = if young.len() == 1 {
+                    ratio_alone = true;
                     (poisson.len(), "Poisson ratio")
                 } else {
                     (young.len(), "Young's modulus for every direction")
@@ -729,20 +763,28 @@ fn elastic_of(name: &str, file: &Path) -> Result<Elastic, Refused> {
         };
         let same = |known: &Elastic| {
             known.modulus.to_bits() == young.value.to_bits()
-                && known.poisson.to_bits() == poisson.value.to_bits()
+                && known.poisson.to_bits() == poisson.to_bits()
         };
         if !found.iter().any(same) {
             found.push(Elastic {
                 modulus: young.value,
                 range: find::stated_range(young),
-                poisson: poisson.value,
+                poisson,
                 card: Some(card),
+                own_ratio: ratio.is_some(),
             });
         }
     }
     match found.len() {
         1 => Ok(found.remove(0)),
-        0 => Err(material_refused(lacks.join("; "), own.to_owned())),
+        0 => {
+            let fix = if ratio_alone {
+                format!("give the ratio, such as `--poisson 0.35`, or {}", &own[5..])
+            } else {
+                own.to_owned()
+            };
+            Err(material_refused(lacks.join("; "), fix))
+        }
         _ => {
             let words = found.iter().map(|one| {
                 let card = one.card.as_deref().unwrap_or_default();
@@ -1151,11 +1193,7 @@ fn density_of(name: &str, file: &Path) -> Result<Density, Refused> {
         for (sample, conditions) in
             find::in_a_room(claims.claims(), "density", fs_qty::Density::DIMS)
         {
-            if sample.value <= 0.0
-                || found
-                    .iter()
-                    .any(|(known, _)| known.si.to_bits() == sample.value.to_bits())
-            {
+            if sample.value <= 0.0 {
                 continue;
             }
             let mut words = format!("{} kg/m^3 ({card}", figure(sample.value));
@@ -1168,7 +1206,9 @@ fn density_of(name: &str, file: &Path) -> Result<Density, Refused> {
                 range: find::stated_range(&sample),
                 card: Some(card.clone()),
             };
-            found.push((density, words));
+            keep(&mut found, (density, words), |(density, _)| {
+                (density.si, density.range.is_some())
+            });
         }
     }
     match found.len() {
@@ -1260,15 +1300,16 @@ fn answer(args: &[OsString], points: f64) -> Result<Answer, Refused> {
             loop {
                 let body = coarse.as_ref().map_or(&part, |(part, _)| part);
                 let loads = request.load.map(|text| loads_in(text, unit, &body.soup));
-                let elastic = match (request.elastic, request.material) {
-                    (Some((modulus, poisson)), _) => Elastic {
+                let elastic = match (request.young, request.poisson, request.material) {
+                    (Some(modulus), Some(poisson), _) => Elastic {
                         modulus,
                         range: None,
                         poisson,
                         card: None,
+                        own_ratio: false,
                     },
-                    (None, Some(name)) => elastic_of(name, request.file)?,
-                    (None, None) => return Err(usage("it needs a stiffness".to_owned())),
+                    (_, ratio, Some(name)) => elastic_of(name, request.file, ratio)?,
+                    _ => return Err(usage("it needs a stiffness".to_owned())),
                 };
                 let asks = Asks {
                     planes: planes_in(hold, unit, &body.soup).map_err(usage)?,
@@ -1586,15 +1627,17 @@ impl Held {
         }
         self.modes_text(out, part, unit);
         let elastic = &self.elastic;
-        let _ = write!(
-            out,
-            "  stiffness      {} GPa, Poisson ratio {}",
-            figure(1e-9 * elastic.modulus),
-            figure(elastic.poisson)
-        );
+        let (modulus, ratio) = (figure(1e-9 * elastic.modulus), figure(elastic.poisson));
+        let _ = write!(out, "  stiffness      {modulus} GPa");
         let _ = match &elastic.card {
-            Some(card) => writeln!(out, " from {card}"),
-            None => writeln!(out),
+            Some(card) if elastic.own_ratio => {
+                writeln!(
+                    out,
+                    " from {card}, with the Poisson ratio {ratio} given here"
+                )
+            }
+            Some(card) => writeln!(out, ", Poisson ratio {ratio} from {card}"),
+            None => writeln!(out, ", Poisson ratio {ratio}"),
         };
         if let Some((low, high)) = self.spread(density) {
             let _ = writeln!(
@@ -2200,7 +2243,7 @@ mod tests {
         }
     }
 
-    /// The built-in mild steel says how it conducts, not what it weighs. Of the catalog's cards only one that weighs is offered,
+    /// The built-in mineral wool says how it conducts, not what it weighs. Of the catalog's cards only one that weighs is offered,
     /// and a property table without a material state weighs as well as a card.
     #[test]
     fn a_card_without_a_density_names_those_of_the_catalog_that_have_one() {
@@ -2209,11 +2252,11 @@ mod tests {
         std::fs::create_dir_all(folder.join("catalog")).unwrap();
         for (name, bytes) in [
             (
-                "steel-mild-heavy",
+                "mineral-wool-heavy",
                 &include_bytes!("../../../examples/packs/steel-1025-mil-hdbk-5j.fsmcdpk")[..],
             ),
             (
-                "steel-mild-light",
+                "mineral-wool-light",
                 &include_bytes!(
                     "../../../examples/packs/steel-mild-carbon-structural-a36-nist-ncstar-1-3.fsmcdpk"
                 )[..],
@@ -2229,11 +2272,10 @@ mod tests {
         let table = steel.claims_pack().to_bytes();
         std::fs::write(folder.join("catalog/ebony-table.fsmcdpk"), table).unwrap();
         let part = folder.join("part.stl");
-        let why = density_of("mild steel", &part).err().unwrap();
-        let offer =
-            "the catalog has `steel-mild-heavy`: write the whole name of the one you mean; or give";
+        let why = density_of("mineral wool", &part).err().unwrap();
+        let offer = "the catalog has `mineral-wool-heavy`: write the whole name of the one you mean; or give";
         assert!(why.fix.starts_with(offer), "{}", why.fix);
-        close(density_of("steel mild heavy", &part).unwrap().si, 7861.0);
+        close(density_of("mineral wool heavy", &part).unwrap().si, 7861.0);
         close(density_of("ebony table", &part).unwrap().si, 7861.0);
         let part_of_a_name = |name| density_of(name, &part).err().unwrap();
         let ebony = part_of_a_name("ebony");
@@ -2241,11 +2283,98 @@ mod tests {
         assert!(ebony.fix.contains("has `ebony-table`"), "{}", ebony.fix);
         let light = part_of_a_name("light");
         assert_eq!(light.what, "no card is called `light`");
-        assert!(!light.fix.contains("steel-mild-light"), "{}", light.fix);
+        assert!(!light.fix.contains("mineral-wool-light"), "{}", light.fix);
         assert!(!light.fix.contains("corkboard"), "{}", light.fix);
         std::fs::remove_dir_all(&folder).unwrap();
-        let alone = density_of("mild steel", &part).err().unwrap();
+        let alone = density_of("mineral wool", &part).err().unwrap();
         assert!(alone.fix.starts_with("give the density"), "{}", alone.fix);
+    }
+
+    /// A number at 20 C and a curve from there on are one density and one stiffness. A number that prints otherwise is a second.
+    #[test]
+    fn a_number_and_a_curve_through_it_are_one_value() {
+        let folder =
+            std::env::temp_dir().join(format!("frankensim-part-twice-{}", std::process::id()));
+        for (name, at_20_c) in [("twice", "3.984"), ("two", "3.9")] {
+            let source = folder.join(name);
+            std::fs::create_dir_all(&source).unwrap();
+            let manifest = format!(
+                "frankensim.matdb-manifest.v1\npack_id\t{name}\nmaterial\t{name}\tsolid\tas supplied\n\
+                 redistribution\tprivate\town use\ncitation\tinvented for this test\nlicense\tprivate\n\
+                 source\tprimary\tproperties.tsv\tmaterial-tsv-v1\n"
+            );
+            let properties = format!(
+                "frankensim.matdb-source.v1\nobservation\tseen\t{name}\tinvented\troom temperature\n\
+                 scalar\tone\tseen\tdensity\t{at_20_c}\tg/cm3\tconstant\n\
+                 uncertainty\tone\tabsolute\t0.002\tg/cm3\tnot-given\t-\n\
+                 validity\tone\ttemperature\t290\t310\tK\n\
+                 curve\tall\tseen\tdensity\ttemperature\tK\tg/cm3\t290:3.984,770:3.943\tlinear\n\
+                 uncertainty\tall\tunstated\t-\t-\t-\t-\nvalidity\tall\ttemperature\t290\t770\tK\n\
+                 curve\tstiff\tseen\tyoung_modulus\ttemperature\tK\tGPa\t293:416,770:390\tlinear\n\
+                 uncertainty\tstiff\tunstated\t-\t-\t-\t-\nvalidity\tstiff\ttemperature\t293\t770\tK\n\
+                 scalar\te\tseen\tyoung_modulus\t416\tGPa\tconstant\nuncertainty\te\tunstated\t-\t-\t-\t-\n\
+                 validity\te\ttemperature\t290\t310\tK\n\
+                 scalar\tnu\tseen\tpoisson_ratio\t0.231\t1\tconstant\nuncertainty\tnu\tunstated\t-\t-\t-\t-\n\
+                 validity\tnu\ttemperature\t290\t310\tK\n"
+            );
+            std::fs::write(source.join("manifest.tsv"), manifest).unwrap();
+            std::fs::write(source.join("properties.tsv"), properties).unwrap();
+            let card = folder.join(format!("{name}.fsmcdpk"));
+            if let Err(why) = fs_matdb::compiler::own::compile_folder(&source, Some(&card)) {
+                panic!("{name}: {why}");
+            }
+        }
+        let part = folder.join("part.stl");
+        let once = density_of("twice", &part).unwrap_or_else(|why| panic!("{}", why.what));
+        close(once.si, 3984.0);
+        let (low, high) = once.range.unwrap();
+        close(low, 3982.0);
+        close(high, 3986.0);
+        let stiff = elastic_of("twice", &part, None).unwrap_or_else(|why| panic!("{}", why.what));
+        assert_eq!(figure(1e-9 * stiff.modulus), "416");
+        close(stiff.poisson, 0.231);
+        assert!(!stiff.own_ratio);
+        let two = density_of("two", &part).err().unwrap();
+        assert!(
+            two.what.contains("more than one density: 3") && two.what.contains("3900 kg/m^3"),
+            "{}",
+            two.what
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Every name that `part` offers has one density. A word that two kinds share asks which one is meant.
+    #[test]
+    fn every_built_in_name_can_be_weighed() {
+        let of = |name: &str| density_of(name, Path::new("part.stl"));
+        for name in crate::short_form::weighed() {
+            let density = of(name).unwrap_or_else(|why| panic!("{name}: {}", why.what));
+            assert!((90.0..20_000.0).contains(&density.si), "{name}");
+        }
+        for (name, density) in [
+            ("ABS", 1045.0),
+            ("PLA", 1240.0),
+            ("PMMA", 1190.0),
+            ("Delrin", 1430.0),
+            ("Teflon", 2170.0),
+            ("mild steel", 7860.0),
+            ("A36", 7860.0),
+            ("AISI 4140", 7833.0),
+            ("steel 1020", 7851.0),
+            ("lead", 11_340.0),
+            ("red oak", 705.6),
+        ] {
+            let found = of(name).unwrap_or_else(|why| panic!("{name}: {}", why.what));
+            close(found.si, density);
+        }
+        let (low, high) = of("PTFE").unwrap().range.unwrap();
+        close(low, 2170.0 * (1.0 - 0.0138));
+        close(high, 2170.0 * (1.0 + 0.0138));
+        let both = of("polyethylene").err().unwrap().what;
+        assert!(both.contains("more than one density"), "{both}");
+        for card in ["polyethylene-low-density", "polyethylene-hdpe"] {
+            assert!(both.contains(card), "{both}");
+        }
     }
 
     /// A triangular block with legs of 30 mm, 20 mm deep. Beside its two edges of 45 degrees every way through is short, the
@@ -2663,15 +2792,15 @@ mod tests {
         let times = strength.f64_field("times_this_load").unwrap();
         assert!((10.0..31.0).contains(&times), "{times}");
 
-        let mild = ask(&[
+        let quartz = ask(&[
             "--material",
-            "mild steel",
+            "fused quartz",
             "--load",
             "600 N along x on x=max",
         ]);
-        let mild = mild.err().unwrap();
-        assert!(mild.what.contains("states no density"), "{}", mild.what);
-        assert!(mild.fix.contains("steel 1025"), "{}", mild.fix);
+        let quartz = quartz.err().unwrap();
+        assert!(quartz.what.contains("states no density"), "{}", quartz.what);
+        assert!(quartz.fix.contains("steel 1025"), "{}", quartz.fix);
 
         let json = JsonValue::parse(&aluminum.json()).unwrap();
         let load = json.get("held").unwrap().get("load").unwrap();
@@ -2730,11 +2859,11 @@ mod tests {
         }
     }
 
-    /// A card brings density, stiffness and Poisson ratio together, and a card without a stiffness is named.
+    /// A card brings density, stiffness and Poisson ratio together. NASA's acrylic has no ratio: that number alone is asked for.
     #[test]
     fn a_card_gives_the_stiffness_or_is_refused() {
         let file = example("heatsink-fan/film/box.stl");
-        let ask = |card| {
+        let ask = |card, more: &[&str]| {
             let words = [
                 "--unit",
                 "mm",
@@ -2745,9 +2874,26 @@ mod tests {
                 "--frequencies",
                 "1",
             ];
-            asked(&[&[file.as_str()], &words[..]].concat())
+            asked(&[&[file.as_str()], &words[..], more].concat())
         };
-        let aluminum = ask("aluminum 6061-T6").unwrap();
+        let why = ask("acrylic", &[]).err().unwrap();
+        assert!(
+            why.fix
+                .starts_with("give the ratio, such as `--poisson 0.35`, or the stiffness itself"),
+            "{}",
+            why.fix
+        );
+        let acrylic = ask("acrylic", &["--poisson", "0.37"]).unwrap();
+        let elastic = &acrylic.held.as_ref().unwrap().elastic;
+        assert!((2e9..4e9).contains(&elastic.modulus));
+        close(elastic.poisson, 0.37);
+        let page = acrylic.text();
+        let said =
+            "GPa from acrylic-plexiglas-nasa-cr-71897, with the Poisson ratio 0.37 given here";
+        assert!(page.contains(said), "{page}");
+        let why = ask("acrylic", &["--young", "3 GPa"]).err().unwrap();
+        assert!(why.what.contains("needs `--poisson`"), "{}", why.what);
+        let aluminum = ask("aluminum 6061-T6", &[]).unwrap();
         let held = aluminum.held.as_ref().unwrap();
         assert!((66e9..72e9).contains(&held.elastic.modulus));
         assert!((0.32..0.34).contains(&held.elastic.poisson));

@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	printed	silver (elemental)	NBS Circular C447 Table 67, density at 20 C	Printed 10.49 g/cm3 at 20 C; no uncertainty is printed.
+scalar	density	printed	density	10490	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293	293	K

@@ -144,6 +144,12 @@ that is the case: give such an edge the radius it has in the real part.
 that depends on how hard the metal was rolled. The PLA is one print of 90 % infill, pulled along its layers. Across
 them a print is weaker, and no number says by how much.
 
+For the weight alone more names will do: plastics (`ABS`, `PLA`, `PETG`, `PTFE`, `acetal`, `acrylic`, `nylon 6`, `rigid PVC`,
+`polypropylene`, `high density polyethylene`), `mild steel`, `steel 1020`, `steel 4140`, `gray cast iron`, cast aluminum, pure metals and woods. Where a
+handbook prints a range, the answer gives the range of the weight. `--material x` lists every name.
+`acrylic`, `rigid PVC`, `polypropylene` and `high density polyethylene` also bend and ring once you add their Poisson
+ratio, which their source does not give: `--poisson 0.37`.
+
 A STEP file may hold a whole assembly. The answer then names its parts, and `--only` looks at one of them:
 
 ```sh

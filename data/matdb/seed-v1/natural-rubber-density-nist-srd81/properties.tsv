@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	printed	Pure gum rubber sheet, commercial	The stated densities of the 47 rows of data behind the card natural-rubber-gum-nist-srd81	The rows range from 948 to 1005 kg/m3. The card holds the middle of the range, and half its width as the uncertainty.
+scalar	density	printed	density	976.5	kg/m3	constant
+uncertainty	density	relative	0.0292	1	not-given	-
+validity	density	temperature	293	293	K

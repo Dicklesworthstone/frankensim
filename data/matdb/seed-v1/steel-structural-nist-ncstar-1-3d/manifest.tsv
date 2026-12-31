@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	steel-structural-nist-ncstar-1-3d
+redistribution	permitted	Work of the US Government (National Institute of Standards and Technology); retain report number, authors and page
+citation	W. E. Luecke et al., Mechanical Properties of Structural Steels, NIST NCSTAR 1-3D, September 2005, Appendix E, Eq. E-3, p. 286; https://nvlpubs.nist.gov/nistpubs/Legacy/NCSTAR/ncstar1-3d.pdf
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	primary	properties.tsv	material-tsv-v1

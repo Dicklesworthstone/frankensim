@@ -698,6 +698,44 @@ const STIFF: &[BuiltIn] = &[
         ),
     },
     BuiltIn {
+        name: "gray cast iron",
+        file: "gray-cast-iron-brake-disc-zyska-2024.fsmcdpk",
+        bytes: include_bytes!(
+            "../../../../examples/packs/gray-cast-iron-brake-disc-zyska-2024.fsmcdpk"
+        ),
+        tolerance: (
+            0.0,
+            "Zyska and others (2024), Table 4, which gives stiffness and weight and no conductivity",
+        ),
+    },
+    BuiltIn {
+        name: "steel 1020",
+        file: "steel-1020-cold-drawn-nbs-1960.fsmcdpk",
+        bytes: include_bytes!("../../../../examples/packs/steel-1020-cold-drawn-nbs-1960.fsmcdpk"),
+        tolerance: (
+            0.0,
+            "measured by resonance on one cold-drawn bar at the National Bureau of Standards in 1960, without an uncertainty",
+        ),
+    },
+    BuiltIn {
+        name: "steel 4140",
+        file: "steel-4140-mil-hdbk-5j.fsmcdpk",
+        bytes: include_bytes!("../../../../examples/packs/steel-4140-mil-hdbk-5j.fsmcdpk"),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-5J Table 2.3.1.0(g2) for quenched and tempered steel, typical values without an uncertainty",
+        ),
+    },
+    BuiltIn {
+        name: "steel 4340",
+        file: "steel-4340-mil-hdbk-5j.fsmcdpk",
+        bytes: include_bytes!("../../../../examples/packs/steel-4340-mil-hdbk-5j.fsmcdpk"),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-5J Table 2.3.1.0(g2) for quenched and tempered steel, typical values without an uncertainty",
+        ),
+    },
+    BuiltIn {
         name: "stainless 17-4PH H900",
         file: "stainless-17-4ph-h900-mil-hdbk-5j.fsmcdpk",
         bytes: include_bytes!(
@@ -751,6 +789,76 @@ const STIFF: &[BuiltIn] = &[
         ),
     },
 ];
+
+/// A material's name, and the file and content of a card with its density.
+type Weight = (&'static str, &'static str, &'static [u8]);
+
+macro_rules! weight {
+    ($name:literal, $card:literal) => {
+        (
+            $name,
+            concat!($card, ".fsmcdpk"),
+            include_bytes!(concat!("../../../../examples/packs/", $card, ".fsmcdpk")),
+        )
+    };
+}
+
+/// What a material weighs if its card in the lists above does not say so, under the same name. The other names are for `part`
+/// alone. Most of these are property tables without a material state.
+const WEIGHTS: &[Weight] = &[
+    weight!("ABS", "abs-mil-hdbk-700a"),
+    weight!("PETG", "formfutura-petg-a1-plate"),
+    weight!("PLA", "bambu-pla-basic-a1-plate"),
+    weight!("PTFE", "ptfe-mil-hdbk-700a"),
+    weight!("acetal", "acetal-delrin-nasa-cr-71897"),
+    weight!("acrylic", "acrylic-plexiglas-nasa-cr-71897"),
+    weight!(
+        "high density polyethylene",
+        "polyethylene-hdpe-alathon-nasa-cr-71897"
+    ),
+    weight!(
+        "low density polyethylene",
+        "polyethylene-low-density-mil-hdbk-700a"
+    ),
+    weight!("natural rubber", "natural-rubber-density-nist-srd81"),
+    weight!("nylon 6", "nylon-6-mil-hdbk-700a"),
+    weight!("nylon 66", "nylon-101-nasa-cr-71897"),
+    weight!("polypropylene", "polypropylene-dow-nasa-cr-71897"),
+    weight!("polystyrene", "polystyrene-styron-nasa-cr-71897"),
+    weight!("rigid PVC", "pvc-rigid-boltaron-6200-nasa-cr-71897"),
+    weight!("unfilled epoxy", "epoxy-cast-unfilled-mil-hdbk-700a"),
+    weight!("aluminum 206-T6", "aluminum-206-t6-cast-ornl-2017"),
+    weight!("aluminum 319-T7", "aluminum-319-t7-cast-ornl-2017"),
+    weight!("aluminum 356-T6", "aluminum-356-t6-cast-mil-hdbk-5j"),
+    weight!("aluminum A356-T6", "aluminum-a356-t6-cast-mil-hdbk-5j"),
+    weight!("mild steel", "steel-structural-nist-ncstar-1-3d"),
+    weight!(
+        "phosphor bronze C51000",
+        "phosphor-bronze-c51000-wrought-mil-hdbk-698a"
+    ),
+    weight!("pure aluminum", "aluminum-pure-nbs-c447"),
+    weight!("pure copper", "copper-pure-nbs-c447"),
+    weight!("pure titanium", "titanium-nbs-c447-table-67"),
+    weight!("gold", "gold-pure-nbs-c447"),
+    weight!("lead", "lead-pure-nbs-c447"),
+    weight!("silver", "silver-nbs-c447-table-67"),
+    weight!("tin", "tin-pure-nbs-c447"),
+    weight!("tungsten", "tungsten-nbs-c447-table-67"),
+    weight!("zinc", "zinc-pure-nbs-c447"),
+    weight!("Douglas fir", "douglas-fir-coast-fpl-gtr282"),
+    weight!("red oak", "oak-northern-red-fpl-gtr282"),
+    weight!("southern pine", "pine-loblolly-fpl-gtr282"),
+    weight!("spruce", "spruce-white-fpl-gtr282"),
+    weight!("sugar maple", "maple-sugar-fpl-gtr282"),
+    weight!("western red cedar", "cedar-western-red-fpl-gtr282"),
+    weight!("white oak", "oak-white-fpl-gtr282"),
+    weight!("white pine", "pine-eastern-white-fpl-gtr282"),
+    weight!("yellow poplar", "yellow-poplar-fpl-gtr282"),
+    weight!(
+        "borosilicate glass",
+        "glass-borosilicate-duran-ntrs-19860021558"
+    ),
+];
 const YOUNG: [&str; 2] = ["young-modulus", "young_modulus"];
 const POISSON: [&str; 2] = ["poisson-ratio", "poisson_ratio"];
 /// Where a card gives a range, its numbers are read at this temperature [K].
@@ -783,7 +891,7 @@ pub(super) fn stiffness(line: &Line, file: &Path) -> Result<Stiffness, Refused> 
     if let Some(own) = own_numbers(line, WRITE)? {
         return Ok(own);
     }
-    let cards = called(line, &line.rest, file, STIFF, false).map_err(|refused| Refused {
+    let cards = called(line, &line.rest, file, STIFF, None).map_err(|refused| Refused {
         fix: format!("{}; or give the numbers: `{WRITE}`", refused.fix),
         ..refused
     })?;
@@ -1370,7 +1478,7 @@ pub(super) fn find(
     span: (f64, f64),
     stated: &Stated,
 ) -> Result<Choice, Refused> {
-    let cards = called(line, name, file, BUILT_IN, false).map_err(|refused| Refused {
+    let cards = called(line, name, file, BUILT_IN, None).map_err(|refused| Refused {
         fix: format!("{}; or give its conductivity: `{OWN}`", refused.fix),
         ..refused
     })?;
@@ -1449,13 +1557,13 @@ type Called = Vec<(String, Vec<u8>, Option<(f64, &'static str)>)>;
 
 /// The built-in, nearby and installed material cards that `name` fits, each once. Without one, the card of the catalog with
 /// exactly this name. `to_weigh`: the card has to say how heavy its material is and nothing about its state, so a property
-/// table serves too, and a refusal names only what can be weighed.
+/// table serves too, and a refusal names only what can be weighed. The cards given with it are asked before the catalog.
 fn called(
     line: &Line,
     name: &str,
     file: &Path,
     shipped: &'static [BuiltIn],
-    to_weigh: bool,
+    to_weigh: Option<&[Weight]>,
 ) -> Result<Called, Refused> {
     // A heatsink has already consumed its optional conductivity tolerance.
     // Otherwise a trailing "3 %" can match the 3 in a card's file name.
@@ -1516,6 +1624,12 @@ fn called(
             found.push((name, bytes, tolerance));
         }
     }
+    if let Some(last) = to_weigh
+        && found.is_empty()
+        && unread.is_empty()
+    {
+        found.extend(weights(last, &wanted, &[]));
+    }
     // A card of the catalog is taken under its whole name only. One word of it may belong to another material.
     let mut catalog: Vec<String> = Vec::new();
     if found.is_empty() && unread.is_empty() {
@@ -1523,10 +1637,10 @@ fn called(
             let has = tokens(card);
             wanted.iter().all(|word| has.contains(word))
         };
-        for (card, bytes) in crate::beside::catalog_cards(file, to_weigh, fits) {
+        for (card, bytes) in crate::beside::catalog_cards(file, to_weigh.is_some(), fits) {
             let table = bytes.starts_with(b"FSMATPK\0");
             if tokens(&card) != wanted {
-                if !to_weigh || weighs(&card, &bytes) {
+                if to_weigh.is_none() || weighs(&card, &bytes) {
                     catalog.push(format!("`{}`", card.trim_end_matches(".fsmcdpk")));
                 }
             } else if !table && let Err(why) = admitted(&card, &bytes) {
@@ -1573,7 +1687,7 @@ fn called(
             format!("no card is called `{name}`"),
             format!(
                 "{whole}{meant}built in: {}. Put a card (.fsmcdpk) beside the file, in its `packs` or `../packs` folder, or in `materials` beside the program or under the working directory",
-                if to_weigh {
+                if to_weigh.is_some() {
                     weighed().join(", ")
                 } else {
                     built_in(shipped)
@@ -1596,6 +1710,16 @@ fn weighs(file: &str, bytes: &[u8]) -> bool {
     pack.ok().and_then(density).unwrap_or(false)
 }
 
+/// Those of `cards` that have all the words `wanted`, or one of the names `same`.
+fn weights(cards: &[Weight], wanted: &[String], same: &[&str]) -> Called {
+    let fits = |(name, file, _): &&Weight| {
+        let has = tokens(&format!("{name} {file}"));
+        same.contains(name) || wanted.iter().all(|word| has.contains(word))
+    };
+    let own = |(_, file, bytes): &Weight| ((*file).to_owned(), bytes.to_vec(), None);
+    cards.iter().filter(fits).map(own).collect()
+}
+
 /// The names of the built-in materials that a part can be weighed with.
 pub(crate) fn weighed() -> Vec<&'static str> {
     let mut names: Vec<&str> = Vec::new();
@@ -1604,6 +1728,7 @@ pub(crate) fn weighed() -> Vec<&'static str> {
             names.push(card.name);
         }
     }
+    names.extend(WEIGHTS.iter().map(|(name, ..)| *name));
     names
 }
 
@@ -1633,8 +1758,8 @@ pub(crate) fn weighed_in_catalog(name: &str, file: &Path) -> String {
 }
 
 /// The cards that a name on a command line fits, as a short file beside `file` would find them: file name and content. If none
-/// of them has a density, the built-in cards that say how stiff a material is are asked too: stainless 304 has one card for its
-/// conductivity and another for its weight. If there is none, what is wrong with the name and what to write instead.
+/// of them has a density, the built-in cards that say how stiff a material is are asked too, then `WEIGHTS`: stainless 304 has
+/// one card for its conductivity and another for its weight. If there is none, what is wrong with the name and what to write instead.
 pub(crate) fn cards_called(
     name: &str,
     file: &Path,
@@ -1644,9 +1769,11 @@ pub(crate) fn cards_called(
         key: "material".to_owned(),
         rest: name.to_owned(),
     };
-    let found = match called(&line, name, file, BUILT_IN, true) {
-        Ok(found) if found.iter().any(|(file, bytes, _)| weighs(file, bytes)) => found,
-        first => match (first, called(&line, name, file, STIFF, true)) {
+    let any_weighs = |found: &Called| (found.iter()).any(|(file, bytes, _)| weighs(file, bytes));
+    // `WEIGHTS` come last: `PLA` is there too, and the stiff card of printed PLA says more than its weight.
+    let mut found = match called(&line, name, file, BUILT_IN, Some(&[])) {
+        Ok(found) if any_weighs(&found) => found,
+        first => match (first, called(&line, name, file, STIFF, Some(WEIGHTS))) {
             (Ok(mut found), Ok(stiff)) => {
                 for card in stiff {
                     if !found.iter().any(|(_, bytes, _)| *bytes == card.1) {
@@ -1659,6 +1786,15 @@ pub(crate) fn cards_called(
             (Err(why), Err(_)) => return Err((why.what, why.fix)),
         },
     };
+    if !any_weighs(&found) {
+        let mut names = Vec::new();
+        for card in BUILT_IN.iter().chain(STIFF) {
+            if found.iter().any(|(file, ..)| file == card.file) {
+                names.push(card.name);
+            }
+        }
+        found.extend(weights(WEIGHTS, &tokens(name), &names));
+    }
     Ok(found
         .into_iter()
         .map(|(name, bytes, _)| (name, bytes))
@@ -2186,6 +2322,10 @@ mod tests {
         };
         for (names, gpa, poisson) in [
             (["steel 4130", "AISI 4130"], 199.95, 0.32),
+            (["steel 4140", "AISI 4140"], 199.9, 0.32),
+            (["steel 1020", "AISI 1020"], 208.4, 0.2805),
+            (["cast iron", "grey iron"], 120.75, 0.265),
+            (["steel 4340", "AISI 4340"], 199.9, 0.32),
             (["stainless 17-4PH", "17-4 PH"], 196.5, 0.27),
             (["Inconel 718", "inconel"], 202.7, 0.29),
             (["aluminum 7050", "7050-T7451"], 71.0, 0.33),

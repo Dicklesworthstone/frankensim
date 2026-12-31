@@ -1,0 +1,10 @@
+frankensim.matdb-manifest.v3
+pack_id	gray-cast-iron-brake-disc-zyska-2024
+redistribution	permitted	CC BY 4.0; retain authors, title, journal, DOI and table number
+citation	Zyska, A., Bieronski, M., Naplocha, K., and Popielarski, P. (2024), Design and Control of the Natural Frequency of Brake Discs in the Aspect of the Gray Cast Iron Production Process, Materials 17(14):3490, Table 4, doi:10.3390/ma17143490
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+property	density	density	dimensional
+property	young_modulus	young-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+axis	temperature	temperature	absolute-temperature

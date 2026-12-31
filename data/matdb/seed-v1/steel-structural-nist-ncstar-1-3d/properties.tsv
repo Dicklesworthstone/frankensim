@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	printed	Structural steel	NIST NCSTAR 1-3D, Appendix E: the value NIST assumes for steel in an estimate of the heating in a tensile test	Printed 7860 kg/m3. An assumed round value, not a measurement; the report names no temperature and no uncertainty, and 293 K stands for room temperature.
+scalar	density	printed	density	7860	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293	293	K

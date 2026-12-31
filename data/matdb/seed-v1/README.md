@@ -5214,7 +5214,7 @@ cargo run -p xtask -- matdb-catalog --search aluminum-7075-t6-mil-hdbk-5j --prop
 
 ## Structural alloys: alloy steel, stainless, nickel, aluminum, magnesium and beryllium copper
 
-21 cards from MIL-HDBK-5J, a work of the United States government, for the weight of a part,
+22 cards from MIL-HDBK-5J, a work of the United States government, for the weight of a part,
 for a bracket and for a heat run. Each has density, Young's, shear and (except C17200) compression
 modulus and Poisson's ratio at room temperature. Conductivity, heat capacity and expansion come from
 the handbook's figures, or from its tables where there is no figure.
@@ -5223,7 +5223,9 @@ the handbook's figures, or from its tables where there is no figure.
 | --- | ---: | ---: | ---: | --- | --- |
 | [4130 steel](steel-4130-mil-hdbk-5j/manifest.tsv) | 7833 | 199.9 | 0.32 | 41.0 at 25 C | -73 to 427 C |
 | [4340 steel](steel-4340-mil-hdbk-5j/manifest.tsv) | 7833 | 199.9 | 0.32 | 36.1 at 25 C | -73 to 427 C |
+| [4140 steel](steel-4140-mil-hdbk-5j/manifest.tsv) | 7833 | 199.9 | 0.32 | - | - |
 | [1025 steel](steel-1025-mil-hdbk-5j/manifest.tsv) | 7861 | 199.9 | 0.32 | 51.9 at 0 C | that temperature only |
+| [1020 steel, cold drawn](steel-1020-cold-drawn-nbs-1960/manifest.tsv), measured at the National Bureau of Standards, not from the handbook | 7851 | 208.4 | 0.2805 | - | - |
 | [17-4PH stainless, H900](stainless-17-4ph-h900-mil-hdbk-5j/manifest.tsv) | 7806 | 196.5 | 0.27 | 17.3 at 94 C | 94 to 427 C |
 | [15-5PH stainless, H900](stainless-15-5ph-h900-mil-hdbk-5j/manifest.tsv) | 7833 | 196.5 | 0.27 | 17.8 at 144 C | 144 to 427 C |
 | [Inconel 600](inconel-600-mil-hdbk-5j/manifest.tsv) | 8415 | 206.8 | 0.29 | 14.5 at 25 C | 2 to 727 C |
@@ -5759,3 +5761,26 @@ value for A356.0-T6, 152 W/(m K) at 25 C, 7 percent below this one.
 ```bash
 cargo run -p xtask -- matdb-catalog --search cast-ornl-2017 --property thermal-conductivity --at temperature=323.15
 ```
+
+## The weight of everyday materials
+
+12 property tables with one density each, for `frankensim part`. A printed range is stored as its middle, with half its
+width as the uncertainty.
+
+| Table | Density, kg/m3 | What the source prints |
+| --- | ---: | --- |
+| [abs-mil-hdbk-700a](abs-mil-hdbk-700a/manifest.tsv) | 1045 | specific gravity 1.01 to 1.08 over four unfilled grades; MIL-HDBK-700A, Table II |
+| [epoxy-cast-unfilled-mil-hdbk-700a](epoxy-cast-unfilled-mil-hdbk-700a/manifest.tsv) | 1255 | specific gravity 1.11 to 1.40; MIL-HDBK-700A, Table II |
+| [natural-rubber-density-nist-srd81](natural-rubber-density-nist-srd81/manifest.tsv) | 976.5 | 948 to 1005 kg/m3; NIST SRD 81, material Rubber, Pure Gum |
+| [nylon-6-mil-hdbk-700a](nylon-6-mil-hdbk-700a/manifest.tsv) | 1130 | specific gravity 1.12 to 1.14; MIL-HDBK-700A, Table II |
+| [pine-eastern-white-fpl-gtr282](pine-eastern-white-fpl-gtr282/manifest.tsv) | 392.0 | specific gravity 0.35 at 12 percent moisture; Wood Handbook, Table 5-3a |
+| [polyethylene-low-density-mil-hdbk-700a](polyethylene-low-density-mil-hdbk-700a/manifest.tsv) | 917.5 | specific gravity 0.910 to 0.925; MIL-HDBK-700A, Table II |
+| [ptfe-mil-hdbk-700a](ptfe-mil-hdbk-700a/manifest.tsv) | 2170 | specific gravity 2.14 to 2.20; MIL-HDBK-700A, Table II |
+| [silver-nbs-c447-table-67](silver-nbs-c447-table-67/manifest.tsv) | 10490 | 10.49 g/cm3 at 20 C; NBS Circular C447, Table 67 |
+| [spruce-white-fpl-gtr282](spruce-white-fpl-gtr282/manifest.tsv) | 403.2 | specific gravity 0.36 at 12 percent moisture; Wood Handbook, Table 5-3a |
+| [steel-structural-nist-ncstar-1-3d](steel-structural-nist-ncstar-1-3d/manifest.tsv) | 7860 | 7860 kg/m3, which NIST assumes in an estimate; NCSTAR 1-3D, p. 286 |
+| [titanium-nbs-c447-table-67](titanium-nbs-c447-table-67/manifest.tsv) | 4540 | 4.54 g/cm3 at 20 C; NBS Circular C447, Table 67 |
+| [tungsten-nbs-c447-table-67](tungsten-nbs-c447-table-67/manifest.tsv) | 19300 | 19.3 g/cm3 at 20 C; NBS Circular C447, Table 67 |
+
+[Gray cast iron](gray-cast-iron-brake-disc-zyska-2024/manifest.tsv) has stiffness as well, for brackets: 7151.5 kg/m3 to 0.6
+percent, 120.75 GPa to 11.8 percent and a Poisson's ratio of 0.265, measured on 18 brake discs of three grades.

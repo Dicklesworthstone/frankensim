@@ -1,0 +1,11 @@
+frankensim.matdb-manifest.v3
+pack_id	steel-1020-cold-drawn-nbs-1960
+redistribution	permitted	Work of the US Government (National Bureau of Standards), in the public domain in the United States; retain authors, journal, volume, year, table number and DOI
+citation	Spinner, S., Reichard, T. W., and Tefft, W. E. (1960), A Comparison of Experimental and Theoretical Relations Between Young's Modulus and the Flexural and Longitudinal Resonance Frequencies of Uniform Bars, Journal of Research of the National Bureau of Standards 64A(2):147-155, Table 4, doi:10.6028/jres.064A.014
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	primary	properties.tsv	material-tsv-v1
+property	density	density	dimensional
+property	young_modulus	young-modulus	dimensional
+property	shear_modulus	shear-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+axis	temperature	temperature	absolute-temperature
