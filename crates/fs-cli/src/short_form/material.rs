@@ -624,6 +624,17 @@ const STIFF: &[BuiltIn] = &[
         ),
     },
     BuiltIn {
+        name: "stainless 316",
+        file: "stainless-316-annealed-mil-hdbk-5j.fsmcdpk",
+        bytes: include_bytes!(
+            "../../../../examples/packs/stainless-316-annealed-mil-hdbk-5j.fsmcdpk"
+        ),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-5J Table 2.7.1.0(b), footnote c, for sheet, typical values without an uncertainty",
+        ),
+    },
+    BuiltIn {
         name: "aluminum 7075-T6",
         file: "aluminum-7075-t6-mil-hdbk-5j.fsmcdpk",
         bytes: include_bytes!("../../../../examples/packs/aluminum-7075-t6-mil-hdbk-5j.fsmcdpk"),
@@ -675,6 +686,24 @@ const STIFF: &[BuiltIn] = &[
         tolerance: (
             0.0,
             "MIL-HDBK-5J Table 3.5.1.0(b1) for sheet and plate, O and H32 to H38, typical values without an uncertainty",
+        ),
+    },
+    BuiltIn {
+        name: "aluminum 5052-H32",
+        file: "aluminum-5052-h32-mil-hdbk-5j.fsmcdpk",
+        bytes: include_bytes!("../../../../examples/packs/aluminum-5052-h32-mil-hdbk-5j.fsmcdpk"),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-5J Table 3.5.1.0(b1) for sheet and plate, typical values without an uncertainty",
+        ),
+    },
+    BuiltIn {
+        name: "aluminum 5052-H34",
+        file: "aluminum-5052-h34-mil-hdbk-5j.fsmcdpk",
+        bytes: include_bytes!("../../../../examples/packs/aluminum-5052-h34-mil-hdbk-5j.fsmcdpk"),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-5J Table 3.5.1.0(b1) for sheet and plate, typical values without an uncertainty",
         ),
     },
     BuiltIn {
@@ -926,8 +955,15 @@ pub(super) fn stiffness(line: &Line, file: &Path) -> Result<Stiffness, Refused> 
             }
         }
     }
+    // Of a material in several tempers, and equally stiff in all of them, there is nothing to choose.
+    let same = |one: &Stiffness, other: &Stiffness| {
+        let named = |card: &Stiffness| card.named.split('/').next().map(str::to_owned);
+        let numbers = |card: &Stiffness| [card.modulus, card.poisson].map(f64::to_bits);
+        let off = |card: &Stiffness| (card.modulus_off, card.poisson_off);
+        named(one) == named(other) && numbers(one) == numbers(other) && off(one) == off(other)
+    };
     match found.as_slice() {
-        [only] => Ok(only.clone()),
+        [first, rest @ ..] if rest.iter().all(|card| same(first, card)) => Ok(first.clone()),
         [] => Err(line.refused(
             format!(
                 "no card for `{}` can be used: {}",
@@ -1763,7 +1799,8 @@ pub(crate) fn weighed_in_catalog(name: &str, file: &Path) -> String {
 
 /// The cards that a name on a command line fits, as a short file beside `file` would find them: file name and content. If none
 /// of them has a density, the built-in cards that say how stiff a material is are asked too, then `WEIGHTS`: stainless 304 has
-/// one card for its conductivity and another for its weight. If there is none, what is wrong with the name and what to write instead.
+/// one card for its conductivity and another for its weight. If one of them has, only a stiff card without a density joins it.
+/// If there is none, what is wrong with the name and what to write instead.
 pub(crate) fn cards_called(
     name: &str,
     file: &Path,
@@ -1776,7 +1813,17 @@ pub(crate) fn cards_called(
     let any_weighs = |found: &Called| (found.iter()).any(|(file, bytes, _)| weighs(file, bytes));
     // `WEIGHTS` come last: `PLA` is there too, and the stiff card of printed PLA says more than its weight.
     let mut found = match called(&line, name, file, BUILT_IN, Some(&[])) {
-        Ok(found) if any_weighs(&found) => found,
+        Ok(mut found) if any_weighs(&found) => {
+            // Stainless 316 conducts and weighs by one card, and is stiff and strong by another that leaves its weight out.
+            let stiff = called(&line, name, file, STIFF, Some(&[]));
+            for card in stiff.into_iter().flatten() {
+                let own = STIFF.iter().any(|stiff| stiff.file == card.0);
+                if own && !weighs(&card.0, &card.1) {
+                    found.push(card);
+                }
+            }
+            found
+        }
         first => match (first, called(&line, name, file, STIFF, Some(WEIGHTS))) {
             (Ok(mut found), Ok(stiff)) => {
                 for card in stiff {
@@ -2334,6 +2381,8 @@ mod tests {
             (["Inconel 718", "inconel"], 202.7, 0.29),
             (["aluminum 7050", "7050-T7451"], 71.0, 0.33),
             (["aluminum 5052", "AA5052"], 69.6, 0.33),
+            (["aluminum 5052-H32", "5052-H34"], 69.6, 0.33),
+            (["stainless 316", "SS 316"], 199.9, 0.27),
             (["copper C11000", "copper"], 117.2, 0.33),
             (["brass C36000", "free-cutting brass"], 96.5, 0.32),
             (["polycarbonate", "Lexan"], 2.3373, 0.373),
@@ -2352,6 +2401,9 @@ mod tests {
         ] {
             assert!(which.what.contains(name), "{}", which.what);
         }
+        // 4140 and 4340 are equally stiff, and the answer would name one of them.
+        let which = bracket("alloy steel").unwrap_err();
+        assert!(which.what.contains("`steel 4140`"), "{}", which.what);
         // This name has one card only, as before.
         assert_eq!(
             bracket("cartridge brass").unwrap().poisson,

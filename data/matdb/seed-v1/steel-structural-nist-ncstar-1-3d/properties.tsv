@@ -1,5 +1,9 @@
 frankensim.matdb-source.v1
 observation	printed	Structural steel	NIST NCSTAR 1-3D, Appendix E: the value NIST assumes for steel in an estimate of the heating in a tensile test	Printed 7860 kg/m3. An assumed round value, not a measurement; the report names no temperature and no uncertainty, and 293 K stands for room temperature.
+observation	a36	Steel that meets ASTM A 36, the ordinary structural steel	NIST NCSTAR 1-3D, page 37, with Table 1-3 for the meaning of Fy	Printed: Fy = 36 ksi, the specified minimum yield strength or yield point; A 36 is the only one of the approved specifications with it. A requirement on the test at the mill, not a measurement: later tests of the same rolled shape scatter around the mill's value by about 2.3 ksi (16 MPa, one standard deviation), so a piece can lie below 36 ksi (pages 34 and 35). The page names no temperature; 293 K stands for room temperature.
 scalar	density	printed	density	7860	kg/m3	constant
 uncertainty	density	unstated	-	-	-	-
 validity	density	temperature	293	293	K
+scalar	tensile-yield-a36	a36	tensile_yield_a36_specified_minimum	248	MPa	constant
+uncertainty	tensile-yield-a36	unstated	-	-	-	-
+validity	tensile-yield-a36	temperature	293	293	K

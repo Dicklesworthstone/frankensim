@@ -1,0 +1,16 @@
+frankensim.matdb-manifest.v3
+pack_id	stainless-316-annealed-mil-hdbk-5j
+redistribution	permitted	Work of the US Government (Department of Defense Handbook, DISTRIBUTION STATEMENT A: approved for public release, distribution unlimited); retain handbook number, revision, table number and date
+citation	MIL-HDBK-5J, Metallic Materials and Elements for Aerospace Vehicle Structures, Department of Defense Handbook, 31 January 2003, Table 2.7.1.0(b) Design Mechanical and Physical Properties of AISI 301 and Related Stainless Steels, footnote c; https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	mil-hdbk-5j-316	properties.tsv	material-tsv-v1
+property	young_modulus	young-modulus	dimensional
+property	shear_modulus	shear-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+property	tensile_ultimate_l_s_basis	tensile-ultimate-l-s-basis	dimensional
+property	tensile_yield_l_s_basis	tensile-yield-l-s-basis	dimensional
+property	tensile_ultimate_lt_s_basis	tensile-ultimate-lt-s-basis	dimensional
+property	tensile_yield_lt_s_basis	tensile-yield-lt-s-basis	dimensional
+property	compressive_yield_l_s_basis	compressive-yield-l-s-basis	dimensional
+property	compressive_yield_lt_s_basis	compressive-yield-lt-s-basis	dimensional
+axis	temperature	temperature	absolute-temperature

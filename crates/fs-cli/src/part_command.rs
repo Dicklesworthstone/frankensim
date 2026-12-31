@@ -2742,12 +2742,18 @@ mod tests {
             "{}",
             aluminum.text()
         );
-        // The handbook's guaranteed values, and a typical one for A380. The conductivity card of stainless 304 has no density: another built-in card has.
+        // The handbook's guaranteed values, in tension or in compression, whichever is lower, and a typical one for A380. The
+        // conductivity card of stainless 304 has no density: another built-in card has. That of 316 has one, and no stiffness.
         for (name, density, mpa) in [
-            ("aluminum 2024-T3", 2768.0, 290.0),
+            ("aluminum 2024-T3", 2768.0, 269.0),
             ("aluminum 7075-T6", 2796.0, 462.0),
             ("titanium Ti-6Al-4V", 4429.0, 814.0),
-            ("stainless 304", 7916.0, 179.0),
+            ("stainless 304", 7916.0, 159.0),
+            ("mild steel", 7860.0, 248.0),
+            ("aluminum 5052-H32", 2685.0, 152.0),
+            ("aluminum 5052-H34", 2685.0, 172.0),
+            // Without a temper it gets the strength of the softest one.
+            ("aluminum 5052", 2685.0, 65.5),
             ("steel 1025", 7861.0, 248.0),
             ("aluminum 6063-T6", 2713.0, 172.0),
             ("aluminum A380", 2713.0, 159.0),
@@ -2762,12 +2768,28 @@ mod tests {
             let loads = own.held.as_ref().unwrap().loads.as_ref().unwrap();
             close(loads.yields.as_ref().unwrap().pascal, mpa * 1e6);
         }
+        // One card of stainless 316 gives its weight, falling with the temperature from 7957.5 at 20 C, another the rest.
+        let own = ask(&[
+            "--material",
+            "stainless 316",
+            "--load",
+            "600 N along x on x=max",
+        ])
+        .unwrap();
+        let density = own.density.as_ref().unwrap();
+        assert!((density.si - 7957.5).abs() < 1.0, "{}", density.si);
+        assert_eq!(
+            density.card.as_deref(),
+            Some("stainless-316-316l-nasa-cr-54151")
+        );
+        let held = own.held.as_ref().unwrap();
+        close(held.elastic.modulus, 199.9e9);
+        close(
+            held.loads.as_ref().unwrap().yields.as_ref().unwrap().pascal,
+            159e6,
+        );
         // How strong these are depends on how hard they were rolled, and their cards do not name one temper.
-        for (name, density) in [
-            ("aluminum 5052", 2685.0),
-            ("copper", 8913.0),
-            ("brass C36000", 8498.0),
-        ] {
+        for (name, density) in [("copper", 8913.0), ("brass C36000", 8498.0)] {
             let own = ask(&["--material", name, "--load", "600 N along x on x=max"]).unwrap();
             close(own.density.as_ref().unwrap().si, density);
             let loads = own.held.as_ref().unwrap().loads.as_ref().unwrap();

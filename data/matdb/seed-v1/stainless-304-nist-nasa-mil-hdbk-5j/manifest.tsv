@@ -13,4 +13,6 @@ property	tensile_ultimate_l_s_basis	tensile-ultimate-l-s-basis	dimensional
 property	tensile_ultimate_lt_s_basis	tensile-ultimate-lt-s-basis	dimensional
 property	tensile_yield_l_s_basis	tensile-yield-l-s-basis	dimensional
 property	tensile_yield_lt_s_basis	tensile-yield-lt-s-basis	dimensional
+property	compressive_yield_l_s_basis	compressive-yield-l-s-basis	dimensional
+property	compressive_yield_lt_s_basis	compressive-yield-lt-s-basis	dimensional
 axis	temperature	temperature	absolute-temperature

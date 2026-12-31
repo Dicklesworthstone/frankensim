@@ -1,7 +1,8 @@
 frankensim.matdb-source.v1
 observation	figure	5052 aluminum alloy; the conductivity curve is marked O; the other names no temper	MIL-HDBK-5J Figure 3.5.1.0, curves at the indicated temperature	Read from the coordinates of the PDF's vector drawing, scaled by its grid. The handbook states no uncertainty. The conductivity ends at 75 F, so the card gives none for a warm part. A supplier states 138 W/(m K) (bundle aluminum-5052-austral-wright-reference), the value of this curve at 298 K. The table gives the heat capacity at 212 F only.
 observation	expansion	5052 aluminum alloy; the conductivity curve is marked O; the other names no temper	MIL-HDBK-5J Figure 3.5.1.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
-observation	table	5052 aluminum alloy, sheet and plate, O and H32 to H38	MIL-HDBK-5J Table 3.5.1.0(b1), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card. The table gives the heat capacity at 212 F.
+observation	table	5052 aluminum alloy, sheet and plate, O and H32 to H38	MIL-HDBK-5J Table 3.5.1.0(b1), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. The strengths of two harder tempers are in the cards aluminum-5052-h32-mil-hdbk-5j and aluminum-5052-h34-mil-hdbk-5j. The table gives the heat capacity at 212 F.
+observation	strength	5052-O sheet and plate, 0.006 to 3 in (0.15 to 76 mm) thick: the softest temper	MIL-HDBK-5J Table 3.5.1.0(b1), room temperature; tensile ultimate and yield strength	Printed: L 25 and 9.5 ksi; nothing for LT. Every harder temper is stronger, so for a part of unknown temper this is a lower bound. S basis: the lowest value that the specification allows. L is along the rolling or working direction. The table names no temperature; 294 K stands for its room temperature.
 curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	100:83.2,125:93.0,150:101.3,175:108.7,200:115.0,225:121.2,250:127.1,275:132.8,295:137.4	linear
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	temperature	100	295	K
@@ -27,3 +28,9 @@ validity	shear-modulus	temperature	294	294	K
 scalar	poisson-ratio	table	poisson_ratio	0.33	1	constant
 uncertainty	poisson-ratio	unstated	-	-	-	-
 validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-ultimate-o	strength	tensile_ultimate_l_s_basis_o_temper	172	MPa	constant
+uncertainty	tensile-ultimate-o	unstated	-	-	-	-
+validity	tensile-ultimate-o	temperature	294	294	K
+scalar	tensile-yield-o	strength	tensile_yield_l_s_basis_o_temper	65.5	MPa	constant
+uncertainty	tensile-yield-o	unstated	-	-	-	-
+validity	tensile-yield-o	temperature	294	294	K

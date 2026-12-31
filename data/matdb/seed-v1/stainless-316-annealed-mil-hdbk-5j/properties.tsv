@@ -1,0 +1,30 @@
+frankensim.matdb-source.v1
+observation	sheet	AISI 301 sheet and strip, annealed; footnote c of the table extends the properties to annealed 316 (AMS 5524)	MIL-HDBK-5J Table 2.7.1.0(b), room temperature	Typical values, rounded by the handbook: 29.0e6 psi, 11.2e6 psi, 0.27. The table names no temperature; 294 K stands for its room temperature. Its density, 0.286 lb/in3 (7916 kg/m3), is that of the whole family; the card stainless-316-316l-nasa-cr-54151 has one for 316, so none is given here.
+observation	strength	AISI 301 sheet and strip, annealed; footnote c of the table extends the properties to annealed 316 (AMS 5524), not to 316L	MIL-HDBK-5J Table 2.7.1.0(b), room temperature; ultimate and yield strength	Printed: tension L 73 and 26 ksi, LT 75 and 30 ksi; compressive yield L 23, LT 29 ksi. Cold rolled it is much stronger. S basis: the lowest value that the specification allows. L is along the rolling or working direction, LT across it. The table names no temperature; 294 K stands for its room temperature.
+scalar	young-modulus	sheet	young_modulus	199.9	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	294	294	K
+scalar	shear-modulus	sheet	shear_modulus	77.2	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	294	294	K
+scalar	poisson-ratio	sheet	poisson_ratio	0.27	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-ultimate-l	strength	tensile_ultimate_l_s_basis	503	MPa	constant
+uncertainty	tensile-ultimate-l	unstated	-	-	-	-
+validity	tensile-ultimate-l	temperature	294	294	K
+scalar	tensile-yield-l	strength	tensile_yield_l_s_basis	179	MPa	constant
+uncertainty	tensile-yield-l	unstated	-	-	-	-
+validity	tensile-yield-l	temperature	294	294	K
+scalar	tensile-ultimate-lt	strength	tensile_ultimate_lt_s_basis	517	MPa	constant
+uncertainty	tensile-ultimate-lt	unstated	-	-	-	-
+validity	tensile-ultimate-lt	temperature	294	294	K
+scalar	tensile-yield-lt	strength	tensile_yield_lt_s_basis	207	MPa	constant
+uncertainty	tensile-yield-lt	unstated	-	-	-	-
+validity	tensile-yield-lt	temperature	294	294	K
+scalar	compressive-yield-l	strength	compressive_yield_l_s_basis	159	MPa	constant
+uncertainty	compressive-yield-l	unstated	-	-	-	-
+validity	compressive-yield-l	temperature	294	294	K
+scalar	compressive-yield-lt	strength	compressive_yield_lt_s_basis	200	MPa	constant
+uncertainty	compressive-yield-lt	unstated	-	-	-	-
+validity	compressive-yield-lt	temperature	294	294	K

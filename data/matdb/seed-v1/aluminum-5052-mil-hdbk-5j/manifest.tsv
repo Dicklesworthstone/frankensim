@@ -12,6 +12,8 @@ property	young_modulus	young-modulus	dimensional
 property	compression_modulus	compression-modulus	dimensional
 property	shear_modulus	shear-modulus	dimensional
 property	poisson_ratio	poisson-ratio	dimensional
+property	tensile_ultimate_l_s_basis_o_temper	tensile-ultimate-l-s-basis-o-temper	dimensional
+property	tensile_yield_l_s_basis_o_temper	tensile-yield-l-s-basis-o-temper	dimensional
 axis	temperature	temperature	absolute-temperature
 axis	source_reference_temperature	source-reference-temperature	absolute-temperature
 axis	source_range_end_temperature	source-range-end-temperature	absolute-temperature

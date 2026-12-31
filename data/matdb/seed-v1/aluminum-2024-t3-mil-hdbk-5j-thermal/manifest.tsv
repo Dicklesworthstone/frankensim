@@ -16,6 +16,8 @@ property	tensile_ultimate_l_a_basis	tensile-ultimate-l-a-basis	dimensional
 property	tensile_ultimate_lt_a_basis	tensile-ultimate-lt-a-basis	dimensional
 property	tensile_yield_l_a_basis	tensile-yield-l-a-basis	dimensional
 property	tensile_yield_lt_a_basis	tensile-yield-lt-a-basis	dimensional
+property	compressive_yield_l_a_basis	compressive-yield-l-a-basis	dimensional
+property	compressive_yield_lt_a_basis	compressive-yield-lt-a-basis	dimensional
 axis	temperature	temperature	absolute-temperature
 axis	source_reference_temperature	source-reference-temperature	absolute-temperature
 axis	source_range_end_temperature	source-range-end-temperature	absolute-temperature

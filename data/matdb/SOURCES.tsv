@@ -67,6 +67,8 @@ aluminum-380-die-cast-mil-hdbk-694a	government	public-domain	-	https://everyspec
 aluminum-5005-austral-wright-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 aluminum-5005-mil-hdbk-694a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_694A_2073/	the handbook's notices 1 and 2, in their distribution statement A	-	work of the United States government
 aluminum-5052-austral-wright-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+aluminum-5052-h32-mil-hdbk-5j	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/	the handbook, in its distribution statement A	-	work of the United States government
+aluminum-5052-h34-mil-hdbk-5j	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/	the handbook, in its distribution statement A	-	work of the United States government
 aluminum-5052-mil-hdbk-5j	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/	the handbook, in its distribution statement A	-	work of the United States government
 aluminum-5083-mil-hdbk-5j	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/	the handbook, in its distribution statement A	-	work of the United States government
 aluminum-5083-o-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
@@ -1000,6 +1002,7 @@ stainless-304l-nist-thermal-reference	government	permission	NIST public informat
 stainless-310-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 stainless-316-20c-engineering-reference	government	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 stainless-316-316l-nasa-cr-54151	government	facts-with-citation	-	https://ntrs.nasa.gov/citations/19650024830	the importer, in the manifest	2026-12-23	numbers with their citation; the conductivity comes from a NASA contractor's report (NTRS: public use permitted), heat capacity and density from a report of Argonne National Laboratory
+stainless-316-annealed-mil-hdbk-5j	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/	the handbook, in its distribution statement A	-	work of the United States government
 stainless-316-nasa-tp216435	government	public-domain	-	https://ntrs.nasa.gov/citations/20100029805	NASA, in the report's NTRS record	-	work of the United States government
 stainless-316-nbsir80-1627-nasa	government	permission	NBS and NASA: public use permitted	https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir80-1627.pdf	National Bureau of Standards in the report; NASA in the NTRS records of its two reports	-	work of the United States government, and a contractor's report for NASA; as its NTRS record states
 stainless-316-nist-cryogenic	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named

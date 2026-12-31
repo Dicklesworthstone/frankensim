@@ -5226,6 +5226,7 @@ the handbook's figures, or from its tables where there is no figure.
 | [4140 steel](steel-4140-mil-hdbk-5j/manifest.tsv) | 7833 | 199.9 | 0.32 | - | - |
 | [1025 steel](steel-1025-mil-hdbk-5j/manifest.tsv) | 7861 | 199.9 | 0.32 | 51.9 at 0 C | that temperature only |
 | [1020 steel, cold drawn](steel-1020-cold-drawn-nbs-1960/manifest.tsv), measured at the National Bureau of Standards, not from the handbook | 7851 | 208.4 | 0.2805 | - | - |
+| [316 stainless, annealed](stainless-316-annealed-mil-hdbk-5j/manifest.tsv) | - | 199.9 | 0.27 | - | - |
 | [17-4PH stainless, H900](stainless-17-4ph-h900-mil-hdbk-5j/manifest.tsv) | 7806 | 196.5 | 0.27 | 17.3 at 94 C | 94 to 427 C |
 | [15-5PH stainless, H900](stainless-15-5ph-h900-mil-hdbk-5j/manifest.tsv) | 7833 | 196.5 | 0.27 | 17.8 at 144 C | 144 to 427 C |
 | [Inconel 600](inconel-600-mil-hdbk-5j/manifest.tsv) | 8415 | 206.8 | 0.29 | 14.5 at 25 C | 2 to 727 C |
@@ -5237,6 +5238,8 @@ the handbook's figures, or from its tables where there is no figure.
 | [Aluminum 2014-T6](aluminum-2014-t6-mil-hdbk-5j/manifest.tsv) | 2796 | 72.4 | 0.33 | 157 at 25 C | -73 to 152 C |
 | [Aluminum 2219-T8](aluminum-2219-t8-mil-hdbk-5j/manifest.tsv) | 2851 | 72.4 | 0.33 | 122 at 25 C | -73 to 177 C |
 | [Aluminum 5052](aluminum-5052-mil-hdbk-5j/manifest.tsv) | 2685 | 69.6 | 0.33 | 137 at 22 C | -173 to 22 C |
+| [Aluminum 5052-H32](aluminum-5052-h32-mil-hdbk-5j/manifest.tsv) | 2685 | 69.6 | 0.33 | - | - |
+| [Aluminum 5052-H34](aluminum-5052-h34-mil-hdbk-5j/manifest.tsv) | 2685 | 69.6 | 0.33 | - | - |
 | [Aluminum 5083](aluminum-5083-mil-hdbk-5j/manifest.tsv) | 2657 | 70.3 | 0.33 | 118 at 25 C | that temperature only |
 | [Aluminum 7050-T7451](aluminum-7050-t7451-mil-hdbk-5j/manifest.tsv) | 2823 | 71.0 | 0.33 | 158 at 25 C | that temperature only |
 | [Cast aluminum 356-T6](aluminum-356-t6-cast-mil-hdbk-5j/manifest.tsv) | 2685 | 71.0 | 0.33 | 152 at 25 C | that temperature only |
@@ -5252,11 +5255,12 @@ at 275 K, the maker of C17200 states 15 percent more, and castings of 356 and A3
 Ridge conduct 4 and 7 percent better.
 
 A run outside a card's range is refused. The figures for 17-4PH, 15-5PH, Hastelloy X and A-286 start
-above room temperature, and the one for 5052 ends there. Sixteen cards also
+above room temperature, and the one for 5052 ends there. The cards of one temper also
 state the ultimate and the yield strength that the handbook guarantees at room temperature, the lowest
 over the thicknesses that the card names; those of the 356-T6 sand casting are averages, as the
-handbook says. The property names end in the handbook's basis, A or S. The cards of 4130, 4340, 5052, 5083 and ZK60A
-have no strength: each covers several tempers or heat treatments, and those differ.
+handbook says. The property names end in the handbook's basis, A or S. The cards of 4130, 4340, 5083 and ZK60A
+have no strength: each covers several tempers or heat treatments, and those differ. That of 5052 gives the strength
+of its softest temper, O, which every other one exceeds; H32 and H34 have cards of their own.
 
 ```bash
 cargo run -p xtask -- matdb-catalog --search inconel-718-mil-hdbk-5j --property thermal-conductivity --at temperature=323.15
@@ -5778,7 +5782,7 @@ width as the uncertainty.
 | [ptfe-mil-hdbk-700a](ptfe-mil-hdbk-700a/manifest.tsv) | 2170 | specific gravity 2.14 to 2.20; MIL-HDBK-700A, Table II |
 | [silver-nbs-c447-table-67](silver-nbs-c447-table-67/manifest.tsv) | 10490 | 10.49 g/cm3 at 20 C; NBS Circular C447, Table 67 |
 | [spruce-white-fpl-gtr282](spruce-white-fpl-gtr282/manifest.tsv) | 403.2 | specific gravity 0.36 at 12 percent moisture; Wood Handbook, Table 5-3a |
-| [steel-structural-nist-ncstar-1-3d](steel-structural-nist-ncstar-1-3d/manifest.tsv) | 7860 | 7860 kg/m3, which NIST assumes in an estimate; NCSTAR 1-3D, p. 286 |
+| [steel-structural-nist-ncstar-1-3d](steel-structural-nist-ncstar-1-3d/manifest.tsv) | 7860 | 7860 kg/m3, which NIST assumes in an estimate; NCSTAR 1-3D, p. 286. Also the least yield strength that ASTM A 36 asks for, 36 ksi (248 MPa); p. 37 |
 | [titanium-nbs-c447-table-67](titanium-nbs-c447-table-67/manifest.tsv) | 4540 | 4.54 g/cm3 at 20 C; NBS Circular C447, Table 67 |
 | [tungsten-nbs-c447-table-67](tungsten-nbs-c447-table-67/manifest.tsv) | 19300 | 19.3 g/cm3 at 20 C; NBS Circular C447, Table 67 |
 
