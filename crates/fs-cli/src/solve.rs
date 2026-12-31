@@ -5934,6 +5934,25 @@ fn conduction_boundary(
         .iter()
         .map(|(face, parent)| (coordinate_face_key(labeled.positions(), *face), *parent))
         .collect();
+    // The source facet of every exterior face that no interface owns, by the
+    // face's number. Every row below asks for it at every face, so the lookup
+    // by coordinates happens once here.
+    let face_count = mesh
+        .boundary()
+        .iter()
+        .map(|face| face.face + 1)
+        .max()
+        .unwrap_or(0);
+    let mut parent_by_face = vec![None; face_count];
+    for face in mesh.boundary() {
+        let key = coordinate_face_key(mesh.positions(), face.vertices);
+        if !interface_faces.contains(&key) {
+            parent_by_face[face.face] = parent_by_boundary.get(&key).copied();
+        }
+    }
+    let selected = |face: &fs_conduction::BoundaryFace, parents: &BTreeSet<u32>| {
+        parent_by_face[face.face].is_some_and(|parent| parents.contains(&parent))
+    };
     let mut builder = fs_conduction::ThermalBoundaryBuilder::new(mesh);
     // Facet parents claimed by declared surfaces. A surface is a patch of a
     // region's boundary (for example a chip footprint), so its faces are
@@ -6010,13 +6029,7 @@ fn conduction_boundary(
             .boundary()
             .iter()
             .enumerate()
-            .filter(|(_, face)| {
-                let key = coordinate_face_key(mesh.positions(), face.vertices);
-                !interface_faces.contains(&key)
-                    && parent_by_boundary
-                        .get(&key)
-                        .is_some_and(|parent| parents.contains(parent))
-            })
+            .filter(|(_, face)| selected(face, &parents))
             .fold((0usize, 0.0f64), |(count, area), (slot, _)| {
                 (count + 1, area + physical_mesh.boundary()[slot].area)
             });
@@ -6077,17 +6090,7 @@ fn conduction_boundary(
             )
         })?;
         builder = builder
-            .region(
-                &row.target,
-                |face| {
-                    let key = coordinate_face_key(mesh.positions(), face.vertices);
-                    !interface_faces.contains(&key)
-                        && parent_by_boundary
-                            .get(&key)
-                            .is_some_and(|parent| parents.contains(parent))
-                },
-                condition,
-            )
+            .region(&row.target, |face| selected(face, &parents), condition)
             .map_err(|error| {
                 conduction_error(
                     "cli-solve-conduction-boundary",
@@ -6103,31 +6106,18 @@ fn conduction_boundary(
             .boundary()
             .iter()
             .enumerate()
-            .filter(|(_, face)| {
-                let key = coordinate_face_key(mesh.positions(), face.vertices);
-                !interface_faces.contains(&key)
-                    && parent_by_boundary
-                        .get(&key)
-                        .is_some_and(|parent| parents.contains(parent))
-            })
+            .filter(|(_, face)| selected(face, &parents))
             .map(|(slot, _)| slot)
             .collect::<Vec<_>>();
         surface_slots.insert(name.clone(), slots);
     }
     for (name, &watts) in &surface_heat.watts {
         let parents = parents_of(name)?;
-        let in_surface = |face: &fs_conduction::BoundaryFace| {
-            let key = coordinate_face_key(mesh.positions(), face.vertices);
-            !interface_faces.contains(&key)
-                && parent_by_boundary
-                    .get(&key)
-                    .is_some_and(|parent| parents.contains(parent))
-        };
         let area_m2: f64 = mesh
             .boundary()
             .iter()
             .enumerate()
-            .filter(|(_, face)| in_surface(face))
+            .filter(|(_, face)| selected(face, &parents))
             .map(|(slot, _)| physical_mesh.boundary()[slot].area)
             .sum();
         if !(area_m2.is_finite() && area_m2 > 0.0) {
@@ -6151,7 +6141,7 @@ fn conduction_boundary(
             )
         })?;
         builder = builder
-            .region(name, |face| in_surface(face), condition)
+            .region(name, |face| selected(face, &parents), condition)
             .map_err(|error| {
                 conduction_error(
                     "cli-solve-conduction-boundary",

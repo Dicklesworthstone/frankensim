@@ -156,3 +156,44 @@ fn every_cancellation_boundary_refuses_and_exact_retry_is_unchanged() {
     assert!(matches!(retry.enclose_goal(&a,&zero,&zero,&zero,&zero,None,residual_limits(),||false),
         Err(GoalResidualError::Cancelled)));
 }
+
+/// A 7-point grid of side^3 unknowns with uneven couplings, whose lower
+/// triangle differs from the upper one by 1e-12.
+fn grid(side: usize) -> Csr {
+    let n = side.pow(3);
+    let mut a = Coo::new(n, n);
+    for i in 0..n {
+        a.push(i, i, 6.2 + 0.05 * (i % 7) as f64);
+        for (step, inside) in [(1, i % side + 1 < side), (side, i / side % side + 1 < side),
+            (side * side, i / (side * side) + 1 < side)]
+        {
+            if inside {
+                let value = -1.0 - 0.01 * ((31 * i + 17 * (i + step)) % 5) as f64;
+                a.push(i, i + step, value);
+                a.push(i + step, i, value + 1e-12);
+            }
+        }
+    }
+    a.assemble()
+}
+
+/// Bound, perturbation and work as the elimination gave them when it kept its
+/// rows in ordered maps (main at e257eedc9a). How the rows are stored must not
+/// show: neither in a finished check nor in one that a limit stops.
+#[test]
+fn a_grid_keeps_every_bit_and_the_work_of_the_elimination_in_ordered_maps() {
+    let a = grid(8);
+    let got = [(100_000, 2_000_000), (9_000, 2_000_000), (100_000, 40_000)].map(|(max_entries, max_updates)| {
+        let limits = SparseInverseLimits { max_entries, max_updates, ..limits() };
+        let checked = VerifiedSparseInverse::prepare(&a, limits, || true).unwrap();
+        let done = checked.work();
+        (checked.status(), [checked.inverse_upper(), checked.perturbation_upper()].map(|v| v.map(f64::to_bits)),
+            [done.eliminated_rows, done.factor_entries, done.updates, done.peak_entries])
+    });
+    assert_eq!(got, [
+        (SparseInverseStatus::Enclosed, [Some(4_612_869_100_124_455_468), Some(4_434_466_734_262_452_227)],
+            [512, 11_756, 279_905, 17_266]),
+        (SparseInverseStatus::EntryLimit, [None, Some(4_434_466_734_262_452_227)], [305, 2_318, 12_316, 8_999]),
+        (SparseInverseStatus::UpdateLimit, [None, Some(4_434_466_734_262_452_227)], [359, 3_949, 39_811, 14_499]),
+    ]);
+}

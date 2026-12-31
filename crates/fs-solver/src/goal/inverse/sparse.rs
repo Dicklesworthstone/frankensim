@@ -7,7 +7,7 @@
 //! perturbation must also pass beta*||A-H||_inf < 1 before any A inverse bound
 //! is published. This is stored-matrix authority only, not continuum error.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use fs_sparse::Csr;
 use super::super::{
     GoalBoundStatus, GoalResidualError, GoalResidualLimits, GoalResidualReport,
@@ -24,7 +24,9 @@ pub struct SparseInverseLimits {
     /// Largest original CSR storage, also retained for exact identity checks.
     pub max_input_nonzeros: usize,
     /// Active symmetric entries plus retained off-diagonal L entries.
-    /// O(rows) diagonals, scratch and ordering nodes are additional.
+    /// O(rows) diagonals and ordering nodes are additional, and so is the
+    /// scratch of one elimination, which holds no more entries than that
+    /// elimination leaves active.
     pub max_entries: usize,
     /// Total interval Schur-entry updates, including diagonal updates.
     pub max_updates: usize,
@@ -75,7 +77,7 @@ pub struct VerifiedSparseInverse {
 
 impl VerifiedSparseInverse {
     /// Factor with deterministic minimum-current-degree ordering, breaking
-    /// ties by original row index. All interval updates and sparse-map visits
+    /// ties by original row index. All interval updates and stored-entry visits
     /// are cancellable. Resource exhaustion during elimination retains only
     /// an explicit no-bound result and completed work, never a partial proof.
     ///
@@ -240,13 +242,20 @@ fn divide(a: ScalarEnclosure, d: ScalarEnclosure) -> Result<ScalarEnclosure, Goa
 }
 
 type Attempt = Result<Result<f64, SparseInverseStatus>, GoalResidualError>;
+/// One active row of the symmetric matrix, in ascending column order.
+type ActiveRow = Vec<(usize, ScalarEnclosure)>;
+fn push<T>(list: &mut Vec<T>, value: T) -> Result<(), GoalResidualError> {
+    list.try_reserve(1).map_err(|_| GoalResidualError::Allocation)?;
+    list.push(value);
+    Ok(())
+}
 #[allow(clippy::too_many_lines)]
 fn factor_bound<F: FnMut() -> bool>(
     a: &Csr, limits: SparseInverseLimits, stats: &mut SparseInverseWork,
     perturbation: &mut Option<f64>, work: &mut Work<F>,
 ) -> Attempt {
     let n = a.nrows();
-    let mut rows: Vec<BTreeMap<usize, ScalarEnclosure>> = reserved(n)?;
+    let mut rows: Vec<ActiveRow> = reserved(n)?;
     let mut factors: Vec<Vec<(usize, f64)>> = reserved(n)?;
     let mut forward = reserved(n)?;
     let mut backward = reserved(n)?;
@@ -255,14 +264,14 @@ fn factor_bound<F: FnMut() -> bool>(
     let mut order = reserved(n)?;
     for _ in 0..n {
         work.tick()?;
-        rows.push(BTreeMap::new()); factors.push(Vec::new());
+        rows.push(Vec::new()); factors.push(Vec::new());
         forward.push(1.0); backward.push(0.0); pivots.push(0.0); difference.push(0.0);
     }
     let mut active = 0_usize;
     for i in 0..n {
         work.tick()?;
         if active == limits.max_entries { return Ok(Err(SparseInverseStatus::EntryLimit)); }
-        rows[i].insert(i, ScalarEnclosure::point(a.get(i,i))); active += 1;
+        active += 1;
         let (columns, values) = a.row(i);
         for (&j, &value) in columns.iter().zip(values) {
             work.tick()?;
@@ -276,14 +285,16 @@ fn factor_bound<F: FnMut() -> bool>(
                         stats.peak_entries = active;
                         return Ok(Err(SparseInverseStatus::EntryLimit));
                     }
-                    rows[i].insert(j, ScalarEnclosure::point(value));
-                    rows[j].insert(i, ScalarEnclosure::point(value)); active += 2;
+                    // CSR columns and i both ascend, so every row stays sorted.
+                    push(&mut rows[i], (j, ScalarEnclosure::point(value)))?;
+                    push(&mut rows[j], (i, ScalarEnclosure::point(value)))?; active += 2;
                 }
             } else if j > i && a.row(j).0.binary_search(&i).is_err() {
                 // An upper-only entry belongs to A-H even though H has no edge.
                 difference[i] = add_up(difference[i], value.abs())?;
             }
         }
+        push(&mut rows[i], (i, ScalarEnclosure::point(a.get(i,i))))?;
         stats.peak_entries = active;
     }
     let mut asymmetry = 0.0_f64;
@@ -291,11 +302,17 @@ fn factor_bound<F: FnMut() -> bool>(
     *perturbation = Some(asymmetry);
     let mut degrees = BTreeSet::new();
     for (i, row) in rows.iter().enumerate() { work.tick()?; degrees.insert((row.len()-1, i)); }
+    let mut updated: Vec<ScalarEnclosure> = Vec::new();
+    let mut merged: ActiveRow = Vec::new();
     while let Some((_, k)) = degrees.pop_first() {
         work.tick()?;
-        let diagonal = rows[k][&k];
+        let pivot = std::mem::take(&mut rows[k]);
+        let Ok(at) = pivot.binary_search_by_key(&k, |entry| entry.0) else {
+            return Ok(Err(SparseInverseStatus::PivotNotPositive));
+        };
+        let diagonal = pivot[at].1;
         if diagonal.lower <= 0.0 { return Ok(Err(SparseInverseStatus::PivotNotPositive)); }
-        let m = rows[k].len()-1;
+        let m = pivot.len()-1;
         let needed = m.checked_add(1).and_then(|v| m.checked_mul(v)).map(|v| v/2);
         if needed.is_none_or(|v| v > limits.max_updates.saturating_sub(stats.updates)) {
             return Ok(Err(SparseInverseStatus::UpdateLimit));
@@ -305,7 +322,7 @@ fn factor_bound<F: FnMut() -> bool>(
         }
         let mut neighbors = reserved(m)?;
         let mut column = reserved(m)?;
-        for (&i, &value) in &rows[k] {
+        for &(i, value) in &pivot {
             work.tick()?;
             if i == k { continue; }
             degrees.remove(&(rows[i].len()-1, i));
@@ -315,31 +332,53 @@ fn factor_bound<F: FnMut() -> bool>(
         }
         stats.factor_entries += m;
         stats.peak_entries = stats.peak_entries.max(active+stats.factor_entries);
+        // First pass: the lower triangle of the updated block, row by row. Both
+        // the row and the neighbours ascend, so one walk along the row finds
+        // every old entry.
+        updated.clear();
         for (r, &(i, _, multiplier)) in neighbors.iter().enumerate() {
             work.tick()?;
+            let mut rest = rows[i].iter().copied().peekable();
             for &(j, value, _) in &neighbors[..=r] {
                 work.tick()?;
-                let old = rows[i].get(&j).copied();
+                while rest.next_if(|entry| entry.0 < j).is_some() { work.tick()?; }
+                let old = rest.next_if(|entry| entry.0 == j).map(|entry| entry.1);
                 if old.is_none() && limits.max_entries
                     .saturating_sub(active+stats.factor_entries) < 2
                 { return Ok(Err(SparseInverseStatus::EntryLimit)); }
-                let updated = old.unwrap_or(ScalarEnclosure::point(0.0))
-                    .add_scaled(product(multiplier, value)?, -1.0)?;
-                rows[i].insert(j, updated);
-                if i != j { rows[j].insert(i, updated); }
+                push(&mut updated, old.unwrap_or(ScalarEnclosure::point(0.0))
+                    .add_scaled(product(multiplier, value)?, -1.0)?)?;
                 if old.is_none() { active += 2; }
                 stats.updates += 1;
                 stats.peak_entries = stats.peak_entries.max(active+stats.factor_entries);
             }
         }
+        // Second pass: each neighbour's row takes its updated entries, mirrored
+        // above the diagonal, and loses the pivot's column.
+        for (r, &(i, ..)) in neighbors.iter().enumerate() {
+            merged.clear();
+            merged.try_reserve_exact(rows[i].len()+m).map_err(|_| GoalResidualError::Allocation)?;
+            let mut rest = rows[i].iter().copied().filter(|entry| entry.0 != k).peekable();
+            for (c, &(j, ..)) in neighbors.iter().enumerate() {
+                work.tick()?;
+                while let Some(entry) = rest.next_if(|entry| entry.0 < j) {
+                    work.tick()?;
+                    merged.push(entry);
+                }
+                let _ = rest.next_if(|entry| entry.0 == j);
+                let (low, high) = (r.min(c), r.max(c));
+                merged.push((j, updated[high*(high+1)/2+low]));
+            }
+            for entry in rest { work.tick()?; merged.push(entry); }
+            std::mem::swap(&mut rows[i], &mut merged);
+        }
         for &(i, multiplier) in &column {
             work.tick()?;
             forward[i] = add_up(forward[i], mul_up(multiplier, forward[k])?)?;
-            rows[i].remove(&k); active -= 1;
+            active -= 1;
             degrees.insert((rows[i].len()-1, i));
         }
-        active -= rows[k].len();
-        while rows[k].pop_first().is_some() { work.tick()?; }
+        active -= pivot.len();
         factors[k] = column; pivots[k] = diagonal.lower; order.push(k);
         stats.eliminated_rows += 1;
     }
