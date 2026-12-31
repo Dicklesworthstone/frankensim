@@ -259,13 +259,58 @@ fn step_006_resource_caps_refuse_before_partial_admission() {
 }
 
 #[test]
-fn step_007_staged_encodings_and_binary_literals_refuse_explicitly() {
-    let encoded = document("CONFIG_CONTROL_DESIGN", r"#1=ONE('a\X2\0041\X0\');");
-    assert!(matches!(
-        parse_step(encoded.as_bytes()),
-        Err(IoError::Unsupported { .. })
-    ));
+fn step_007_letters_by_number_are_read_and_written() {
+    let read = |text: &str| {
+        let source = document("CONFIG_CONTROL_DESIGN", &format!("#1=ONE('{text}');"));
+        parse_step(source.as_bytes()).map(|parsed| {
+            let value = parsed.document().instances[0].components[0].parameters[0].clone();
+            let bytes = write_step(parsed.document()).expect("it is written");
+            let again = parse_step(&bytes).expect("what was written is read");
+            assert_eq!(parsed.document(), again.document(), "{text}");
+            let StepValue::String(value) = value else {
+                panic!("{value:?}");
+            };
+            (
+                value,
+                String::from_utf8(bytes).expect("only ASCII is written"),
+            )
+        })
+    };
+    // The first two stand in published files: a capacitor and a resistor.
+    for (text, value, written) in [
+        (r"10\X\B5F", "10µF", r"'10\X\B5F'"),
+        (r"3\X2\2126\X0\", "3\u{2126}", r"'3\X2\2126\X0\'"),
+        (r"a\\b''c", r"a\b'c", r"'a\\b''c'"),
+        (r"\S\5\PA\\S\D", "µÄ", r"'\X\B5\X\C4'"),
+        (r"\X2\0041D83DDE00\X0\!", "A😀!", r"'A\X4\0001F600\X0\!'"),
+        (r"\X4\0001F600\X0\", "😀", r"'\X4\0001F600\X0\'"),
+    ] {
+        let (found, bytes) = read(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+        assert_eq!(found, value, "{text}");
+        assert!(bytes.contains(written), "{text}: {bytes}");
+    }
+    for text in [
+        r"\",
+        r"\Q\",
+        r"\X\B",
+        r"\X\G1",
+        r"\X\01",
+        r"\X2\\X0\",
+        r"\X2\004\X0\",
+        r"\X2\0041",
+        r"\X2\D83D\X0\",
+        r"\X4\00110000\X0\",
+        r"\PB\\S\5",
+    ] {
+        assert!(
+            matches!(read(text), Err(IoError::Malformed { .. })),
+            "{text}"
+        );
+    }
+}
 
+#[test]
+fn step_007_binary_literals_and_raw_letters_refuse_explicitly() {
     let binary = document("CONFIG_CONTROL_DESIGN", "#1=ONE(\"0F\");");
     assert!(matches!(
         parse_step(binary.as_bytes()),

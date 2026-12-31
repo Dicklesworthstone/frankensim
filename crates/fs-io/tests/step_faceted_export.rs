@@ -214,10 +214,23 @@ fn step_faceted_export_003_bounds_metadata_and_cancellation_refuse() {
             Err(StepFacetedExportRefusal::Admission { .. })
         ));
 
+        // A letter outside ASCII is written by its number, and read back.
+        let author = "Ren\u{00e9}e \u{03a9}";
+        let named =
+            StepFacetedExportMetadata::new("supplier.step", "2026-07-17", author, "FrankenSim", "");
+        let written = export_decoded_faceted_brep(&source, named, cx).expect("a name in letters");
+        let text = core::str::from_utf8(written.bytes()).expect("Part 21 is ASCII");
+        assert!(
+            text.is_ascii() && text.contains("Ren\\X\\E9e \\X2\\03A9\\X0\\"),
+            "{text}"
+        );
+        let again = parse_step(written.bytes()).expect("the name is read back");
+        assert!(format!("{:?}", again.document().header.file_name).contains(author));
+
         let invalid_metadata = StepFacetedExportMetadata::new(
             "supplier.step",
             "2026-07-17",
-            "non-ascii-autor-\u{00e9}",
+            "control-\u{0007}",
             "FrankenSim",
             "",
         );

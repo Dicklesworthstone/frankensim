@@ -26,7 +26,7 @@
 //!    - Open/leaky solid refusal with localized `BoundaryEdge` defects (zero
 //!      concealed hole-fill), non-manifold fin refusal with localized defects,
 //!      non-deterministic execution-mode refusal, export resource-cap refusal,
-//!      non-ASCII metadata syntax refusal, and cooperative `Cancelled` refusal.
+//!      control-character metadata syntax refusal, and cooperative `Cancelled` refusal.
 
 use fs_blake3::hash_bytes;
 use fs_evidence::{NumericalCertificate, NumericalKind, vv::UnitId};
@@ -412,19 +412,22 @@ fn e7_cad_step_interchange_end_to_end_gate() {
             "expected Resource refusal on vertex cap, got {err_cap:?}"
         );
 
-        // 4. Non-ASCII STEP metadata refuses with Syntax refusal
+        // 4. A control character in STEP metadata refuses with Syntax refusal
         let bad_meta = StepFacetedExportMetadata::new(
             "part.step",
             "2026-12-14",
-            "non-ascii-\u{00e9}",
+            "control-\u{0007}",
             "FrankenSim",
             "",
         );
-        let err_ascii = export_decoded_faceted_brep(&decoded, bad_meta, cx)
-            .expect_err("non-ASCII metadata must refuse");
+        let err_control = export_decoded_faceted_brep(&decoded, bad_meta, cx)
+            .expect_err("a control character in the metadata must refuse");
         assert!(
-            matches!(err_ascii, StepFacetedExportRefusal::Syntax { stage: "write", .. }),
-            "expected Syntax refusal for non-ASCII metadata, got {err_ascii:?}"
+            matches!(
+                err_control,
+                StepFacetedExportRefusal::Syntax { stage: "write", .. }
+            ),
+            "expected Syntax refusal for a control character, got {err_control:?}"
         );
     });
 

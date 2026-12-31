@@ -478,8 +478,8 @@ receipt.
 `CensusRefusal` distinguishes invalid policy from `Cx` cancellation;
 `ImportPromotionError` distinguishes those pre-publication failures from a
 completed threshold refusal. The STEP syntax kernel uses
-`Malformed` for grammar/graph failures, `Unsupported` for staged encoded
-characters and binary literals, and `ResourceBound` for every declared
+`Malformed` for grammar/graph failures, `Unsupported` for binary literals and
+raw bytes over 127, and `ResourceBound` for every declared
 limit. `StepImportRefusal` separates raw admission, localized mesh integrity,
 preprocessing resource admission, SDF build/cancellation, and evidence-
 composition failures; each variant keeps the source fingerprint and later-
@@ -767,10 +767,10 @@ import identically in both ASCII and binary (conformance-tested).
   resource closure; it does not fit NURBS, establish an AP-conformant
   topological solid/product, compose a source SDF deviation bound, or establish
   manufacturing predicates.
-- **Part-21 encoded characters and binary literals are refused** in this
-  first subset. Source bytes must be ASCII; encoded-character directives
-  and binary payloads need their own bounded conformance fixtures before
-  admission.
+- **Part-21 binary literals are refused**, and so is a source byte over 127.
+  Encoded letters (`\\`, `\X\B5`, `\X2\2126\X0\`, `\X4\...\X0\` and `\S\5`)
+  are read, and the writer encodes every letter that is not ASCII. `\S\` takes
+  its letters from ISO 8859-1; another alphabet (`\PB\` to `\PI\`) is refused.
 - **Keywords/enumerations are strict uppercase Part-21 tokens**. Schema
   declaration admission may compare ASCII case-insensitively only because
   it operates on string payloads, not grammar keywords.
@@ -968,7 +968,7 @@ release gate over `parse_step`, `decode_faceted_brep_with_limits`,
   round-trip SDF discrepancy;
 - bitwise BLAKE3 replay and 6/6 hostile typed refusals (localized leaky-solid
   `BoundaryEdge` without concealed hole-fill, non-manifold edge, `Fast` mode,
-  export vertex cap, non-ASCII metadata, and cooperative cancellation).
+  export vertex cap, control characters in metadata, and cooperative cancellation).
 Smooth NURBS re-fit export and Betti-number topology-optimization fixtures
 remain explicitly outside this `FACETED_BREP` round-trip gate.
 
@@ -1000,7 +1000,9 @@ NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane
   remainder over the triangle's box in the surface coordinates plus the
   distance of its corners from the surface. Its edges are shared with the next
   face, so they are sampled at a quarter of the tolerance. A face that needs
-  finer edges asks for them, and the solid is meshed again. A face that cannot
+  finer edges asks for them, and the solid is meshed again. A cylinder or cone face
+  between two edges along one chord has no width: it adds no triangle and is
+  charged half the tolerance. A face that cannot
   be meshed refuses at stage `round_face` with its number and kind.
   For open C1 unit-weight spline patches with four rectangular line or spline
   trims, derivative control nets bound interpolation over every grid cell.
@@ -1034,7 +1036,7 @@ NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane
   voids, solids of another kind, and an assembly whose places are not clear: a part
   used without a place, a placement of no part, a solid of two products, a group
   that contains itself. `tests/step_brep.rs` meshes
-  21 drawn solids of exactly known volume at 0.1 and 0.01 mm, and ten
+  22 drawn solids of exactly known volume at 0.1 and 0.01 mm, and ten
   published supplier files (`data/cad-import-corpus`) against their
   makers' own STL meshes. These ten
   are simpler than most files: of 60 drawn at random from the same library

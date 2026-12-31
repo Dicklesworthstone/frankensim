@@ -1655,7 +1655,8 @@ fn elbow(bend: f64, r: f64, turn: f64) -> (StepBrepSolid, f64) {
 }
 
 /// A quarter of a round bar. Its arcs are written as rational splines, which are exact circles.
-fn quarter_bar(r: f64, height: f64) -> (StepBrepSolid, f64) {
+/// With a sliver there is one more face at one of its edges, on a thin cylinder and without width.
+fn quarter_bar(r: f64, height: f64, sliver: bool) -> (StepBrepSolid, f64) {
     let mut s = Drawing::new();
     let mut p = Vec::new();
     for z in [0.0, height] {
@@ -1698,7 +1699,14 @@ fn quarter_bar(r: f64, height: f64) -> (StepBrepSolid, f64) {
         ]
     };
     s.plane([0.0; 3], [0.0, -1.0, 0.0], &[&side(0)]);
-    s.face(cylinder([0.0; 3], UP, ALONG_X, r), true, &[&side(1)]);
+    let mut round = side(1);
+    if sliver {
+        let twin = s.line(p[1], p[4]);
+        round[3].0 = twin;
+        let thin = cylinder([r - 0.6, 0.0, 0.0], UP, ALONG_X, 0.6);
+        s.face(thin, true, &[&[(up[1], false), (twin, true)]]);
+    }
+    s.face(cylinder([0.0; 3], UP, ALONG_X, r), true, &[&round]);
     s.plane([0.0; 3], [-1.0, 0.0, 0.0], &[&side(2)]);
     (s.0, PI * r * r / 4.0 * height)
 }
@@ -2125,9 +2133,10 @@ fn round_faces_hold_the_exact_volume_within_the_stated_bound() {
         ),
         (
             "quarter bar with rational arcs",
-            quarter_bar(8.0, 12.0),
+            quarter_bar(8.0, 12.0, false),
             ball,
         ),
+        ("the same with a sliver", quarter_bar(8.0, 12.0, true), ball),
     ];
     with_cx(&CancelGate::new(), |cx| {
         for (name, (solid, volume), betti) in &shapes {

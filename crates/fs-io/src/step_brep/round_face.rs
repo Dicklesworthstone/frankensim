@@ -19,7 +19,7 @@
 //! [`SplineSheet`] gives that remainder for a spline.
 
 use super::{
-    POLL_STRIDE, StepBrepFace, StepBrepLimits, StepBrepRefusal, StepBrepSurface,
+    POLL_STRIDE, StepBrepFace, StepBrepLimits, StepBrepLoop, StepBrepRefusal, StepBrepSurface,
     assemble_loop_vertices, check_cx, cross, orient2d_f64, point_in_polygon_2d, signed_area_2d,
     spline_sheet::SplineSheet, triangulate_2d_loops, unwrap_angle, vec_add,
 };
@@ -999,6 +999,18 @@ pub(super) fn mesh_round_face(
         .filter(|ring| ring.len() >= 3)
         .collect();
     let rings = rings.as_slice();
+    let ends = |lp: &StepBrepLoop| assemble_loop_vertices(lp, edge_samples, true).len() == 2;
+    let open = matches!(
+        face.surface,
+        StepBrepSurface::Cylinder { .. } | StepBrepSurface::Cone { .. }
+    );
+    if open && !face.loops.is_empty() && face.loops.iter().all(ends) {
+        // A sliver between two edges along one chord, each within a share d of the tolerance of it.
+        // Between them the surface rises by at most (2d)² / 8r, less than d as long as d < 2r, and
+        // on a thinner one no point is farther than that from the edges. The faces beside it meet
+        // along the chord. On a closed surface it might be all of it but the sliver.
+        return Ok((Vec::new(), 2.0 * EDGE_SHARE * limits.chord_tol_m));
+    }
     let mut sheet = Sheet::new(face, spline, rings, positions)
         .ok_or_else(|| refused("not meshed as a round face".into()))?;
     let laid = if matches!(sheet.kind, Kind::Sphere) {

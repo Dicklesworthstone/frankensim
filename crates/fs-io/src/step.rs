@@ -379,7 +379,7 @@ pub fn parse_step_with_limits(bytes: &[u8], limits: StepLimits) -> Result<Parsed
         let at = bytes.iter().position(|byte| !byte.is_ascii()).unwrap_or(0);
         return Err(IoError::Unsupported {
             what: format!(
-                "non-ASCII Part-21 source byte at {at}; encoded character directives are staged"
+                "non-ASCII Part-21 source byte at {at}; Part 21 writes such a letter as \\X2\\03A9\\X0\\"
             ),
         });
     }
@@ -797,9 +797,9 @@ fn validate_values(
 
 fn validate_string(value: &str, limits: &StepLimits) -> Result<(), IoError> {
     let encoded_len = value
-        .bytes()
-        .try_fold(2usize, |length, byte| {
-            length.checked_add(if byte == b'\'' { 2 } else { 1 })
+        .chars()
+        .try_fold(2usize, |length, letter| {
+            length.checked_add(encoded(letter).len())
         })
         .ok_or_else(|| resource("Part-21 encoded string length overflow"))?;
     if encoded_len > limits.max_string_bytes {
@@ -807,17 +807,6 @@ fn validate_string(value: &str, limits: &StepLimits) -> Result<(), IoError> {
             "Part-21 encoded string token is {encoded_len} bytes; cap is {}",
             limits.max_string_bytes
         )));
-    }
-    if !value.is_ascii() {
-        return Err(IoError::Unsupported {
-            what: "non-ASCII constructed STEP string; encoded character directives are staged"
-                .to_string(),
-        });
-    }
-    if value.contains('\\') {
-        return Err(IoError::Unsupported {
-            what: "Part-21 encoded-character directives are staged".to_string(),
-        });
     }
     if let Some((index, _)) = value
         .bytes()
@@ -830,6 +819,18 @@ fn validate_string(value: &str, limits: &StepLimits) -> Result<(), IoError> {
         ));
     }
     Ok(())
+}
+
+/// A letter as it stands between the quotes of a Part 21 string (ISO 10303-21, 6.4.3).
+fn encoded(letter: char) -> String {
+    match (letter, u32::from(letter)) {
+        ('\'', _) => "''".to_string(),
+        ('\\', _) => "\\\\".to_string(),
+        (_, 0..=0x7e) => letter.to_string(),
+        (_, code @ 0x7f..=0xff) => format!("\\X\\{code:02X}"),
+        (_, code @ 0x100..=0xffff) => format!("\\X2\\{code:04X}\\X0\\"),
+        (_, code) => format!("\\X4\\{code:08X}\\X0\\"),
+    }
 }
 
 fn schema_identifiers(header: &StepHeader, limits: &StepLimits) -> Result<Vec<String>, IoError> {
@@ -1003,10 +1004,12 @@ fn write_value(out: &mut String, value: &StepValue, limits: StepLimits) -> Resul
         StepValue::Number(number) => push_bounded(out, number, limits.max_bytes),
         StepValue::String(value) => {
             push_bounded(out, "'", limits.max_bytes)?;
-            for part in value.split_inclusive('\'') {
-                push_bounded(out, part, limits.max_bytes)?;
-                if part.ends_with('\'') {
-                    push_bounded(out, "'", limits.max_bytes)?;
+            let plain = |letter: char| (' '..='~').contains(&letter) && !"'\\".contains(letter);
+            if value.chars().all(plain) {
+                push_bounded(out, value, limits.max_bytes)?;
+            } else {
+                for letter in value.chars() {
+                    push_bounded(out, &encoded(letter), limits.max_bytes)?;
                 }
             }
             push_bounded(out, "'", limits.max_bytes)
@@ -1322,12 +1325,8 @@ impl<'a> Lexer<'a> {
                 break;
             }
             if byte == b'\\' {
-                return Err(IoError::Unsupported {
-                    what: format!(
-                        "Part-21 encoded-character directive at byte {} is staged",
-                        self.index - 1
-                    ),
-                });
+                self.encoded_letters(&mut value)?;
+                continue;
             }
             if byte < b' ' && !matches!(byte, b'\t' | b'\n' | b'\r') {
                 return Err(malformed(self.index - 1, "control byte in Part-21 string"));
@@ -1347,6 +1346,51 @@ impl<'a> Lexer<'a> {
             )));
         }
         self.emit(TokenKind::String(value), at)
+    }
+
+    /// What stands behind a backslash: another one, or letters by their numbers.
+    fn encoded_letters(&mut self, value: &mut String) -> Result<(), IoError> {
+        let at = self.index - 1;
+        let unknown = || malformed(at, "a backslash in a Part-21 string begins no known letter");
+        let rest = &self.bytes[self.index..];
+        let (letters, length) = if rest.starts_with(b"\\") {
+            ("\\".to_string(), 1)
+        } else if let Some(digits) = rest.strip_prefix(b"X\\") {
+            let code = hex(digits, 2).ok_or_else(unknown)?;
+            (char::from_u32(code).ok_or_else(unknown)?.to_string(), 4)
+        } else if let Some([letter @ b' '..=b'~', ..]) = rest.strip_prefix(b"S\\")
+            && *letter != b'\''
+        {
+            (char::from(letter | 0x80).to_string(), 3)
+        } else if rest.starts_with(b"PA\\") {
+            // The letters of \S\ are those of ISO 8859-1, which they are without this word too.
+            (String::new(), 3)
+        } else if rest.starts_with(b"X2\\") || rest.starts_with(b"X4\\") {
+            let wide = usize::from(rest[1] - b'0') * 2;
+            let end = rest.windows(4).position(|four| four == b"\\X0\\");
+            let digits = &rest[3..end.filter(|&end| end > 3).ok_or_else(unknown)?];
+            let codes = digits.chunks(wide).map(|digits| hex(digits, wide));
+            let codes: Vec<u32> = codes.collect::<Option<_>>().ok_or_else(unknown)?;
+            let letters: Option<String> = if wide == 4 {
+                let units = codes.iter().map(|&code| code as u16);
+                char::decode_utf16(units).map(Result::ok).collect()
+            } else {
+                codes.into_iter().map(char::from_u32).collect()
+            };
+            (letters.ok_or_else(unknown)?, digits.len() + 7)
+        } else {
+            return Err(unknown());
+        };
+        self.index += length;
+        for letter in letters.chars() {
+            push_char_bounded(
+                value,
+                letter,
+                self.limits.max_string_bytes,
+                "Part-21 string",
+            )?;
+        }
+        Ok(())
     }
 
     fn enumeration(&mut self, at: usize) -> Result<Token, IoError> {
@@ -1451,6 +1495,14 @@ impl<'a> Lexer<'a> {
         validate_number(&value, at, &self.limits)?;
         self.emit(TokenKind::Number(value), at)
     }
+}
+
+/// The number in the first `count` digits of base sixteen.
+fn hex(digits: &[u8], count: usize) -> Option<u32> {
+    let digits = digits.get(..count)?;
+    digits.iter().try_fold(0, |sum, &digit| {
+        Some(sum * 16 + char::from(digit).to_digit(16)?)
+    })
 }
 
 fn push_char_bounded(
