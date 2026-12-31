@@ -205,6 +205,20 @@ function lean(sticks:Sticks,hips:V,mid:V,across:V){
   return new T.Quaternion().rotateTowards(turn,limit);
 }
 
+/** Draws a mesh of two materials as two objects on one geometry, each with one. The studio renderer keeps one version of
+ * the shadow's material for an object. A hand's skin has a texture and its nails have none: as one object, each of the two
+ * threw out the other's version, and the whole scene was set up anew for every picture. */
+function separate(root:T.Object3D){
+  const pairs:T.Mesh[]=[],none=new T.MeshBasicMaterial({visible:false});
+  root.traverse(o=>{if(o instanceof T.Mesh&&Array.isArray(o.material)&&o.material.length===2)pairs.push(o);});
+  for(const mesh of pairs){
+    const [first,second]=mesh.material as [T.Material,T.Material],rest=new T.Mesh(mesh.geometry,[none,second]);
+    mesh.material=[first,none];
+    rest.castShadow=mesh.castShadow;rest.receiveShadow=mesh.receiveShadow;rest.frustumCulled=mesh.frustumCulled;
+    mesh.add(rest);
+  }
+}
+
 function body(parent:T.Object3D,station:Station,set:DrumSet){
   const root=new T.Group(),seated=station==="kit";root.name="Player";parent.add(root);
   const {home,hips,up,mid}=stance(station),right=v(1,0,0),front=up.clone().cross(right).normalize();
@@ -249,6 +263,7 @@ function body(parent:T.Object3D,station:Station,set:DrumSet){
   // Hands and sleeves are drawn in millimetres.
   const small=new T.Group();small.scale.setScalar(.001);root.add(small);
   const hands={left:strikingHand(small,true),right:strikingHand(small,false)};
+  separate(small);
   const cloth=()=>({whole:new Surface(small,.86,false,true,0xffffff,5200),faded:new Surface(small,.86,true,false,0xffffff,3200)}),sleeves={left:cloth(),right:cloth()};
   const torso=root.children.filter(c=>c!==small);
   const trunk=root.getObjectByName("Shoulder study")!;

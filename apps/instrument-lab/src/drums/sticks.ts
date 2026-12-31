@@ -34,9 +34,10 @@ type Blow=Tip&Pick<Stroke,"limb"|"rim">&{launch:Launch;others?:Tip[]};
 const smooth=(x:number)=>{const u=clamp(x,0,1);return u*u*(3-2*u);};
 const mm=.001,posture=controller.posture;
 const command=new WeakMap<Stroke,Launch>();
-export function rehearsal(s:Stroke){
-  let drive=command.get(s);
-  if(!drive){drive=rehearse(driveOf(s.piece,s.limb),s.v);command.set(s,drive);}
+/** The approach of one gesture. Two or three fingertips that land in turn are one sweep of the hand, with its own drive. */
+export function rehearsal({first,second,third}:{first:Stroke;second?:Stroke;third?:Stroke}){
+  let drive=command.get(first);
+  if(!drive){drive=rehearse(third?"triple":second?"pair":driveOf(first.piece,first.limb),first.v);command.set(first,drive);}
   return drive;
 }
 /** How hard a foot or a hand presses. A force command is a ramp, read between its endpoints on the score clock. The score
@@ -118,16 +119,11 @@ export class Sticks{
     const strokes=take?.meta.strokes??[];
     for(const s of strokes){
       const path=this.paths[s.limb==="thumb"?"left":s.limb];
-      const m=take!.motions.get(s.piece)!,{first,second,third}=m.gestures[s.n]!;
+      const m=take!.motions.get(s.piece)!,gesture=m.gestures[s.n]!,{first,second,third}=gesture;
       // One hand sweep. Each finger keeps its own arrival time and place.
       if(s!==first)continue;
       const fingers=second?(third?[second,third]:[second]):undefined;
-      if(fingers){
-        const launch=rehearse(third?"triple":"pair",first.v);
-        command.set(first,launch);
-        for(const pad of fingers)command.set(pad,launch);
-      }
-      path.push({...s,t:m.starts[s.n]!/RATE,launch:rehearsal(s),
+      path.push({...s,t:m.starts[s.n]!/RATE,launch:rehearsal(gesture),
         others:fingers?.map(p=>({...p,t:m.starts[p.n]!/RATE}))});
     }
     if(strokes[0])this.station=stationOf(strokes[0].piece);

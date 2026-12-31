@@ -6,7 +6,7 @@ import adult from "../../../data/anatomy/human/arm.json";
 import {Motion,patternPeak,patterns,RATE,type Meta,type Stroke,type Take} from "../src/drums/trace";
 import {RINGS,SPOKES,type DrumSet} from "../src/drums/set";
 import {Lingering,airTones,skinTones,tonesOver} from "../src/drums/air";
-import {Sticks} from "../src/drums/sticks";
+import {Sticks,rehearsal} from "../src/drums/sticks";
 import {compareLoads,matchedBands,mismatch,toneOf} from "../src/drums/tone";
 import {between,brightness,peaks,transform} from "../src/drums/plots";
 import {LiveSet,padPlace,pads,type Hit} from "../src/drums/live";
@@ -447,4 +447,15 @@ test("metal at rest keeps its own colour, and moving metal shows the legend's bl
   }
   // Film has no colour to give way.
   assert.equal(tonesOver(new Color(0xffffff)),skinTones.of);
+});
+
+test("fingertips that land in turn are one sweep of the hand, also for whoever asks before the first picture",()=>{
+  const pad=(n:number)=>({n,piece:"bongo-macho",limb:"right",x:0,y:0,t:n*.002,v:2.34}) as unknown as Stroke;
+  const [first,second,third]=[pad(0),pad(1),pad(2)];
+  assert.equal(rehearsal({first:pad(0)}).kind,"finger");
+  assert.equal(rehearsal({first:pad(0),second}).kind,"pair");
+  const swept=rehearsal({first,second,third});
+  assert.equal(swept.kind,"triple");
+  assert.ok(Math.abs(swept.end.speed-2.34)<.01,`${swept.end.speed} m/s`);
+  assert.equal(rehearsal({first,second,third}),swept);
 });

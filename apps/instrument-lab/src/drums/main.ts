@@ -566,7 +566,7 @@ function readout(sample:number){
       facts([["Foot on the rod",unit(sole.support,"N")],indentation(sole),["Tendon pull",unit(sole.pulls[0]![0],"N")],["Between cymbals",unit(mo.reading(0,sample),"N")]]);
       return;
     }
-    const drive=rehearsal(first),ms=(start-sample)/48,after=Math.max(0,-ms);
+    const drive=rehearsal(hit),ms=(start-sample)/48,after=Math.max(0,-ms);
     const n=preparationMs+1,end=drive.end,now=ms>0?drive.at(ms):end;
     const what=s.limb==="foot"?"Beater":s.limb==="thumb"?"Thumb":s.limb==="left"?"Left hand":"Right hand";
     write("plotName",what+" · "+said(s.piece));
