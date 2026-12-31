@@ -895,6 +895,13 @@ fn sorted2(a: u32, b: u32) -> [u32; 2] {
 /// order so that the two facets sharing a segment — which walk it in
 /// opposite directions — reach the same verdict on every vertex near it.
 fn on_chord(points: &[[f64; 3]], i: u32, a: u32, b: u32) -> bool {
+    let [p, q, r] = [i, a, b].map(|v| points[v as usize]);
+    let reach = (0..3).map(|k| (q[k] - r[k]).abs()).fold(0.0, f64::max);
+    // Most points are far from it. The margin is wide of the segment tolerance.
+    if (0..3).any(|k| p[k] < q[k].min(r[k]) - 1e-9 * reach || p[k] > q[k].max(r[k]) + 1e-9 * reach)
+    {
+        return false;
+    }
     let (lo, hi) = if (crate::delaunay::coord_key(points[a as usize]), a)
         <= (crate::delaunay::coord_key(points[b as usize]), b)
     {
@@ -1651,11 +1658,15 @@ fn triangular_coplanar_tiling(
 
 /// Exact closed-segment membership in the facet's drop-axis projection.
 fn on_segment_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> bool {
-    orient2d(a, b, p) == Sign::Zero
-        && (0..2).all(|k| p[k] >= a[k].min(b[k]) && p[k] <= a[k].max(b[k]))
+    (0..2).all(|k| p[k] >= a[k].min(b[k]) && p[k] <= a[k].max(b[k]))
+        && orient2d(a, b, p) == Sign::Zero
 }
 
 fn segments_intersect_2d(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    // Nearly all pairs of a large face lie apart, which the boxes round them tell exactly.
+    if (0..2).any(|k| a[k].max(b[k]) < c[k].min(d[k]) || c[k].max(d[k]) < a[k].min(b[k])) {
+        return false;
+    }
     let opposite = |x, y| {
         matches!(
             (x, y),
@@ -1857,7 +1868,7 @@ fn admit_and_triangulate_holed_polygon(
     holes: &[Vec<u32>],
     cx: &Cx<'_>,
 ) -> Result<Option<Vec<[u32; 3]>>, MeshError> {
-    type DiagonalCandidate = (f64, [u32; 2], [f64; 2], [f64; 2]);
+    type Diagonal = (f64, [u32; 2], [f64; 2], [f64; 2]);
     if outer.len() < 3 || outer.iter().any(|&v| (v as usize) >= points.len()) {
         return Ok(None);
     }
@@ -1951,57 +1962,63 @@ fn admit_and_triangulate_holed_polygon(
         }
     }
 
-    // Enumerate candidate interior visibility diagonals, sorted shortest-first.
-    let mut candidates: Vec<DiagonalCandidate> = Vec::new();
-    for i in 0..verts.len() {
-        cx.checkpoint()?;
-        let (va, pa) = verts[i];
-        for &(vb, pb) in &verts[(i + 1)..] {
-            let key = sorted2(va, vb);
-            if boundary_set.contains(&key) {
-                continue;
-            }
-            if !starts_inside(around[i], pa, pb) {
-                continue;
-            }
-            if verts
-                .iter()
-                .any(|&(vw, pw)| vw != va && vw != vb && on_segment_2d(pw, pa, pb))
-            {
-                continue;
-            }
-            if boundary_edges.iter().any(|&([ba, bb], pba, pbb)| {
-                ba != va
-                    && ba != vb
-                    && bb != va
-                    && bb != vb
-                    && segments_intersect_2d(pa, pb, pba, pbb)
-            }) {
-                continue;
-            }
-            let d2 = (pa[0] - pb[0]).mul_add(pa[0] - pb[0], (pa[1] - pb[1]) * (pa[1] - pb[1]));
-            candidates.push((d2, key, pa, pb));
-        }
-    }
-    candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-
     let mut active_edges = boundary_edges;
     let mut adj: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     for &([a, b], _, _) in &active_edges {
         adj.entry(a).or_default().insert(b);
         adj.entry(b).or_default().insert(a);
     }
-    for (_, key, pa, pb) in candidates {
-        cx.checkpoint()?;
-        let [va, vb] = key;
-        if active_edges.iter().any(|&([ea, eb], pea, peb)| {
-            ea != va && ea != vb && eb != va && eb != vb && segments_intersect_2d(pa, pb, pea, peb)
-        }) {
-            continue;
+
+    // The interior diagonals, shortest first; each is taken that meets neither the rims nor one
+    // taken before it. They are looked for by growing length, because a face of thousands of
+    // corners is full, with this many diagonals, long before its longest pairs come up.
+    let mut wanted = verts.len() + 3 * holes.len() - 3;
+    let (mut shorter, mut longest) = (-1.0, scale * scale / verts.len() as f64);
+    while wanted > 0 {
+        let mut candidates: Vec<Diagonal> = Vec::new();
+        let mut longer_ones = false;
+        for (i, &(va, pa)) in verts.iter().enumerate() {
+            cx.checkpoint()?;
+            for &(vb, pb) in &verts[(i + 1)..] {
+                let d2 = (pa[0] - pb[0]).mul_add(pa[0] - pb[0], (pa[1] - pb[1]) * (pa[1] - pb[1]));
+                longer_ones |= d2 > longest;
+                if d2 <= shorter || d2 > longest {
+                    continue;
+                }
+                let key = sorted2(va, vb);
+                if !boundary_set.contains(&key) && starts_inside(around[i], pa, pb) {
+                    candidates.push((d2, key, pa, pb));
+                }
+            }
         }
-        active_edges.push((key, pa, pb));
-        adj.entry(va).or_default().insert(vb);
-        adj.entry(vb).or_default().insert(va);
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for (_, key, pa, pb) in candidates {
+            cx.checkpoint()?;
+            let [va, vb] = key;
+            if active_edges.iter().any(|&([ea, eb], pea, peb)| {
+                ea != va
+                    && ea != vb
+                    && eb != va
+                    && eb != vb
+                    && segments_intersect_2d(pa, pb, pea, peb)
+            }) || verts
+                .iter()
+                .any(|&(vw, pw)| vw != va && vw != vb && on_segment_2d(pw, pa, pb))
+            {
+                continue;
+            }
+            active_edges.push((key, pa, pb));
+            adj.entry(va).or_default().insert(vb);
+            adj.entry(vb).or_default().insert(va);
+            wanted -= 1;
+            if wanted == 0 {
+                break;
+            }
+        }
+        if !longer_ones {
+            break;
+        }
+        (shorter, longest) = (longest, 4.0 * longest);
     }
 
     let mut tris: Vec<[u32; 3]> = Vec::new();
@@ -3493,6 +3510,41 @@ mod tests {
                     assert!((area - 12.0).abs() < 1e-12, "area {area} at step {step}");
                 }
             }
+        });
+    }
+
+    /// A perforated plate. Its 1204 corners have three quarters of a million pairs; looking at each
+    /// one against every rim took minutes for a face like this.
+    #[test]
+    fn a_plate_with_a_hundred_holes_is_cut_into_triangles() {
+        with_cx(|cx, _gate| {
+            let mut points: Vec<[f64; 3]> = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
+                .map(|[x, y]| [x, y, 0.0])
+                .to_vec();
+            let mut holes = Vec::new();
+            for hole in 0..100u32 {
+                let middle = [hole % 10, hole / 10].map(|k| f64::from(k) + 0.5);
+                let first = u32::try_from(points.len()).unwrap();
+                points.extend((0..12u32).map(|k| {
+                    let (sin, cos) = (std::f64::consts::TAU * f64::from(k) / 12.0).sin_cos();
+                    [middle[0] + 0.3 * cos, middle[1] + 0.3 * sin, 0.0]
+                }));
+                holes.push((first..first + 12).collect::<Vec<u32>>());
+            }
+            let tris = admit_and_triangulate_holed_polygon(&points, &[0, 1, 2, 3], &holes, cx)
+                .unwrap()
+                .expect("a plate with holes");
+            assert_eq!(tris.len(), 1204 + 2 * 100 - 2);
+            let area: f64 = tris
+                .iter()
+                .map(|t| {
+                    let [a, b, c] = t.map(|v| points[v as usize]);
+                    tri_area([a[0], a[1]], [b[0], b[1]], [c[0], c[1]])
+                })
+                .sum();
+            // A regular twelve-sided hole of radius r covers 3 r^2.
+            let left = 100.0 - 100.0 * 3.0 * 0.3 * 0.3;
+            assert!((area - left).abs() < 1e-9, "area {area} instead of {left}");
         });
     }
 
