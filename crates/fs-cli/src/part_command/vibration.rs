@@ -68,14 +68,38 @@ fn window_end(model: &Model, low: f64, mut end: f64, wanted: usize) -> Result<f6
     Err(ModalError::InvalidWindow { low, high: end })
 }
 
+/// As near below the lowest eigenvalue between `low` and `end` as six halvings come.
+fn just_below(model: &Model, low: f64, end: f64) -> Result<f64, ModalError> {
+    let (mut below, mut above) = (low, end);
+    for _ in 0..6 {
+        let middle = 0.5 * (below + above);
+        match count(model, low, middle) {
+            Ok(0) => below = middle,
+            Ok(_) | Err(ModalError::Factor { .. }) => above = middle,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(below)
+}
+
 /// At least the `wanted` lowest modes above `low`, looking up to about `end` first.
 fn modes(model: &Model, low: f64, mut end: f64, wanted: usize) -> Result<SliceReport, ModalError> {
     let (k, m) = (&model.assembly.stiffness, &model.assembly.mass);
+    let mut from = low;
     for _ in 0..8 {
-        match slice_window(k, m, (low, end), &SliceOptions::default()) {
+        match slice_window(k, m, (from, end), &SliceOptions::default()) {
             Ok(report) if report.modes.len() >= wanted => return Ok(report),
             Ok(_) => end *= 1.2,
             Err(ModalError::Factor { .. }) => end *= 1.0137,
+            // The search starts from the middle of the window. The lowest modes of a part that lies on its held face crowd
+            // at the upper end, as far from the middle as others above it. Then the middle moves to just below the lowest.
+            Err(error @ ModalError::WindowUnresolved { .. }) => {
+                let next = 2.0 * just_below(model, low, end)? - end;
+                if next <= from {
+                    return Err(error);
+                }
+                from = next;
+            }
             Err(error) => return Err(error),
         }
     }
@@ -263,6 +287,29 @@ mod tests {
                 let off = mode.hertz / other - 1.0;
                 assert!((-2e-3..1e-2).contains(&off), "{off}: {modes:?}");
             }
+        }
+    }
+
+    /// A plate that lies on its held face shears across its thickness. In the one motion that is the same everywhere the
+    /// free side runs along by a quarter wave: c / 4 t with c^2 = G / density, by Rayleigh no lower than the lowest mode,
+    /// but for the mesh. Many modes lie close above it, and the search from the middle of the window found none of them.
+    #[test]
+    fn a_plate_on_its_held_face_shears_across_its_thickness() {
+        let steel = Material {
+            poisson: 0.29,
+            ..STEEL
+        };
+        let below = Side { axis: 2, at: 0.0 };
+        let modes = ask_on(30.0, &bar([0.1, 0.06, 0.003]), steel, &[below], 3);
+        let shear = (200e9_f64 / 2.58 / 7800.0).sqrt() / (4.0 * 0.003);
+        assert_eq!(modes.len(), 3);
+        assert!(
+            (0.97..1.01).contains(&(modes[0].hertz / shear)),
+            "{modes:?}"
+        );
+        assert!(modes[2].hertz < 1.05 * shear, "{modes:?}");
+        for mode in &modes {
+            assert!(mode.at[2] > 0.0029 && mode.way[2].abs() < 0.7, "{mode:?}");
         }
     }
 
