@@ -372,7 +372,7 @@ function change(next:View){
   }
   const {title,solid}=VIEWS[next],two=flat(next);
   put("lens",title);
-  el("space").style.visibility=two?"hidden":"visible";el("renderStatus").hidden=!solid||asked&&two;
+  for(const id of ["space","still"])el(id).style.visibility=two?"hidden":"visible";el("renderStatus").hidden=!solid||asked&&two;
   pick("frame").hidden=next!=="trumpet"||two;
   for(const id of ["reset","turn"])el(id).hidden=two;
   el("cutLabel").hidden=el("shakeLabel").hidden=next!=="trumpet"||two;el("nameLabel").hidden=two;el("waysLabel").hidden=next!=="wave";el("realLabel").hidden=next!=="colour";
@@ -529,7 +529,7 @@ function draw(ms:number){
   const player=view==="player"?inner?"inside":"body":view==="hands"?box("bones").checked&&body?"bones":"hands":view==="mouth"||view==="chest"?view:"none";
   if(!flat(view)){
     if(!el("notice").textContent&&scene!.lacks({player,body})){say(BUILDING);refresh();return;}
-    scene!.draw({pistons:down,field:field(take,v,phase),bell:view==="trumpet"&&box("shake").checked?shaken(take,v,phase):undefined,body,lips,covered:panel,below:floor,above:floor||view==="player"&&inner?58:0,player},view==="valves"||view==="trumpet"&&box("cut").checked);
+    scene!.draw({pistons:down,field:field(take,v,phase),bell:view==="trumpet"&&box("shake").checked?shaken(take,v,phase):undefined,body,lips,covered:panel,below:floor,above:floor||view==="player"&&inner?58:0,player,still:!strobe},view==="valves"||view==="trumpet"&&box("cut").checked);
   }
   if(el("notice").textContent===BUILDING&&(flat(view)||!scene!.lacks({player,body})))say("");
   if(panel&&body&&limb(view)){
@@ -625,7 +625,7 @@ function aside(p:Source,d:Float32Array,v:Vibration,phase:number,q:plot.Lips,down
 // --- Start --------------------------------------------------------------------------------------------------------------------
 async function prepare(){
   try{
-    const {stage}=await import("./trumpet/stage"),made=await stage(sheet("space"),el("renderStatus"));
+    const {stage}=await import("./trumpet/stage"),made=await stage(sheet("space"),sheet("still"),el("renderStatus"));
     if(made){made.build(bore,finish());scene=made;(window as unknown as {trumpet?:unknown}).trumpet=made;}
   }catch(e){console.warn("Trumpet view",e);unloaded=true;say(MISSING);btn("retry").hidden=false;}
   asked=true;if(!scene)el("renderStatus").textContent="";

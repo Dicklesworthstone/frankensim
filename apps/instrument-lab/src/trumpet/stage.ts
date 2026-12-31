@@ -1,7 +1,7 @@
 // The picture: one scene in millimetres, one camera that orbits a named place, and the two renderers of the lab.
 // Every moving quantity comes from the solve through `Frame`; the stage itself adds only light and the room behind.
 import * as T from "three";
-import {recitalRenderer} from "../recitalRenderer";
+import {recitalRenderer,sample,stillSamples} from "../recitalRenderer";
 import {trumpet,mouth,type Bore,type Finish,type Flex,type Trumpet} from "./model";
 import {airway,lungs,NAMES,xray,type Lips} from "./anatomy";
 import {player,type Player} from "./player";
@@ -30,6 +30,8 @@ export type Frame={
   covered?:number;
   /** The same at the bottom and at the top, on a narrow screen. */
   below?:number;above?:number;
+  /** The piece stands still, so there is time for a finer picture. */
+  still?:boolean;
 };
 export type Focus="player"|"inside"|"hands"|"face"|"whole"|"valves"|"bell"|"cup"|"slide"|"mark"|"plate"|"mouth"|"chest"|"bones";
 
@@ -64,7 +66,7 @@ export function tint(p:number,scale:number,out=new T.Color()){
 }
 
 type View={at:V;r:number;yaw:number;pitch:number;wide?:number};
-export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
+export async function stage(canvas:HTMLCanvasElement,still:HTMLCanvasElement,status:HTMLElement){
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(30,1,4,6000);
   scene.environment=reflections();scene.environmentIntensity=.92;
   const lamp=(x:number,y:number,z:number,color:number,power:number)=>{
@@ -79,14 +81,40 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   const webgl=key.shadow,webgpu=key.shadow.clone();
 
   let fast:T.WebGLRenderer|undefined,native:GPURenderer|undefined,gpu:GPURenderer|undefined,pending:Promise<void>|undefined;
-  let w=0,h=0,density=0,dirty=true;
+  // `late`: something was asked for while a picture was still being drawn.
+  let w=0,h=0,density=0,dirty=true,late=false;
+  // A picture that stands still is taken five times, each a fraction of a pixel aside, and `still` shows their mean over the moving picture.
+  const mix=still.getContext("2d");
+  let exposed=0,timer=0;
+  function rest(on:boolean){
+    if(!on){clearTimeout(timer);timer=0;}
+    else if(mix&&!timer&&exposed<stillSamples)timer=window.setTimeout(expose,exposed?24:120);
+  }
+  function expose(){
+    timer=0;
+    const engine=gpu??fast;
+    if(!engine||pending||dirty)return;
+    const from=engine.domElement,{width,height}=from;
+    const add=()=>{
+      if(still.width!==width||still.height!==height){still.width=width;still.height=height;}
+      if(exposed){mix!.globalCompositeOperation="destination-out";mix!.globalAlpha=1/(exposed+1);mix!.fillRect(0,0,width,height);}
+      mix!.globalCompositeOperation=exposed?"lighter":"copy";mix!.globalAlpha=1/(exposed+1);mix!.drawImage(from,0,0);
+      still.hidden=false;canvas.dataset.samples=String(++exposed);rest(true);
+    };
+    sample(camera,width,height,exposed);
+    if(gpu){
+      const device=gpu;
+      // This renderer reads the camera a moment after the call, so the shift is taken back only when the picture is there.
+      pending=device.renderAsync(scene,camera).then(()=>{if(device===gpu&&!dirty)add();}).catch(e=>{if(device===gpu)fallback(e);}).finally(()=>{pending=undefined;camera.updateProjectionMatrix();});
+    }else{engine.render(scene,camera);camera.updateProjectionMatrix();add();}
+  }
   const api=(navigator as Navigator&{gpu?:{requestAdapter():Promise<unknown>}}).gpu;
   const studio="FrankenThreeD · WebGPU",quick="WebGL 2 · Fast";
   const choice=recitalRenderer(canvas,status,!!(api&&load),studio);
   function activate(device?:GPURenderer){
     gpu=device;key.shadow=device?webgpu:webgl;
     camera.coordinateSystem=key.shadow.camera.coordinateSystem=device?T.WebGPUCoordinateSystem:T.WebGLCoordinateSystem;
-    key.shadow.camera.updateProjectionMatrix();density=0;dirty=true;
+    key.shadow.camera.updateProjectionMatrix();density=0;dirty=true;rest(false);
   }
   function fallback(error:unknown){
     console.warn("Trumpet: WebGPU unavailable",error);choice.unavailable();
@@ -124,7 +152,8 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   const present=(on:boolean)=>{
     choice.show(on);const label=on?studio:quick;
     if(status.textContent!==label)status.textContent=label;
-    canvas.dataset.renderer=label;canvas.dataset.ready??="1";
+    canvas.dataset.renderer=label;canvas.dataset.ready??="1";canvas.dataset.samples="1";
+    still.hidden=true;
   };
 
   let head:ReturnType<typeof airway>|undefined,trunk:ReturnType<typeof lungs>|undefined,skeleton:ReturnType<typeof xray>|undefined;
@@ -245,7 +274,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   function draw(f:Frame,cutaway:boolean){
     const engine=gpu??fast;
     if(!horn||!engine)return;
-    if(pending){dirty=true;return;}
+    late=!!pending;if(late)return;
     const key=f.pistons.map(x=>x.toFixed(4)).join();
     if(key!==shown){horn.press(f.pistons);shown=key;dirty=true;}
     const body=f.body,show=seen(f);
@@ -274,8 +303,8 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
       horn.paint(s=>tint(chain(s),scale,colour),loops.map(p=>(s:number)=>tint(p(s),scale,colour)));dirty=true;
     }
     const resize=canvas.clientWidth!==w||canvas.clientHeight!==h||density!==devicePixelRatio;
-    if(!dirty&&!resize)return;
-    dirty=false;
+    if(!dirty&&!resize){rest(!!f.still);return;}
+    dirty=false;rest(false);exposed=0;
     if(resize){
       w=max(1,canvas.clientWidth);h=max(1,canvas.clientHeight);density=devicePixelRatio;
       engine.setDrawingBufferSize(w,h,min(max(density,1.5),2,Math.sqrt(2900000/(w*h))));camera.aspect=w/h;
@@ -283,8 +312,8 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     aim();
     if(gpu){
       const device=gpu;
-      pending=device.renderAsync(scene,camera).then(()=>{if(device===gpu)present(true);}).catch(e=>{if(device===gpu)fallback(e);}).finally(()=>{pending=undefined;});
-    }else{engine.render(scene,camera);present(false);}
+      pending=device.renderAsync(scene,camera).then(()=>{if(device===gpu){present(true);rest(!!f.still);}}).catch(e=>{if(device===gpu)fallback(e);}).finally(()=>{pending=undefined;});
+    }else{engine.render(scene,camera);present(false);rest(!!f.still);}
   }
   const project=(p:V)=>{const q=p.clone().project(camera);return{x:(1+q.x)*w/2,y:(1-q.y)*h/2,front:abs(q.z)<=1};};
   /** The named places of the picture of the mouth, the chest or the opened player, where the picture has them now. */
@@ -299,5 +328,5 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   };
   return{build,draw,lacks,reset,foresee,project,names,get focus(){return focus;},get layout(){return horn?.layout;},
     /** Round to the other side; the cup is looked into from behind on either side. */turn(){yaw=focus==="cup"?PI-yaw:yaw+PI;dirty=true;},view:()=>({yaw,pitch,zoom,heading:atan2(sin(yaw),cos(yaw))}),
-    needsDraw:()=>!!(fast||gpu)&&!pending&&(dirty||density!==devicePixelRatio||canvas.clientWidth!==w||canvas.clientHeight!==h)};
+    needsDraw:()=>!!(fast||gpu)&&!pending&&(dirty||late||density!==devicePixelRatio||canvas.clientWidth!==w||canvas.clientHeight!==h)};
 }

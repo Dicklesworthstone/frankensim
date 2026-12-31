@@ -51,14 +51,14 @@ nav::-webkit-scrollbar{display:none}
 /* The last of the thirteen names would be cut off at these widths. */
 @media (min-width:761px) and (max-width:870px),(min-width:1081px) and (max-width:1190px){.shell nav button{padding:0 6px}}
 #scene{position:relative;flex:1;min-height:clamp(380px,50vh,720px);overflow:hidden;isolation:isolate}
-#space,#ink{position:absolute;inset:0;width:100%;height:100%;display:block}
+#space,#still,#ink{position:absolute;inset:0;width:100%;height:100%;display:block}
 /* A finger that moves up or down scrolls the page; one that starts sideways turns the picture, and two fingers zoom it. */
 #space{touch-action:pan-y;cursor:grab}
 main.large #space{touch-action:none}
 #space:active{cursor:grabbing}
 #space:focus,h1:focus{outline:none}
 #scene:has(>#space:focus-visible){outline:2px solid var(--glow);outline-offset:-3px}
-#ink,#headline,#renderStatus{pointer-events:none}
+#still,#ink,#headline,#renderStatus{pointer-events:none}
 #headline{position:absolute;left:22px;top:16px;max-width:min(560px,calc(100% - 44px));text-shadow:0 1px 8px #17121a}
 /* Bright tubes pass behind the caption in the close framings, and bright waves in the air. */
 #headline{isolation:isolate;width:fit-content}
