@@ -301,7 +301,7 @@ export function hall(parent:T.Group) {
     plane.rotation.x=-Math.PI/2;
     plane.position.set(x,y,z);
   }
-  for(const [x,z] of [[-.604,-.336],[.604,-.336],[-.32,-2.534]] as const)occlusion(x,z,.28,.21,baseY+.0004);
+  for(const [x,z] of [[-.604,-.336],[.604,-.336],[-.32,-2.534]] as const)occlusion(x,z,.28,.21,baseY+.0015);
   // A warm pool under the instrument fades to cool indirect light
   // toward the walls. Modulate the diffuse term only, so a glancing
   // reflection can still cross the shaded part of the maple.
@@ -333,10 +333,12 @@ export function hall(parent:T.Group) {
         box(g,rail,0,height,.035,width,.018,.025);
         box(g,blue,0,height+.055,.014,width,.087,.042);
       }
+      // Crossing mouldings differ by a centimetre in depth. In a close-up
+      // the depth buffer resolves only 5 mm this far behind the piano.
       for(let i=1;i<bays;i++){
         const x=(i/bays-.5)*width;
-        box(g,blue,x,.5*h,.024,.034,h,.05);
-        box(g,rail,x+.027,.5*h,.023,.009,h,.021);
+        box(g,blue,x,.5*h,.030,.034,h,.062);
+        box(g,rail,x+.027,.5*h,.017,.009,h,.017);
         if(i%4===2)for(const y of fixtures){
           box(g,rail,x,y,.074,.103,1.98,.062);
           box(g,light,x,y,.115,.024,1.67,.021);
