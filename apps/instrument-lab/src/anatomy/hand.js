@@ -287,8 +287,8 @@ function commissure(g,x,y){
 // Fine relief in material coordinates, attached to the same vertices
 // at every sample. The palette and the grain are illustrations.
 const grainSize=256,grainPixels=[];
-function grainImage(fabric,close){
-  const n=grainSize,N=n*n,grain=new Uint8Array(4*N),normal=new Uint8Array(4*N);
+function grainImage(fabric,close,n=grainSize,threads=1){
+  const N=n*n,grain=new Uint8Array(4*N),normal=new Uint8Array(4*N),fineness=n/grainSize;
   let seed=fabric?49:67;
   const noise=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296)-.5;
   const band=k=>{
@@ -307,10 +307,10 @@ function grainImage(fabric,close){
   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
     const k=x+y*n,f=fabric?0:fine(x,y),m=fabric?0:mid(x,y),c=cloud(x,y),l=blood(x,y);
     const a=2*PI*x/n,b=2*PI*y/n;
-    const weave=fabric?cos(46*a+2*sin(b))*cos(56*b+sin(a)):0;
+    const weave=fabric&&threads?cos(46*a+2*sin(b))*cos(56*b+sin(a)):0;
     const furrow=fabric?0:abs(sin(12*a+37*b+5*m+4*c))**9;
     const ridge=fabric?0:abs(sin(8*a-23*b+3*m-6*l))**14;
-    bump[k]=fabric?.18*weave+.065*noise():.074*noise()+.08*f-.071*furrow-.035*ridge;
+    bump[k]=fabric?.18*fineness*weave+.065*noise():.074*noise()+.08*f-.071*furrow-.035*ridge;
     if(close){
       // In the close view the small intersecting furrows have rounded
       // banks. A few deeper pores interrupt them. Keep both textures
@@ -335,17 +335,40 @@ function grainImage(fabric,close){
   return [grain,normal];
 }
 
+// A thread less than five pixels wide would beat with them in rings.
+// The nearest image has ten texels to a thread, and the smaller ones are
+// those of the same cloth without threads.
+function clothImages(){
+  const near=grainImage(true,false,2*grainSize),plain=grainImage(true,false,grainSize,0);
+  return near.map((data,i)=>{
+    const levels=[{data,width:2*grainSize,height:2*grainSize}];
+    for(let n=grainSize,image=plain[i];;){
+      levels.push({data:image,width:n,height:n});
+      if(n===1)return levels;
+      const from=image,row=4*n;
+      n/=2;
+      image=new Uint8Array(4*n*n);
+      for(let y=0;y<n;y++)for(let x=0;x<n;x++)for(let c=0;c<4;c++){
+        const k=2*row*y+8*x+c;
+        image[4*(n*y+x)+c]=(from[k]+from[k+4]+from[k+row]+from[k+row+4]+2)/4;
+      }
+    }
+  });
+}
+
 function grain(fabric,close=false){
   // The three finishes have fixed seeds and no pose or scale inputs.
   // Share read-only pixels, keeping texture transforms and disposal local.
-  const [grain,normal]=grainPixels[fabric?2:close?1:0]??=grainImage(fabric,close);
-  function texture(bytes){
-    const map=new T.DataTexture(bytes,grainSize,grainSize);
-    map.generateMipmaps=true;
+  const [grain,normal]=grainPixels[fabric?2:close?1:0]??=fabric?clothImages():grainImage(false,close);
+  function texture(image){
+    const {data,width}=fabric?image[0]:{data:image,width:grainSize};
+    const map=new T.DataTexture(data,width,width);
+    if(fabric)map.mipmaps=image;
+    map.generateMipmaps=!fabric;
     map.minFilter=T.LinearMipmapLinearFilter;
     map.magFilter=T.LinearFilter;
     map.wrapS=map.wrapT=T.RepeatWrapping;
-    map.anisotropy=4;map.needsUpdate=true;
+    map.anisotropy=fabric?1:4;map.needsUpdate=true;
     return map;
   }
   return {map:texture(grain),normalMap:texture(normal)};

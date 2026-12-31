@@ -3,7 +3,7 @@ import * as T from "three";
 type Shell = { name:string; vertices:T.Vector3[]; normals:T.Vector3[]; faces:number[] };
 const V = T.Vector3;
 const {sin, cos, exp, abs, PI} = Math;
-const {lerp, smoothstep} = T.MathUtils;
+const {clamp, lerp, smoothstep} = T.MathUtils;
 
 // Draw a finished painting out of focus. Safari's canvas has no blur filter:
 // there, shrink the painting and enlarge it again, twice.
@@ -428,36 +428,65 @@ export function bridgeMap() {
   return map;
 }
 
+// The hair of a bow across its ribbon, the same along its whole length.
+// Even strands less than three pixels wide would beat with them like a weave.
+// Each smaller image leaves out what is too fine for it, first the single
+// strands and then the narrower of the uneven streaks that they lie in.
+function hairMaps(strands:number){
+  let state=2117;
+  const random=()=>((state=Math.imul(state,1664525)+1013904223>>>0)/4294967296)-.5;
+  const streaks=[7,13,29,strands].map(n=>Float32Array.from({length:n},random));
+  const tint:T.CompressedTextureMipmap[]=[],turn:T.CompressedTextureMipmap[]=[];
+  for(let n=1024;n>=1;n/=2){
+    const colour=new Uint8Array(4*n),normal=new Uint8Array(4*n);
+    const seen=(count:number,texels:number)=>clamp(n/count/texels-1,0,1),near=seen(strands,3);
+    for(let i=0;i<n;i++){
+      const u=(i+.5)/n,a=2*PI*strands*u;
+      let c=.86-.24*abs(2*u-1)**6-near*.13*(1+cos(a));
+      for(const s of streaks)c+=.28*seen(s.length,1)*s[Math.floor(u*s.length)]!;
+      c=Math.min(c,1);
+      const y=.7*near*sin(a);
+      colour.set([255*c,255*c,255*.91*c,255],4*i);
+      normal.set([128+127*y,128,128+127*Math.sqrt(1-y*y),255],4*i);
+    }
+    tint.push({data:colour,width:n,height:1});
+    turn.push({data:normal,width:n,height:1});
+  }
+  const [map,normalMap]=[tint,turn].map(levels=>{
+    const texture=new T.DataTexture(levels[0]!.data,1024,1);
+    texture.mipmaps=levels;
+    texture.minFilter=T.LinearMipmapLinearFilter;
+    texture.magFilter=T.LinearFilter;
+    texture.needsUpdate=true;
+    return texture;
+  });
+  return {map,normalMap};
+}
+
 // Bow-local X is distance along the ribbon. The frog remains the zero
 // station so the same recorded travel works with both ribbon lengths.
 export function bowModel(group:T.Group,width:number,ebony:T.Material,silver:T.Material,pivot?:number) {
   const cane=new T.MeshPhysicalMaterial({color:0x782810,roughness:.32,clearcoat:.52,clearcoatRoughness:.21});
   const ivory=new T.MeshStandardMaterial({color:0xf7deb0,roughness:.52});
   const pearl=new T.MeshPhysicalMaterial({color:0xb6d3ca,roughness:.24,iridescence:.6});
-  // Flattened hair bundles, all spanning the same frog and tip. Rounded
-  // cross sections catch the light individually at close range.
-  const hair=ivory.clone();hair.vertexColors=true;
-  const ribbon=new T.BufferGeometry(), strands=48;
+  // One flat band of hair with rounded edges, from the frog to the tip.
+  const hair=new T.MeshStandardMaterial({color:ivory.color,roughness:ivory.roughness,...hairMaps(48)});
+  const ribbon=new T.BufferGeometry();
   const stations=pivot===undefined?[-.65,0]:[-.65,-.325,0];
-  const pos:number[]=[],colors:number[]=[],indices:number[]=[];
-  for(let i=0;i<strands;i++){
-    const u=(i+.5)/strands-.5;
-    const base=.89+.06*sin(231*u)+.035*cos(53*u)-.24*abs(2*u)**6;
-    const radius=width/(2*strands);
-    for(let j=0;j<8;j++){
-      const t=PI*j/4;
-      for(const x of stations){
-        pos.push(x,width*u+radius*cos(t),.00075+.00021*sin(t)+.00006*sin(173*u));
-        colors.push(base,base,base*.91);
-      }
-      for(let k=0;k<stations.length-1;k++){
-        const a=(8*i+j)*stations.length+k,b=(8*i+(j+1)%8)*stations.length+k;
-        indices.push(a,b,a+1,b,b+1,a+1);
-      }
+  const pos:number[]=[],uv:number[]=[],indices:number[]=[];
+  const edge=[[.5,0],[.49,1],[-.49,1],[-.5,0],[-.49,-1],[.49,-1]] as const;
+  edge.forEach(([y,z],j)=>{
+    for(const x of stations){
+      pos.push(x,width*y,.00075+.00021*z);
+      uv.push(y+.5,x);
     }
-  }
+    for(let k=0;k<stations.length-1;k++){
+      const a=j*stations.length+k,b=(j+1)%edge.length*stations.length+k;
+      indices.push(a,b,a+1,b,b+1,a+1);
+    }
+  });
   ribbon.setAttribute("position",new T.Float32BufferAttribute(pos,3));
-  ribbon.setAttribute("color",new T.Float32BufferAttribute(colors,3));
+  ribbon.setAttribute("uv",new T.Float32BufferAttribute(uv,2));
   ribbon.setIndex(indices);
   ribbon.computeVertexNormals();
   const bundle=model(group,ribbon,hair);
