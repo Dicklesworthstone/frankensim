@@ -128,6 +128,5 @@ cargo test --locked -p fs-cli weighted_dwr_native_ -- --nocapture
 Six library and five native regression sources cover non-cancelling gain
 arithmetic, objective tradeoffs, case binding, zero weights, real independent
 solves, lifetime budgets, cancellation, deterministic retry, report projection,
-source admission and changed retained fields. Native compilation/execution is
-pending: the editing environment has no Rust toolchain. The broader
+source admission and changed retained fields. They pass (30 December 2026). The broader
 `frankensim-rc-root-q61wp.16` acceptance remains open.

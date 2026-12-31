@@ -116,9 +116,8 @@ Assembly, one area evaluation, and ledger I/O are not preemptible. The native
 memory declaration is an admission gate, not a measured peak-memory guarantee.
 
 Focused native tests: `cargo test --release -p fs-cli --lib study::elasticity`
-and `cargo test --release -p fs-cli --test study_checkpoint_cli`. These new
-regressions require native execution; source inspection alone does not establish
-that this example accepts a step or that a checkpoint replays successfully.
+and `cargo test --release -p fs-cli --test study_checkpoint_cli`. They pass
+(30 December 2026, unoptimised build).
 
 ## Measured behaviour under a binding limit
 

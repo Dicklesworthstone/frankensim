@@ -94,7 +94,7 @@ cargo test --release -p fs-cli --test study_checkpoint_cli
 
 The new tests exercise actual coarse/fine mechanics, load scaling, cancellation,
 retained-source lineage, multi-level inherited pins, fine-grid continuation,
-changed-input refusals and the public study/report commands. Authored tests
-are not evidence of a passing build until executed. This remains numerical
+changed-input refusals and the public study/report commands. They pass
+(30 December 2026). This remains numerical
 2-D CutFEM optimization, not automatic adaptivity, a continuum error/stress
 certificate, material calibration, physical validation or an optimum proof.
