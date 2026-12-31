@@ -10569,8 +10569,8 @@ exactly six motions without bending below its first frequency.
   direction, a clamp that gives, or anything fastened to the part. Facets
   replace round faces, as in the rest of this command.
 - Several bodies, flat pieces of surface, and parts whose mesh would need more
-  than 2e11 multiplications in one factorization are refused
-  (`cli-part-solid`).
+  than 100,000 nodes, or more than 2e11 multiplications in one factorization,
+  are refused (`cli-part-solid`).
 
 `--load "200 N along -z on x=max"` spreads a force evenly over the flat faces
 in a plane, along an axis of the file; `weight along -z` is the weight of the

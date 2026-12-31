@@ -25,6 +25,9 @@ pub(super) const POINTS: f64 = 500.0;
 const CLOSER: f64 = 1.5;
 /// Multiplications in one factorization, at most. There are about ten of them in an answer.
 const MOST_WORK: u64 = 200_000_000_000;
+/// Nodes of a mesh, at most: about as many as the largest meshes within [`MOST_WORK`] have. That work is only known once
+/// the matrices stand, and those of a much larger mesh would fill the memory first.
+const MOST_NODES: usize = 100_000;
 
 /// A closed surface [m]: its facets face out of what it encloses, and `inside` lies in there.
 pub(super) struct Shell {
@@ -283,6 +286,20 @@ fn mesh(
         why(format!("its mesh cannot be computed with: {error}"), REPAIR)
     };
     let (nodes, tets) = promote_p1_to_p2(&own, &tets, None, cx).map_err(|error| refused(&error))?;
+    let too_large = || {
+        let facets = body.outer.facets.len();
+        let facets = facets + body.cavities.iter().map(|c| c.facets.len()).sum::<usize>();
+        why(
+            format!(
+                "its {facets} facets need a mesh of {} nodes, which is more than this command computes with",
+                nodes.len()
+            ),
+            "export the part with fewer facets, without small fillets, threads and lettering",
+        )
+    };
+    if nodes.len() > MOST_NODES {
+        return Err(too_large());
+    }
 
     let mut halfway = BTreeMap::new();
     for tet in &tets {
@@ -342,15 +359,7 @@ fn mesh(
     let plan = SymbolicLdlt::analyze(&assembly.stiffness, DirectOrdering::Amd)
         .map_err(|error| refused(&error))?;
     if plan.estimated_flops() > MOST_WORK {
-        let facets = body.outer.facets.len();
-        let facets = facets + body.cavities.iter().map(|c| c.facets.len()).sum::<usize>();
-        return Err(why(
-            format!(
-                "its {facets} facets need a mesh of {} nodes, which is more than this command computes with",
-                nodes.len()
-            ),
-            "export the part with fewer facets, without small fillets, threads and lettering",
-        ));
+        return Err(too_large());
     }
     // Over a tetrahedron with straight edges the shape function of a corner integrates to -V / 20, of an edge to V / 5.
     let mut carries = vec![0.0; nodes.len()];
