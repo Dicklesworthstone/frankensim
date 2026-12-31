@@ -944,6 +944,24 @@ fn round_parts_volumetricize_at_any_angle() {
     }
 }
 
+/// `body` with points `spacing` apart on its walls and inside.
+fn points_apart(
+    body: &Builder,
+    seed: [f64; 3],
+    spacing: f64,
+) -> Result<fs_mesh::AuditedLabeledTetComplex, fs_mesh::VolumetricError> {
+    let policy = VolumetricPolicy {
+        length_unit: "m".to_string(),
+        recovery: RecoveryOptions::default(),
+        max_vertices: body.verts.len(),
+        max_tets: 4_000_000,
+        refinement: None,
+    };
+    let regions = solid(body.tris.clone(), seed);
+    let plc = UnverifiedPlc::new(body.verts.clone(), regions).with_points_apart(spacing);
+    with_cx(|cx| volumetricize(plc, policy, cx))
+}
+
 /// A strip 100 x 10 x 2 mm comes out of a CAD program as twelve triangles. With
 /// points as far apart as the caller asks, no edge of the mesh is much longer,
 /// no point is added closer, and the solid is the same one.
@@ -951,18 +969,7 @@ fn round_parts_volumetricize_at_any_angle() {
 fn points_lie_as_far_apart_as_asked() {
     let corners = [[0.0, 0.0], [0.1, 0.0], [0.1, 0.01], [0.0, 0.01]];
     let strip = prism(&corners, None, 0.002);
-    let policy = VolumetricPolicy {
-        length_unit: "m".to_string(),
-        recovery: RecoveryOptions::default(),
-        max_vertices: strip.verts.len(),
-        max_tets: 4_000_000,
-        refinement: None,
-    };
-    let mesh = |spacing: f64| {
-        let regions = solid(strip.tris.clone(), [0.031, 0.0043, 0.0011]);
-        let plc = UnverifiedPlc::new(strip.verts.clone(), regions).with_points_apart(spacing);
-        with_cx(|cx| volumetricize(plc, policy.clone(), cx))
-    };
+    let mesh = |spacing: f64| points_apart(&strip, [0.031, 0.0043, 0.0011], spacing);
     let mut counts = Vec::new();
     for spacing in [0.005, 0.0025] {
         let audited = mesh(spacing).unwrap_or_else(|error| panic!("{spacing}: {error}"));
@@ -996,6 +1003,105 @@ fn points_lie_as_far_apart_as_asked() {
     for wrong in [0.0, -0.001, f64::NAN, 1e-7] {
         assert!(mesh(wrong).is_err(), "{wrong}");
     }
+}
+
+/// Corners of a quarter circle around `middle`, in `strips` steps of equal
+/// angle from `degrees`; against the clock where `turn` is 1, with it for -1.
+fn quarter(middle: [f64; 2], radius: f64, degrees: f64, turn: f64, strips: u32) -> Vec<[f64; 2]> {
+    (0..=strips)
+        .map(|k| {
+            let angle = degrees + turn * 90.0 * f64::from(k) / f64::from(strips);
+            let (sin, cos) = angle.to_radians().sin_cos();
+            [middle[0] + radius * cos, middle[1] + radius * sin]
+        })
+        .collect()
+}
+
+/// A bracket with an L profile of two legs and a fillet in its inner corner.
+/// The fillet is `strips` flat strips from end to end. Its first rim has a
+/// corner part of the way along, as where a CAD program divides one of the two
+/// faces and not the other.
+fn bracket([leg, thick, long, radius]: [f64; 4], strips: u32) -> Builder {
+    let inner = thick + radius;
+    let mut outline = vec![[0.0, 0.0], [leg, 0.0], [leg, thick]];
+    outline.extend(quarter([inner, inner], radius, 270.0, -1.0, strips));
+    outline.extend([[thick, leg], [0.0, leg]]);
+    let mut body = prism(&outline, None, long);
+    let [u, v, half] = [0.0, long, 0.37 * long].map(|z| {
+        let [x, y] = outline[3];
+        body.vid([x, y, z])
+    });
+    let cut = |t: [u32; 3]| {
+        let with = |old: u32| t.map(|corner| if corner == old { half } else { corner });
+        if t.contains(&u) && t.contains(&v) {
+            vec![with(u), with(v)]
+        } else {
+            vec![t]
+        }
+    };
+    body.tris = body.tris.iter().copied().flat_map(cut).collect();
+    body
+}
+
+/// Meshes `body` at `spacing` and at two thirds of it. Both meshes fill it
+/// exactly and have no tet with a dihedral below `thinnest_deg`. Returns the
+/// number of tets at `spacing`.
+fn fills_exactly(body: &Builder, seed: [f64; 3], spacing: f64, thinnest_deg: f64) -> usize {
+    let expected = enclosed(&body.verts, &body.tris);
+    let [tets, _] = [spacing, spacing / 1.5].map(|spacing| {
+        let audited =
+            points_apart(body, seed, spacing).unwrap_or_else(|error| panic!("{spacing}: {error}"));
+        let census = audited.labeled().quality();
+        assert!(
+            census.flat_tets == 0 && census.min_dihedral_deg >= thinnest_deg,
+            "{spacing}: {}",
+            census.to_json()
+        );
+        let volume = region_volume(&audited);
+        assert!(
+            ((volume - expected) / expected).abs() < 1e-9,
+            "{spacing}: volume {volume} vs enclosed {expected}"
+        );
+        census.tets
+    });
+    tets
+}
+
+/// Strips 0.1 mm wide and 40 mm long, with points 3.5 mm apart (CONTRACT item
+/// 30).
+#[test]
+fn a_bracket_with_a_small_fillet_volumetricizes() {
+    let body = bracket([0.020, 0.004, 0.040, 0.0004], 6);
+    fills_exactly(&body, [0.0021, 0.0083, 0.0171], 0.0035, 1.0);
+}
+
+/// Twice as many strips, so that each has more neighbours to disturb.
+#[test]
+fn a_bracket_with_a_finely_divided_fillet_volumetricizes() {
+    let body = bracket([0.030, 0.005, 0.050, 0.001], 12);
+    fills_exactly(&body, [0.0026, 0.0123, 0.0211], 0.00475, 1.0);
+}
+
+/// The points on the parallel edges of rounded corners, evenly spaced, lie on
+/// circles across the bar, and tets between them have no volume. The search for
+/// a spacing without them ended at about a third of this one, with 29,310 tets.
+/// Strips 0.09 mm wide between points 6 mm apart still leave thin tets, but none
+/// is flat (CONTRACT item 30).
+#[test]
+fn a_bar_with_rounded_edges_volumetricizes() {
+    let (wide, high, radius) = (0.060, 0.010, 0.0003);
+    let outline: Vec<[f64; 2]> = [
+        ([wide - radius, radius], 270.0),
+        ([wide - radius, high - radius], 0.0),
+        ([radius, high - radius], 90.0),
+        ([radius, radius], 180.0),
+    ]
+    .into_iter()
+    .flat_map(|(middle, degrees)| quarter(middle, radius, degrees, 1.0, 5))
+    .collect();
+    let body = prism(&outline, None, 0.060);
+    let tets = fills_exactly(&body, [0.0271, 0.0047, 0.0283], 0.0061, 1e-3);
+    assert!(tets < 5_000, "{tets} tets: a finer spacing than asked");
 }
 
 /// A surface the caller addresses keeps its exact area when the flat face it

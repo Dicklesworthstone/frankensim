@@ -20,7 +20,7 @@ use crate::delaunay::{MeshError, Tetrahedralization};
 use crate::planar::{PlanarError, triangulate};
 use crate::recovery::{
     FacetCorrespondence, FacetRecoveryStats, PolygonalFacet, RecoveryOptions, chain_between,
-    recover_polygonal_facets_with_points,
+    recover_facets_from,
 };
 use fs_exec::Cx;
 use fs_geom::Point3;
@@ -240,6 +240,7 @@ pub(super) fn filled(
     let mut plc = AdmittedPlc {
         vertices,
         walls,
+        strips: matches!(apart, Apart::Length(_)),
         ..plc.clone()
     };
     let added = match Filling::new(&plc, apart, cx)? {
@@ -483,6 +484,9 @@ struct Filling<'a> {
     /// Spacing per region index: about its thickness for a solid, that of the
     /// solid around it for a cavity, infinite where there is none.
     spacing: Vec<f64>,
+    /// Whether the points on an edge lie a little beside their even places
+    /// ([`Filling::uneven`]).
+    beside: bool,
 }
 
 impl<'a> Filling<'a> {
@@ -564,7 +568,44 @@ impl<'a> Filling<'a> {
             plc,
             regions,
             spacing,
+            beside: matches!(apart, Apart::Length(_)),
         }))
+    }
+
+    /// How far a point may lie from its even place on each edge; nowhere unless
+    /// the caller chose the distance between points.
+    ///
+    /// The edges along a fillet are parallel. Evenly spaced, their points lie in
+    /// planes across it and there on circles, and four points of one circle can
+    /// make a tet without volume that no flip removes. A point moved along its
+    /// edge gives that tet a height. The strips between the edges must stay
+    /// Delaunay all the same: where the surface bends inwards, the points of the
+    /// next strip lie above this one by its width times the sine of the bend, and
+    /// a move much larger than that puts them inside its spheres.
+    fn uneven(&self) -> BTreeMap<[u32; 2], f64> {
+        if !self.beside {
+            return BTreeMap::new();
+        }
+        let mut beside: BTreeMap<[u32; 2], Vec<([f64; 3], f64)>> = BTreeMap::new();
+        for &facet in &self.plc.unique_facets {
+            let n = normal_of(&self.plc.vertices, facet);
+            let twice_area = dot3(n, n).sqrt();
+            for (u, v) in sides(facet) {
+                let side = sub3(self.plc.vertices[v as usize], self.plc.vertices[u as usize]);
+                let width = twice_area / dot3(side, side).sqrt();
+                let both = beside.entry(sorted2(u, v)).or_default();
+                both.push((scaled(n, 1.0 / twice_area), width));
+            }
+        }
+        let far = |both: &[([f64; 3], f64)]| {
+            let pairs = both.windows(2).map(|pair| {
+                let bend = cross3(pair[0].0, pair[1].0);
+                0.25 * pair[0].1.min(pair[1].1) * dot3(bend, bend).sqrt()
+            });
+            pairs.min_by(f64::total_cmp).unwrap_or(0.0)
+        };
+        let edges = beside.iter();
+        edges.map(|(edge, both)| (*edge, far(both))).collect()
     }
 
     fn points(&self, cx: &Cx<'_>) -> Result<Vec<[f64; 3]>, MeshError> {
@@ -585,12 +626,20 @@ impl<'a> Filling<'a> {
                 *least = least.min(spacing);
             }
         }
-        for ([u, v], spacing) in edges {
+        let uneven = self.uneven();
+        for (edge, ([u, v], spacing)) in (0u32..).zip(edges) {
             let (a, b) = (self.plc.vertices[u as usize], self.plc.vertices[v as usize]);
             let side = sub3(b, a);
             let pieces = (dot3(side, side).sqrt() / spacing).round() as u32;
+            let most = uneven.get(&[u, v]).map_or(0.0, |far| far / spacing);
             for j in 1..pieces {
-                added.push(plus(a, scaled(side, f64::from(j) / f64::from(pieces))));
+                // Spread evenly over 0 to 1 in both indices.
+                let turn = 0.754_877_666 * f64::from(edge) + 0.569_840_291 * f64::from(j);
+                let off = most.min(0.02) * (2.0 * turn.fract() - 1.0);
+                added.push(plus(
+                    a,
+                    scaled(side, (f64::from(j) + off) / f64::from(pieces)),
+                ));
             }
         }
         for wall in &self.plc.walls {
@@ -770,12 +819,13 @@ pub(super) fn recover_walls(
     tetra: &mut Tetrahedralization,
     (facets, walls): (&[[u32; 3]], &[Wall]),
     (splits, seeds): (&[(u32, u32)], &[([u32; 3], u32)]),
+    strips: bool,
     options: RecoveryOptions,
     cx: &Cx<'_>,
 ) -> Result<(FacetRecoveryStats, FacetCorrespondence), MeshError> {
     let outlines: Vec<_> = walls.iter().map(|wall| wall.outline.clone()).collect();
     let (stats, table) =
-        recover_polygonal_facets_with_points(tetra, &outlines, splits, seeds, options, cx)?;
+        recover_facets_from(tetra, &outlines, (splits, seeds), strips, options, cx)?;
     let table = attribute_tiles(&tetra.mesh.points, facets, walls, table);
     Ok((stats, table))
 }

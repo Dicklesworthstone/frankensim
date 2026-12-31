@@ -2518,12 +2518,142 @@ pub fn recover_facets_with_points(
 ///
 /// # Errors
 /// [`MeshError::Cancelled`] between insertions.
-#[allow(clippy::too_many_lines)] // one facet-recovery narrative: rounds loop + verification
 pub fn recover_polygonal_facets_with_points(
     tetra: &mut Tetrahedralization,
     facets: &[PolygonalFacet],
     points_on_facets: &[(u32, u32)],
     seed_tiles: &[([u32; 3], u32)],
+    opts: RecoveryOptions,
+    cx: &Cx<'_>,
+) -> Result<(FacetRecoveryStats, FacetCorrespondence), MeshError> {
+    recover_facets_from(
+        tetra,
+        facets,
+        (points_on_facets, seed_tiles),
+        false,
+        opts,
+        cx,
+    )
+}
+
+/// Turns the diagonals inside a facet's own triangulation until it is Delaunay,
+/// as its faces in the mesh are. Of two diagonals of four corners on a circle,
+/// both of which are, it takes the one with more triangles in the mesh.
+fn turn_diagonals(
+    points: &[[f64; 3]],
+    index: &MeshIndex,
+    fixed: &BTreeSet<[u32; 2]>,
+    tris: &mut [[u32; 3]],
+) {
+    /// Each turn makes the triangulation better, so this only bounds rounding.
+    const ROUNDS: usize = 100;
+    let sub = |a: u32, b: u32| {
+        let (a, b) = (points[a as usize], points[b as usize]);
+        [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    };
+    let in_mesh = |mut face: [u32; 3]| {
+        face.sort_unstable();
+        usize::from(index.faces.contains_key(&face))
+    };
+    for _ in 0..ROUNDS {
+        let mut beside: BTreeMap<[u32; 2], Vec<usize>> = BTreeMap::new();
+        for (i, t) in tris.iter().enumerate() {
+            for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                beside.entry(sorted2(u, v)).or_default().push(i);
+            }
+        }
+        let mut turned = BTreeSet::new();
+        for ([u, v], pair) in beside {
+            let &[i, j] = pair.as_slice() else { continue };
+            if fixed.contains(&[u, v]) || turned.contains(&i) || turned.contains(&j) {
+                continue;
+            }
+            let apex = |t: [u32; 3]| t.into_iter().find(|&corner| corner != u && corner != v);
+            let (Some(a), Some(b)) = (apex(tris[i]), apex(tris[j])) else {
+                continue;
+            };
+            let now = in_mesh([u, v, a]) + in_mesh([u, v, b]);
+            if a == b || now == 2 {
+                continue;
+            }
+            // Four corners without a second diagonal inside them keep the first.
+            let (left, right) = (cross(sub(b, a), sub(u, a)), cross(sub(b, a), sub(v, a)));
+            if dot(left, right) >= 0.0 {
+                continue;
+            }
+            let cotangent = |at: u32| {
+                let (p, q) = (sub(u, at), sub(v, at));
+                let n = cross(p, q);
+                dot(p, q) / dot(n, n).sqrt()
+            };
+            let (at_a, at_b) = (cotangent(a), cotangent(b));
+            let sum = at_a + at_b;
+            let level = 1e-6 * (1.0 + at_a.abs() + at_b.abs());
+            let then = in_mesh([a, b, u]) + in_mesh([a, b, v]);
+            if sum < -level || (sum <= level && then > now) {
+                (tris[i], tris[j]) = ([a, b, u], [a, b, v]);
+                turned.extend([i, j]);
+            }
+        }
+        if turned.is_empty() {
+            break;
+        }
+    }
+}
+
+/// The edge at which triangle `t` of a strip is halved: its longer rim, unless
+/// that is no longer than about the strip is wide, and otherwise `longest`.
+///
+/// Along a strip the longest edge is the diagonal. A point on it lies so near
+/// both rims that they need points of their own, which the next strips do not
+/// have. Strips side by side that are cut at their rims stay cut at the same
+/// places.
+fn rim_or(
+    points: &[[f64; 3]],
+    rims: &BTreeSet<[u32; 2]>,
+    t: [u32; 3],
+    longest: [u32; 2],
+) -> [u32; 2] {
+    if rims.contains(&longest) {
+        return longest;
+    }
+    let side = |[u, v]: [u32; 2]| {
+        let (p, q) = (points[u as usize], points[v as usize]);
+        [q[0] - p[0], q[1] - p[1], q[2] - p[2]]
+    };
+    let square = |edge: [u32; 2]| dot(side(edge), side(edge));
+    let twice_area = cross(side([t[0], t[1]]), side([t[0], t[2]]));
+    let width2 = dot(twice_area, twice_area) / square(longest);
+    let (mut chosen, mut most) = (longest, 2.25 * width2);
+    for edge in [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]] {
+        let edge = sorted2(edge[0], edge[1]);
+        if rims.contains(&edge) && square(edge) > most {
+            (chosen, most) = (edge, square(edge));
+        }
+    }
+    chosen
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// [`recover_polygonal_facets_with_points`]; with `strips`, for a body whose
+/// facets may be much longer than wide ([`turn_diagonals`], [`rim_or`]).
+#[allow(clippy::too_many_lines)] // one facet-recovery narrative: rounds loop + verification
+pub(crate) fn recover_facets_from(
+    tetra: &mut Tetrahedralization,
+    facets: &[PolygonalFacet],
+    (points_on_facets, seed_tiles): (&[(u32, u32)], &[([u32; 3], u32)]),
+    strips: bool,
     opts: RecoveryOptions,
     cx: &Cx<'_>,
 ) -> Result<(FacetRecoveryStats, FacetCorrespondence), MeshError> {
@@ -2895,6 +3025,9 @@ pub fn recover_polygonal_facets_with_points(
                         })
                 })
             };
+            if strips {
+                turn_diagonals(&tetra.mesh.points, &index, &w.constraint_edges, &mut w.tris);
+            }
             let missing: Vec<usize> = w
                 .tris
                 .iter()
@@ -2929,7 +3062,12 @@ pub fn recover_polygonal_facets_with_points(
                         best = Some((key, d2));
                     }
                 }
-                split_edges.insert(best.expect("triangle has edges").0);
+                let (longest, _) = best.expect("triangle has edges");
+                split_edges.insert(if strips {
+                    rim_or(pts, &w.constraint_edges, t, longest)
+                } else {
+                    longest
+                });
             }
             for [u, v] in split_edges {
                 if stats.steiner_inserted >= u64::from(opts.max_steiner) {

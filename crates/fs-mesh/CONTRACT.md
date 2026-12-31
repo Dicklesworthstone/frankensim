@@ -611,9 +611,11 @@ half-edge round-trips, closed-manifold audits).
     then goes through (a) to (d) at once, with that distance in place of its
     thickness and up to 40,000 points; more are refused with their number. No
     point is added between corners that lie closer already, so facets smaller
-    than the distance stay as they are. If every distance down to 0.35 of the
-    named one leaves slivers, the last mesh is returned, and
-    `LabeledTetComplex::quality` counts them.
+    than the distance stay as they are. The answer is the first mesh, at 1,
+    0.7, 0.5 or 0.35 of the named distance, whose tets all have a dihedral of
+    0.001° or more, and otherwise the last. Slivers between that and 1° stay:
+    long narrow facets leave some at any distance. `LabeledTetComplex::quality`
+    counts them. Item 30 holds for these bodies.
 28. Exact triangulation of a polygon with holes. Whether a diagonal and a
     triangle lie inside was read from a rounded midpoint and a rounded
     centroid. On rim corners nearly in a row (a straight side, turned) both
@@ -635,6 +637,25 @@ half-edge round-trips, closed-manifold audits).
     by less than that, when the outlines touch in a single point, or when a
     triangle no higher than that would be left. No claim is made for curved
     contacts, for faces with a gap between them, or for bodies that overlap.
+30. Long narrow facets. A fillet comes out of a CAD program as strips as long
+    as the part and a fraction of a millimetre wide. Three things kept such a
+    body from a mesh; all three are changed only where the caller names the
+    distance between points, so every other body keeps its mesh byte for byte.
+    (a) A facet's own triangulation was cut further and further apart from the
+    faces the mesh had there. Its diagonals are now turned until it is Delaunay,
+    as the mesh is; of two diagonals of four corners on one circle it takes the
+    one the mesh has. (b) A triangle that is still missing was halved at its
+    longest edge, which on a strip is the diagonal. That point lies so near both
+    rims that they need points of their own, and then the next strips do. It is
+    halved at its longer rim, where that is more than 1.5 times its height.
+    (c) Evenly spaced points on parallel edges lie on circles across the part,
+    and four on one circle make a tet without volume that no flip removes. A
+    point on an edge is moved along it by at most 0.02 of the distance to the
+    next, and by at most a quarter of the narrower strip's width times the sine
+    of the bend between the two facets there; the edge itself stays where it
+    is. No claim is made for a fillet whose two ends are divided differently:
+    its strips are fans that meet in a corner, and such a body can still be
+    refused.
 
 ## Error model
 

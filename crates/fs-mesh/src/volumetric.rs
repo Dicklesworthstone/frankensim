@@ -397,6 +397,9 @@ pub struct AdmittedPlc {
     walls: Vec<Wall>,
     unique_segments: Vec<[u32; 2]>,
     whole: Option<WholeWalls>,
+    /// Points were laid at a distance the caller chose, and facets may be much
+    /// longer than wide.
+    strips: bool,
     policy: VolumetricPolicy,
 }
 
@@ -593,8 +596,9 @@ impl UnverifiedPlc {
     ///
     /// Its flat faces are recovered whole, as [`Self::allowing_whole_walls`]
     /// describes, with the patches given there. The body's own corners stay,
-    /// however close they lie. A spacing that leaves slivers is tried again
-    /// up to about three times finer.
+    /// however close they lie. A spacing that leaves a tet without volume is
+    /// tried again up to about three times finer. Slivers stay, and
+    /// [`LabeledTetComplex::flat_repair`] counts them.
     #[must_use]
     pub fn with_points_apart(mut self, spacing: f64) -> Self {
         self.apart = Some(spacing);
@@ -696,6 +700,7 @@ impl UnverifiedPlc {
             walls,
             unique_segments,
             whole: None,
+            strips: false,
             policy,
         })
     }
@@ -784,6 +789,7 @@ impl AdmittedPlc {
                 &mut tetra,
                 (&self.unique_facets, &self.walls),
                 (&[], &seeds),
+                self.strips,
                 self.policy.recovery,
                 cx,
             )?
@@ -1016,6 +1022,7 @@ impl ConstraintRecoveredPlc {
             &mut self.tetra,
             (&self.unique_facets, &self.walls),
             (&splits, &seeds),
+            false,
             self.policy.recovery,
             cx,
         )?;
@@ -2941,8 +2948,9 @@ fn with_whole_walls(
     meshed
 }
 
-/// A mesh with points about `spacing` apart. A mesh with slivers is the answer
-/// only where no finer spacing gives one without.
+/// A mesh with points about `spacing` apart: the first of ever finer ones
+/// without a tet thinner than [`LEAST_ANGLE_DEG`]. Long narrow facets leave
+/// slivers at every spacing, so these are counted and not avoided.
 fn spaced(
     admitted: &AdmittedPlc,
     patches: &[BTreeSet<[u32; 3]>],
@@ -2954,7 +2962,7 @@ fn spaced(
             what: "distance between points",
         });
     }
-    let mut with_slivers = None;
+    let mut with_flat_tets = None;
     let mut refused = None;
     for finer in WHOLE_WALL_SPACINGS {
         let apart = walls::Apart::Length(finer * spacing);
@@ -2970,8 +2978,8 @@ fn spaced(
             }
         };
         match with_whole_walls(filled, finer, cx) {
-            Ok(meshed) if meshed.labeled.flat_repair.unrepaired == 0 => return meshed.audit(cx),
-            Ok(meshed) => with_slivers = Some(meshed),
+            Ok(meshed) if meshed.thinnest_deg() >= LEAST_ANGLE_DEG => return meshed.audit(cx),
+            Ok(meshed) => with_flat_tets = Some(meshed),
             Err(VolumetricError::Mesh(MeshError::Cancelled)) => {
                 return Err(VolumetricError::Mesh(MeshError::Cancelled));
             }
@@ -2980,7 +2988,7 @@ fn spaced(
             }
         }
     }
-    match with_slivers {
+    match with_flat_tets {
         Some(meshed) => meshed.audit(cx),
         None => Err(refused.expect("a spacing without a mesh has left its refusal")),
     }
@@ -3003,7 +3011,18 @@ struct Meshed {
     exterior_vol: f64,
 }
 
+/// Least dihedral angle [deg] of a tet that still has a volume to compute with.
+/// Rounding leaves one with four corners in a plane far below it.
+const LEAST_ANGLE_DEG: f64 = 1e-3;
+
 impl Meshed {
+    fn thinnest_deg(&self) -> f64 {
+        let corners = |tet: &[u32; 4]| tet.map(|v| self.labeled.positions[v as usize]);
+        let angle = |tet| crate::exude::min_dihedral_deg(&corners(tet));
+        let tets = self.labeled.tets.iter();
+        tets.map(angle).fold(f64::INFINITY, f64::min)
+    }
+
     fn audit(self, cx: &Cx<'_>) -> Result<AuditedLabeledTetComplex, VolumetricError> {
         let Self {
             labeled,
@@ -3018,7 +3037,7 @@ impl Meshed {
 /// Recovery, carving and repair of one admitted body.
 fn mesh(admitted: AdmittedPlc, cx: &Cx<'_>) -> Result<Meshed, VolumetricError> {
     let regions = admitted.regions.clone();
-    let whole = admitted.whole;
+    let (whole, strips) = (admitted.whole, admitted.strips);
     // Points added to a body with whole walls may be moved like Steiner points.
     let added = whole.map_or(0, |whole| whole.points_added as usize);
     let input_vertices = admitted.vertices.len() - added;
@@ -3071,6 +3090,7 @@ fn mesh(admitted: AdmittedPlc, cx: &Cx<'_>) -> Result<Meshed, VolumetricError> {
             walls: walls.clone(),
             unique_segments: unique_segments.clone(),
             whole,
+            strips,
             policy: policy.clone(),
         };
         let candidate = retry.recover(cx).and_then(|recovered| {
