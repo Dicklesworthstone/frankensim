@@ -44,11 +44,19 @@ pub(crate) fn quantity(name: &str, dims: Dims) -> Result<Option<QuantitySpec>, S
 /// card mentions is refused here: it is misspelled, or it describes another
 /// material, and the values would come back as if it had been checked.
 pub(crate) fn require_mentioned(point: &QueryPoint, claims: &ClaimSet) -> Result<(), String> {
+    let stated = |axis: &str| claims.claims_ordered().any(|(_, c)| c.declares_axis(axis));
     let unknown: Vec<_> = point
         .axes()
         .keys()
-        .filter(|axis| !claims.claims_ordered().any(|(_, c)| c.declares_axis(axis)))
-        .map(String::as_str)
+        .filter(|axis| !stated(axis))
+        .map(|axis| {
+            // A card's table may write `temper_state` where the compiled card writes `temper-state`.
+            let twin = [axis.replace('_', "-"), axis.replace('-', "_")];
+            match twin.iter().find(|name| stated(name)) {
+                Some(name) => format!("{axis} (this card writes {name})"),
+                None => axis.clone(),
+            }
+        })
         .collect();
     if unknown.is_empty() {
         return Ok(());
@@ -177,6 +185,9 @@ mod tests {
         assert!(state(&["T", "grade-pvc"]).is_ok());
         let error = state(&["T", "grade-abs", "grade-pvc", "moisture"]).unwrap_err();
         assert!(error.contains("mentions grade-abs, moisture;"), "{error}");
+        let error = state(&["T", "grade_pvc"]).unwrap_err();
+        let hint = "mentions grade_pvc (this card writes grade-pvc);";
+        assert!(error.contains(hint), "{error}");
     }
 
     #[test]

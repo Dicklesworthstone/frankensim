@@ -2205,7 +2205,14 @@ pub(crate) fn require_mentioned(
         .iter()
         .map(|(key, _)| key.name.as_str())
         .filter(|name| !SURROUNDINGS.contains(name) && !mentioned(name))
-        .map(|name| format!("`{name}`"))
+        .map(|name| {
+            // A card's table may write `temper_state` where the compiled card writes `temper-state`.
+            let twin = [name.replace('_', "-"), name.replace('-', "_")];
+            match twin.iter().find(|other| mentioned(other)) {
+                Some(other) => format!("`{name}` (this card writes `{other}`)"),
+                None => format!("`{name}`"),
+            }
+        })
         .collect();
     if unknown.is_empty() {
         return Ok(());

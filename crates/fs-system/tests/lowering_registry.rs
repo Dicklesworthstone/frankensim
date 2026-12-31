@@ -2035,6 +2035,7 @@ fn a_condition_no_source_on_the_card_mentions_is_refused_by_name() {
     let mut claims = ClaimSet::new();
     let mut heat = scalar_claim("specific_heat_capacity", 900.0, SPECIFIC_HEAT, "dry heat");
     heat.validity = heat.validity.with("porosity", 0.0, 0.1);
+    heat.validity = heat.validity.with("temper-state", 0.0, 1.0);
     let density = scalar_claim("density", 2700.0, DENSITY, "weighed");
     claims.insert_claim(heat).unwrap();
     claims.insert_claim(density).unwrap();
@@ -2065,6 +2066,13 @@ fn a_condition_no_source_on_the_card_mentions_is_refused_by_name() {
     let refusal = solid(&["porosity", "porosty", "cold-worked"]).unwrap_err();
     assert!(
         refusal.contains("no source on this card mentions `porosty`, `cold-worked`; remove it"),
+        "{refusal}"
+    );
+    // The same name with an underscore: the refusal gives the spelling that works.
+    assert_eq!(solid(&["temper-state"]), Ok(2700.0));
+    let refusal = solid(&["temper_state"]).unwrap_err();
+    assert!(
+        refusal.contains("`temper_state` (this card writes `temper-state`); remove it"),
         "{refusal}"
     );
     // The fluid of a film is read from its card the same way.
