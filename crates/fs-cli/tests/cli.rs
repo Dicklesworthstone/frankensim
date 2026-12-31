@@ -329,6 +329,21 @@ fn g0_coupled_commands_share_help_flags_and_producer_refusals() {
     }
 }
 
+/// `frankensim help | head -1` closes the pipe before the whole answer is out. That is no failure and no panic.
+#[test]
+fn g0_a_reader_that_stops_early_ends_the_answer_quietly() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_frankensim"))
+        .arg("help")
+        .stdout(writer)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(said.is_empty(), "{said}");
+}
+
 #[test]
 fn g0_embedded_child_workflows_require_an_explicit_worker_before_io() {
     for verb in ["cooling-network-uq", "cooling-component-design"] {
