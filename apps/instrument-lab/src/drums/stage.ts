@@ -182,7 +182,13 @@ function room(parent:T.Group){
       }
     });
     g.position.copy(centre).addScaledVector(normal,-depth/2);g.rotation.y=angle;
-    return(eye:T.Vector3)=>{g.visible=normal.dot(eye)-normal.dot(g.position)>.12;};
+    // A wall at the eye's back is not seen. The key light comes in through it, so it must not darken the floor either.
+    let casts=true;
+    return(eye:T.Vector3,light:T.Vector3)=>{
+      g.visible=normal.dot(eye)-normal.dot(g.position)>.12;
+      const now=normal.dot(light)<=0;
+      if(now!==casts){casts=now;g.traverse(o=>{o.castShadow=now;});}
+    };
   };
   const walls=[side(0,w,d),side(Math.PI,w,d),side(Math.PI/2,d,w),side(-Math.PI/2,d,w)];
   // Contact shading under the feet: soft, and only as dark as a lamp-lit rug would be.
@@ -198,7 +204,8 @@ function room(parent:T.Group){
   occlude(k.x,k.z-.23,.9,1.0,.0105);occlude(t.x,t.z,.8,.8,.0112);occlude(places.snare.at.x,places.snare.at.z,.7,.7,.0119);
   for(const p of ["kettle-low","kettle-high"] as const)occlude(places[p].at.x,places[p].at.z,1.25,1.25,.0021);
   occlude(1.42,.02,.75,.75,.0021);
-  return(eye:T.Vector3)=>{for(const show of walls)show(eye);};
+  /** `light`: the way the key light travels. */
+  return(eye:T.Vector3,light:T.Vector3)=>{for(const show of walls)show(eye,light);};
 }
 
 /** `sectioned` names the vessel that is cut open towards the camera. */
@@ -361,7 +368,6 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
     if(camera.position.y<.03)camera.position.y=.03;
     camera.fov=s.angle;camera.near=Math.max(.004,.03*radius);camera.far=radius+16;
     camera.lookAt(centre);camera.updateProjectionMatrix();camera.updateMatrixWorld();
-    openWalls(camera.position);
     const r=T.MathUtils.clamp(height*1.05,.42,2.7);
     // The key stays over the camera's left shoulder, high, so every rim catches it.
     const side=v(ray.z,0,-ray.x).normalize();
@@ -369,6 +375,7 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
     fill.position.copy(centre).addScaledVector(side,2.2).addScaledVector(ray,1.2).add(v(0,1.1,0));
     rim.position.copy(centre).addScaledVector(ray,-2.4).addScaledVector(side,.8).add(v(0,1.9,0));
     for(const l of [key,fill,rim])l.target.position.copy(centre);
+    openWalls(camera.position,centre.clone().sub(key.position));
     key.shadow.normalBias=.0007*r;key.shadow.radius=3;
     Object.assign(key.shadow.camera,{left:-r,right:r,bottom:-r,top:r,near:.3,far:9});
     key.shadow.camera.updateProjectionMatrix();

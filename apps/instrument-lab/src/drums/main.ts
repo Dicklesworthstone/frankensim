@@ -16,11 +16,11 @@ import {hasHeads,type Articulation,type Drum} from "./technique";
 import {compareHeads,compareLoads,drawTone,matchedBands,mismatch,toneOf,type Tone} from "./tone";
 
 type View="set"|"player"|"head"|"strike"|"wires"|"air"|"pedal"|"energy"|"spectrum";
-type Feature={id:string;who:string;title:string;about:string;link:[string,string];first:Piece;framing:Framing};
+type Feature={id:string;who:string;title:string;about:string;link:[string,string];first:Piece};
 const works:Feature[]=[
-  {id:"half-time-shuffle",who:"Drum kit",title:"The half-time shuffle",about:"Kick, snare, hi-hat and toms, after Bernard Purdie",link:["https://www.youtube.com/watch?v=TW39i3ux28I&t=272s","Listen to Purdie play it ↗"],first:"snare",framing:"seat"},
-  {id:"bach-timpani",who:"Two kettledrums",title:"Bach’s Christmas Oratorio, the opening",about:"The timpani alone, bars 1 to 33",link:["https://www.youtube.com/watch?v=7dtiCWAkaQA&t=36s","Hear the full orchestra ↗"],first:"kettle-high",framing:"timpani"},
-  {id:"martillo",who:"Bongos",title:"The martillo",about:"The traditional pattern, slow and then in double time",link:["https://www.youtube.com/watch?v=ciUPB6K5mfI&t=169s","Hear the martillo ↗"],first:"bongo-macho",framing:"bongos"},
+  {id:"half-time-shuffle",who:"Drum kit",title:"The half-time shuffle",about:"Kick, snare, hi-hat and toms, after Bernard Purdie",link:["https://www.youtube.com/watch?v=TW39i3ux28I&t=272s","Listen to Purdie play it ↗"],first:"snare"},
+  {id:"bach-timpani",who:"Two kettledrums",title:"Bach’s Christmas Oratorio, the opening",about:"The timpani alone, bars 1 to 33",link:["https://www.youtube.com/watch?v=7dtiCWAkaQA&t=36s","Hear the full orchestra ↗"],first:"kettle-high"},
+  {id:"martillo",who:"Bongos",title:"The martillo",about:"The traditional pattern, slow and then in double time",link:["https://www.youtube.com/watch?v=ciUPB6K5mfI&t=169s","Hear the martillo ↗"],first:"bongo-macho"},
 ];
 /** A build names the performances that have been solved. Without it, as in development, all are listed. */
 const solved=(import.meta.env.VITE_DRUM_FEATURES as string|undefined)?.split(",");
@@ -122,6 +122,12 @@ const focus:Record<Station,Framing>={kit:"hands",timpani:"mallets",bongos:"palms
 const detailName:Record<Detail,string>={figure:"Full figure",both:"Both hands",left:"Left hand",right:"Right hand",foot:"Kick foot",hat:"Hi-hat foot"};
 const portrait:Record<Station,Framing>={kit:"drummer",timpani:"timpanist",bongos:"bongosero"};
 const featureStation=():Station=>feature.id==="martillo"?"bongos":feature.id==="bach-timpani"?"timpani":"kit";
+/** Where the Set view can look from. A performance opens on the first one. */
+const vantages:Record<Station,[Framing,string][]>={
+  kit:[["drummer","The player"],["seat","From the seat"],["set","The whole room"]],
+  timpani:[["timpani","The drums"],["timpanist","The player"],["set","The whole room"]],
+  bongos:[["bongos","The drums"],["bongosero","The player"],["set","The whole room"]]};
+const vantage:Record<Station,Framing>={kit:"drummer",timpani:"timpani",bongos:"bongos"};
 let liveView:"set"|"player"|"wires"|"pedal"="set";
 const feet=()=>study.detail==="foot"||study.detail==="hat";
 const framingFor=(station:Station):Framing=>study.detail==="figure"?portrait[station]:study.detail==="both"?focus[station]:
@@ -360,7 +366,7 @@ function change(v:View){
 }
 function shot():Framing{
   if(view==="player")return framingFor(featureStation());
-  if(view==="set"||view==="spectrum")return feature.framing;
+  if(view==="set"||view==="spectrum")return vantage[featureStation()];
   if(view==="wires")return "wires";
   if(view==="pedal")return "pedal";
   if(view==="strike"||view==="head"){
@@ -417,6 +423,16 @@ function tools(){
     "Nobody strikes this drum here. It rings because the others shake the air around it.");
   const box=byId("switches"),regain=keepPlace(box);box.replaceChildren();
   const add=(name:string,fn:()=>void,on?:boolean)=>{const b=document.createElement("button");b.textContent=name;b.onclick=fn;if(on!==undefined)pressed(b,on);box.append(b);return b;};
+  if(view==="set"){
+    const station=featureStation(),from=document.createElement("div");
+    from.className="bodyTools";from.setAttribute("role","group");from.setAttribute("aria-label","Look at");
+    for(const [framing,name] of vantages[station])from.append(add(name,()=>{
+      vantage[station]=framing;
+      if(name==="The player"&&!company){company=true;fetchPlayer();}
+      tools();invalidate();
+    },vantage[station]===framing));
+    box.append(from);
+  }
   if(view==="head"||view==="strike"||view==="air"||view==="energy")for(const p of m.pieces)if(shows(view,p.piece))
     add(names[p.piece],()=>{piece=p.piece;chosen=true;picked=undefined;adaptShape(piece);tools();invalidate();},piece===p.piece);
   if(view==="head"){
@@ -591,7 +607,7 @@ function overture(t:Transport){
   waveform(t,sample);score(t,sample);
   if(!t.playing||drawnAtRest!==there){
     drawnAtRest=there;
-    scene?.frame({framing:feature.framing,gold:t.take.meta.gold&&featureStation(),sectioned:null,follow:undefined},false,atRest(featureStation()));
+    scene?.frame({framing:vantage[featureStation()],gold:t.take.meta.gold&&featureStation(),sectioned:null,follow:undefined},false,atRest(featureStation()));
   }
   if(t.playing)invalidate();
 }
@@ -1646,10 +1662,11 @@ if(!practice){
   piece=start.first;
   void open(start);
 }
+// The first view shows the player, whose body is asked for as soon as the music has been.
+void underway.then(fetchPlayer);
 void stage(byId("stage"),s=>{
   write("loading",s);
   if(!s&&scene)write("renderer",scene.canvas.dataset.renderer??""); // after a lost device it may be another one
 },query.has("webgl"),underway).then(s=>{
   scene=s;write("renderer",s.canvas.dataset.renderer??"");write("loading","");invalidate();
-  fetchPlayer();
 }).catch(e=>{console.error(e);write("loading","3D could not start. The sound and the graphs are available.");});
