@@ -1,7 +1,8 @@
 frankensim.matdb-source.v1
 observation	figure	Copper beryllium C17200; the figure is for TF00	MIL-HDBK-5J Figure 7.3.2.0, curves at the indicated temperature	Read from the coordinates of the PDF's vector drawing, scaled by its grid. The handbook states no uncertainty. The maker NGK states 104 W/(m K) (bundle beryllium-copper-c17200-ngk-reference), 15 percent more than this curve at 298 K. The table leaves the compression modulus blank.
 observation	expansion	Copper beryllium C17200; the figure is for TF00	MIL-HDBK-5J Figure 7.3.2.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
-observation	table	Copper beryllium C17200, strip, TF00	MIL-HDBK-5J Table 7.3.2.0(c), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card.
+observation	table	Copper beryllium C17200, strip, TF00	MIL-HDBK-5J Table 7.3.2.0(c), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature.
+observation	strength	Copper beryllium strip, TF00, up to 0.188 in (4.8 mm) thick	MIL-HDBK-5J Table 7.3.2.0(c), room temperature; tensile ultimate and yield strength	Printed: L 165 and 140 ksi. S basis: the lowest value that the specification allows. L is along the strip. The table names no temperature; 294 K stands for its room temperature.
 curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	200:69.3,225:75.0,250:80.6,275:85.6,300:90.3,325:94.7,350:99.0,375:103.2,400:107.3,425:111.4,450:115.4	linear
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	temperature	200	450	K
@@ -24,3 +25,9 @@ validity	shear-modulus	temperature	294	294	K
 scalar	poisson-ratio	table	poisson_ratio	0.27	1	constant
 uncertainty	poisson-ratio	unstated	-	-	-	-
 validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-ultimate-l	strength	tensile_ultimate_l_s_basis	1138	MPa	constant
+uncertainty	tensile-ultimate-l	unstated	-	-	-	-
+validity	tensile-ultimate-l	temperature	294	294	K
+scalar	tensile-yield-l	strength	tensile_yield_l_s_basis	965	MPa	constant
+uncertainty	tensile-yield-l	unstated	-	-	-	-
+validity	tensile-yield-l	temperature	294	294	K

@@ -1,5 +1,6 @@
 frankensim.matdb-source.v1
-observation	table	AISI 1025 carbon steel, sheet, tubing and bar	MIL-HDBK-5J Table 2.2.1.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card. The table gives the heat capacity, a mean from 122 to 212 F and the conductivity at 32 F. The handbook states no uncertainty.
+observation	table	AISI 1025 carbon steel, sheet, tubing and bar	MIL-HDBK-5J Table 2.2.1.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. The table gives the heat capacity, a mean from 122 to 212 F and the conductivity at 32 F. The handbook states no uncertainty.
+observation	strength	AISI 1025 sheet, strip and plate, annealed; normalized tubing; bar	MIL-HDBK-5J Table 2.2.1.0(b), room temperature; tensile ultimate and yield strength	Printed: L 55 and 36 ksi; LT 55 and 36 ksi. S basis: the lowest value that the specification allows. L is along the rolling or working direction, LT across it. For bar the values hold only where tests show the ultimate strength. The table names no temperature; 294 K stands for its room temperature.
 scalar	conductivity	table	thermal_conductivity	51.9	W/m/K	constant
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	temperature	273	273	K
@@ -21,3 +22,15 @@ validity	shear-modulus	temperature	294	294	K
 scalar	poisson-ratio	table	poisson_ratio	0.32	1	constant
 uncertainty	poisson-ratio	unstated	-	-	-	-
 validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-ultimate-l	strength	tensile_ultimate_l_s_basis	379	MPa	constant
+uncertainty	tensile-ultimate-l	unstated	-	-	-	-
+validity	tensile-ultimate-l	temperature	294	294	K
+scalar	tensile-yield-l	strength	tensile_yield_l_s_basis	248	MPa	constant
+uncertainty	tensile-yield-l	unstated	-	-	-	-
+validity	tensile-yield-l	temperature	294	294	K
+scalar	tensile-ultimate-lt	strength	tensile_ultimate_lt_s_basis	379	MPa	constant
+uncertainty	tensile-ultimate-lt	unstated	-	-	-	-
+validity	tensile-ultimate-lt	temperature	294	294	K
+scalar	tensile-yield-lt	strength	tensile_yield_lt_s_basis	248	MPa	constant
+uncertainty	tensile-yield-lt	unstated	-	-	-	-
+validity	tensile-yield-lt	temperature	294	294	K

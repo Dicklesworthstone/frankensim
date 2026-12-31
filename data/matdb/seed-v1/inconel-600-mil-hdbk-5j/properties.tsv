@@ -1,7 +1,8 @@
 frankensim.matdb-source.v1
 observation	figure	Inconel 600; no condition named	MIL-HDBK-5J Figure 6.3.2.0, curves at the indicated temperature	Read from the scanned figure at 300 dots per inch, scaled by its frame, to about 0.5 percent of the axis. The handbook states no uncertainty. The shear modulus of the table is 5 percent below E / (2 (1 + nu)); all three are given as printed.
 observation	expansion	Inconel 600; no condition named	MIL-HDBK-5J Figure 6.3.2.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
-observation	table	Inconel 600, sheet, strip and plate, annealed	MIL-HDBK-5J Table 6.3.2.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card.
+observation	table	Inconel 600, sheet, strip and plate, annealed	MIL-HDBK-5J Table 6.3.2.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature.
+observation	strength	Inconel 600 sheet, strip and plate, annealed, 0.020 to 2 in (0.5 to 51 mm) thick	MIL-HDBK-5J Table 6.3.2.0(b), room temperature; tensile ultimate and yield strength	Printed: LT 80 and 35 ksi. S basis: the lowest value that the specification allows. L is along the rolling or working direction, LT across it. The table names no temperature; 294 K stands for its room temperature.
 curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	275:14.19,300:14.52,325:14.85,350:15.20,375:15.56,400:15.93,425:16.30,450:16.69,475:17.06,500:17.44,525:17.82,550:18.21,575:18.60,600:19.01,625:19.42,650:19.83,675:20.25,700:20.65,725:21.06,750:21.47,775:21.88,800:22.28,825:22.67,850:23.08,875:23.49,900:23.90,925:24.31,950:24.72,975:25.14,1000:25.55	linear
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	temperature	275	1000	K
@@ -27,3 +28,9 @@ validity	shear-modulus	temperature	294	294	K
 scalar	poisson-ratio	table	poisson_ratio	0.29	1	constant
 uncertainty	poisson-ratio	unstated	-	-	-	-
 validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-ultimate-lt	strength	tensile_ultimate_lt_s_basis	552	MPa	constant
+uncertainty	tensile-ultimate-lt	unstated	-	-	-	-
+validity	tensile-ultimate-lt	temperature	294	294	K
+scalar	tensile-yield-lt	strength	tensile_yield_lt_s_basis	241	MPa	constant
+uncertainty	tensile-yield-lt	unstated	-	-	-	-
+validity	tensile-yield-lt	temperature	294	294	K

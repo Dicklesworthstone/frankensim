@@ -1,5 +1,6 @@
 frankensim.matdb-source.v1
-observation	table	A356.0 aluminum casting alloy, castings, T6	MIL-HDBK-5J Table 3.9.5.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card. The table gives the heat capacity at 212 F and the conductivity at 77 F. The handbook states no uncertainty. A measurement at Oak Ridge on A356-T6 (bundle aluminum-a356-t6-cast-ornl-2017) gives 163 W/(m K) at 298 K, 7 percent more.
+observation	table	A356.0 aluminum casting alloy, castings, T6	MIL-HDBK-5J Table 3.9.5.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. The table gives the heat capacity at 212 F and the conductivity at 77 F. The handbook states no uncertainty. A measurement at Oak Ridge on A356-T6 (bundle aluminum-a356-t6-cast-ornl-2017) gives 163 W/(m K) at 298 K, 7 percent more.
+observation	strength	A356.0-T6 castings to AMS-A-21180, strength class 12	MIL-HDBK-5J Table 3.9.5.0(b), room temperature; tensile ultimate and yield strength	Printed: 32 and 22 ksi. S basis: the lowest value that the specification allows. Class 12 is the lowest of six; class 3, for a designated area, has 45 and 34 ksi. Which one a casting reaches depends on its shape and size. The table names no temperature; 294 K stands for its room temperature.
 scalar	conductivity	table	thermal_conductivity	152.3	W/m/K	constant
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	temperature	298	298	K
@@ -21,3 +22,9 @@ validity	shear-modulus	temperature	294	294	K
 scalar	poisson-ratio	table	poisson_ratio	0.33	1	constant
 uncertainty	poisson-ratio	unstated	-	-	-	-
 validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-ultimate	strength	tensile_ultimate_s_basis	221	MPa	constant
+uncertainty	tensile-ultimate	unstated	-	-	-	-
+validity	tensile-ultimate	temperature	294	294	K
+scalar	tensile-yield	strength	tensile_yield_s_basis	152	MPa	constant
+uncertainty	tensile-yield	unstated	-	-	-	-
+validity	tensile-yield	temperature	294	294	K

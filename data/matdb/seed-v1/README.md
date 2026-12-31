@@ -5181,8 +5181,8 @@ density and no strength.
 bundles of this folder that end where parts are used: NIST's curve up to 300 K
 and NASA's table from 400 K. Between them the card draws a straight line, 16.2
 W/(m K) at 350 K, and says so. ANL-75-55 recommends values for 304L that are 15
-percent lower at 300 K and 14 percent at 400 K. Moduli and density are the
-handbook's for annealed 301 sheet, which it extends to 304.
+percent lower at 300 K and 14 percent at 400 K. Moduli, density and
+the lowest strengths are the handbook's for annealed 301 sheet, which it extends to 304.
 
 ```bash
 cargo run -p xtask -- matdb-catalog --search steel-mild-carbon-structural-a36-nist-ncstar-1-3 --property thermal-conductivity --at temperature=323.15
@@ -5203,8 +5203,10 @@ handbook states no uncertainty for any of them.
 | [AZ31B](magnesium-az31b-mil-hdbk-5j/manifest.tsv) | 76.0 W/(m K) | 250 to 600 K | the producer Luxfer states 76.9; several suppliers state 96 |
 | [Ti-6Al-4V](titanium-ti6al4v-mil-hdbk-5j/manifest.tsv) | 7.30 W/(m K) | 280 to 800 K | NIST's reference curve, 3.6 percent more |
 
-The 7075 curve starts at 72 F, so that card refuses a part at 20 C. The strengths
-of these sheets depend on their thickness and are not in the cards.
+The 7075 curve starts at 72 F, so that card refuses a part at 20 C. The cards of
+2024-T3, 7075-T6 and Ti-6Al-4V state the ultimate and the yield strength that the
+handbook guarantees, the lowest over the thicknesses that the card names. AZ31B
+has none: the card covers two tempers, and they differ.
 
 ```bash
 cargo run -p xtask -- matdb-catalog --search aluminum-7075-t6-mil-hdbk-5j --property thermal-conductivity --at temperature=323.15
@@ -5248,8 +5250,11 @@ at 275 K, the maker of C17200 states 15 percent more, and castings of 356 and A3
 Ridge conduct 4 and 7 percent better.
 
 A run outside a card's range is refused. The figures for 17-4PH, 15-5PH, Hastelloy X and A-286 start
-above room temperature, and the one for 5052 ends there. Strengths depend on temper and thickness and
-are not in the cards.
+above room temperature, and the one for 5052 ends there. Sixteen cards also
+state the ultimate and the yield strength that the handbook guarantees at room temperature, the lowest
+over the thicknesses that the card names; those of the 356-T6 sand casting are averages, as the
+handbook says. The property names end in the handbook's basis, A or S. The cards of 4130, 4340, 5052, 5083 and ZK60A
+have no strength: each covers several tempers or heat treatments, and those differ.
 
 ```bash
 cargo run -p xtask -- matdb-catalog --search inconel-718-mil-hdbk-5j --property thermal-conductivity --at temperature=323.15

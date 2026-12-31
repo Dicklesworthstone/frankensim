@@ -1,5 +1,6 @@
 frankensim.matdb-source.v1
-observation	table	7050 aluminum alloy, plate, T7451	MIL-HDBK-5J Table 3.7.4.0(b1), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card. The table gives the heat capacity at 212 F and the conductivity at 77 F and the mean expansion from 68 to 212 F. The handbook states no uncertainty.
+observation	table	7050 aluminum alloy, plate, T7451	MIL-HDBK-5J Table 3.7.4.0(b1), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. The table gives the heat capacity at 212 F and the conductivity at 77 F and the mean expansion from 68 to 212 F. The handbook states no uncertainty.
+observation	strength	7050-T7451 plate, 0.25 to 8 in (6.4 to 203 mm) thick	MIL-HDBK-5J Table 3.7.4.0(b1), room temperature; tensile ultimate and yield strength	Printed: L 68 and 58 ksi; LT 68 and 58 ksi; ST 65 and 55 ksi. A basis: at least 99 percent of the material is stronger, with 95 percent confidence. S basis: the lowest value that the specification allows. L is along the rolling or working direction, LT across it. ST is through the thickness, from 2 in. Each is the lowest over these thicknesses: plate up to 1.5 in yields at 64 ksi. The table names no temperature; 294 K stands for its room temperature.
 scalar	conductivity	table	thermal_conductivity	157.5	W/m/K	constant
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	temperature	298	298	K
@@ -25,3 +26,21 @@ validity	shear-modulus	temperature	294	294	K
 scalar	poisson-ratio	table	poisson_ratio	0.33	1	constant
 uncertainty	poisson-ratio	unstated	-	-	-	-
 validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-ultimate-l	strength	tensile_ultimate_l_a_basis	469	MPa	constant
+uncertainty	tensile-ultimate-l	unstated	-	-	-	-
+validity	tensile-ultimate-l	temperature	294	294	K
+scalar	tensile-yield-l	strength	tensile_yield_l_s_basis	400	MPa	constant
+uncertainty	tensile-yield-l	unstated	-	-	-	-
+validity	tensile-yield-l	temperature	294	294	K
+scalar	tensile-ultimate-lt	strength	tensile_ultimate_lt_a_basis	469	MPa	constant
+uncertainty	tensile-ultimate-lt	unstated	-	-	-	-
+validity	tensile-ultimate-lt	temperature	294	294	K
+scalar	tensile-yield-lt	strength	tensile_yield_lt_a_basis	400	MPa	constant
+uncertainty	tensile-yield-lt	unstated	-	-	-	-
+validity	tensile-yield-lt	temperature	294	294	K
+scalar	tensile-ultimate-st	strength	tensile_ultimate_st_a_basis	448	MPa	constant
+uncertainty	tensile-ultimate-st	unstated	-	-	-	-
+validity	tensile-ultimate-st	temperature	294	294	K
+scalar	tensile-yield-st	strength	tensile_yield_st_s_basis	379	MPa	constant
+uncertainty	tensile-yield-st	unstated	-	-	-	-
+validity	tensile-yield-st	temperature	294	294	K

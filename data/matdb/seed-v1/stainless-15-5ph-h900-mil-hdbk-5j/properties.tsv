@@ -1,7 +1,8 @@
 frankensim.matdb-source.v1
 observation	figure	15-5PH precipitation-hardening stainless steel; both curves are marked H900	MIL-HDBK-5J Figure 2.6.7.0, curves at the indicated temperature	Read from the coordinates of the PDF's vector drawing, scaled by its grid. The handbook states no uncertainty. The conductivity is drawn from 290 F only, so a part at room temperature gets none from this card. The handbook leaves the heat capacity blank. The card ends at 700 K, below the ageing at 900 F.
 observation	expansion	15-5PH precipitation-hardening stainless steel; both curves are marked H900	MIL-HDBK-5J Figure 2.6.7.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
-observation	table	15-5PH precipitation-hardening stainless steel, bar, conditions H900 to H1150	MIL-HDBK-5J Table 2.6.7.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card.
+observation	table	15-5PH precipitation-hardening stainless steel, bar, conditions H900 to H1150	MIL-HDBK-5J Table 2.6.7.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature.
+observation	strength	15-5PH bar, condition H900, up to 12 in (305 mm) thick	MIL-HDBK-5J Table 2.6.7.0(b), room temperature; tensile ultimate and yield strength	Printed: L 190 and 170 ksi; T 190 and 170 ksi. S basis: the lowest value that the specification allows. L is along the bar, T across it. The other conditions of this card's moduli are weaker, down to 105 ksi of yield strength for H1150. The table names no temperature; 294 K stands for its room temperature.
 curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	417:17.83,425:17.94,450:18.29,475:18.64,500:19.01,525:19.38,550:19.76,575:20.14,600:20.51,625:20.89,650:21.27,675:21.65,700:22.03	linear
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	temperature	417	700	K
@@ -24,3 +25,15 @@ validity	shear-modulus	temperature	294	294	K
 scalar	poisson-ratio	table	poisson_ratio	0.27	1	constant
 uncertainty	poisson-ratio	unstated	-	-	-	-
 validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-ultimate-l	strength	tensile_ultimate_l_s_basis	1310	MPa	constant
+uncertainty	tensile-ultimate-l	unstated	-	-	-	-
+validity	tensile-ultimate-l	temperature	294	294	K
+scalar	tensile-yield-l	strength	tensile_yield_l_s_basis	1172	MPa	constant
+uncertainty	tensile-yield-l	unstated	-	-	-	-
+validity	tensile-yield-l	temperature	294	294	K
+scalar	tensile-ultimate-t	strength	tensile_ultimate_t_s_basis	1310	MPa	constant
+uncertainty	tensile-ultimate-t	unstated	-	-	-	-
+validity	tensile-ultimate-t	temperature	294	294	K
+scalar	tensile-yield-t	strength	tensile_yield_t_s_basis	1172	MPa	constant
+uncertainty	tensile-yield-t	unstated	-	-	-	-
+validity	tensile-yield-t	temperature	294	294	K

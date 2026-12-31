@@ -576,6 +576,15 @@ const STIFF: &[BuiltIn] = &[
         ),
     },
     BuiltIn {
+        name: "steel 1025",
+        file: "steel-1025-mil-hdbk-5j.fsmcdpk",
+        bytes: include_bytes!("../../../../examples/packs/steel-1025-mil-hdbk-5j.fsmcdpk"),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-5J Table 2.2.1.0(b), typical values without an uncertainty",
+        ),
+    },
+    BuiltIn {
         name: "stainless 304",
         file: "stainless-304-nist-nasa-mil-hdbk-5j.fsmcdpk",
         bytes: include_bytes!(
@@ -1456,8 +1465,32 @@ fn called(
     Ok(found)
 }
 
-/// The cards that a name on a command line fits, as a short file beside `file` would find them: file name and content. If there
-/// is none, what is wrong with the name and what to write instead.
+/// Whether a card says how heavy its material is.
+fn weighs(file: &str, bytes: &[u8]) -> bool {
+    admit(file, bytes).is_some_and(|set| {
+        let library = set.library();
+        set.materials().iter().any(|pack| {
+            library
+                .material(&pack.card().to_hex())
+                .is_some_and(|card| !card.claims().claims_for("density").is_empty())
+        })
+    })
+}
+
+/// The names of the built-in materials that a part can be weighed with.
+pub(crate) fn weighed() -> Vec<&'static str> {
+    let mut names: Vec<&str> = Vec::new();
+    for card in BUILT_IN.iter().chain(STIFF) {
+        if !names.contains(&card.name) && weighs(card.file, card.bytes) {
+            names.push(card.name);
+        }
+    }
+    names
+}
+
+/// The cards that a name on a command line fits, as a short file beside `file` would find them: file name and content. If none
+/// of them has a density, the built-in cards that say how stiff a material is are asked too: stainless 304 has one card for its
+/// conductivity and another for its weight. If there is none, what is wrong with the name and what to write instead.
 pub(crate) fn cards_called(
     name: &str,
     file: &Path,
@@ -1467,7 +1500,21 @@ pub(crate) fn cards_called(
         key: "material".to_owned(),
         rest: name.to_owned(),
     };
-    let found = called(&line, name, file, BUILT_IN).map_err(|why| (why.what, why.fix))?;
+    let found = match called(&line, name, file, BUILT_IN) {
+        Ok(found) if found.iter().any(|(file, bytes, _)| weighs(file, bytes)) => found,
+        first => match (first, called(&line, name, file, STIFF)) {
+            (Ok(mut found), Ok(stiff)) => {
+                for card in stiff {
+                    if !found.iter().any(|(_, bytes, _)| *bytes == card.1) {
+                        found.push(card);
+                    }
+                }
+                found
+            }
+            (Ok(found), Err(_)) | (Err(_), Ok(found)) => found,
+            (Err(why), Err(_)) => return Err((why.what, why.fix)),
+        },
+    };
     Ok(found
         .into_iter()
         .map(|(name, bytes, _)| (name, bytes))

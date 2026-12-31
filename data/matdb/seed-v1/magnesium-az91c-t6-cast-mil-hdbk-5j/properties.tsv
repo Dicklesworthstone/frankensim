@@ -1,5 +1,6 @@
 frankensim.matdb-source.v1
-observation	table	AZ91C magnesium casting alloy, sand and investment castings, T6	MIL-HDBK-5J Table 4.3.2.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card. The table gives the conductivity from 212 to 572 F and the mean expansion from 65 to 212 F. The handbook states no uncertainty. The table marks its heat capacity as estimated, so it is not in this card.
+observation	table	AZ91C magnesium casting alloy, sand and investment castings, T6	MIL-HDBK-5J Table 4.3.2.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. The table gives the conductivity from 212 to 572 F and the mean expansion from 65 to 212 F. The handbook states no uncertainty. The table marks its heat capacity as estimated, so it is not in this card.
+observation	strength	AZ91C-T6 sand and investment castings, any area	MIL-HDBK-5J Table 4.3.2.0(b), room temperature; tensile ultimate and yield strength	Printed: 17 and 12 ksi. S basis: the lowest value that the specification allows. They apply when the drawing asks for specimens cut from the casting. The table names no temperature; 294 K stands for its room temperature.
 scalar	conductivity	table	thermal_conductivity	71.0	W/m/K	constant
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	temperature	373	573	K
@@ -22,3 +23,9 @@ validity	shear-modulus	temperature	294	294	K
 scalar	poisson-ratio	table	poisson_ratio	0.35	1	constant
 uncertainty	poisson-ratio	unstated	-	-	-	-
 validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-ultimate	strength	tensile_ultimate_s_basis	117	MPa	constant
+uncertainty	tensile-ultimate	unstated	-	-	-	-
+validity	tensile-ultimate	temperature	294	294	K
+scalar	tensile-yield	strength	tensile_yield_s_basis	82.7	MPa	constant
+uncertainty	tensile-yield	unstated	-	-	-	-
+validity	tensile-yield	temperature	294	294	K

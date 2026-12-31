@@ -1,7 +1,8 @@
 frankensim.matdb-source.v1
 observation	figure	7075 aluminum alloy; the conductivity curve is marked T6XXX; the other two name no temper	MIL-HDBK-5J Figure 3.7.6.0, curves at the indicated temperature	Read from the coordinates of the PDF's vector drawing, scaled by its grid; the width of a line is 0.7 W/(m K) and 16 J/(kg K). The handbook states no uncertainty. NASA-CR-71699 Table I-16 (bundle aluminum-7075-t6-nasa-cr-71699) gives 136 and 142 W/(m K) at 350 and 400 K, 1 to 2 percent less. The conductivity is drawn from 72 to 320 F only, so the card says nothing about a part colder than 296 K. In the same figure T76 and T73 conduct 14 and 18 percent better at room temperature; they are not this card.
 observation	expansion	7075 aluminum alloy, no temper named	MIL-HDBK-5J Figure 3.7.6.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
-observation	sheet	7075-T6 and T62 sheet	MIL-HDBK-5J Table 3.7.6.0(b1), room temperature, typical values	The table names no temperature; 294 K stands for its room temperature. Its strengths depend on the thickness and are not in this card.
+observation	sheet	7075-T6 and T62 sheet	MIL-HDBK-5J Table 3.7.6.0(b1), room temperature, typical values	The table names no temperature; 294 K stands for its room temperature.
+observation	strength	7075-T6 and T62 sheet, 0.012 to 0.249 in (0.30 to 6.3 mm) thick	MIL-HDBK-5J Table 3.7.6.0(b1), room temperature; tensile ultimate and yield strength	Printed: L 76 and 69 ksi; LT 76 and 67 ksi. A basis: at least 99 percent of the material is stronger, with 95 percent confidence. L is along the rolling or working direction, LT across it. Each is the lowest over these thicknesses. Plate of 4 in has 56 and 54 ksi for the yield strength. The table names no temperature; 294 K stands for its room temperature.
 curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	296:131.4,300:132.0,325:135.5,350:138.2,375:141.0,400:143.2,425:145.2,430:145.6	linear
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	temperature	296	430	K
@@ -27,3 +28,15 @@ validity	shear-modulus	temperature	294	294	K
 scalar	poisson-ratio	sheet	poisson_ratio	0.33	1	constant
 uncertainty	poisson-ratio	unstated	-	-	-	-
 validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-ultimate-l	strength	tensile_ultimate_l_a_basis	524	MPa	constant
+uncertainty	tensile-ultimate-l	unstated	-	-	-	-
+validity	tensile-ultimate-l	temperature	294	294	K
+scalar	tensile-yield-l	strength	tensile_yield_l_a_basis	476	MPa	constant
+uncertainty	tensile-yield-l	unstated	-	-	-	-
+validity	tensile-yield-l	temperature	294	294	K
+scalar	tensile-ultimate-lt	strength	tensile_ultimate_lt_a_basis	524	MPa	constant
+uncertainty	tensile-ultimate-lt	unstated	-	-	-	-
+validity	tensile-ultimate-lt	temperature	294	294	K
+scalar	tensile-yield-lt	strength	tensile_yield_lt_a_basis	462	MPa	constant
+uncertainty	tensile-yield-lt	unstated	-	-	-	-
+validity	tensile-yield-lt	temperature	294	294	K

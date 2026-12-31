@@ -1,7 +1,8 @@
 frankensim.matdb-source.v1
 observation	figure	Inconel X-750; no condition named	MIL-HDBK-5J Figure 6.3.6.0, curves at the indicated temperature	Read from the scanned figure at 300 dots per inch, scaled by its frame, to about 0.5 percent of the axis. The handbook states no uncertainty. NASA-CR-71699 (bundle inconel-x750-nasa-cr-71699) gives 11.7, 14.3 and 17.0 W/(m K) at 300, 450 and 600 K; this curve lies within 1 percent of that. The card ends at 900 K, below the ageing at 1300 F.
 observation	expansion	Inconel X-750; no condition named	MIL-HDBK-5J Figure 6.3.6.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
-observation	table	Inconel X-750, strip and sheet, annealed and aged	MIL-HDBK-5J Table 6.3.6.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card.
+observation	table	Inconel X-750, strip and sheet, annealed and aged	MIL-HDBK-5J Table 6.3.6.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature.
+observation	strength	Inconel X-750 sheet and plate, annealed and aged, 0.010 to 4 in (0.25 to 102 mm) thick	MIL-HDBK-5J Table 6.3.6.0(b), room temperature; tensile ultimate and yield strength	Printed: LT 155 and 100 ksi. S basis: the lowest value that the specification allows. L is along the rolling or working direction, LT across it. Plate, the lower of the two; sheet has 165 and 105 ksi. The table names no temperature; 294 K stands for its room temperature.
 curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	275:11.36,300:11.78,325:12.21,350:12.63,375:13.06,400:13.49,425:13.92,450:14.35,475:14.79,500:15.22,525:15.65,550:16.08,575:16.51,600:16.95,625:17.39,650:17.83,675:18.27,700:18.69,725:19.13,750:19.56,775:20.01,800:20.44,825:20.88,850:21.32,875:21.75,900:22.18	linear
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	temperature	275	900	K
@@ -27,3 +28,9 @@ validity	shear-modulus	temperature	294	294	K
 scalar	poisson-ratio	table	poisson_ratio	0.3	1	constant
 uncertainty	poisson-ratio	unstated	-	-	-	-
 validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-ultimate-lt	strength	tensile_ultimate_lt_s_basis	1069	MPa	constant
+uncertainty	tensile-ultimate-lt	unstated	-	-	-	-
+validity	tensile-ultimate-lt	temperature	294	294	K
+scalar	tensile-yield-lt	strength	tensile_yield_lt_s_basis	689	MPa	constant
+uncertainty	tensile-yield-lt	unstated	-	-	-	-
+validity	tensile-yield-lt	temperature	294	294	K

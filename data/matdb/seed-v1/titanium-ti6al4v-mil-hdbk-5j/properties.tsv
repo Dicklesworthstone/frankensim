@@ -1,7 +1,8 @@
 frankensim.matdb-source.v1
 observation	figure	Ti-6Al-4V, wrought products; the figure names no condition	MIL-HDBK-5J Figure 5.4.1.0, curves at the indicated temperature	Read from the coordinates of the PDF's vector drawing, scaled by its grid; the width of a line is 0.05 W/(m K) and 11 J/(kg K). The handbook states no uncertainty. NIST's reference curve (bundle titanium-ti6al4v-nist-thermal-reference) ends at 300 K with 7.55 W/(m K), 3.6 percent more than this one.
 observation	expansion	Ti-6Al-4V, wrought products, no temper named	MIL-HDBK-5J Figure 5.4.1.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
-observation	sheet	Ti-6Al-4V sheet, annealed	MIL-HDBK-5J Table 5.4.1.0(b), room temperature, typical values	The table names no temperature; 294 K stands for its room temperature. Its strengths depend on the thickness and are not in this card.
+observation	sheet	Ti-6Al-4V sheet, annealed	MIL-HDBK-5J Table 5.4.1.0(b), room temperature, typical values	The table names no temperature; 294 K stands for its room temperature.
+observation	strength	Ti-6Al-4V sheet and plate, annealed, up to 4 in (102 mm) thick	MIL-HDBK-5J Table 5.4.1.0(b), room temperature; tensile ultimate and yield strength	Printed: L 130 and 118 ksi; LT 130 and 118 ksi. A basis: at least 99 percent of the material is stronger, with 95 percent confidence. S basis: the lowest value that the specification allows. L is along the rolling or working direction, LT across it. Each is the lowest over these thicknesses: sheet below 3/16 in yields at 126 ksi. Solution treated and aged it is stronger. The table names no temperature; 294 K stands for its room temperature.
 curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	280:7.12,300:7.30,325:7.43,350:7.56,375:7.70,400:7.89,425:8.12,450:8.41,475:8.75,500:9.11,525:9.47,550:9.83,575:10.18,600:10.54,625:10.90,650:11.25,675:11.60,700:11.96,725:12.31,750:12.66,775:13.02,800:13.37	linear
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	temperature	280	800	K
@@ -27,3 +28,15 @@ validity	shear-modulus	temperature	294	294	K
 scalar	poisson-ratio	sheet	poisson_ratio	0.31	1	constant
 uncertainty	poisson-ratio	unstated	-	-	-	-
 validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-ultimate-l	strength	tensile_ultimate_l_s_basis	896	MPa	constant
+uncertainty	tensile-ultimate-l	unstated	-	-	-	-
+validity	tensile-ultimate-l	temperature	294	294	K
+scalar	tensile-yield-l	strength	tensile_yield_l_a_basis	814	MPa	constant
+uncertainty	tensile-yield-l	unstated	-	-	-	-
+validity	tensile-yield-l	temperature	294	294	K
+scalar	tensile-ultimate-lt	strength	tensile_ultimate_lt_s_basis	896	MPa	constant
+uncertainty	tensile-ultimate-lt	unstated	-	-	-	-
+validity	tensile-ultimate-lt	temperature	294	294	K
+scalar	tensile-yield-lt	strength	tensile_yield_lt_a_basis	814	MPa	constant
+uncertainty	tensile-yield-lt	unstated	-	-	-	-
+validity	tensile-yield-lt	temperature	294	294	K

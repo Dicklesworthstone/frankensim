@@ -1,7 +1,8 @@
 frankensim.matdb-source.v1
 observation	figure	Hastelloy X; no condition named	MIL-HDBK-5J Figure 6.3.1.0, curves at the indicated temperature	Read from the scanned figure at 300 dots per inch, scaled by its frame, to about 0.5 percent of the axis. The handbook states no uncertainty. The conductivity is drawn from 100 F, so the card gives none for a part near room temperature.
 observation	expansion	Hastelloy X; no condition named	MIL-HDBK-5J Figure 6.3.1.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
-observation	table	Hastelloy X, sheet and plate, solution treated	MIL-HDBK-5J Table 6.3.1.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card.
+observation	table	Hastelloy X, sheet and plate, solution treated	MIL-HDBK-5J Table 6.3.1.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature.
+observation	strength	Hastelloy X sheet and plate, solution treated (annealed)	MIL-HDBK-5J Table 6.3.1.0(b), room temperature; tensile ultimate and yield strength	Printed: LT 95 and 40 ksi. S basis: the lowest value that the specification allows. L is along the rolling or working direction, LT across it. The lowest over all thicknesses; sheet up to 3/16 in has 102 and 44 ksi or more. The table names no temperature; 294 K stands for its room temperature.
 curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	327:10.67,350:11.01,375:11.38,400:11.75,425:12.13,450:12.52,475:12.93,500:13.34,525:13.79,550:14.24,575:14.70,600:15.19,625:15.68,650:16.18,675:16.68,700:17.19,725:17.68,750:18.20,775:18.72,800:19.24,825:19.76,850:20.27,875:20.78,900:21.31,925:21.83,950:22.37,975:22.91,1000:23.44	linear
 uncertainty	conductivity	unstated	-	-	-	-
 validity	conductivity	temperature	327	1000	K
@@ -27,3 +28,9 @@ validity	shear-modulus	temperature	294	294	K
 scalar	poisson-ratio	table	poisson_ratio	0.32	1	constant
 uncertainty	poisson-ratio	unstated	-	-	-	-
 validity	poisson-ratio	temperature	294	294	K
+scalar	tensile-ultimate-lt	strength	tensile_ultimate_lt_s_basis	655	MPa	constant
+uncertainty	tensile-ultimate-lt	unstated	-	-	-	-
+validity	tensile-ultimate-lt	temperature	294	294	K
+scalar	tensile-yield-lt	strength	tensile_yield_lt_s_basis	276	MPa	constant
+uncertainty	tensile-yield-lt	unstated	-	-	-	-
+validity	tensile-yield-lt	temperature	294	294	K

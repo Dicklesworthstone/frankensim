@@ -1102,7 +1102,10 @@ fn density_of(name: &str, file: &Path) -> Result<Density, Refused> {
                     "`{}` states no density at room temperature",
                     names.join("`, `")
                 ),
-                format!("{own}. `frankensim material find density` lists the cards that have one"),
+                format!(
+                    "{own}, or take a built-in material that has one: {}. `frankensim material find density` lists the cards that have one",
+                    crate::short_form::weighed().join(", ")
+                ),
             ))
         }
         _ => {
@@ -2273,6 +2276,23 @@ mod tests {
             "{}",
             aluminum.text()
         );
+        // The handbook's guaranteed values. The conductivity card of stainless 304 has no density: another built-in card has.
+        for (name, density, mpa) in [
+            ("aluminum 2024-T3", 2768.0, 290.0),
+            ("aluminum 7075-T6", 2796.0, 462.0),
+            ("titanium Ti-6Al-4V", 4429.0, 814.0),
+            ("stainless 304", 7916.0, 179.0),
+            ("steel 1025", 7861.0, 248.0),
+        ] {
+            let own = ask(&["--material", name, "--load", "600 N along x on x=max"]).unwrap();
+            close(own.density.as_ref().unwrap().si, density);
+            let loads = own.held.as_ref().unwrap().loads.as_ref().unwrap();
+            close(loads.yields.as_ref().unwrap().pascal, mpa * 1e6);
+        }
+        let mild = ask(&["--material", "mild steel"]).err().unwrap();
+        assert!(mild.what.contains("states no density"), "{}", mild.what);
+        assert!(mild.fix.contains("steel 1025"), "{}", mild.fix);
+
         let json = JsonValue::parse(&aluminum.json()).unwrap();
         let load = json.get("held").unwrap().get("load").unwrap();
         close(load.f64_field("moves_m").unwrap(), loads.bends.far);
