@@ -356,7 +356,8 @@ function makeRepetition(p:T.Group,m:Finishes){
   box(p,m.forest,0,.0054,.014,.008,.001,.005,.00028);
 }
 function makeJack(p:T.Group,m:Finishes){
-  box(p,m.maple,0,jackLength*.5,0,.0052,jackLength,.0042,.00065);
+  // The hard tip covers the end of the stem.
+  box(p,m.maple,0,jackLength*.5-.0001,0,.0052,jackLength-.0002,.0042,.00065);
   axle(p,m.steel,0,0,.00565,.0011);
   box(p,m.maple,0,.0016,.0075,.0052,.0045,.019,.0008);
   box(p,m.felt,0,.0042,.015,.0054,.0015,.0044,.0005);
@@ -486,7 +487,7 @@ function bearings(bank:T.Group,levers:T.Group,m:Finishes,keys:Course[]){
     box(p,m.plate,0,-.0195,.051,.032,.007,.084,.0008);
   });
   const bridge=assemble(levers,p=>{
-    box(p,m.maple,0,-.011,0,.023,.022,.028,.00065);
+    box(p,m.maple,0,-.01295,0,.0226,.0181,.0276,.00065);
     box(p,m.walnut,0,-.002,0,.023,.0038,.028,.00054);
   });
   let previous:number|undefined=-1;
@@ -550,7 +551,7 @@ function damperLink(parent:T.Group,m:Finishes){
   });
   const block=assemble(all,p=>{
     box(p,m.walnut,0,-.006,-.005,.024,.022,.015,.0011);
-    for(const s of [-1,1])box(p,m.maple,s*.0054,0,.005,.0026,.010,.021,.0009);
+    for(const s of [-1,1])box(p,m.maple,s*.0054,.0003,.005,.0026,.0106,.021,.0009);
     axle(p,m.brass,0,.011,.007,.0014);
   });
   const link=group(all);
