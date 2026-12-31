@@ -784,6 +784,31 @@ test("G1 the drawn index finger is where the solver has its pad, on all four str
     assert.ok(seen,"the finger was seen on string "+i)
   }
 })
+test("G3 the hair is drawn on the string until its force has gone",page,()=>{
+  const mount=liveHands(assembly("wood"))
+  let early=0,left=0
+  // In the blocks of a browser. The page sees the hand every 13 of them, and
+  // as soon as a key is let go.
+  for(let wait=0;wait<13;wait++){
+    const {render,send,pose}=worklet(instrument("wood")),key=keyboard("detache").input("keys")
+    send({type:"gesture",frame:0,request:key.send(0x90,50,95)})
+    render(19200)
+    for(let i=0;i<110;i++){
+      if(i===wait)send({type:"gesture",frame:0,request:key.send(0x80,50,0)})
+      if(pose())send(pose())
+      render(128)
+      const p=pose()
+      if(!p||p[147]>0||p[34])continue
+      const force=p.subarray(76,84).reduce((a,b)=>a+Math.max(0,b),0)
+      left=mount(p).lift
+      if(force<=.1)continue
+      early++
+      assert.equal(left,0,force.toFixed(2)+" N under hair drawn "+1000*left+" mm up")
+    }
+    assert.equal(left,.004,"the hair ends clear of the string")
+  }
+  assert.ok(early,"the hand let go before the string was free")
+})
 test("G2 the hall behind the player is the one in which both ears hear the cello",page,()=>{
   const assets=dir+"/assets/"
   for(const kind of ["wood","gold"]){

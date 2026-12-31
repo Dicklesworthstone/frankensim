@@ -23,6 +23,8 @@ export type Inspection = {
   signal:ForceSample;
   edge?:number;
   shares?:number[];
+  /** The string that bears most of the hair's force, C to A as 1 to 4. */
+  bearing?:number;
   links:number[]; index:number; time:number; live:boolean; pair:boolean;
   modes?:PlateModes; solo?:number; glyphs?:boolean;
   moment?:Float64Array; mean?:number[]; rise?:number[]; bridgeSide?:boolean;
@@ -34,6 +36,9 @@ type Instrument = Pick<Stroke,"spans"|"bowStation"|"rate"> & {
   material?:string;
   bowDistance?:number;
   ribbon?:boolean;
+  /** Where a bow in flight turns in the hand, in m from the frog's end of
+   * the hair. Its stick then bends and its hair gives way. */
+  thumb?:number;
   nut?:[number,number,number][];
   weight?:{string:number; distance:number; mass:number};
 };
@@ -806,11 +811,18 @@ export async function makeCello(parent: T.Group, stroke: Instrument, stress?:Arr
   bow.position.copy(contact);
   bow.rotation.y = .145;
   const ribbonWidth=stroke.ribbon ? .013 : .010;
-  bowModel(stick,ribbonWidth,ebony,silver);
+  // The model of the bow has .65 m of hair and this one .61 m.
+  const hairScale=.61/.65;
+  const spring=bowModel(stick,ribbonWidth,ebony,silver,stroke.thumb && stroke.thumb/hairScale);
+  // As a thrown bow lands, its ends go on down while the hair rests on the
+  // string. Lengths in m from the hand, the turn in rad, as they were solved.
+  function bend(tip:number,at:number,turn:number,gap:number){
+    spring?.flex(tip,at/hairScale,turn*hairScale,gap);
+  }
   fittings(stick,[ebony,silver]);
   const anchor = (name: string, axis:"y"|"z", value: number) => components.find(p => p.name === name)!.vertices
     .reduce((a,b) => Math.abs(b[axis]-value) < Math.abs(a[axis]-value) ? b : a);
-  if (stroke.bowDistance) stick.scale.x = .61/.65;
+  if (stroke.bowDistance) stick.scale.x = hairScale;
   const tips = notches.map(()=> {
     const dot = new T.Mesh(new T.SphereGeometry(.0075,24,18),
       new T.MeshPhysicalMaterial({color:0xffcf91,roughness:.24,clearcoat:.7,
@@ -966,7 +978,18 @@ export async function makeCello(parent: T.Group, stroke: Instrument, stress?:Arr
     });
   }
   let distance=stroke.bowDistance;
-  function perform(frame:Pick<PerformanceFrame,"crossing"|"stops">,shares?:number[],p?:Posture,station?:number,drawn?:Drawn[]) {
+  // In a double stop the hair pulls between the two strings that it lies on.
+  // Otherwise it pulls on the string that the solver found under it. The
+  // written crossing is slower than the arm and would leave the force behind.
+  function pullAt(out:T.Vector3,pair:boolean,bearing?:number){
+    const height=points.map(q=>q.dot(out)), top=Math.max(...height);
+    const lead=bearing ? bearing-1 : height.indexOf(top);
+    const share=height.map((h,i)=>pair ? Math.max(0,1-(top-h)/.0006) : Number(i===lead));
+    const sum=share.reduce((a,b)=>a+b);
+    contact.set(0,0,0);
+    points.forEach((q,i)=>contact.addScaledVector(q,share[i]!/sum));
+  }
+  function perform(frame:Pick<PerformanceFrame,"crossing"|"stops">,shares?:number[],p?:Posture,station?:number,drawn?:Drawn[],bearing?:number) {
     if(station!==undefined && distance!==station){
       distance=station;
       wireOrder.forEach((j,i)=>{
@@ -987,13 +1010,14 @@ export async function makeCello(parent: T.Group, stroke: Instrument, stress?:Arr
     bow.rotation.y = T.MathUtils.lerp(angles[j]!,angles[j+1]!,2*frame.crossing-j);
     for (const tip of tips) tip.visible=false;
     stopStrings(p,drawn);
-    if(stroke.bowDistance)stick.scale.x=(p ? -1 : 1)*.61/.65;
+    if(stroke.bowDistance)stick.scale.x=(p ? -1 : 1)*hairScale;
     if(p){
       // Audience left is the seated player's right. CEL1 follows
       // the frog, while the wave solver measures from the bow tip.
       bow.position.copy(p.frog).addScaledVector(p.out,-.00054);
       bow.rotation.y=Math.atan2(-p.stick.z,p.stick.x);
       stick.position.set(0,0,0);
+      pullAt(p.out,frame.stops.length===2,bearing);
       return;
     }
     for (const {string,ratio} of frame.stops) {
@@ -1036,14 +1060,14 @@ export async function makeCello(parent: T.Group, stroke: Instrument, stress?:Arr
     lastSignal=signal;lastPixel=pixel;
     const i=signal?.string ?? 0, at=signal?.at ?? 0;
     const plane=(a:number)=>v(Math.cos(a),0,-Math.sin(a));
-    const axis=plane(axes[i]!);
+    const axis=plane(axes[signal?.normal ? i+4 : i]!);
     const force=signal?.normal ? signal.perpendicular : signal?.parallel;
     pull(signal?.traction,at,contact,plane(bow.rotation.y).multiplyScalar(.24),v(0,.058,0),pixel,signal?.bowPeak);
     reaction(force?.[i],at,notches[i]!,nuts[i]!.clone().sub(notches[i]!).setLength(.33),
       axis.multiplyScalar(.060),pixel,signal?.linkPeak,signal?.resultant && signal.perpendicular
         ? {values:signal.perpendicular[i]!,axis:plane(axes[i+4]!).multiplyScalar(.060)} : undefined);
   }
-  return { material,finish:applyFinish,openBody, stick, contact, notches, perform, feet, stressMap, pick, mark, plateField, axes, temperature, strings, history, bowPlane:()=>bow.rotation.y,
+  return { material,finish:applyFinish,openBody, stick, contact, notches, perform, bend, feet, stressMap, pick, mark, plateField, axes, temperature, strings, history, bowPlane:()=>bow.rotation.y,
     bowCentre:points[1]!.clone().lerp(points[2]!,.5),
     plateNodes:plates.map(p=>p.n),
     edgeMarkers,bar: anchor("bass-bar","y",.038), post: anchor("soundpost","z",-.082) };
@@ -1323,7 +1347,8 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     musician(lens==="whole" || lens==="player" ? player : undefined,lens==="player" ? playerLayer : "skin",pixel);
     // Commit the readout and mesh from one probe, even when the audio
     // clock has delivered several samples during the last GPU frame.
-    if(inspection)stressMap(heat,inspection,lens==="whole");
+    // The small bridge makes way for close-ups and phase plots.
+    if(inspection)stressMap(heat,inspection,lens==="whole" && !detail && !layer.hidden && !inspection.signal.phase);
     if(inspection)plateField(inspection);
     if(heat)mark(lensCamera,canvas);
     const show=!layer.hidden && lens!=="air" && lens!=="player" && lens!=="modes" && !detail;
@@ -1654,7 +1679,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
         target.sub(focusHand).add(next);
         focusHand.copy(next);
       }
-      if (frame) perform(frame,stick.visible && lens!=="player" ? probe.shares : undefined,player,frame.station);
+      if (frame) perform(frame,stick.visible && lens!=="player" ? probe.shares : undefined,player,frame.station,undefined,probe.bearing);
       const outside=lens==="air";
       if (outside && mapped) map.update(probe.index,probe.live,probe.pair,relief.getAttribute("aria-pressed")==="true");
       inspection=probe;

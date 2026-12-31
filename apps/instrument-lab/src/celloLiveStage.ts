@@ -42,7 +42,7 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   const g=body.wires[1]!;
   const model=await makeCello(cello,{
     rate:body.rate,spans,ribbon:true,nut:order.map(i=>body.nut[i]!),
-    bowDistance:.059,bowStation:spans[0]![2]-.059/spans[0]![0],
+    bowDistance:.059,bowStation:spans[0]![2]-.059/spans[0]![0],thumb:body.posture.thumbAt,
     weight:g.mass ? {string:1,distance:g.sleeve,mass:g.mass} : undefined,stand:-floor,
   });
   // From anywhere in the hall its farthest corner stays in the picture.
@@ -262,7 +262,8 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
       shares[order[i]!]=p[76+i*2]!+p[77+i*2]!;
       total+=shares[order[i]!]!;
     }
-    if(total>0)for(let i=0;i<4;i++)shares[i]=shares[i]!/total;
+    // The marks go as the hair lifts, with the last tenth of a newton.
+    for(let i=0;i<4;i++)shares[i]=shares[i]!/Math.max(total,.1);
     // A string under the plucking finger goes with it.
     const drawn=order.map(i=>{
       const [along,up]=p.subarray(158+6*i,160+6*i);
@@ -270,6 +271,7 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
         .addScaledVector(pose.out,up!)} : undefined;
     });
     model.perform({crossing:p[33]!,stops:[]},shares,pose,p[4],drawn);
+    model.bend(p[154]!,p[155]!,p[153]!,p[152]!);
     // Follow just the hand's displacement. The listener may have
     // panned off the landmark to inspect a particular joint.
     const aim=subject();

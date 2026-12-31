@@ -786,6 +786,7 @@ async function start() {
     }
     if(!airView() || currentSection===requested)stage?.update(take.position(sample),!take.load[at],
       {links:reactions.map(row=>row[at]!),index,time:sample/take.rate,live:Boolean(source),pair:rocking,shares,gesture,tracked,
+       bearing:prelude?.bearingAt(sample),
        edge:hair.tag(),modes:lens==="modes" ? modes : undefined,solo:Number(mode.value),glyphs:glyphs.getAttribute("aria-pressed")==="true",
        signal:{at,string,stringName:(prelude?.stringNames ?? strokeStringNames)[string]!,
          power:flow && { ...flow, names:prelude!.stringNames },

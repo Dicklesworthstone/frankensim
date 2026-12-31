@@ -177,7 +177,7 @@
         <span id="scale-low"></span><i></i><span id="scale-high"></span>
       </div>
       <div class="stress-key">
-        <div>Along the grain <output id="stress-value" aria-live="off"></output></div>
+        <div>Along the height <output id="stress-value" aria-live="off"></output></div>
         <div class="stress-scale"><span>−1 MPa</span><i></i><span>+1 MPa</span></div>
         <div><span class="motion-type">Max displacement</span><output id="deflection" aria-live="off"></output></div>
         <div><span id="probe-kind">Peak element</span><output id="local-stress" aria-live="off"></output></div>
@@ -310,7 +310,7 @@
     <div class="notes">
       <section><h3>Under the spruce</h3>
         <p>The bow fittings are illustrations. The bridge is drawn from the mesh that was solved, 11 mm thick at the feet and 2.5 mm at the strings. Stress map colours the same triangles. The curved plates follow the shell nodes.</p>
-        <p>Two ribbons plot the last 24 ms. Follow amber from the contact toward the frog and mint from the bridge toward the nut. Time runs backward from each marker. Height shows signed force against the larger of the local peak and a quarter of that probe’s peak over the recording. The arrows show the instantaneous forces on the string and their physical directions.</p>
+        <p>Two ribbons plot the last 24 ms. Follow amber from the contact along the hair and mint from the bridge toward the nut. Time runs backward from each marker. Height shows signed force against the larger of the local peak and a quarter of that probe’s peak over the recording. The arrows show the instantaneous forces on the string and their physical directions.</p>
         <p data-ribbon>Resultant shows the bridge reaction on the selected string. The dashed sides are the components parallel and perpendicular to the bow. The solid arrow is their vector sum, and the green reading is its magnitude. Turn Resultant off for the signed parallel component. Selecting Normal reaction shows the perpendicular component alone.</p>
         <p>On wide screens, turn on Phase plots to pair bow pull with slip speed. <span data-ribbon>The mint plot pairs the selected string’s parallel and perpendicular reactions.</span> The white dot is the current probe. Each axis spans its own positive and negative peak over the preceding 24 ms. Brighter strings carry more RMS reaction on the selected force axis, saturating at 1.5 N.</p>
         <p>The Bridge view applies the forces at all four notches to 5,180 triangular elements using the selected material. <span data-ribbon>Forces parallel and perpendicular to the hair both contribute to stress along the bridge height.</span> During playback the colour shows 24 ms RMS stress. Pause for tension in gold and compression in blue. The logarithmic colour scale reaches 1 MPa. The small bridge in the Cello view shows the same stresses on the undeformed mesh. Click it to inspect the peak in 3D.</p>
@@ -360,7 +360,7 @@
         <p>The ring follows the pad, even when the hand hides it. Mint means pressure and a dashed ring means lift. On the right, the stick rests across the middle segments of the curled fingers. Compare the pad force with the load measured at the hair as the index and little fingers turn the bow in opposite directions around the thumb.</p>
         <p>The solver advances each finger at 4 kHz using three linked bones, muscle activation, elastic tendons, joint restraint and a relaxing fat pad. The thumbs use force balance. The display interpolates 200 poses per second. The shoulder and elbow paths are kinematic, and the skin, bones, muscles and tendon paths are anatomical illustrations. Knees and chest touch the cello where the solver lets soft tissue hold it: at both lower ribs and at the upper back. The head, the clothes and the chair are drawn only. The dimensions and playing choices describe a model player.</p>
       </div>
-        <p>The dot marks a stop on the fingerboard. The amber arrow shows the pull of the bow. The green arrow shows the bridge’s reaction on the selected string. Each uses its own peak scale.</p>
+        <p>The amber arrow shows the pull of the bow. The green arrow shows the bridge’s reaction on the selected string. Each uses its own peak scale.</p>
       </section>
       <section><h3>Inside the instrument</h3>
         <p id="single-contact" hidden>This take records the reaction along the bow at each notch. Its stress and rocking estimates use those four forces alone.</p>

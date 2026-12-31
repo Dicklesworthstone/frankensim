@@ -106,8 +106,12 @@ export function liveHands(body:Support){
     // A bow in flight turns about the thumb and lifts its free end.
     const near=body.hair===0, flight=near?80:152, way=near?1:-1;
     const suspended=p[flight]!>=0;
+    // The hand lets go before the string is free. The hair stays down until
+    // the last tenth of a newton has gone. A bow held at the other end is
+    // drawn by its own stage, which lifts it at once.
+    const load=near?0:p.subarray(76,84).reduce((sum,force)=>sum+Math.max(0,force),0);
     const tilt=suspended?p[flight+1]!:0;
-    const lift=suspended?p[flight]!:(p[147]!>0 || p[34] ? 0 : .004);
+    const lift=suspended?p[flight]!:(p[147]!>0 || p[34] ? 0 : .004*clamp(1-10*load,0,1));
     // For a reversed mount the origin is at the handle (hair offset 0).
     // Lift is measured at the wire. The grip instead rotates about the
     // opposing thumb, only a short distance from the frog.
