@@ -44,6 +44,11 @@ class Cache<T> {
   }
 }
 
+// The pressure that drives a loudspeaker to its full scale, in pascals. One
+// number for both pianos and every listening position: what is softer at a
+// place stays softer. The recital's loudest instant is 8.1 Pa, on the bench;
+// its files are written at 32 Pa.
+const LOUDEST=9;
 export type Loop={from:number;to:number};
 type Segment={node:AudioBufferSourceNode;start:number;stop:number;from:number;to:number};
 let context:AudioContext|undefined;
@@ -93,10 +98,11 @@ export class Recital {
   }
   get size(){return this.model.meta.page;}
   get end(){return this.model.meta.samples;}
+  private get gain(){return this.level*this.model.meta.pa/LOUDEST;}
   get volume(){return this.level;}
   set volume(f:number){
     this.level=clamp(f,0,1);
-    this.destination?.gain.setTargetAtTime(this.level,output().currentTime,.008);
+    this.destination?.gain.setTargetAtTime(this.gain,output().currentTime,.008);
   }
   private wrap(s:number){
     const loop=this.loop;
@@ -190,7 +196,7 @@ export class Recital {
       this.buffering=true;
       const ctx=output();
       this.destination=ctx.createGain();
-      this.destination.gain.value=this.level;
+      this.destination.gain.value=this.gain;
       this.destination.connect(ctx.destination);
       ctx.resume().then(()=>this.extend(id),e=>this.error(id,e));
     }

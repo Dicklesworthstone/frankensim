@@ -377,6 +377,10 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
       };
       const field=typeof __STEINWAY_FIELD__==="boolean"&&__STEINWAY_FIELD__;
       const [boardBytes,fieldBytes]=await Promise.all([load("concert"),field?load("hall"):undefined]);
+      // The seat in the hall is 4.3 m away. Ten notes at the fastest blow the
+      // engine takes, repeated with the pedal down, reach 13.8 Pa there: 16 Pa
+      // is full scale. The other voices are heard from nearer by.
+      if(fieldBytes)gain.gain.value=2;
       // The engine accepts a hall only at the two points it was solved for.
       return {boardBytes,...(fieldBytes?{fieldBytes,receiversM:Array.from(new Float64Array(fieldBytes,72,6)) as
         unknown as readonly [number,number,number,number,number,number]}:{}),silentBankHz:resonance==="bass"?80:600};

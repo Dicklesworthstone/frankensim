@@ -24,7 +24,10 @@ globalThis.AudioContext = class {
   get currentTime() { return card.currentTime; }
   get state() { return card.state; }
   resume() { return Promise.resolve(); }
-  createGain() { return { gain: { value: 1, setTargetAtTime() {} }, connect() {}, disconnect() {} }; }
+  createGain() {
+    card.gain = { value: 1, setTargetAtTime(value) { this.value = value; } };
+    return { gain: card.gain, connect() {}, disconnect() {} };
+  }
   createBufferSource() {
     return { connect() {}, disconnect() {}, stop() {}, start: (at, from, length) => card.started.push({ at, from, length }) };
   }
@@ -69,6 +72,23 @@ function recital(pages = 6) {
   const rec = new Recital(model, "direct", () => {}, e => said.push(e.message));
   return { rec, said };
 }
+
+test("a pascal is as loud on both pianos and at every place, and the loudest one fits", () => {
+  connect(() => "ok");
+  for (const kind of ["grand", "gold"]) for (const mic of ["direct", "bench"]) {
+    const { rec: { model } } = recital();
+    model.meta.kind = kind;
+    model.files[mic] = model.files.direct;
+    const rec = new Recital(model, mic, () => {}, () => {});
+    rec.play();
+    assert.ok(Math.abs(card.gain.value / rec.volume - 32 / 9) < 1e-12, kind + " " + mic);
+    rec.volume = 1;
+    // The recital's loudest sample is 8.143 Pa. A file holds pressure over 32 Pa.
+    const peak = card.gain.value * 8.143 / 32;
+    assert.ok(peak > .8 && peak < 1, `the loudest sample reaches ${peak} of full scale`);
+    rec.dispose();
+  }
+});
 
 test("a short drop is asked for again and the music does not stop", async () => {
   connect((url, attempt) => url === "sound2" && attempt < 3 ? "lost" : "ok");
