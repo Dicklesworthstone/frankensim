@@ -1,0 +1,7 @@
+# Own loss of open strings mounted on a violin, by ../cello/derive_mounted_string_loss.py from open-string-decay-percival-2013.tsv: FITTED, one pair
+# to the same string of five played violins at once, and the factor by which it is uncertain (jackknife, one violin left out; 99: these measurements do not give it). No air, no bridge.
+midi	friction	bending	friction_factor	bending_factor
+55	4.101e-04	0.1735	1.21	1.19
+62	5.000e-04	0.3316	1.21	1.24
+69	4.618e-04	0.0491	1.14	1.09
+76	3.593e-04	0.0017	1.09	99.00

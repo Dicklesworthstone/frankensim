@@ -36,6 +36,24 @@ class MountedString(unittest.TestCase):
             # The three cellos agree among themselves better than with the bench.
             self.assertLess(line[3:].max(), 1.8)
 
+    def test_the_violins_card(self):
+        violin = HERE.parent/"violin"
+        card = np.loadtxt(violin/"mounted-string-loss.tsv", skiprows=3)
+        rows = d.read(violin/"open-string-decay-percival-2013.tsv")
+        self.assertEqual([len(r) for r in rows.values()], [5]*4)
+        for line, (name, measured) in zip(card, rows.items(), strict=True):
+            midi, *string = d.VIOLIN[name]
+            self.assertEqual(line[0], midi)
+            np.testing.assert_allclose(line[1:3], d.shared_loss(measured, string)[0], rtol=2e-2)
+            # Air and bridge alone hold the tenth partial far too long.
+            tenth = np.exp(np.mean([np.log(row[-1]) for row in measured]))
+            self.assertLess(d.rate((0., 0.), 10., *string), .55*tenth)
+            self.assertAlmostEqual(np.log(d.rate(line[1:3], 10., *string)/tenth), 0., delta=.35)
+        # The steel E's bending loss is not known; it is too stiff to matter.
+        self.assertLess(card[:, 3].max(), 1.3)
+        self.assertLess(card[:3, 4].max(), 1.3)
+        self.assertGreater(card[3, 4], 5.)
+
 
 if __name__ == "__main__":
     unittest.main()
