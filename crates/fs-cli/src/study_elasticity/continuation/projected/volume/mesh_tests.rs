@@ -87,9 +87,9 @@ fn the_shipped_mesh_checked_example_takes_a_step_that_the_finer_grid_confirms() 
     };
     let (before, after) = (compliance("baseline"), compliance("accepted_candidate"));
     // An independent bilinear model of the same plate and grid (written in Python, with the same
-    // ghost penalty) gives 1.00876e-3 J on 32 by 32 cells.
-    assert!((before[0] / 1.00876e-3 - 1.0).abs() < 0.005, "{before:?}");
-    assert!((before[1] / before[0] - 1.0).abs() < 0.05, "{before:?}");
+    // ghost penalty) gives 1.03590e-3 J on 32 by 32 cells and 1.05383e-3 J on 64 by 64.
+    assert!((before[0] / 1.035_90e-3 - 1.0).abs() < 0.005, "{before:?}");
+    assert!((before[1] / 1.053_83e-3 - 1.0).abs() < 0.005, "{before:?}");
     for grid in [0, 1] {
         assert!(after[grid] < before[grid], "{before:?} {after:?}");
     }

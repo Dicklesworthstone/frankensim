@@ -1655,8 +1655,8 @@ mod tests {
     fn canonical_fixture_is_explicit_and_admitted() {
         let spec = parse(FIXTURE).expect("canonical elasticity fixture");
         // 32 steps at mesh level 5 reach the 0.45 target by about step 12 and
-        // hold it. They end at 11.95 J, or 12.39 J on a grid twice as fine, 18 %
-        // above the proved limit of 10.49 J for that area (2026-12-22). Level 5,
+        // hold it. They end at 12.10 J, or 12.41 J on a grid twice as fine, 18 %
+        // above the proved limit of 10.48 J for that area (2026-12-30). Level 5,
         // not 4: a 16x16 grid is too coarse for the holes to form.
         assert_eq!(spec.steps, 32);
         assert_eq!(spec.load_direction, [0.0, -1.0]);

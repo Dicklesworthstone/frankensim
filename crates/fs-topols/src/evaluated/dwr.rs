@@ -80,7 +80,7 @@ pub fn assess_compliance_dwr_controlled<B>(
         sdf: phi,
         material: &material,
         nitsche_beta: 20.0,
-        ghost_gamma: 0.5,
+        ghost_gamma: crate::GHOST_GAMMA,
         stabilization_scaling: fs_cutfem::CutStabilizationScaling::LongitudinalModulus,
         quad_depth: 2,
         clamp: Some(&clamp),

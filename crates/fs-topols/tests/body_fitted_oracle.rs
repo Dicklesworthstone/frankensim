@@ -190,8 +190,10 @@ fn body_fitted_p1_and_cutfem_agree_on_the_optimized_design_within_their_refineme
 /// 1 MPa on the band) against another program. CalculiX 2.21 with quadratic
 /// plane-strain elements that follow the holes gives 8.109107, 8.111933 and
 /// 8.112786 J on three grids. This test uses the recorded extrapolation
-/// without running CalculiX. On 2026-12-22 the 32- and 64-cell results were
-/// 7.2 % and 2.1 % below that limit.
+/// without running CalculiX. An independent NumPy model of the same cut cells
+/// is 3.9 % and 0.9 % below that limit on 32 and 64 cells with `GHOST_GAMMA` at
+/// 0.1. At 0.5, the value until December 2026, this program was 7.2 % and 2.1 %
+/// below it.
 #[test]
 fn the_bracket_plate_approaches_the_value_calculix_converges_to() {
     const CALCULIX_J: f64 = 8.1131;
@@ -206,5 +208,9 @@ fn the_bracket_plate_approaches_the_value_calculix_converges_to() {
     };
     let (coarse, fine) = (below(5), below(6));
     println!("{{\"below_calculix\":[{coarse:.5},{fine:.5}]}}");
-    assert!(fine.abs() < 0.03 && fine.abs() < coarse.abs() / 2.5, "{coarse} {fine}");
+    assert!(
+        coarse.abs() < 0.045 && fine.abs() < 0.0125,
+        "{coarse} {fine}"
+    );
+    assert!(fine.abs() < coarse.abs() / 2.5, "{coarse} {fine}");
 }

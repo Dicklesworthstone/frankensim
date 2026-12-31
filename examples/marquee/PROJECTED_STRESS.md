@@ -120,22 +120,27 @@ and `cargo test --release -p fs-cli --test study_checkpoint_cli`. These new
 regressions require native execution; source inspection alone does not establish
 that this example accepts a step or that a checkpoint replays successfully.
 
-## Measured behaviour under a binding limit (2026-09-24)
+## Measured behaviour under a binding limit
 
-These were measured when the example declared a 2 Pa modulus. It declares
-1024 Pa since 2026-11-10, because 2 Pa under this traction is a strain of
+The example declares a modulus of 1024 Pa. With 2 Pa this traction gives a strain of
 1.13, outside the material's small-strain limit, and the study refuses it.
 The stresses of this traction-loaded linear study do not depend on the
 modulus (checked 2026-11-10 at 1024 and 2048 Pa: every retained stress
 bit-identical, every compliance exactly halved).
 
-With this example's 1 Pa traction the baseline's sampled
-von Mises maximum is 1.586 Pa and the unconstrained first update reaches
-1.617 Pa, so the tracked 1e12 Pa limit never binds. Re-running with a binding
-limit over six steps: 1.59 or 1.60 Pa stops with `no-feasible-descent` and no
-accepted update; 1.62 Pa accepts one update then stops; 1.626 Pa completes all
-six steps with six of seven candidates refused in the last two; 1.65 Pa and
-above behave exactly like the unconstrained run. The candidate search only
+With this example's 1 Pa traction the baseline's sampled von Mises maximum is
+2.216 Pa, and six updates bring it down to 1.976 Pa, so the tracked 1e12 Pa limit
+never binds. Two changed copies show a limit that does (2026-12-30, debug build):
+
+- `:mesh-level 4` and a limit of 3.2 Pa. The baseline has 3.197 Pa and the first
+  update 3.062 Pa. Without the limit the second update has 3.250 Pa; with it, three
+  candidates are refused and the fourth, with 3.061 Pa, is accepted. With six
+  updates allowed the study stops there with `no-feasible-descent`.
+- `:volume-fraction 0.6` and a limit of 2.98 Pa. The baseline has 2.978 Pa, every
+  candidate has more than 2.98 Pa, and the study stops with `no-feasible-descent`
+  and no accepted update.
+
+The candidate search only
 contracts the compliance step and has no stress-aware direction, so a strongly
 binding limit stalls the study rather than steering it. That is the mode's
 current capability boundary, not a tuning issue (bead

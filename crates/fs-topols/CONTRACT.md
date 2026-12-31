@@ -87,8 +87,8 @@ with zero meshing anywhere in the loop.
   for the hole. The node must be `ρ + h` deep. The former multiplier
   threshold and six-radius margin on ALL edges never admitted a hole on the
   canonical bracket. With move 0.5 and hole radius 2 cells it now ends at
-  11.95 J with 5 holes; the same shape solved on levels 6 and 7 has 12.39 and
-  12.67 J. Ledger rows
+  12.10 J with three openings along the clamped side; the same shape solved on
+  levels 6 and 7 has 12.41 and 12.59 J (2026-12-30, ghost penalty 0.1). Ledger rows
   with compliance, volume, ℓ, drift, and FNV snapshot hashes. The load is
   definitionally zero outside the checked `EdgeBand`; unrelated SDF cuts on
   the same edge are skipped, while a caller-supplied cut through supported load

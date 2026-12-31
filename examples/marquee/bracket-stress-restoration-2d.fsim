@@ -11,7 +11,7 @@
   (budgets
     :wall-time 300.0 s
     :memory 536870912 B
-    :max-iterations 8)
+    :max-iterations 4)
   (capabilities
     "optimization.marquee-topopt"
     "geometry.sdf"
@@ -47,7 +47,7 @@
     :sobolev-alpha 2.0
     :nucleation-period 0
     :hole-radius-cells 1.5
-    :steps 8
+    :steps 4
     :constraint-mode projected-stress
     :area-tolerance-m2 0.0001
     :max-projection-shift 2.0
@@ -56,7 +56,7 @@
     :contraction 0.5
     :min-relative-improvement 0.00000001
     :cg-poll-iters 1
-    :sampled-stress-limit-pa 3.0
+    :sampled-stress-limit-pa 3.5
     :stress-tolerance-pa 0.0
     :load-family (independent
       :aggregate weighted-sum

@@ -15,11 +15,12 @@ scales and a 20 Pa sample limit, not a calibrated bracket or an engineering
 allowable. Do not raise a limit to conceal a refinement-sensitive stress
 concentration.
 
-Measured 2026-12-29 with a debug build: the example completes both steps. On its
-own 32 by 32 grid the compliance falls from 1.0089e-3 to 9.766e-4 J and the
-highest sampled stress from 3.178 to 3.011 Pa. The final design has 3.341 Pa on
-the 64 by 64 grid. Both are below the 20 Pa limit, and they are still 11 %
-apart: the sampled stress is not converged. Another shape, load or grid can stop
+Measured 2026-12-30 with a debug build: the example completes both steps. On its
+own 32 by 32 grid the compliance falls from 1.0360e-3 to 1.0024e-3 J. The
+highest sampled stress goes from 3.604 to 3.449 and back to 3.624 Pa: this study
+lowers the compliance, not the stress. The final design has 3.637 Pa on the 64 by
+64 grid, and the design before it 3.631 Pa, 5 % more than on its own grid: a
+sampled stress still depends on the grid. All are below the 20 Pa limit. Another shape, load or grid can stop
 with `mesh-unresolved` or `no-feasible-descent`.
 
 Place this block after `:stress-tolerance-pa` and before any `:design-regions`:

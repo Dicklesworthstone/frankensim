@@ -359,7 +359,7 @@ fn try_cantilever_solution(
         sdf: phi,
         material: &material,
         nitsche_beta: 20.0,
-        ghost_gamma: 0.5,
+        ghost_gamma: fs_topols::GHOST_GAMMA,
         stabilization_scaling: fs_cutfem::CutStabilizationScaling::LongitudinalModulus,
         quad_depth: 2,
         clamp: Some(&clamp),
@@ -404,6 +404,36 @@ fn typed_cantilever_support_succeeds_only_when_the_loaded_band_is_uncut() {
         try_cantilever_solution(&grid, &crossing, 1.0, 0.125),
         Err(CutFemError::InvalidElasticityInput { .. })
     ));
+}
+
+/// A plate that fills the box up to 0.75 and keeps a corner of a thousandth of a cell at every second node above that line.
+/// Such a corner bears nothing, so only the ghost penalty ties the cell's upper nodes to the plate. They must move with the
+/// nodes below them: the step is 0.077 of the largest displacement, and 9.5 times it without the penalty (independent solve in
+/// NumPy with exact triangles). The compliance shows neither: it is the same to five digits in both.
+#[test]
+fn cells_that_keep_a_tiny_corner_move_with_the_plate() {
+    const LEG: f64 = 1e-3;
+    let grid = Quadtree::uniform(4);
+    let mut plate = GridSdf::from_fn(16, &|_, y| if y < 0.74 { -1.0 } else { LEG });
+    for i in (0..=16).step_by(2) {
+        plate.nodes_mut()[12 * 17 + i] = -LEG * LEG;
+    }
+    let solution = try_cantilever_solution(&grid, &plate, 1.0, 0.125).expect("the plate solves");
+    assert_eq!(
+        solution.dropped_cut_cells(),
+        0,
+        "the corners are part of the solve"
+    );
+    let nodal = solution.nodal();
+    let largest = (0..=16)
+        .map(|i| nodal[&(i, 12)])
+        .map(|u| u[0].hypot(u[1]))
+        .fold(0.0, f64::max);
+    for i in 0..=16 {
+        let (above, below) = (nodal[&(i, 13)], nodal[&(i, 12)]);
+        let step = (above[0] - below[0]).hypot(above[1] - below[1]) / largest;
+        assert!(step < 0.15, "node {i}: {step}");
+    }
 }
 
 #[test]

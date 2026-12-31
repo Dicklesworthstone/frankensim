@@ -589,8 +589,8 @@ same area; it travels in the evidence package, where `fs-checker` recomputes the
 limit with outward rounding and refuses a changed one. A coarse grid makes thin
 members look too stiff, so the finished shape is solved on two finer grids as
 well, and the trend gives its compliance with a margin. The 32-step bracket has
-11.95, 12.39 and 12.67 J at 32, 64 and 128 cells per side: about 13.2 J, give or
-take 0.54 J. That is 21 to 31 % above 10.48 J, which no layout of that area can
+12.10, 12.41 and 12.59 J at 32, 64 and 128 cells per side: about 12.8 J, give or
+take 0.23 J. That is 20 to 25 % above 10.48 J, which no layout of that area can
 beat. The report says what the margin leaves out: rounding, the material data,
 the load and the two-dimensional model.
 

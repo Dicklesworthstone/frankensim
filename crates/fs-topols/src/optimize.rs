@@ -461,7 +461,7 @@ mod tests {
         let traction = |_: f64, _: f64| [0.0, -1.0];
         CutElasticity {
             grid: &grid, sdf: phi, material: &material,
-            nitsche_beta: 20.0, ghost_gamma: 0.5,
+            nitsche_beta: 20.0, ghost_gamma: crate::GHOST_GAMMA,
             stabilization_scaling: fs_cutfem::CutStabilizationScaling::LongitudinalModulus,
             quad_depth: 2, clamp: Some(&clamp), boundary_traction: None,
             traction_free_interface: true, solver_tol: 1e-12, solver_max_iters: 60_000,

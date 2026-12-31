@@ -84,7 +84,7 @@ pub fn assess_weighted_compliance_dwr_controlled<B>(
     let clamp = |x: f64, _: f64| x < 1e-9;
     let problem = CutElasticity {
         grid: &grid, sdf: phi, material: &material,
-        nitsche_beta: 20.0, ghost_gamma: 0.5,
+        nitsche_beta: 20.0, ghost_gamma: crate::GHOST_GAMMA,
         stabilization_scaling: CutStabilizationScaling::LongitudinalModulus,
         quad_depth: 2, clamp: Some(&clamp), boundary_traction: None,
         traction_free_interface: true, solver_tol: SOLVER_TOL,

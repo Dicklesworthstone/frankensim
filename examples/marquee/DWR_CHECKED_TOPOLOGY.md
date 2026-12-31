@@ -13,10 +13,10 @@ cargo run -p fs-cli -- --json study --resume study-<receipt-hash> dwr-study.db
 cargo run -p fs-cli -- --json report study-<receipt-hash> dwr-study.db
 ```
 
-Measured 2026-12-29 with a debug build: the example completes both steps. On its
-own 32 by 32 grid the compliance falls from 1.0089e-3 to 9.766e-4 J, 3.2 %, at
+Measured 2026-12-30 with a debug build: the example completes both steps. On its
+own 32 by 32 grid the compliance falls from 1.0360e-3 to 1.0024e-3 J, 3.2 %, at
 the same area. In the second step the estimated error changes by at most
-1.70e-6 J, and half the gain, 9.25e-6 J, is allowed.
+3.9e-7 J, and half the gain, 8.62e-6 J, is allowed.
 
 With `:mesh-level 3` the check refuses all 16 candidates of the first search:
 the grid error is larger than the gain. `study` then ends `no-feasible-descent`

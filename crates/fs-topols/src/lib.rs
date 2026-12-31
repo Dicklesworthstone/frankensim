@@ -126,6 +126,12 @@ pub use topder::{NucleationEvent, nucleate, topological_derivative};
 pub use veloext::extend_velocity;
 pub use weno::{Velocity, advect, build_band};
 
+/// Weight of the first-derivative ghost penalty in every 2-D elasticity solve of this crate, times `lambda + 2 mu` and the cell
+/// size. It ties a cell that the shape cuts to a sliver to its neighbours. The term also stiffens cells that need no help: at 0.5
+/// the plate of `examples/marquee/bracket-2d.fsim` came out 7.2 % too stiff on 32 x 32 cells against CalculiX, at 0.1 about 3.9 %.
+/// Without it a cell that keeps only a tiny corner moves on its own (`tests/battery.rs`). The 3-D default is 0.05.
+pub const GHOST_GAMMA: f64 = 0.1;
+
 /// Crate version, re-exported for provenance stamping.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

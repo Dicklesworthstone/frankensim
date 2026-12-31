@@ -137,7 +137,7 @@ const RESTORATION: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
 /// The example on 8 by 8 cells with a limit that no design can meet, to test honest failure quickly.
 fn impossible_restoration() -> String {
     let short = RESTORATION.replace(":mesh-level 5", ":mesh-level 3")
-        .replace(":sampled-stress-limit-pa 3.0", ":sampled-stress-limit-pa 0.000000000001");
+        .replace(":sampled-stress-limit-pa 3.5", ":sampled-stress-limit-pa 0.000000000001");
     assert!(short.contains(":mesh-level 3") && short.contains("0.000000000001"));
     short
 }
@@ -155,10 +155,10 @@ fn the_shipped_restoration_example_repairs_the_stress_and_then_lowers_the_compli
     assert!(phase.f64_field("compliance_updates").unwrap() >= 1.0);
     let stress = |state: &J| state.f64_field("sampled_von_mises_pa").unwrap();
     let accepted = info.get("accepted").and_then(J::as_array).unwrap();
-    assert!(stress(info.get("baseline").unwrap()) > 3.0, "the example must start above its limit");
-    assert!(stress(accepted.last().unwrap()) <= 3.0);
+    assert!(stress(info.get("baseline").unwrap()) > 3.5, "the example must start above its limit");
+    assert!(stress(accepted.last().unwrap()) <= 3.5);
     let repaired = phase.get("feasible_baseline").unwrap();
-    assert!(stress(repaired) <= 3.0);
+    assert!(stress(repaired) <= 3.5);
     let compliance = |state: &J| state.f64_field("compliance_j").unwrap();
     assert!(compliance(accepted.last().unwrap()) < compliance(repaired));
 }
@@ -200,8 +200,8 @@ fn restorative_native_commands_preserve_repair_history_and_checkpoint_across_chu
     let dir = scratch("restoration-chunks");
     // Deliberately impossible engineering limit: this exercises honest partial
     // repair and stopping, not a claimed feasible optimum or successful example.
-    let text = impossible_restoration().replace(":max-iterations 8", ":max-iterations 2")
-        .replace(":steps 8", ":steps 2")
+    let text = impossible_restoration().replace(":max-iterations 4", ":max-iterations 2")
+        .replace(":steps 4", ":steps 2")
         .replace(":stress-restoration-reduction 0.01", ":stress-restoration-reduction 0.0");
     let input = source(&dir, &text);
     let chunks = dir.join("chunks.db");

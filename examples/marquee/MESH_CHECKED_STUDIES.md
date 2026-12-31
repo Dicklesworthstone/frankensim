@@ -9,13 +9,13 @@ cargo run -p fs-cli --bin frankensim -- --json study \
   examples/marquee/bracket-mesh-checked-2d.fsim /tmp/mesh-checked.db
 ```
 
-Measured 2026-12-29 with a debug build: the example completes both steps. On its
-own 32 by 32 grid the compliance falls from 1.0089e-3 to 9.766e-4 J, 3.2 %, at
-the same area. In the second step the 64 by 64 grid confirms the gain: 1.0317e-3
-to 1.0149e-3 J, 1.6 %. The two grids differ by 3.6 %, inside the 5 % tolerance.
+Measured 2026-12-30 with a debug build: the example completes both steps. On its
+own 32 by 32 grid the compliance falls from 1.0360e-3 to 1.0024e-3 J, 3.2 %, at
+the same area. In the second step the 64 by 64 grid confirms the gain: 1.0361e-3
+to 1.0192e-3 J, 1.6 %. The two grids differ by 1.7 %, inside the 5 % tolerance.
 
 With `:mesh-level 3` the same study stops at once with `mesh-unresolved`: the 8
-by 8 and 16 by 16 grids give 6.178e-4 and 8.848e-4 J, far outside the tolerance.
+by 8 and 16 by 16 grids give 7.709e-4 and 9.761e-4 J, far outside the tolerance.
 Other shapes and loads can stop there too. Inspect the retained grid
 differences. A finer optimization lattice is a separately funded new study, not
 a silently substituted geometry or a reset resume budget.

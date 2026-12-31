@@ -90,10 +90,10 @@ objective must also decrease at every matching grid; agreement of an aggregate
 cannot conceal an unresolved zero-weight constituent. Material area stays
 subject to the original target and the explicit mesh-comparison allowance.
 
-Measured 2026-12-29 with a debug build: the example completes both steps. On its
-own 32 by 32 grid the compliance of the weighted load falls from 1.0089e-3 to
-9.995e-4 J, 0.9 %, and the highest sampled stress over both loads from 12.71 to
-12.37 Pa. In the second step the 64 by 64 grid confirms the gain, 0.5 %.
+Measured 2026-12-30 with a debug build: the example completes both steps. On its
+own 32 by 32 grid the compliance of the weighted load falls from 1.0360e-3 to
+1.0257e-3 J, 1.0 %, and the highest sampled stress over both loads from 14.42 to
+13.90 Pa. In the second step the 64 by 64 grid confirms the gain, 0.5 %.
 
 An unresolved baseline returns `mesh-unresolved` (exit 6) with its complete
 measurements and reason, before any geometry search. That is what this example
@@ -166,14 +166,14 @@ cargo run --release -p fs-cli -- --json study \
   examples/marquee/bracket-stress-restoration-2d.fsim ./restoration.db --budget 1
 ```
 
-Measured 2026-12-29 with a debug build, without `--budget 1`: the example
-completes all eight updates. The initial design has 3.178 Pa, above the 3 Pa
-limit. Five repair updates bring it to 2.995 Pa. Three more lower the compliance
-by 1.3 %, from 9.810e-4 to 9.686e-4 J, and end at 2.892 Pa. These are stresses
+Measured 2026-12-30 with a debug build, without `--budget 1`: the example
+completes all four updates. The initial design has 3.604 Pa, above the 3.5 Pa
+limit. Two repair updates bring it to 3.474 Pa. Two more lower the compliance by
+0.8 %, from 1.0257e-3 to 1.0171e-3 J, and end at 3.437 Pa. These are stresses
 sampled on a 32 by 32 grid; they still rise when the grid is refined.
 
-A 1 Pa limit is out of reach of this search: the best of its eight designs has
-2.892 Pa.
+A 3 Pa limit is out of reach of this search: with eight updates allowed it stops
+after four, at 3.437 Pa, with `no-feasible-descent`.
 
 The explicit opt-in is `:stress-restoration-reduction 0.01` immediately after
 `:max-recovery-solves` in the load family, before `:additional`. Its finite value
