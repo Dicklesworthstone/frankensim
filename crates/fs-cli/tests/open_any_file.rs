@@ -100,6 +100,16 @@ const KINDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "examples/static-deck/cantilever.inp",
+        "static-deck cantilever.inp --ledger own.db",
+        &[],
+    ),
+    (
+        "examples/heat-deck/fin.inp",
+        "heat-deck fin.inp --ledger own.db",
+        &[],
+    ),
+    (
         "examples/cooling-network/fan-hotspot.json",
         "cooling-network fan-hotspot.json --ledger own.db",
         &[],

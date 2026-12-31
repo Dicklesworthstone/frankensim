@@ -10294,6 +10294,11 @@ added fields with `--json`.
 - A file that needs more than itself, or that holds data and not a problem, is
   refused with what it is and the command it belongs to. An unknown or missing
   schema is refused with the nearest known kind by its fields. Nothing is written.
+- A finite-element deck (`.inp`, `.bdf`, `.nas`, `.blk`, `.bulk`, and a `.dat` that
+  holds `BEGIN BULK`) goes to the command its step asks for, the files it includes
+  read too: `*FREQUENCY` or `SOL 103` to `frequency-deck`, `*HEAT TRANSFER` to
+  `heat-deck`, and any other to `static-deck`, which names what it does not take
+  (`frankensim-siec3`).
 - A command line that is not one file is left as it was.
 - `validate` reads kitchens as well as cooling projects (`3gc12.29.36`). It says that
   `kitchen-run` accepts the file, what would be assumed, and which circuits or gas

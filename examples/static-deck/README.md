@@ -9,6 +9,10 @@ units.
 frankensim static-deck examples/static-deck/cantilever.inp
 ```
 
+`frankensim run examples/static-deck/cantilever.inp` does the same and keeps the run in
+`frankensim.db`, for `frankensim explain`. It sends a deck with a frequency or heat-transfer step to
+the command for that.
+
 This command reports that the middle of the free end, node 273, moves 0.1412 mm down. A
 Timoshenko beam of the same steel bends 0.1443 mm, so the answer is 2.2 % short of it; the mesh
 has two elements through the depth. The clamp carries the 400 N, and the strain energy is half

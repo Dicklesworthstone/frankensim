@@ -50,7 +50,8 @@ frankensim run <file> [ledger.db] [options]
 
 Reads what the file holds and solves it with the command that owns it: a cooling project, an assembly, a
 FrankenScript program, a study, a system scene, a cooling scene or network, an electrothermal scene, a kitchen, an
-electrical network, a layered wall or pipe, or a rolling bearing. Each command keeps its own options.
+electrical network, a layered wall or pipe, a rolling bearing, a CAD part (STEP or STL), or a finite-element deck
+of Abaqus, CalculiX or Nastran. Each command keeps its own options.
 For a point table, give the design and measured coordinates and use --unit if the column names have no units.
 For frequency responses, an optional second CSV gives the expected modes. Put it before the ledger name.
 The run is kept in the ledger, ./frankensim.db unless you name one.
@@ -81,6 +82,7 @@ and in ../packs. What was found is printed.
   frankensim run examples/as-built/ball-plate.csv --tolerance 1um
   frankensim run examples/modes/plate.csv examples/modes/plate-theory.csv
   frankensim run examples/heatsink-fan/heatsink.stl --unit m --wall 4mm
+  frankensim run examples/static-deck/cantilever.inp
 ";
 
 const KITCHEN: &str = "crates/fs-cli/tests/";

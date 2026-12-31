@@ -1,6 +1,7 @@
 //! `frankensim run <file>`: recognise what a file holds and call the command that solves it.
 //!
-//! A JSON file's schema, or the first clause of a `.fsim` file, picks one row of [`KINDS`]. The command line is then
+//! A JSON file's schema, the first clause of a `.fsim` file or the step of a finite-element deck picks the command
+//! that owns it, one row of [`KINDS`] for the first two. The command line is then
 //! rewritten into that command's own grammar and parsed as if it had been typed, so the answer is that command's
 //! answer. Nothing is computed here. A ledger that is not named is [`DEFAULT_LEDGER`] in the working directory, and
 //! the cards and the geometry an input names are looked for beside it ([`crate::beside`]).
@@ -15,6 +16,7 @@ use fs_ir::{Node, NodeKind};
 use crate::beside::{self, Card};
 use crate::json_read::JsonValue;
 use crate::kitchen_run::KITCHEN_RUN_REQUEST_SCHEMA;
+use crate::static_deck::Procedure;
 use crate::{
     CommandOutput, Diagnostic, OutputMode, assembly_run, exit, frankenscript, inject_json_field,
     push_json_string, refusal,
@@ -807,7 +809,10 @@ fn not_there(command: &'static str, file: &Path) -> Option<Diagnostic> {
 /// Whether a file with this name may hold a problem to solve.
 fn is_input_name(file: &Path) -> bool {
     let extension = file.extension().and_then(OsStr::to_str);
-    matches!(extension, Some("txt" | "fsim" | "json" | "fs"))
+    matches!(
+        extension,
+        Some("txt" | "fsim" | "json" | "fs" | "inp" | "bdf" | "nas")
+    )
 }
 
 /// Check an assembly and its named cards without opening a ledger or starting the solver.
@@ -919,6 +924,24 @@ const POINTS: Kind = kind(
     Takes::LedgerFlag,
 );
 const PART: Kind = kind("part.step", "a CAD part", &["part"], Takes::Alone);
+const STATIC_DECK: Kind = kind(
+    "static.inp",
+    "a finite-element deck",
+    &["static-deck"],
+    Takes::LedgerFlag,
+);
+const FREQUENCY_DECK: Kind = kind(
+    "frequency.inp",
+    "a finite-element deck that asks for natural frequencies",
+    &["frequency-deck"],
+    Takes::LedgerFlag,
+);
+const HEAT_DECK: Kind = kind(
+    "heat.inp",
+    "a finite-element deck that asks for temperatures",
+    &["heat-deck"],
+    Takes::LedgerFlag,
+);
 const EXPECTED_MODES: Kind = kind(
     "expected.csv",
     "a comparison table of expected modes",
@@ -935,6 +958,26 @@ fn is_csv(file: &Path) -> bool {
 fn ends_in(file: &Path, extension: &str) -> bool {
     file.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case(OsStr::new(extension)))
+}
+
+/// Whether a file is an Abaqus, CalculiX or Nastran input deck. `.dat` is Nastran's name for one, and that of the
+/// results Abaqus and CalculiX print, so such a file must hold bulk data.
+fn is_deck(file: &Path) -> bool {
+    ["inp", "bdf", "nas", "blk", "bulk"]
+        .iter()
+        .any(|extension| ends_in(file, extension))
+        || (ends_in(file, "dat")
+            && look(file).is_some_and(|text| {
+                text.lines().any(|line| {
+                    let mut words = line.split_whitespace();
+                    words
+                        .next()
+                        .is_some_and(|word| word.eq_ignore_ascii_case("BEGIN"))
+                        && words
+                            .next()
+                            .is_some_and(|word| word.eq_ignore_ascii_case("BULK"))
+                })
+            }))
 }
 
 /// Recognise only the header. The owning command checks units, pairs and data rows.
@@ -981,6 +1024,13 @@ fn recognise(file: &Path) -> Result<Option<&'static Kind>, Diagnostic> {
         .any(|kind| ends_in(file, kind))
     {
         return Ok(Some(&PART));
+    }
+    if is_deck(file) {
+        return Ok(Some(match Procedure::of(file) {
+            Procedure::Static => &STATIC_DECK,
+            Procedure::Frequency => &FREQUENCY_DECK,
+            Procedure::Heat => &HEAT_DECK,
+        }));
     }
     let Some(text) = look(file) else {
         return Ok(None);
@@ -1085,7 +1135,7 @@ fn unknown(file: &Path, value: &JsonValue, schema: Option<&str>) -> Diagnostic {
             file,
             says,
             "`run` opens assemblies, projects, studies and programs, device and electrothermal scenes, cooling scenes \
-             and networks, alternating-current networks and kitchens",
+             and networks, alternating-current networks, kitchens, CAD parts and finite-element decks",
         );
     };
     let missing: Vec<String> = std::iter::once(format!("`\"schema\": \"{}\"`", kind.name))
@@ -1362,8 +1412,52 @@ mod tests {
         assert!(nowhere.fix.contains("frankensim new"), "{}", nowhere.fix);
     }
 
-    /// Every input file in the repository's example folders is a kind the table knows, so a new kind cannot ship
-    /// without a command that opens it.
+    /// A deck goes to the command its step asks for, in either dialect, also when the step stands in a file the deck
+    /// includes. The numbers Abaqus and CalculiX print to a `.dat` file are no deck.
+    #[test]
+    fn run_sends_a_deck_to_the_command_of_its_step() {
+        for (deck, verb) in [
+            ("static-deck/cantilever.inp", "static-deck"),
+            ("static-deck/cantilever.bdf", "static-deck"),
+            ("frequency-deck/cantilever.inp", "frequency-deck"),
+            ("frequency-deck/cantilever.bdf", "frequency-deck"),
+            ("heat-deck/fin.inp", "heat-deck"),
+        ] {
+            let deck = root().join("examples").join(deck).display().to_string();
+            assert_eq!(
+                opened(&format!("run {deck} my.db --vtu=field.vtu")),
+                format!("{verb} {deck} --ledger my.db --vtu=field.vtu")
+            );
+        }
+        let top = file(
+            "top.inp",
+            "** *FREQUENCY in a comment\n*NODE\n1, 0., 0., 0.\n*Include, input=step.inp\n",
+        );
+        let step = Path::new(&top).with_file_name("step.inp");
+        for (text, verb) in [
+            ("*STEP\n* heat  transfer, steady state\n", "heat-deck"),
+            ("*STEP\n*Frequency\n4\n", "frequency-deck"),
+            ("*STEP\n*STATIC\n", "static-deck"),
+        ] {
+            std::fs::write(&step, text).unwrap();
+            assert_eq!(
+                opened(&format!("run {top}")),
+                format!("{verb} {top} --ledger frankensim.db")
+            );
+        }
+        let nastran = file("wing.dat", "sol 103\ncend\nbegin bulk\nenddata\n");
+        assert_eq!(
+            opened(&format!("run {nastran} w.db")),
+            format!("frequency-deck {nastran} --ledger w.db")
+        );
+        let printed = file("job.dat", " E I G E N V A L U E   O U T P U T\n");
+        assert!(recognise(Path::new(&printed)).unwrap().is_none());
+        // A name typed wrong is answered with the decks that are there.
+        let missing = Path::new(&top).with_file_name("tpo.inp");
+        let d = open(vec!["run".into(), missing.into()]).expect_err("no such deck");
+        assert!(d.fix.ends_with("holds top.inp, step.inp"), "{}", d.fix);
+    }
+
     #[test]
     fn run_routes_the_wall_study_and_layered_board_to_their_solvers() {
         let examples = root().join("examples");
@@ -1462,6 +1556,8 @@ mod tests {
         assert!(measurement_table("frequency,temperature\n0,20").is_none());
     }
 
+    /// Every input file in the repository's example folders is a kind the table knows, so a new kind cannot ship
+    /// without a command that opens it.
     #[test]
     fn every_shipped_example_is_a_known_kind() {
         let mut folders = vec![
@@ -1483,7 +1579,10 @@ mod tests {
                     folders.push(path);
                     continue;
                 }
-                if !name.ends_with(".json") && !name.ends_with(".fsim") {
+                if ![".json", ".fsim", ".inp", ".bdf"]
+                    .iter()
+                    .any(|ending| name.ends_with(ending))
+                {
                     continue;
                 }
                 match recognise(&path) {

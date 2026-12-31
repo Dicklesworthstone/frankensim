@@ -185,6 +185,49 @@ impl Dialect {
     }
 }
 
+/// What a deck asks for, which decides the command that solves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Procedure {
+    Static,
+    Frequency,
+    Heat,
+}
+
+impl Procedure {
+    /// What the deck at `path` asks for, the files it includes read too: its first `*FREQUENCY` or
+    /// `*HEAT TRANSFER`, or Nastran's `SOL 103`. Every other deck, one that cannot be read
+    /// included, is `static-deck`'s, which says what it lacks.
+    pub(crate) fn of(path: &Path) -> Self {
+        let dialect = Dialect::of(path);
+        let Ok(deck) = read_deck(path, dialect) else {
+            return Self::Static;
+        };
+        let asks = |line: &str| match dialect {
+            Dialect::Abaqus => {
+                let keyword = line.trim_start().strip_prefix('*')?.split(',').next()?;
+                let mut words = keyword.split_whitespace();
+                let (first, second) = (words.next()?, words.next());
+                if first.eq_ignore_ascii_case("FREQUENCY") {
+                    Some(Self::Frequency)
+                } else {
+                    (first.eq_ignore_ascii_case("HEAT")
+                        && second.is_some_and(|word| word.eq_ignore_ascii_case("TRANSFER")))
+                    .then_some(Self::Heat)
+                }
+            }
+            Dialect::Nastran => {
+                let mut words = line.split([' ', '\t', ',']).filter(|word| !word.is_empty());
+                (words.next()?.eq_ignore_ascii_case("SOL")
+                    && words
+                        .next()
+                        .is_some_and(|word| word == "103" || word.eq_ignore_ascii_case("SEMODES")))
+                .then_some(Self::Frequency)
+            }
+        };
+        deck.text.lines().find_map(asks).unwrap_or(Self::Static)
+    }
+}
+
 /// What the messages call the deck's cards, in the deck's own dialect.
 pub(crate) struct Words {
     pub(crate) dialect: Dialect,
