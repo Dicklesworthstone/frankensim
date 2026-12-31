@@ -10818,25 +10818,28 @@ comparison sets no acceptance limit.
 ## Steady heat from an Abaqus or CalculiX deck (`heat-deck <deck.inp>`, `frankensim-7wkb2`)
 
 `fs_io::parse_abaqus_inp` reads the deck, with its `*INCLUDE` files put in place as `static-deck`
-does (see "Decks split across files" below). `fs_conduction::solve` then finds its steady
-temperature field, with one conductivity model for each solid section. The command reads:
+does (see "Decks split across files" below). `fs_conduction::isoparametric` then finds its steady
+temperature field on those elements, integrated by the rules `static-deck` uses for the same shapes
+(`frankensim-h7xrc`). The command reads:
 
-- linear tetrahedra (`DC3D4`, and `C3D4`, which CalculiX uses for heat transfer);
+- elements of one kind: tetrahedra of 4 nodes (`DC3D4`, `C3D4`) or 10 (`DC3D10`, `C3D10`), or
+  hexahedra of 8 (`DC3D8`, `C3D8`) or 20 (`DC3D20`, `C3D20`, `C3D20R`); CalculiX uses the names
+  without the D for heat transfer. A `C3D20R` is integrated fully, as a `C3D20` is;
 - `*SOLID SECTION`, whose material must have one constant isotropic `*CONDUCTIVITY`;
-- `*BOUNDARY` on degree of freedom 11, held on each boundary face whose three corners it
-  prescribes;
-- `*FILM` on faces F1 to F4, with a film coefficient and a sink temperature;
-- `*DFLUX`, either on faces S1 to S4 as a flux into the part, or as `BF` when every element
-  has the same value.
+- `*BOUNDARY` on degree of freedom 11, at any node;
+- `*FILM` on an element's faces, with a film coefficient and a sink temperature;
+- `*DFLUX`, on an element's faces as a flux into the part, or as `BF`, heat generated in the
+  volume of any elements;
+- `*CFLUX` on degree of freedom 11, heat put in at a node. Several at one node add up.
 
 Any other card that could change the field is refused by name. That covers other elements, a
-transient step or a second step, a temperature table, an orthotropic conductivity, `*CFLUX`,
-`*RADIATE` and `*SFILM`. The command also refuses:
+transient step or a second step, a temperature table, an orthotropic conductivity, `*RADIATE` and
+`*SFILM`. The command also refuses:
 
-- a prescribed node that is not part of a boundary face;
 - a film or flux on an inner face;
-- two different conditions on one node or face;
-- a deck with no temperature datum.
+- two different conditions on one node, face or element (the same one twice counts once);
+- a connected piece with neither a prescribed temperature nor a film;
+- an element that is flat or turned inside out at one of its points.
 
 Output requests, mechanical properties, structural supports and loads (`*ELASTIC`, `*CLOAD`,
 `*DLOAD`, `*BOUNDARY` on displacements), a thermal `*EXPANSION` and `*INITIAL CONDITIONS` cannot
@@ -10847,10 +10850,11 @@ refused and pointed to `static-deck`. A face with no condition is insulated, as 
 
 The answer gives the extreme temperatures and their node numbers. It gives the heat through each
 prescribed set, taken from the reactions of the assembled operator, and the heat through each
-film and flux. It also gives the energy balance and the solver residual. JSON
-(`frankensim.heat-deck.v1`) adds every nodal temperature. All numbers are in the deck's own units.
+film, face flux, body flux and `*CFLUX`. It also gives the energy balance and the solver residual.
+JSON (`frankensim.heat-deck.v2`) adds every nodal temperature. All numbers are in the deck's own
+units. The linear solve aims at a relative residual of 1e-12, and one above 1e-9 is no answer.
 
-This is FrankenSim's linear-tetrahedron solve of the deck, not the result of the program the
+This is FrankenSim's own solve of the deck on its elements, not the result of the program the
 deck was written for. Discretization error is not estimated. `src/heat_deck.rs` tests:
 
 - exact linear fields for a prescribed slab, a film and a surface flux (G1);
@@ -10862,7 +10866,12 @@ deck was written for. Discretization error is not estimated. `src/heat_deck.rs` 
 - the prescribed slab with stiffness, an expansion, an initial temperature, a clamp, a force and
   gravity added, which gives the same temperatures and names those cards, and is refused once it
   also holds a `*STATIC` step;
-- thirteen refusals.
+- a linear field exact on all five shapes of element, straight and bent, and a quadratic field
+  exact on the quadratic ones (G1);
+- films and face fluxes on every kind, and the faces of a hexahedron numbered as in Abaqus,
+  through six face areas;
+- heat put in at nodes and in only some elements;
+- fifteen refusals.
 
 ## Linear static stress from an Abaqus, CalculiX or Nastran deck (`static-deck <deck.inp|deck.bdf>`, `frankensim-xsdyy`)
 

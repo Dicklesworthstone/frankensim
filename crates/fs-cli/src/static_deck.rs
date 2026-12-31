@@ -27,8 +27,8 @@ use std::path::{Path, PathBuf};
 
 use fs_blake3::{ContentHash, DomainHasher};
 use fs_io::{
-    FeMechanicalCondition, FeModel, NASTRAN_QUIET_CONTROL, NASTRAN_QUIET_PARAM, NASTRAN_ROTATION,
-    parse_abaqus_inp, parse_nastran_bdf,
+    FeElement, FeMechanicalCondition, FeModel, NASTRAN_QUIET_CONTROL, NASTRAN_QUIET_PARAM,
+    NASTRAN_ROTATION, parse_abaqus_inp, parse_nastran_bdf,
 };
 use fs_math::det;
 use fs_math::quadrature::gauss_legendre;
@@ -289,23 +289,23 @@ impl Words {
 }
 
 /// The deck's elements, all of one kind.
-struct Mesh {
+pub(crate) struct Mesh {
     /// What the messages call the deck's cards.
     words: &'static Words,
     /// Nodes per element: 4 or 10 for a tetrahedron, 8 or 20 for a hexahedron.
-    width: usize,
-    kind: String,
+    pub(crate) width: usize,
+    pub(crate) kind: String,
     /// "tetrahedra" or "hexahedra".
-    shape: &'static str,
+    pub(crate) shape: &'static str,
     /// Deck number of each node any element uses, increasing.
-    nodes: Vec<u64>,
-    index: BTreeMap<u64, usize>,
-    positions: Vec<[f64; 3]>,
+    pub(crate) nodes: Vec<u64>,
+    pub(crate) index: BTreeMap<u64, usize>,
+    pub(crate) positions: Vec<[f64; 3]>,
     /// Nodes of each element, in the deck's node order.
-    elements: Vec<Vec<usize>>,
+    pub(crate) elements: Vec<Vec<usize>>,
     /// Deck number of each element.
-    ids: Vec<u64>,
-    element: BTreeMap<u64, usize>,
+    pub(crate) ids: Vec<u64>,
+    pub(crate) element: BTreeMap<u64, usize>,
 }
 
 struct Material {
@@ -532,7 +532,47 @@ fn nastran_census(deck: &FeModel) -> Result<Vec<(String, usize)>, String> {
     Ok(ignored)
 }
 
+/// Nodes per element and the element's shape, for each kind a static solve reads.
+fn static_kind(kind: &str) -> Option<(usize, &'static str)> {
+    match kind {
+        "C3D4" | "CTETRA4" => Some((4, "tetrahedra")),
+        "C3D10" | "CTETRA10" => Some((10, "tetrahedra")),
+        "C3D8" | "CHEXA8" => Some((8, "hexahedra")),
+        "C3D20" | "C3D20R" | "CHEXA20" => Some((20, "hexahedra")),
+        _ => None,
+    }
+}
+
 fn mesh(deck: &FeModel) -> Result<Mesh, String> {
+    let words = Words::of(deck);
+    let bare = ["C3D8R", "C3D8I"].map(|kind| {
+        let of_kind = |element: &&FeElement| element.element_type == kind;
+        (kind, deck.elements.iter().filter(of_kind).count())
+    });
+    let bare: Vec<String> = bare
+        .iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(kind, count)| format!("{kind} ({count})"))
+        .collect();
+    if !bare.is_empty() {
+        return Err(format!(
+            "it has {}; C3D8R and C3D8I are not read, since this solve has no hourglass control \
+             and no incompatible modes, without which a brick of eight nodes is far stiffer in \
+             bending than the deck's program makes it. It reads {}",
+            bare.join(", "),
+            words.elements
+        ));
+    }
+    mesh_of(deck, words.elements, static_kind)
+}
+
+/// The deck's elements, all of one kind that `read` knows by its nodes and its shape. `elements` says
+/// in a refusal which kinds those are.
+pub(crate) fn mesh_of(
+    deck: &FeModel,
+    elements: &str,
+    read: impl Fn(&str) -> Option<(usize, &'static str)>,
+) -> Result<Mesh, String> {
     let words = Words::of(deck);
     // An Abaqus element's type gives its nodes; a Nastran element's count of grid points does.
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
@@ -550,29 +590,8 @@ fn mesh(deck: &FeModel) -> Result<Mesh, String> {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    // Nodes per element and the element's shape, for each kind read.
-    let read = |kind: &str| match kind {
-        "C3D4" | "CTETRA4" => Some((4, "tetrahedra")),
-        "C3D10" | "CTETRA10" => Some((10, "tetrahedra")),
-        "C3D8" | "CHEXA8" => Some((8, "hexahedra")),
-        "C3D20" | "C3D20R" | "CHEXA20" => Some((20, "hexahedra")),
-        _ => None,
-    };
-    if kinds.contains_key("C3D8R") || kinds.contains_key("C3D8I") {
-        return Err(format!(
-            "it has {}; C3D8R and C3D8I are not read, since this solve has no hourglass control \
-             and no incompatible modes, without which a brick of eight nodes is far stiffer in \
-             bending than the deck's program makes it. It reads {}",
-            list(),
-            words.elements
-        ));
-    }
     if kinds.keys().any(|kind| read(kind).is_none()) {
-        return Err(format!(
-            "only {} are read; the deck has {}",
-            words.elements,
-            list()
-        ));
+        return Err(format!("only {elements} are read; the deck has {}", list()));
     }
     if kinds.len() > 1 {
         return Err(format!(
@@ -584,7 +603,7 @@ fn mesh(deck: &FeModel) -> Result<Mesh, String> {
         return Err("it has no elements".to_owned());
     };
     let Some((width, shape)) = read(&kind) else {
-        return Err(format!("only {} are read", words.elements));
+        return Err(format!("only {elements} are read"));
     };
     let defined: BTreeMap<u64, [f64; 3]> = deck
         .nodes
@@ -675,7 +694,12 @@ fn mesh(deck: &FeModel) -> Result<Mesh, String> {
 }
 
 /// The nodes a `*BOUNDARY` or `*CLOAD` target names, one node or a node set, as mesh indices.
-fn nodes_of(deck: &FeModel, mesh: &Mesh, card: &str, target: &str) -> Result<Vec<usize>, String> {
+pub(crate) fn nodes_of(
+    deck: &FeModel,
+    mesh: &Mesh,
+    card: &str,
+    target: &str,
+) -> Result<Vec<usize>, String> {
     let numbers = if let Ok(node) = target.parse::<u64>() {
         vec![node]
     } else {
@@ -695,9 +719,13 @@ fn nodes_of(deck: &FeModel, mesh: &Mesh, card: &str, target: &str) -> Result<Vec
         .collect()
 }
 
-/// The elements a `*DLOAD` target names, one element or an element set, as mesh indices.
-fn elements_of(deck: &FeModel, mesh: &Mesh, target: &str) -> Result<Vec<usize>, String> {
-    let card = mesh.words.distributed;
+/// The elements a target of `card` names, one element or an element set, as mesh indices.
+pub(crate) fn elements_of(
+    deck: &FeModel,
+    mesh: &Mesh,
+    card: &str,
+    target: &str,
+) -> Result<Vec<usize>, String> {
     let numbers = if let Ok(element) = target.parse::<u64>() {
         vec![element]
     } else {
@@ -953,7 +981,7 @@ fn triangle_rule() -> [([f64; 3], f64); 6] {
 
 /// Shape functions of a tetrahedron with `width` nodes at barycentric point `l`, and their
 /// derivatives along the reference coordinates l1, l2 and l3 (with l0 = 1 - l1 - l2 - l3).
-fn tet_shapes(width: usize, l: [f64; 4]) -> ([f64; 10], [[f64; 3]; 10]) {
+pub(crate) fn tet_shapes(width: usize, l: [f64; 4]) -> ([f64; 10], [[f64; 3]; 10]) {
     const GRAD: [[f64; 3]; 4] = [
         [-1.0, -1.0, -1.0],
         [1.0, 0.0, 0.0],
@@ -1006,7 +1034,7 @@ fn triangle_shapes(width: usize, m: [f64; 3]) -> ([f64; 6], [[f64; 2]; 6]) {
 
 /// Shape functions of a hexahedron with `width` nodes (8 or 20, in Abaqus's order) at the point
 /// `p` of the reference cube [-1, 1]^3, and their derivatives along its three coordinates.
-fn hex_shapes(width: usize, p: [f64; 3]) -> ([f64; 20], [[f64; 3]; 20]) {
+pub(crate) fn hex_shapes(width: usize, p: [f64; 3]) -> ([f64; 20], [[f64; 3]; 20]) {
     if width == 20 {
         return hex20_shapes(p);
     }
@@ -1024,13 +1052,13 @@ fn determinant(j: [[f64; 3]; 3]) -> f64 {
 
 /// One point of a rule over an element: the shape functions there, their derivatives along the
 /// reference coordinates, and the point's weight.
-type Sample = (Vec<f64>, Vec<[f64; 3]>, f64);
+pub(crate) type Sample = (Vec<f64>, Vec<[f64; 3]>, f64);
 
 /// The rule that integrates a force per volume exactly over an element of `width` nodes, whatever
 /// the shape of its edges: the collapsed 4 x 4 x 4 Gauss rule on a tetrahedron, and the 4 x 4 x 4
 /// Gauss rule on a hexahedron, exact to degree 7 along each reference coordinate, the degree of a
 /// HEX20 shape function (2) times its Jacobian (5).
-fn volume_samples(width: usize) -> Vec<Sample> {
+pub(crate) fn volume_samples(width: usize) -> Vec<Sample> {
     if !matches!(width, 8 | 20) {
         return tet_rule()
             .into_iter()
@@ -1167,21 +1195,60 @@ fn volume_mean(points: &[[f64; 3]], values: &[f64], samples: &[Sample]) -> f64 {
     integral / volume
 }
 
-/// The nodal forces of `pressure` on face `side` (0 to 5, for P1 to P6) of a hexahedron with nodes
-/// at `points`, pushing into it, as element-local node and force. On the face where reference
-/// coordinate k is v, the derivatives of position along coordinates k + 1 and k + 2 (counted round
-/// from x to z) cross to v times the outward area element. The 3 x 3 Gauss rule is exact to degree
-/// 5 along each, the degree of a HEX20 shape function (2) times that area element (3).
-fn hex_face_forces(points: &[[f64; 3]], side: usize, pressure: f64) -> Vec<(usize, [f64; 3])> {
+/// One point of a rule over a face: the shape functions of the face's nodes there, their derivatives
+/// along the face's two coordinates, and the point's weight.
+pub(crate) type FaceSample = (Vec<f64>, Vec<[f64; 2]>, f64);
+
+/// A rule over one face of an element.
+pub(crate) struct FaceRule {
+    /// The element-local nodes of the face, its corners first.
+    pub(crate) slots: Vec<usize>,
+    pub(crate) samples: Vec<FaceSample>,
+    /// 1 or -1: the factor that makes the cross product of the face's two tangents point into the
+    /// element.
+    inward: f64,
+}
+
+/// The rule over face `side` (0 to 3 of a tetrahedron, 0 to 5, for P1 to P6, of a hexahedron) of an
+/// element with `width` nodes.
+///
+/// A tetrahedron's face's corners run anticlockwise seen from outside a positively turned element, so
+/// the cross product of the face's two tangents points into it. On the face of a hexahedron where
+/// reference coordinate k is v, the derivatives of position along coordinates k + 1 and k + 2 (counted
+/// round from x to z) cross to v times the outward area element, and the shape functions of the nodes
+/// off the face are zero all over it. The 3 x 3 Gauss rule there is exact to degree 5 along each
+/// coordinate, the degree of a HEX20 shape function (2) times that area element (3).
+pub(crate) fn face_rule(width: usize, side: usize) -> FaceRule {
+    if !matches!(width, 8 | 20) {
+        let mut slots: Vec<usize> = TET_FACES[side].to_vec();
+        if width == 10 {
+            slots.extend(FACE_MIDS[side]);
+        }
+        let samples = triangle_rule()
+            .into_iter()
+            .map(|(m, weight)| {
+                let (n, dn) = triangle_shapes(slots.len(), m);
+                (
+                    n[..slots.len()].to_vec(),
+                    dn[..slots.len()].to_vec(),
+                    weight,
+                )
+            })
+            .collect();
+        return FaceRule {
+            slots,
+            samples,
+            inward: 1.0,
+        };
+    }
     let (axis, value) = HEX_FACES[side];
-    let width = points.len();
     let (s_axis, t_axis) = ((axis + 1) % 3, (axis + 2) % 3);
-    let mut out: Vec<(usize, [f64; 3])> = (0..width)
+    let slots: Vec<usize> = (0..width)
         .filter(|slot| HEX20_REFERENCE_NODES[*slot][axis] == value)
-        .map(|slot| (slot, [0.0; 3]))
         .collect();
     let root = det::sqrt(3.0 / 5.0);
     let gauss = [(-root, 5.0 / 9.0), (0.0, 8.0 / 9.0), (root, 5.0 / 9.0)];
+    let mut samples = Vec::with_capacity(9);
     for (s, ws) in gauss {
         for (t, wt) in gauss {
             let mut p = [0.0; 3];
@@ -1189,48 +1256,39 @@ fn hex_face_forces(points: &[[f64; 3]], side: usize, pressure: f64) -> Vec<(usiz
             p[s_axis] = s;
             p[t_axis] = t;
             let (n, dn) = hex_shapes(width, p);
-            let (mut along_s, mut along_t) = ([0.0; 3], [0.0; 3]);
-            for (point, gradient) in points.iter().zip(&dn) {
-                for c in 0..3 {
-                    along_s[c] += point[c] * gradient[s_axis];
-                    along_t[c] += point[c] * gradient[t_axis];
-                }
-            }
-            let inward = cross(along_s, along_t).map(|c| -f64::from(value) * c);
-            for (slot, force) in &mut out {
-                for c in 0..3 {
-                    force[c] += pressure * n[*slot] * inward[c] * ws * wt;
-                }
-            }
+            samples.push((
+                slots.iter().map(|slot| n[*slot]).collect(),
+                slots
+                    .iter()
+                    .map(|slot| [dn[*slot][s_axis], dn[*slot][t_axis]])
+                    .collect(),
+                ws * wt,
+            ));
         }
     }
-    out
+    FaceRule {
+        slots,
+        samples,
+        inward: -f64::from(value),
+    }
 }
 
 /// The nodal forces of `pressure` on face `side` (0 to 3 of a tetrahedron, 0 to 5 of a
 /// hexahedron) of one element with nodes at `points`, pushing into the element, as element-local
-/// node and force. A tetrahedron's face's corners run anticlockwise seen from outside a positively
-/// turned element, so the cross product of the face's two tangents points into it.
+/// node and force.
 fn face_forces(points: &[[f64; 3]], side: usize, pressure: f64) -> Vec<(usize, [f64; 3])> {
-    if matches!(points.len(), 8 | 20) {
-        return hex_face_forces(points, side, pressure);
-    }
-    let mut slots: Vec<usize> = TET_FACES[side].to_vec();
-    if points.len() == 10 {
-        slots.extend(FACE_MIDS[side]);
-    }
-    let mut out: Vec<(usize, [f64; 3])> = slots.iter().map(|slot| (*slot, [0.0; 3])).collect();
-    for (m, weight) in triangle_rule() {
-        let (n, dn) = triangle_shapes(slots.len(), m);
+    let rule = face_rule(points.len(), side);
+    let mut out: Vec<(usize, [f64; 3])> = rule.slots.iter().map(|slot| (*slot, [0.0; 3])).collect();
+    for (n, dn, weight) in &rule.samples {
         let (mut along_s, mut along_t) = ([0.0; 3], [0.0; 3]);
-        for (slot, gradient) in slots.iter().zip(&dn) {
+        for (slot, gradient) in rule.slots.iter().zip(dn) {
             for c in 0..3 {
                 along_s[c] += points[*slot][c] * gradient[0];
                 along_t[c] += points[*slot][c] * gradient[1];
             }
         }
-        let inward = cross(along_s, along_t);
-        for ((_, force), shape) in out.iter_mut().zip(&n) {
+        let inward = cross(along_s, along_t).map(|c| rule.inward * c);
+        for ((_, force), shape) in out.iter_mut().zip(n) {
             for c in 0..3 {
                 force[c] += pressure * shape * inward[c] * weight;
             }
@@ -1298,7 +1356,7 @@ fn loads(
                         format!("*DLOAD {set_name}, {face}: a {solid} has faces P1 to P{faces}")
                     })?
                     - 1;
-                let elements = elements_of(deck, mesh, set_name)?;
+                let elements = elements_of(deck, mesh, mesh.words.distributed, set_name)?;
                 for element in &elements {
                     for (slot, force) in face_forces(&points(*element), side, *pressure) {
                         add(&mut forces, mesh.elements[*element][slot], force);
@@ -1319,7 +1377,7 @@ fn loads(
                         direction[0], direction[1], direction[2]
                     ));
                 }
-                let elements = elements_of(deck, mesh, set_name)?;
+                let elements = elements_of(deck, mesh, mesh.words.distributed, set_name)?;
                 for element in &elements {
                     let material = &materials[of_element[*element]];
                     let density = material.density.ok_or_else(|| {
@@ -1364,7 +1422,7 @@ fn loads(
                          speed, which cannot be negative"
                     ));
                 }
-                let elements = elements_of(deck, mesh, set_name)?;
+                let elements = elements_of(deck, mesh, mesh.words.distributed, set_name)?;
                 for element in &elements {
                     let material = &materials[of_element[*element]];
                     let density = material.density.ok_or_else(|| {
@@ -1410,7 +1468,7 @@ fn loads(
                 let axis = usize::from(*dof) - 1;
                 let mut body = [0.0; 3];
                 body[axis] = *value;
-                let elements = elements_of(deck, mesh, set_name)?;
+                let elements = elements_of(deck, mesh, mesh.words.distributed, set_name)?;
                 for element in &elements {
                     for (slot, force) in volume_forces(&points(*element), |_| body, &rule)
                         .into_iter()

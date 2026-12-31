@@ -68,6 +68,7 @@ pub mod fixtures;
 /// Declared Joule-input to gray-body-radiation balance for incandescent filaments.
 pub mod incandescent;
 pub mod interface;
+pub mod isoparametric;
 /// Source-backed ordered planar layers with explicit contact and boundary films.
 pub mod layered;
 /// The lumped-network reduced transient rung: the cheap fidelity tier, gated

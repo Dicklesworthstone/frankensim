@@ -1,49 +1,44 @@
 //! `frankensim heat-deck <deck.inp>`: steady heat in a part described by an Abaqus or CalculiX
 //! input deck.
 //!
-//! [`fs_io::parse_abaqus_inp`] reads the deck. This module turns its linear tetrahedra, solid
-//! sections, conductivities, prescribed temperatures, films and fluxes into one [`fs_conduction`]
-//! steady solve, and reports the temperatures, the heat through each prescribed set, film and flux,
-//! and the balance of the whole part. Every card the reader does not take refuses the deck by name,
-//! except those in [`NO_EFFECT`], which cannot change a steady temperature field with constant
-//! conductivities.
+//! [`fs_io::parse_abaqus_inp`] reads the deck. This module turns its elements, tetrahedra of 4 or 10
+//! nodes or hexahedra of 8 or 20, its solid sections, conductivities, prescribed temperatures, films
+//! and heat loads into one [`fs_conduction::isoparametric`] solve, and reports the temperatures, the
+//! heat through each prescribed set, film and load, and the balance of the whole part. Every card
+//! the reader does not take refuses the deck by name, except those in [`NO_EFFECT`], which cannot
+//! change a steady temperature field with constant conductivities.
 //!
 //! Abaqus has no unit system, so the answer is in the deck's own units. With constant
 //! conductivities and no radiation the field does not depend on whether the temperatures are kelvin
 //! or Celsius.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::Path;
 
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_conduction::ConductionError;
-use fs_conduction::assemble_operator_with_element_materials;
-use fs_conduction::bc::{ThermalBc, ThermalBoundaryBuilder};
-use fs_conduction::field::ScalarField;
-use fs_conduction::material::{ConductivityModel, ElementMaterials, MaterialId, MaterialTable};
-use fs_conduction::mesh::ConductionMesh;
-use fs_conduction::solve::{
-    ConductionProblem, InitialGuess, LinearConfig, Nonlinearity, SolveConfig, StopRule, solve,
-};
+use fs_conduction::isoparametric::{IsoparametricHeat, IsoparametricSolve, RulePoint};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_io::{FeBoundaryCondition, FeMechanicalCondition, FeModel, parse_abaqus_inp};
-use fs_rep_mesh::TetComplex;
 use fs_viz::vtu::{DataArray, UnstructuredGrid};
 
-use crate::static_deck::{Dialect, mesh_grid, read_deck, split_arguments, write_vtu};
+use crate::static_deck::{
+    Dialect, Mesh, elements_of, face_rule, mesh_grid, mesh_of, nodes_of, read_deck,
+    split_arguments, volume_samples, write_vtu,
+};
 use crate::{CommandOutput, Diagnostic, OutputMode, exit, push_json_string, refusal};
 
-pub(crate) const SCHEMA: &str = "frankensim.heat-deck.v1";
+pub(crate) const SCHEMA: &str = "frankensim.heat-deck.v2";
 pub(crate) const USAGE: &str =
     "frankensim heat-deck <deck.inp> [--vtu=<field.vtu>] [--ledger <ledger.db>]";
 const UNITS: &str = "The deck's numbers are used as they stand, in its own units, since Abaqus \
                      has none of its own. With constant conductivities the field is the same \
                      whether its temperatures are kelvin or Celsius.";
-const NO_CLAIM: &str = "FrankenSim's own steady solve of the deck on its linear tetrahedra, not \
-                        the answer of the program the deck was written for. The error of the mesh \
-                        is not estimated.";
+const NO_CLAIM: &str = "FrankenSim's own steady solve of the deck on its elements, not the answer \
+                        of the program the deck was written for. The error of the mesh is not \
+                        estimated.";
 const FIX: &str =
     "see `frankensim heat-deck --help`; examples/heat-deck/fin.inp is a deck it reads";
 
@@ -51,9 +46,28 @@ const FIX: &str =
 /// library numbers them: 1-2-3, 1-4-2, 2-4-3 and 3-4-1.
 pub(crate) const TET_FACES: [[usize; 3]; 4] = [[0, 1, 2], [0, 3, 1], [1, 3, 2], [2, 3, 0]];
 
-/// The element types read: Abaqus's heat-transfer tetrahedron and the one CalculiX uses for heat
-/// transfer.
-const TETRAHEDRA: [&str; 2] = ["DC3D4", "C3D4"];
+/// The elements read, for a refusal.
+const ELEMENTS: &str = "tetrahedra (DC3D4, DC3D10, C3D4, C3D10) and hexahedra (DC3D8, DC3D20, \
+                        C3D8, C3D20, C3D20R)";
+
+/// Nodes per element and the element's shape, for each kind read: Abaqus's heat-transfer elements
+/// and the ones CalculiX uses for heat transfer.
+fn heat_kind(kind: &str) -> Option<(usize, &'static str)> {
+    match kind {
+        "DC3D4" | "C3D4" => Some((4, "tetrahedra")),
+        "DC3D10" | "C3D10" => Some((10, "tetrahedra")),
+        "DC3D8" | "C3D8" => Some((8, "hexahedra")),
+        "DC3D20" | "C3D20" | "C3D20R" => Some((20, "hexahedra")),
+        _ => None,
+    }
+}
+
+/// The residual aimed at, and the largest one taken as solved.
+const SOLVE: IsoparametricSolve = IsoparametricSolve {
+    goal: 1e-12,
+    limit: 1e-9,
+    maximum_iterations: 60_000,
+};
 
 /// Cards that cannot change a steady conduction field with constant conductivities: a title, output
 /// requests, mechanical properties, the physical constants of radiation, which is refused, and the
@@ -107,49 +121,44 @@ struct Flux {
     into: f64,
 }
 
+/// The elements that share one heat generated per volume.
+struct Generation {
+    elements: usize,
+    volume: f64,
+    per_volume: f64,
+}
+
+/// One `*CFLUX` line: a node or a node set, and the heat put in at each of its nodes.
+struct NodeHeat {
+    name: String,
+    nodes: usize,
+    each: f64,
+}
+
 /// What the deck asked for and what the solve found.
 struct Answer {
-    /// The deck's number of each node of the mesh, in increasing order.
-    nodes: Vec<u64>,
-    /// Where each node is, in the order of `nodes`.
-    positions: Vec<[f64; 3]>,
+    mesh: Mesh,
+    /// In the order of the mesh's nodes.
     temperature: Vec<f64>,
-    elements: usize,
-    /// Deck number of each element.
-    element_ids: Vec<u64>,
-    /// Nodes of each element as places in `nodes`, in the deck's node order.
-    connectivity: Vec<Vec<usize>>,
-    kinds: BTreeMap<String, usize>,
     /// Name, conductivity and number of elements.
     materials: Vec<(String, f64, usize)>,
     prescribed: Vec<Prescribed>,
     films: Vec<Film>,
     fluxes: Vec<Flux>,
-    generation: f64,
+    generation: Vec<Generation>,
+    node_heats: Vec<NodeHeat>,
     generated: f64,
     prescribed_in: f64,
-    flux_out: f64,
+    flux_in: f64,
+    node_in: f64,
     film_out: f64,
     /// The heat that does not balance, as a share of the largest flow.
     imbalance: f64,
+    /// Iterations of the linear solve, and its recomputed relative residual.
     iterations: usize,
     residual: f64,
-    threshold: f64,
     /// Cards present that cannot change the field.
     ignored: Vec<(String, usize)>,
-}
-
-/// The mesh of the deck's tetrahedra.
-struct Tetrahedra {
-    /// Deck node number of each vertex, increasing.
-    nodes: Vec<u64>,
-    vertex: BTreeMap<u64, u32>,
-    positions: Vec<[f64; 3]>,
-    /// Vertices of each element, in the deck's element order and node order.
-    tets: Vec<[u32; 4]>,
-    /// Deck element number of each tet.
-    ids: Vec<u64>,
-    index: BTreeMap<u64, usize>,
 }
 
 /// Cards, and parts of cards, of a structural analysis: supports, forces and stiffness, which do
@@ -176,10 +185,9 @@ fn census(deck: &FeModel) -> Result<Vec<(String, usize)>, String> {
             .map(|(card, count)| format!("{card} ({count})"))
             .collect();
         return Err(format!(
-            "it uses what this command does not read: {}. It reads linear tetrahedra, \
-             *SOLID SECTION, an isotropic constant *CONDUCTIVITY, *BOUNDARY on degree of \
-             freedom 11, *FILM on faces F1 to F4, and *DFLUX on faces S1 to S4 or as BF over \
-             every element",
+            "it uses what this command does not read: {}. It reads {ELEMENTS}, *SOLID SECTION, \
+             an isotropic constant *CONDUCTIVITY, *BOUNDARY and *CFLUX on degree of freedom 11, \
+             *FILM on faces, and *DFLUX on faces or as BF over elements",
             list.join(", ")
         ));
     }
@@ -229,125 +237,11 @@ fn census(deck: &FeModel) -> Result<Vec<(String, usize)>, String> {
     Ok(ignored)
 }
 
-fn tetrahedra(deck: &FeModel) -> Result<Tetrahedra, String> {
-    let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
-    for element in &deck.elements {
-        *kinds.entry(element.element_type.as_str()).or_insert(0) += 1;
-    }
-    let other: Vec<String> = kinds
-        .iter()
-        .filter(|(kind, _)| !TETRAHEDRA.contains(kind))
-        .map(|(kind, count)| format!("{kind} ({count})"))
-        .collect();
-    if !other.is_empty() {
-        return Err(format!(
-            "only linear tetrahedra ({}) are read; the deck also has {}",
-            TETRAHEDRA.join(", "),
-            other.join(", ")
-        ));
-    }
-    if deck.elements.is_empty() {
-        return Err("it has no elements".to_owned());
-    }
-    let defined: BTreeMap<u64, [f64; 3]> = deck
-        .nodes
-        .iter()
-        .map(|node| (node.id, node.coords))
-        .collect();
-    let mut used = BTreeSet::new();
-    for element in &deck.elements {
-        if element.node_ids.len() != 4 {
-            return Err(format!(
-                "element {} has {} nodes; a linear tetrahedron has 4",
-                element.id,
-                element.node_ids.len()
-            ));
-        }
-        for node in &element.node_ids {
-            if !defined.contains_key(node) {
-                return Err(format!(
-                    "element {} names node {node}, which the deck does not define",
-                    element.id
-                ));
-            }
-            used.insert(*node);
-        }
-    }
-    let nodes: Vec<u64> = used.into_iter().collect();
-    let mut vertex = BTreeMap::new();
-    for (index, node) in nodes.iter().enumerate() {
-        let index = u32::try_from(index)
-            .map_err(|_| "it has more nodes than one mesh can hold".to_owned())?;
-        vertex.insert(*node, index);
-    }
-    let positions = nodes.iter().map(|node| defined[node]).collect();
-    let tets = deck
-        .elements
-        .iter()
-        .map(|element| {
-            let at = |k: usize| vertex[&element.node_ids[k]];
-            [at(0), at(1), at(2), at(3)]
-        })
-        .collect();
-    let ids: Vec<u64> = deck.elements.iter().map(|element| element.id).collect();
-    let index = ids
-        .iter()
-        .enumerate()
-        .map(|(index, id)| (*id, index))
-        .collect();
-    Ok(Tetrahedra {
-        nodes,
-        vertex,
-        positions,
-        tets,
-        ids,
-        index,
-    })
-}
-
-/// The nodes a `*BOUNDARY` or `*CFLUX` target names: one node, or a node set.
-fn nodes_of(deck: &FeModel, target: &str) -> Result<Vec<u64>, String> {
-    if let Ok(node) = target.parse::<u64>() {
-        return Ok(vec![node]);
-    }
-    deck.node_sets
-        .get(target)
-        .cloned()
-        .ok_or_else(|| format!("there is no node set {target}"))
-}
-
-/// The elements a `*FILM` or `*DFLUX` target names: one element, or an element set.
-fn elements_of(deck: &FeModel, target: &str, mesh: &Tetrahedra) -> Result<Vec<usize>, String> {
-    let ids = if let Ok(element) = target.parse::<u64>() {
-        vec![element]
-    } else {
-        deck.element_sets
-            .get(target)
-            .cloned()
-            .ok_or_else(|| format!("there is no element set {target}"))?
-    };
-    ids.iter()
-        .map(|id| {
-            mesh.index.get(id).copied().ok_or_else(|| {
-                format!("{target} names element {id}, which the deck does not define")
-            })
-        })
-        .collect()
-}
-
-/// One material model per element, from the solid sections, and the name, conductivity and size of
-/// each material.
+/// The name, conductivity and number of elements of each material, and each element's material.
 fn materials(
     deck: &FeModel,
-    mesh: &Tetrahedra,
-) -> Result<
-    (
-        ElementMaterials,
-        ConductivityModel,
-        Vec<(String, f64, usize)>,
-    ),
-    String,
-> {
+    mesh: &Mesh,
+) -> Result<(Vec<(String, f64, usize)>, Vec<usize>), String> {
     let mut of_element: Vec<Option<usize>> = vec![None; mesh.ids.len()];
     let mut used: Vec<(String, f64, usize)> = Vec::new();
     for section in &deck.sections {
@@ -364,6 +258,12 @@ fn materials(
         let k = material
             .thermal_conductivity
             .ok_or_else(|| format!("material {} has no *CONDUCTIVITY", material.name))?;
+        if !(k.is_finite() && k > 0.0) {
+            return Err(format!(
+                "material {}: its conductivity {k} is not above zero",
+                material.name
+            ));
+        }
         let slot = match used.iter().position(|(name, _, _)| *name == material.name) {
             Some(slot) => slot,
             None => {
@@ -378,7 +278,7 @@ fn materials(
             )
         })?;
         for id in members {
-            let element = *mesh.index.get(id).ok_or_else(|| {
+            let element = *mesh.element.get(id).ok_or_else(|| {
                 format!(
                     "element set {} names element {id}, which the deck does not define",
                     section.element_set
@@ -394,36 +294,19 @@ fn materials(
             }
         }
     }
-    let mut ids = Vec::with_capacity(of_element.len());
-    for (element, slot) in of_element.iter().enumerate() {
-        let slot = slot.ok_or_else(|| {
-            format!(
-                "element {} is in no *SOLID SECTION, so it has no material",
-                mesh.ids[element]
-            )
-        })?;
-        used[slot].2 += 1;
-        ids.push(MaterialId(
-            u32::try_from(slot).map_err(|_| "too many materials".to_owned())?,
-        ));
-    }
-    let models = used
+    let of_element = of_element
         .iter()
-        .map(|(name, k, _)| {
-            ConductivityModel::isotropic_declared(*k)
-                .map_err(|error| format!("material {name}: {error}"))
+        .zip(&mesh.ids)
+        .map(|(slot, id)| {
+            slot.ok_or_else(|| {
+                format!("element {id} is in no *SOLID SECTION, so it has no material")
+            })
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let fallback = models[0].clone();
-    let table = MaterialTable::new(
-        models
-            .into_iter()
-            .enumerate()
-            .map(|(slot, model)| (MaterialId(u32::try_from(slot).unwrap_or(u32::MAX)), model)),
-    )
-    .map_err(|error| error.to_string())?;
-    let assigned = ElementMaterials::new(table, ids).map_err(|error| error.to_string())?;
-    Ok((assigned, fallback, used))
+        .collect::<Result<Vec<usize>, String>>()?;
+    for slot in &of_element {
+        used[*slot].2 += 1;
+    }
+    Ok((used, of_element))
 }
 
 /// Record one condition; the same one again is no change, a different one is refused with `what`.
@@ -458,108 +341,143 @@ fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
     })
 }
 
-fn config() -> SolveConfig {
-    SolveConfig {
-        nonlinearity: Nonlinearity::FixedPoint {
-            relaxation: 1.0,
-            max_backtracks: 8,
-        },
-        stop: StopRule {
-            residual_rtol: 1e-11,
-            residual_atol: 1e-24,
-            step_atol: 0.0,
-            max_iterations: 12,
-        },
-        linear: LinearConfig {
-            tolerance: 1e-13,
-            max_iterations: 60_000,
-            restart: 60,
-        },
-        initial: InitialGuess::DirichletMean,
+/// One side of the deck's elements: the element-local nodes of its face, corners first, and the
+/// rule over it.
+struct Side {
+    slots: Vec<usize>,
+    rule: Vec<RulePoint<2>>,
+}
+
+/// The sides of the mesh's elements, and which of its faces lie on its surface.
+struct Faces {
+    sides: Vec<Side>,
+    /// Corners of a face: 3 or 4.
+    corners: usize,
+    /// How many elements have the face with these corners, in increasing order.
+    shared: BTreeMap<[usize; 4], usize>,
+}
+
+impl Faces {
+    fn new(mesh: &Mesh) -> Self {
+        let (count, corners) = if mesh.shape == "hexahedra" {
+            (6, 4)
+        } else {
+            (4, 3)
+        };
+        let sides = (0..count)
+            .map(|side| {
+                let rule = face_rule(mesh.width, side);
+                let samples = rule.samples.into_iter();
+                Side {
+                    slots: rule.slots,
+                    rule: samples
+                        .map(|(shapes, derivatives, weight)| RulePoint {
+                            shapes,
+                            derivatives,
+                            weight,
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        let mut faces = Self {
+            sides,
+            corners,
+            shared: BTreeMap::new(),
+        };
+        for element in 0..mesh.elements.len() {
+            for side in 0..count {
+                *faces
+                    .shared
+                    .entry(faces.key(mesh, element, side))
+                    .or_insert(0) += 1;
+            }
+        }
+        faces
+    }
+
+    fn key(&self, mesh: &Mesh, element: usize, side: usize) -> [usize; 4] {
+        let mut key = [usize::MAX; 4];
+        for (corner, slot) in key.iter_mut().zip(&self.sides[side].slots[..self.corners]) {
+            *corner = mesh.elements[element][*slot];
+        }
+        key.sort_unstable();
+        key
+    }
+
+    fn nodes(&self, mesh: &Mesh, (element, side): (usize, usize)) -> Vec<usize> {
+        self.sides[side]
+            .slots
+            .iter()
+            .map(|slot| mesh.elements[element][*slot])
+            .collect()
+    }
+
+    /// The side that a film or flux label such as `F2` or `S2` names on an element.
+    fn side(&self, mesh: &Mesh, element: usize, label: &str) -> Result<usize, String> {
+        let id = mesh.ids[element];
+        let side = label
+            .get(1..)
+            .and_then(|digits| digits.parse::<usize>().ok())
+            .filter(|side| (1..=self.sides.len()).contains(side))
+            .ok_or_else(|| {
+                format!(
+                    "element {id} has no face {label}: the faces of {} are 1 to {}",
+                    mesh.shape,
+                    self.sides.len()
+                )
+            })?
+            - 1;
+        if self.shared[&self.key(mesh, element, side)] > 1 {
+            return Err(format!(
+                "face {label} of element {id} is inside the part, not on its surface"
+            ));
+        }
+        Ok(side)
     }
 }
 
-fn text(error: impl std::fmt::Display) -> String {
-    error.to_string()
+/// The conditions of a deck's step, by node, face and element of its mesh. A node, face or element
+/// given the same condition twice has it once; given two different ones, the deck is refused. The
+/// heats at one node add up, as the forces of `static-deck` do.
+#[derive(Default)]
+struct Conditions {
+    /// The targets of `*BOUNDARY`, in the deck's order.
+    names: Vec<String>,
+    /// Temperature, and the place in `names` of the first target that gave it.
+    fixed: BTreeMap<usize, (f64, usize)>,
+    /// By element and side: coefficient and sink temperature.
+    films: BTreeMap<(usize, usize), (f64, f64)>,
+    /// By element and side: heat into the part per area.
+    fluxes: BTreeMap<(usize, usize), f64>,
+    /// By element: heat generated per volume.
+    body: BTreeMap<usize, f64>,
+    node_heats: Vec<NodeHeat>,
+    at_nodes: BTreeMap<usize, f64>,
 }
 
-#[allow(clippy::too_many_lines)] // one deck to one solve, in the order the deck is read
-fn solve_deck(deck_text: &str) -> Result<Answer, String> {
-    let deck = parse_abaqus_inp(deck_text)
-        .map_err(|error| format!("it cannot be read: {error}"))?
-        .0
-        .into_inner();
-    let ignored = census(&deck)?;
-    let tets = tetrahedra(&deck)?;
-    let (assigned, fallback, materials) = materials(&deck, &tets)?;
-    let mesh = ConductionMesh::new(
-        TetComplex::from_tets(tets.positions.len(), tets.tets.clone()),
-        tets.positions.clone(),
-    )
-    .map_err(|error| match error {
-        ConductionError::DegenerateElement { element, .. } => {
-            format!("element {} is flat: {error}", tets.ids[element])
-        }
-        other => other.to_string(),
-    })?;
-    // Each boundary face by its sorted vertices: its index among the complex's faces, and its area.
-    let surface: BTreeMap<[u32; 3], (usize, f64)> = mesh
-        .boundary()
-        .iter()
-        .map(|face| (face.vertices, (face.face, face.area)))
-        .collect();
-
-    // A node, face or element given the same condition twice has it once; given two different ones,
-    // the deck is refused. A node prescribed by two sets at one temperature counts in the first.
-    let mut names: Vec<String> = Vec::new();
-    let mut fixed: BTreeMap<u32, (f64, usize)> = BTreeMap::new();
-    let mut body: BTreeMap<usize, f64> = BTreeMap::new();
-    let mut films: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
-    let mut fluxes: BTreeMap<usize, f64> = BTreeMap::new();
-    let face_of = |element: usize, label: &str| -> Result<usize, String> {
-        let number: usize = label[1..].parse().unwrap_or(0);
-        let id = tets.ids[element];
-        if !(1..=4).contains(&number) {
-            return Err(format!(
-                "element {id} has no face {label}: a tetrahedron's faces are 1 to 4"
-            ));
-        }
-        let tet = tets.tets[element];
-        let mut corners = TET_FACES[number - 1].map(|local| tet[local]);
-        corners.sort_unstable();
-        surface.get(&corners).map(|(face, _)| *face).ok_or_else(|| {
-            format!("face {label} of element {id} is inside the part, not on its surface")
-        })
-    };
+fn conditions(deck: &FeModel, mesh: &Mesh, faces: &Faces) -> Result<Conditions, String> {
+    let mut out = Conditions::default();
     for condition in &deck.boundary_conditions {
         match condition {
             FeBoundaryCondition::PrescribedTemperature {
                 set_name,
                 temperature_k,
             } => {
-                let name = match names.iter().position(|name| name == set_name) {
+                let name = match out.names.iter().position(|name| name == set_name) {
                     Some(name) => name,
                     None => {
-                        names.push(set_name.clone());
-                        names.len() - 1
+                        out.names.push(set_name.clone());
+                        out.names.len() - 1
                     }
                 };
-                for node in nodes_of(&deck, set_name)
-                    .map_err(|why| format!("*BOUNDARY {set_name}: {why}"))?
-                {
-                    let vertex = tets.vertex.get(&node).ok_or_else(|| {
-                        format!("*BOUNDARY {set_name} names node {node}, which no element uses")
-                    })?;
-                    match fixed.get(vertex) {
-                        Some((earlier, _)) if earlier != temperature_k => {
-                            return Err(format!(
-                                "node {node} is prescribed at {earlier} and at {temperature_k}"
-                            ));
-                        }
-                        Some(_) => {}
-                        None => {
-                            fixed.insert(*vertex, (*temperature_k, name));
-                        }
+                for node in nodes_of(deck, mesh, "*BOUNDARY", set_name)? {
+                    let (earlier, _) = *out.fixed.entry(node).or_insert((*temperature_k, name));
+                    if earlier != *temperature_k {
+                        return Err(format!(
+                            "node {} is prescribed at {earlier} and at {temperature_k}",
+                            mesh.nodes[node]
+                        ));
                     }
                 }
             }
@@ -569,20 +487,14 @@ fn solve_deck(deck_text: &str) -> Result<Answer, String> {
                 h_coeff,
                 ambient_k,
             } => {
-                for element in elements_of(&deck, set_name, &tets)
-                    .map_err(|why| format!("*FILM {set_name}: {why}"))?
-                {
-                    once(
-                        &mut films,
-                        face_of(element, face)?,
-                        (*h_coeff, *ambient_k),
-                        || {
-                            format!(
-                                "face {face} of element {} has two different films",
-                                tets.ids[element]
-                            )
-                        },
-                    )?;
+                for element in elements_of(deck, mesh, "*FILM", set_name)? {
+                    let place = (element, faces.side(mesh, element, face)?);
+                    once(&mut out.films, place, (*h_coeff, *ambient_k), || {
+                        format!(
+                            "face {face} of element {} has two different films",
+                            mesh.ids[element]
+                        )
+                    })?;
                 }
             }
             FeBoundaryCondition::SurfaceFlux {
@@ -590,13 +502,12 @@ fn solve_deck(deck_text: &str) -> Result<Answer, String> {
                 face,
                 flux_w_m2,
             } => {
-                for element in elements_of(&deck, set_name, &tets)
-                    .map_err(|why| format!("*DFLUX {set_name}: {why}"))?
-                {
-                    once(&mut fluxes, face_of(element, face)?, *flux_w_m2, || {
+                for element in elements_of(deck, mesh, "*DFLUX", set_name)? {
+                    let place = (element, faces.side(mesh, element, face)?);
+                    once(&mut out.fluxes, place, *flux_w_m2, || {
                         format!(
                             "face {face} of element {} has two different fluxes",
-                            tets.ids[element]
+                            mesh.ids[element]
                         )
                     })?;
                 }
@@ -605,156 +516,96 @@ fn solve_deck(deck_text: &str) -> Result<Answer, String> {
                 set_name,
                 flux_w_m3,
             } => {
-                for element in elements_of(&deck, set_name, &tets)
-                    .map_err(|why| format!("*DFLUX {set_name}: {why}"))?
-                {
-                    once(&mut body, element, *flux_w_m3, || {
+                for element in elements_of(deck, mesh, "*DFLUX", set_name)? {
+                    once(&mut out.body, element, *flux_w_m3, || {
                         format!(
                             "element {} has two different body fluxes",
-                            tets.ids[element]
+                            mesh.ids[element]
                         )
                     })?;
                 }
             }
-            FeBoundaryCondition::ConcentratedFlux { set_name, .. } => {
-                return Err(format!(
-                    "*CFLUX {set_name}: a heat load at a node is not read, because its spread \
-                     over the mesh would differ from the deck's; put it on faces with *DFLUX \
-                     instead"
-                ));
+            FeBoundaryCondition::ConcentratedFlux { set_name, flux_w } => {
+                let nodes = nodes_of(deck, mesh, "*CFLUX", set_name)?;
+                out.node_heats.push(NodeHeat {
+                    name: set_name.clone(),
+                    nodes: nodes.len(),
+                    each: *flux_w,
+                });
+                for node in nodes {
+                    *out.at_nodes.entry(node).or_insert(0.0) += flux_w;
+                }
             }
         }
     }
+    Ok(out)
+}
 
-    // Temperatures are prescribed on whole boundary faces.
-    let pinned: BTreeSet<usize> = surface
-        .iter()
-        .filter(|(corners, _)| corners.iter().all(|vertex| fixed.contains_key(vertex)))
-        .map(|(_, (face, _))| *face)
-        .collect();
-    let covered: BTreeSet<u32> = surface
-        .iter()
-        .filter(|(_, (face, _))| pinned.contains(face))
-        .flat_map(|(corners, _)| corners.iter().copied())
-        .collect();
-    if let Some((vertex, (_, name))) = fixed.iter().find(|(vertex, _)| !covered.contains(*vertex)) {
-        return Err(format!(
-            "*BOUNDARY {} prescribes node {}, but FrankenSim prescribes temperatures on whole \
-             boundary faces and no boundary face has all three of its corners prescribed there",
-            names[*name], tets.nodes[*vertex as usize]
-        ));
-    }
-    for face in films.keys().chain(fluxes.keys()) {
-        if pinned.contains(face) {
-            return Err(
-                "a face with a prescribed temperature at all three corners also carries a film \
-                 or a flux; this command takes one condition per face"
-                    .to_owned(),
-            );
+/// What the terminal says when the solve refuses the deck.
+fn unsolved(error: &ConductionError, mesh: &Mesh) -> String {
+    match error {
+        ConductionError::DegenerateElement { element, .. } => format!(
+            "element {} is flat or turned inside out near one of its nodes",
+            mesh.ids[*element]
+        ),
+        ConductionError::SingularPureNeumann => {
+            "its steady temperature could not be found: a connected piece of it has neither a \
+             prescribed temperature nor a film, so nothing sets how warm it is"
+                .to_owned()
         }
+        other => format!("its steady temperature could not be found: {other}"),
     }
-    if films.keys().any(|face| fluxes.contains_key(face)) {
-        return Err(
-            "a face carries both a film and a flux; this command takes one condition per face"
-                .to_owned(),
-        );
-    }
-    let generation = match body.values().next() {
-        None => 0.0,
-        Some(&first)
-            if body.len() == tets.ids.len() && body.values().all(|&value| value == first) =>
-        {
-            first
-        }
-        Some(_) => {
-            return Err(
-                "a body flux (*DFLUX BF) is read only when every element has the same one; the \
-                 deck gives it to some elements, or of different sizes"
-                    .to_owned(),
-            );
-        }
-    };
+}
 
-    // One region per set of faces with the same condition.
-    let mut film_groups: BTreeMap<(u64, u64), BTreeSet<usize>> = BTreeMap::new();
-    for (face, (h, sink)) in &films {
-        film_groups
-            .entry((h.to_bits(), sink.to_bits()))
-            .or_default()
-            .insert(*face);
-    }
-    let mut flux_groups: BTreeMap<u64, BTreeSet<usize>> = BTreeMap::new();
-    for (face, into) in &fluxes {
-        flux_groups.entry(into.to_bits()).or_default().insert(*face);
-    }
-    let mut builder = ThermalBoundaryBuilder::new(&mesh);
-    if !pinned.is_empty() {
-        let mut values = vec![0.0; mesh.vertex_count()];
-        for (vertex, (temperature, _)) in &fixed {
-            values[*vertex as usize] = *temperature;
+fn solve_deck(deck_text: &str) -> Result<Answer, String> {
+    let deck = parse_abaqus_inp(deck_text)
+        .map_err(|error| format!("it cannot be read: {error}"))?
+        .0
+        .into_inner();
+    let ignored = census(&deck)?;
+    let mesh = mesh_of(&deck, ELEMENTS, heat_kind)?;
+    let (materials, of_element) = materials(&deck, &mesh)?;
+    let faces = Faces::new(&mesh);
+    let given = conditions(&deck, &mesh, &faces)?;
+    let rule: Vec<RulePoint<3>> = volume_samples(mesh.width)
+        .into_iter()
+        .map(|(shapes, derivatives, weight)| RulePoint {
+            shapes,
+            derivatives,
+            weight,
+        })
+        .collect();
+    let (heat, volumes, solution) = with_cx(|cx| {
+        let mut heat = IsoparametricHeat::new(mesh.positions.clone())?;
+        let mut volumes = Vec::with_capacity(mesh.elements.len());
+        for (element, nodes) in mesh.elements.iter().enumerate() {
+            let k = materials[of_element[element]].1;
+            let generation = given.body.get(&element).copied().unwrap_or(0.0);
+            volumes.push(heat.element(cx, element, nodes, &rule, k, generation)?);
         }
-        builder = builder
-            .region(
-                "prescribed",
-                |face| pinned.contains(&face.face),
-                ThermalBc::Dirichlet {
-                    temperature: ScalarField::Nodal(values),
-                },
-            )
-            .map_err(text)?;
-    }
-    for (index, ((h, sink), faces)) in film_groups.iter().enumerate() {
-        let condition = ThermalBc::robin(f64::from_bits(*h), f64::from_bits(*sink))
-            .map_err(|error| format!("*FILM: {error}"))?;
-        builder = builder
-            .region(
-                &format!("film {}", index + 1),
-                |face| faces.contains(&face.face),
-                condition,
-            )
-            .map_err(text)?;
-    }
-    for (index, (into, faces)) in flux_groups.iter().enumerate() {
-        let condition = ThermalBc::neumann(-f64::from_bits(*into))
-            .map_err(|error| format!("*DFLUX: {error}"))?;
-        builder = builder
-            .region(
-                &format!("flux {}", index + 1),
-                |face| faces.contains(&face.face),
-                condition,
-            )
-            .map_err(text)?;
-    }
-    // Abaqus leaves a face without a condition insulated.
-    let boundary = builder.adiabatic_remainder().finish().map_err(text)?;
-    let source = ScalarField::Uniform(generation);
-    let problem = || ConductionProblem {
-        mesh: &mesh,
-        boundary: &boundary,
-        material: &fallback,
-        element_materials: Some(&assigned),
-        source: &source,
-    };
-    let (solution, system) = with_cx(|cx| {
-        let solution = solve(cx, problem(), config())?;
-        let system = assemble_operator_with_element_materials(
-            cx,
-            &mesh,
-            &boundary,
-            &fallback,
-            &source,
-            &solution.temperature,
-            &assigned,
-        )?;
-        Ok::<_, ConductionError>((solution, system))
+        for (place, (h, sink)) in &given.films {
+            let rule = &faces.sides[place.1].rule;
+            heat.film(&faces.nodes(&mesh, *place), rule, *h, *sink)?;
+        }
+        for (place, into) in &given.fluxes {
+            let rule = &faces.sides[place.1].rule;
+            heat.flux(&faces.nodes(&mesh, *place), rule, *into)?;
+        }
+        for (node, into) in &given.at_nodes {
+            heat.node_heat(*node, *into)?;
+        }
+        let fixed = given
+            .fixed
+            .iter()
+            .map(|(node, (temperature, _))| (*node, *temperature))
+            .collect();
+        let solution = heat.solve(cx, &fixed, SOLVE)?;
+        Ok((heat, volumes, solution))
     })
-    .map_err(|error| format!("its steady temperature could not be found: {error}"))?;
+    .map_err(|error| unsolved(&error, &mesh))?;
 
-    // The heat each prescribed node lets in: the conduction out of it less the loads on it.
-    let temperature = solution.temperature;
-    let mut flow = vec![0.0; temperature.len()];
-    system.operator.spmv(&temperature, &mut flow);
-    let mut prescribed: Vec<Prescribed> = names
+    let mut prescribed: Vec<Prescribed> = given
+        .names
         .iter()
         .map(|name| Prescribed {
             name: name.clone(),
@@ -764,93 +615,116 @@ fn solve_deck(deck_text: &str) -> Result<Answer, String> {
             heat_in: 0.0,
         })
         .collect();
-    for (vertex, (value, name)) in &fixed {
+    for (node, (value, name)) in &given.fixed {
         let row = &mut prescribed[*name];
         row.nodes += 1;
         row.low = row.low.min(*value);
         row.high = row.high.max(*value);
-        row.heat_in += flow[*vertex as usize] - system.load[*vertex as usize];
+        row.heat_in += solution.heat_in[*node];
     }
     prescribed.retain(|row| row.nodes > 0);
-    let report = solution.report;
-    let films: Vec<Film> = film_groups
-        .iter()
-        .enumerate()
-        .map(|(index, ((h, sink), faces))| {
-            let name = format!("film {}", index + 1);
-            let row = report.robin_fluxes.iter().find(|row| row.region == name);
-            Film {
-                faces: faces.len(),
-                area: row.map_or(0.0, |row| row.area_m2),
-                h: f64::from_bits(*h),
-                sink: f64::from_bits(*sink),
-                wall: row.map_or(f64::NAN, |row| row.mean_wall_temperature_k),
-                heat_out: row.map_or(0.0, |row| row.heat_rate_w),
-            }
-        })
-        .collect();
-    let area: BTreeMap<usize, f64> = surface.values().copied().collect();
-    let fluxes: Vec<Flux> = flux_groups
-        .iter()
-        .map(|(into, faces)| Flux {
-            faces: faces.len(),
-            area: faces.iter().map(|face| area[face]).sum(),
-            into: f64::from_bits(*into),
-        })
-        .collect();
-    let mut kinds = BTreeMap::new();
-    for element in &deck.elements {
-        *kinds.entry(element.element_type.clone()).or_insert(0) += 1;
+    // One row for the faces, or the elements, that share a condition.
+    let over = |place: (usize, usize)| {
+        heat.over(
+            &faces.nodes(&mesh, place),
+            &faces.sides[place.1].rule,
+            &solution.temperature,
+        )
+        .map_err(|error| unsolved(&error, &mesh))
+    };
+    let mut films: BTreeMap<(u64, u64), Film> = BTreeMap::new();
+    for (place, (h, sink)) in &given.films {
+        let face = over(*place)?;
+        let row = films.entry((h.to_bits(), sink.to_bits())).or_insert(Film {
+            faces: 0,
+            area: 0.0,
+            h: *h,
+            sink: *sink,
+            wall: 0.0,
+            heat_out: 0.0,
+        });
+        row.faces += 1;
+        row.area += face.area;
+        row.wall += face.field;
     }
-    let energy = report.energy;
-    // fs-conduction measures the closure against the largest of its four net terms. Where
-    // prescribed sets carry all the heat, in at one and out at another, their net is a rounding
-    // residue, and the closure would be measured against its own size. The largest flow is the
-    // largest of those terms and of the heat through each set, film and flux.
-    let largest = prescribed
-        .iter()
-        .map(|row| row.heat_in.abs())
-        .chain(films.iter().map(|film| film.heat_out.abs()))
-        .chain(fluxes.iter().map(|flux| (flux.into * flux.area).abs()))
-        .fold(energy.scale_w, f64::max);
+    let films: Vec<Film> = films
+        .into_values()
+        .map(|row| Film {
+            wall: row.wall / row.area,
+            heat_out: row.h * (row.wall - row.sink * row.area),
+            ..row
+        })
+        .collect();
+    let mut fluxes: BTreeMap<u64, Flux> = BTreeMap::new();
+    for (place, into) in &given.fluxes {
+        let face = over(*place)?;
+        let row = fluxes.entry(into.to_bits()).or_insert(Flux {
+            faces: 0,
+            area: 0.0,
+            into: *into,
+        });
+        row.faces += 1;
+        row.area += face.area;
+    }
+    let fluxes: Vec<Flux> = fluxes.into_values().collect();
+    let mut generation: BTreeMap<u64, Generation> = BTreeMap::new();
+    for (element, per_volume) in &given.body {
+        let row = generation
+            .entry(per_volume.to_bits())
+            .or_insert(Generation {
+                elements: 0,
+                volume: 0.0,
+                per_volume: *per_volume,
+            });
+        row.elements += 1;
+        row.volume += volumes[*element];
+    }
+    let generation: Vec<Generation> = generation.into_values().collect();
+
+    let heats = |rows: &mut dyn Iterator<Item = f64>| {
+        rows.fold((0.0, 0.0_f64), |(sum, largest), heat| {
+            (sum + heat, largest.max(heat.abs()))
+        })
+    };
+    let (generated, a) = heats(&mut generation.iter().map(|row| row.per_volume * row.volume));
+    let (prescribed_in, b) = heats(&mut prescribed.iter().map(|row| row.heat_in));
+    let (flux_in, c) = heats(&mut fluxes.iter().map(|row| row.into * row.area));
+    let (node_in, d) = heats(&mut (given.node_heats.iter()).map(|row| row.each * row.nodes as f64));
+    let (film_out, e) = heats(&mut films.iter().map(|row| row.heat_out));
+    // Against the largest single flow. Where prescribed sets carry all the heat, in at one and out
+    // at another, their sum is a rounding residue and no measure.
+    let largest = [a, b, c, d, e].into_iter().fold(0.0, f64::max);
+    let closure = generated + prescribed_in + flux_in + node_in - film_out;
     Ok(Answer {
-        nodes: tets.nodes,
-        positions: tets.positions,
-        temperature,
-        elements: tets.ids.len(),
-        element_ids: tets.ids,
-        connectivity: tets
-            .tets
-            .iter()
-            .map(|tet| tet.iter().map(|&vertex| vertex as usize).collect())
-            .collect(),
-        kinds,
+        mesh,
+        temperature: solution.temperature,
         materials,
         prescribed,
         films,
         fluxes,
         generation,
-        generated: energy.source_w,
-        prescribed_in: energy.dirichlet_in_w,
-        flux_out: energy.neumann_out_w,
-        film_out: energy.robin_out_w,
+        node_heats: given.node_heats,
+        generated,
+        prescribed_in,
+        flux_in,
+        node_in,
+        film_out,
         imbalance: if largest > 0.0 {
-            energy.closure_w.abs() / largest
+            closure.abs() / largest
         } else {
             0.0
         },
-        iterations: report.iterations,
-        residual: report.final_residual,
-        threshold: report.residual_threshold,
+        iterations: solution.iterations,
+        residual: solution.residual,
         ignored,
     })
 }
 
 /// The coldest and the hottest node: deck number and temperature.
 fn extremes(answer: &Answer) -> ((u64, f64), (u64, f64)) {
-    let mut low = (answer.nodes[0], answer.temperature[0]);
+    let mut low = (answer.mesh.nodes[0], answer.temperature[0]);
     let mut high = low;
-    for (node, value) in answer.nodes.iter().zip(&answer.temperature) {
+    for (node, value) in answer.mesh.nodes.iter().zip(&answer.temperature) {
         if *value < low.1 {
             low = (*node, *value);
         }
@@ -883,17 +757,11 @@ fn document(deck: &str, answer: &Answer) -> String {
     let _ = write!(
         out,
         ",\"nodes\":{},\"elements\":{},\"element_types\":{{",
-        answer.nodes.len(),
-        answer.elements
+        answer.mesh.nodes.len(),
+        answer.mesh.elements.len()
     );
-    for (index, (kind, count)) in answer.kinds.iter().enumerate() {
-        if index > 0 {
-            out.push(',');
-        }
-        push_json_string(&mut out, kind);
-        let _ = write!(out, ":{count}");
-    }
-    out.push_str("},\"materials\":[");
+    push_json_string(&mut out, &answer.mesh.kind);
+    let _ = write!(out, ":{}}},\"materials\":[", answer.mesh.elements.len());
     for (index, (name, k, elements)) in answer.materials.iter().enumerate() {
         if index > 0 {
             out.push(',');
@@ -951,21 +819,52 @@ fn document(deck: &str, answer: &Answer) -> String {
             flux.into * flux.area
         );
     }
+    out.push_str("],\"body_fluxes\":[");
+    for (index, row) in answer.generation.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"elements\":{},\"volume\":{},\"per_volume\":{},\"heat_in\":{}}}",
+            row.elements,
+            row.volume,
+            row.per_volume,
+            row.per_volume * row.volume
+        );
+    }
+    out.push_str("],\"node_heats\":[");
+    for (index, row) in answer.node_heats.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push('{');
+        push_json_string(&mut out, "name");
+        out.push(':');
+        push_json_string(&mut out, &row.name);
+        let _ = write!(
+            out,
+            ",\"nodes\":{},\"into_each\":{},\"heat_in\":{}}}",
+            row.nodes,
+            row.each,
+            row.each * row.nodes as f64
+        );
+    }
     let _ = write!(
         out,
-        "],\"body_flux\":{},\"balance\":{{\"generated\":{},\"in_through_prescribed\":{},\
-         \"out_through_fluxes\":{},\"out_through_films\":{},\"imbalance_share\":{}}},\
-         \"solver\":{{\"iterations\":{},\"residual\":{},\"residual_threshold\":{}}},\
-         \"no_effect\":[",
-        answer.generation,
+        "],\"balance\":{{\"generated\":{},\"in_through_prescribed\":{},\
+         \"in_through_fluxes\":{},\"in_at_nodes\":{},\"out_through_films\":{},\
+         \"imbalance_share\":{}}},\"solver\":{{\"iterations\":{},\"residual\":{},\
+         \"residual_threshold\":{}}},\"no_effect\":[",
         answer.generated,
         answer.prescribed_in,
-        answer.flux_out,
+        answer.flux_in,
+        answer.node_in,
         answer.film_out,
         answer.imbalance,
         answer.iterations,
         answer.residual,
-        answer.threshold
+        SOLVE.limit
     );
     for (index, (card, count)) in answer.ignored.iter().enumerate() {
         if index > 0 {
@@ -978,7 +877,13 @@ fn document(deck: &str, answer: &Answer) -> String {
         let _ = write!(out, ",\"count\":{count}}}");
     }
     out.push_str("],\"temperatures\":[");
-    for (index, (node, value)) in answer.nodes.iter().zip(&answer.temperature).enumerate() {
+    for (index, (node, value)) in answer
+        .mesh
+        .nodes
+        .iter()
+        .zip(&answer.temperature)
+        .enumerate()
+    {
         if index > 0 {
             out.push(',');
         }
@@ -999,16 +904,13 @@ fn document(deck: &str, answer: &Answer) -> String {
 /// The few lines the terminal shows.
 fn display(deck: &str, answer: &Answer) -> String {
     let mut out = String::new();
-    let kinds: Vec<String> = answer
-        .kinds
-        .iter()
-        .map(|(kind, count)| format!("{count} {kind}"))
-        .collect();
     let _ = writeln!(
         out,
-        "Steady heat in {deck}, solved by FrankenSim on its {} nodes and {} tetrahedra",
-        answer.nodes.len(),
-        kinds.join(" and ")
+        "Steady heat in {deck}, solved by FrankenSim on its {} nodes and {} {} {}",
+        answer.mesh.nodes.len(),
+        answer.mesh.elements.len(),
+        answer.mesh.kind,
+        answer.mesh.shape
     );
     for (name, k, elements) in &answer.materials {
         let _ = writeln!(
@@ -1051,11 +953,24 @@ fn display(deck: &str, answer: &Answer) -> String {
             flux.into * flux.area
         );
     }
-    if answer.generation != 0.0 {
+    for row in &answer.generation {
         let _ = writeln!(
             out,
-            "  generated in the volume: {} per volume, {:.6} in all",
-            answer.generation, answer.generated
+            "  generated in {} elements (volume {:.6}): {} per volume, {:.6} in all",
+            row.elements,
+            row.volume,
+            row.per_volume,
+            row.per_volume * row.volume
+        );
+    }
+    for row in &answer.node_heats {
+        let _ = writeln!(
+            out,
+            "  heat {} at each of the {} nodes of {}: {:.6} in",
+            row.each,
+            row.nodes,
+            row.name,
+            row.each * row.nodes as f64
         );
     }
     let _ = writeln!(
@@ -1147,7 +1062,7 @@ pub(crate) fn run(
 impl Answer {
     /// The temperature field for a viewer: the mesh, and each node's temperature.
     fn grid(&self) -> Result<UnstructuredGrid, String> {
-        let mut grid = mesh_grid(&self.positions, &self.connectivity, &self.element_ids)?;
+        let mut grid = mesh_grid(&self.mesh.positions, &self.mesh.elements, &self.mesh.ids)?;
         grid.add_array(DataArray::new_point_scalar(
             "temperature",
             self.temperature.clone(),
@@ -1268,8 +1183,7 @@ mod tests {
     /// The largest difference between the nodal temperatures and `exact` of x, on an `n`-cell cube
     /// of side `side`.
     fn largest_miss(answer: &Answer, n: usize, side: f64, exact: impl Fn(f64) -> f64) -> f64 {
-        answer
-            .nodes
+        (answer.mesh.nodes)
             .iter()
             .zip(&answer.temperature)
             .map(|(id, value)| {
@@ -1298,7 +1212,10 @@ mod tests {
             "*BOUNDARY\nX0, 11, 11, 300.\nX1, 11, 11, 400.\n",
         );
         let answer = answer(&deck);
-        assert_eq!((answer.nodes.len(), answer.elements), (27, 48));
+        assert_eq!(
+            (answer.mesh.nodes.len(), answer.mesh.elements.len()),
+            (27, 48)
+        );
         assert!(largest_miss(&answer, 2, 1.0, |x| 300.0 + 100.0 * x) < 1e-8);
         let [cold, hot] = &answer.prescribed[..] else {
             panic!("two prescribed sets")
@@ -1442,7 +1359,7 @@ mod tests {
         };
         assert_eq!((flux.faces, flux.into), (8, 50.0));
         close(flux.area, 1.0, 1e-12, "flux area");
-        close(answer.flux_out, -50.0, 1e-9, "flux out of the part");
+        close(answer.flux_in, 50.0, 1e-9, "flux into the part");
         close(
             answer.prescribed[0].heat_in,
             -50.0,
@@ -1543,6 +1460,294 @@ mod tests {
         );
     }
 
+    /// The elements of an `n`-cell cube as points of a grid of `2n + 1` points a side: hexahedra one
+    /// per cell, tetrahedra six.
+    fn grid_elements(kind: &str, n: usize) -> Vec<Vec<[usize; 3]>> {
+        let halfway = |a: [usize; 3], b: [usize; 3]| [0, 1, 2].map(|c| usize::midpoint(a[c], b[c]));
+        let (width, shape) = heat_kind(kind).expect("a kind that is read");
+        if shape == "tetrahedra" {
+            return kuhn(n)
+                .iter()
+                .map(|tet| {
+                    let mut points: Vec<[usize; 3]> =
+                        tet.iter().map(|p| p.map(|c| 2 * c)).collect();
+                    if width == 10 {
+                        for (a, b) in [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)] {
+                            points.push(halfway(points[a], points[b]));
+                        }
+                    }
+                    points
+                })
+                .collect();
+        }
+        // The corners anticlockwise at the bottom and at the top, then the middles of the bottom
+        // edges, of the top edges and of the upright ones.
+        let corner = |k: usize| [[0, 0], [2, 0], [2, 2], [0, 2]][k % 4];
+        (0..n * n * n)
+            .map(|cell| {
+                let low = [cell % n, cell / n % n, cell / (n * n)].map(|c| 2 * c);
+                let mut points: Vec<[usize; 3]> = (0..8)
+                    .map(|k| [corner(k)[0], corner(k)[1], 2 * (k / 4)])
+                    .map(|p| [0, 1, 2].map(|c| low[c] + p[c]))
+                    .collect();
+                for (first, step) in [(0, 1), (4, 1), (0, 4)] {
+                    for k in 0..if width == 20 { 4 } else { 0 } {
+                        let other = if step == 1 { (k + 1) % 4 } else { k + 4 };
+                        points.push(halfway(points[first + k], points[first + other]));
+                    }
+                }
+                points
+            })
+            .collect()
+    }
+
+    /// The deck of a unit cube of `n`³ cells in elements of `kind`, its nodes moved by `place`,
+    /// with element set ALL of conductivity `k`, node set SKIN on the whole surface and X0 on
+    /// x = 0. A line of `step` that begins with `{F}` or `{S}` is written once for each face on
+    /// x = 1, with the element's number and that letter and the face's number in front.
+    fn cube_of(
+        kind: &str,
+        n: usize,
+        k: f64,
+        place: impl Fn([f64; 3]) -> [f64; 3],
+        step: &str,
+    ) -> String {
+        let elements = grid_elements(kind, n);
+        let number = |p: [usize; 3]| 1 + p[0] + (2 * n + 1) * (p[1] + (2 * n + 1) * p[2]);
+        let points: BTreeMap<usize, [usize; 3]> = elements
+            .iter()
+            .flatten()
+            .map(|p| (number(*p), *p))
+            .collect();
+        let mut deck = String::from("*NODE\n");
+        let (mut skin, mut x0) = (String::new(), String::new());
+        for (id, p) in &points {
+            let [x, y, z] = place(p.map(|c| c as f64 / (2 * n) as f64));
+            let _ = writeln!(deck, "{id}, {x:?}, {y:?}, {z:?}");
+            if p.iter().any(|c| *c == 0 || *c == 2 * n) {
+                let _ = writeln!(skin, "{id},");
+            }
+            if p[0] == 0 {
+                let _ = writeln!(x0, "{id},");
+            }
+        }
+        let _ = writeln!(deck, "*ELEMENT, TYPE={kind}, ELSET=ALL");
+        for (at, element) in elements.iter().enumerate() {
+            let mut line = (at + 1).to_string();
+            for (slot, p) in element.iter().enumerate() {
+                // A line holds 16 numbers at most.
+                line.push_str(if slot == 15 { ",\n" } else { ", " });
+                line.push_str(&number(*p).to_string());
+            }
+            let _ = writeln!(deck, "{line}");
+        }
+        let (width, shape) = heat_kind(kind).expect("a kind that is read");
+        let sides = if shape == "hexahedra" { 6 } else { 4 };
+        let mut far_end = Vec::new();
+        for (at, element) in elements.iter().enumerate() {
+            for side in 0..sides {
+                let slots = face_rule(width, side).slots;
+                if slots.iter().all(|slot| element[*slot][0] == 2 * n) {
+                    far_end.push((at + 1, side + 1));
+                }
+            }
+        }
+        let mut lines = String::new();
+        for line in step.lines() {
+            if let Some((letter, rest)) =
+                line.strip_prefix('{').and_then(|line| line.split_once('}'))
+            {
+                for (element, side) in &far_end {
+                    let _ = writeln!(lines, "{element}, {letter}{side}{rest}");
+                }
+            } else {
+                let _ = writeln!(lines, "{line}");
+            }
+        }
+        let _ = write!(
+            deck,
+            "*NSET, NSET=SKIN\n{skin}*NSET, NSET=X0\n{x0}*MATERIAL, NAME=M\n*CONDUCTIVITY\n{k:?}\n\
+             *SOLID SECTION, ELSET=ALL, MATERIAL=M\n*STEP\n*HEAT TRANSFER, STEADY STATE\n{lines}\
+             *END STEP\n"
+        );
+        deck
+    }
+
+    /// The same deck with every node of its surface held at `exact` of where it is.
+    fn held_on_the_skin(
+        kind: &str,
+        place: impl Fn([f64; 3]) -> [f64; 3] + Copy,
+        step: &str,
+        exact: impl Fn([f64; 3]) -> f64,
+    ) -> String {
+        let free = cube_of(kind, 2, 2.0, place, "");
+        let model = parse_abaqus_inp(&free).expect("the deck").0.into_inner();
+        let at: BTreeMap<u64, [f64; 3]> = model.nodes.iter().map(|n| (n.id, n.coords)).collect();
+        let mut step = format!("{step}*BOUNDARY\n");
+        for node in &model.node_sets["SKIN"] {
+            let _ = writeln!(step, "{node}, 11, 11, {:?}", exact(at[node]));
+        }
+        cube_of(kind, 2, 2.0, place, &step)
+    }
+
+    const KINDS: [&str; 5] = ["DC3D4", "DC3D10", "DC3D8", "DC3D20", "C3D20R"];
+
+    /// G0, patch test: with the surface held at a linear field the inside has it too, on every
+    /// kind of element, on a straight cube and on a bent one. Where edges are curved this holds
+    /// only if the rule integrates the gradients exactly.
+    #[test]
+    fn a_linear_field_is_exact_on_every_kind_of_element() {
+        let exact = |[x, y, z]: [f64; 3]| 300.0 + 20.0 * x - 7.0 * y + 11.0 * z;
+        let bent = |[x, y, z]: [f64; 3]| {
+            [
+                x + 0.06 * y * (1.0 - z) + 0.05 * z * z,
+                y + 0.08 * x * x,
+                z + 0.05 * x * y,
+            ]
+        };
+        for kind in KINDS {
+            for deck in [
+                held_on_the_skin(kind, |p| p, "", exact),
+                held_on_the_skin(kind, bent, "", exact),
+            ] {
+                let answer = answer(&deck);
+                let held = answer.prescribed.iter().map(|row| row.nodes).sum::<usize>();
+                assert!(held < answer.mesh.nodes.len(), "{kind}: nothing to solve");
+                for (position, value) in answer.mesh.positions.iter().zip(&answer.temperature) {
+                    close(*value, exact(*position), 1e-8, kind);
+                }
+                assert!(answer.imbalance < 1e-9, "{kind}: {}", answer.imbalance);
+            }
+        }
+    }
+
+    /// G1: heat generated evenly makes a field of degree two, which the elements with nodes on
+    /// their edges hold exactly: T = x² + 2y² - xy + 3z has k ∇²T = 12 with k = 2, so 12 per volume
+    /// is taken out.
+    #[test]
+    fn a_quadratic_field_is_exact_on_quadratic_elements() {
+        let exact = |[x, y, z]: [f64; 3]| x * x + 2.0 * y * y - x * y + 3.0 * z;
+        for kind in ["DC3D10", "DC3D20", "C3D20R"] {
+            let deck = held_on_the_skin(kind, |p| p, "*DFLUX\nALL, BF, -12.\n", exact);
+            let answer = answer(&deck);
+            for (position, value) in answer.mesh.positions.iter().zip(&answer.temperature) {
+                close(*value, exact(*position), 1e-9, kind);
+            }
+            close(answer.generated, -12.0, 1e-9, "heat generated");
+            close(answer.prescribed_in, 12.0, 1e-7, "heat in at the surface");
+        }
+    }
+
+    /// The slab of `a_film_and_a_prescribed_face_carry_the_series_heat` in every kind of element,
+    /// once with the film at x = 1 and once with a flux there. Each field is a straight line, and
+    /// each load finds the whole area.
+    #[test]
+    fn films_and_fluxes_act_on_the_faces_of_every_kind_of_element() {
+        let held = "*BOUNDARY\nX0, 11, 11, 300.\n";
+        let q = 100.0 / 0.6;
+        for kind in KINDS {
+            let solved =
+                |load: &str| answer(&cube_of(kind, 2, 2.0, |p| p, &format!("{held}{load}")));
+            let film = solved("*FILM\n{F}, 400., 10.\n");
+            let flux = solved("*DFLUX\n{S}, 50.\n");
+            for (answer, slope) in [(&film, q / 2.0), (&flux, 25.0)] {
+                for (position, value) in answer.mesh.positions.iter().zip(&answer.temperature) {
+                    close(*value, 300.0 + slope * position[0], 1e-8, kind);
+                }
+            }
+            close(film.films[0].area, 1.0, 1e-12, "film area");
+            close(film.films[0].wall, 300.0 + q / 2.0, 1e-8, "mean surface");
+            close(film.films[0].heat_out, -q, 1e-6, "heat out of the film");
+            close(flux.fluxes[0].area, 1.0, 1e-12, "flux area");
+            close(flux.prescribed[0].heat_in, -50.0, 1e-6, "heat in at x = 0");
+        }
+    }
+
+    /// Faces 1 to 6 of a hexahedron are 1-2-3-4, 5-8-7-6, 1-5-6-2, 2-6-7-3, 3-7-8-4 and 4-8-5-1.
+    /// Here they are the flat faces of a truncated pyramid, each of another area: 1 x 2 at z = 0,
+    /// 0.5 x 1 at z = 3, and four trapezoids.
+    #[test]
+    fn hexahedron_faces_are_numbered_as_in_abaqus() {
+        let mut deck = String::from(
+            "*NODE\n1, 0, 0, 0\n2, 1, 0, 0\n3, 1, 2, 0\n4, 0, 2, 0\n\
+             5, 0, 0, 3\n6, 0.5, 0, 3\n7, 0.5, 1, 3\n8, 0, 1, 3\n\
+             *ELEMENT, TYPE=DC3D8, ELSET=E\n1, 1, 2, 3, 4, 5, 6, 7, 8\n\
+             *MATERIAL, NAME=M\n*CONDUCTIVITY\n1.\n*SOLID SECTION, ELSET=E, MATERIAL=M\n\
+             *STEP\n*HEAT TRANSFER, STEADY STATE\n*FILM\n",
+        );
+        for face in 1..=6 {
+            let _ = writeln!(deck, "1, F{face}, 300., {face}.");
+        }
+        deck.push_str("*END STEP\n");
+        let answer = answer(&deck);
+        let areas = [
+            2.0,
+            0.5,
+            2.25,
+            1.5 * 9.25_f64.sqrt(),
+            0.75 * 10.0_f64.sqrt(),
+            4.5,
+        ];
+        assert_eq!(answer.films.len(), 6);
+        for (film, expected) in answer.films.iter().zip(areas) {
+            close(film.area, expected, 1e-12, &format!("face {}", film.h));
+        }
+    }
+
+    /// Heat at nodes, heat in one of the elements and a temperature at a single node, on a bar of
+    /// two bricks with k = 2. Four heats of 12.5 at the far end are the 50 of a flux there. Of the
+    /// 100 generated in the far brick, half is put at its far end, so that brick rises by 25 over
+    /// the 350 between them. Two heats at one node add up.
+    #[test]
+    fn heat_at_nodes_and_in_some_elements_is_read() {
+        let bar = |step: &str| {
+            let mut deck = String::from("*NODE\n");
+            for i in 0..3 {
+                for (corner, [y, z]) in [[0, 0], [1, 0], [1, 1], [0, 1]].iter().enumerate() {
+                    let _ = writeln!(deck, "{}, {i}, {y}, {z}", 4 * i + corner + 1);
+                }
+            }
+            let _ = write!(
+                deck,
+                "*ELEMENT, TYPE=C3D8, ELSET=ALL\n1, 1, 2, 3, 4, 5, 6, 7, 8\n\
+                 2, 5, 6, 7, 8, 9, 10, 11, 12\n*NSET, NSET=FAR\n9, 10, 11, 12\n\
+                 *NSET, NSET=NEAR\n1, 2, 3, 4\n*MATERIAL, NAME=M\n*CONDUCTIVITY\n2.\n\
+                 *SOLID SECTION, ELSET=ALL, MATERIAL=M\n*STEP\n*HEAT TRANSFER, STEADY STATE\n\
+                 {step}*END STEP\n"
+            );
+            deck
+        };
+        let held = "*BOUNDARY\nNEAR, 11, 11, 300.\n";
+        let at_nodes = answer(&bar(&format!("{held}*CFLUX\nFAR, 11, 12.5\n")));
+        for (position, value) in at_nodes.mesh.positions.iter().zip(&at_nodes.temperature) {
+            close(*value, 300.0 + 25.0 * position[0], 1e-9, "heats at nodes");
+        }
+        close(at_nodes.node_in, 50.0, 1e-12, "heat put in at nodes");
+        close(at_nodes.prescribed[0].heat_in, -50.0, 1e-9, "heat at x = 0");
+        let said = display("bar.inp", &at_nodes);
+        assert!(
+            said.contains("heat 12.5 at each of the 4 nodes of FAR: 50.000000 in"),
+            "{said}"
+        );
+        let twice = answer(&bar(&format!("{held}*CFLUX\nFAR, 11, 5.\nFAR, 11, 7.5\n")));
+        assert_eq!(twice.temperature, at_nodes.temperature);
+
+        let half = answer(&bar(&format!("{held}*DFLUX\n2, BF, 100.\n")));
+        close(half.temperature[4], 350.0, 1e-9, "between the bricks");
+        close(half.temperature[8], 375.0, 1e-9, "at the far end");
+        let [heated] = &half.generation[..] else {
+            panic!("one heated group")
+        };
+        assert_eq!(heated.elements, 1);
+        close(heated.volume, 1.0, 1e-12, "heated volume");
+        close(half.prescribed[0].heat_in, -100.0, 1e-9, "heat at x = 0");
+
+        let level = answer(&bar("*BOUNDARY\n7, 11, 11, 300.\n"));
+        for value in &level.temperature {
+            close(*value, 300.0, 1e-9, "one node sets the level");
+        }
+    }
+
     /// The JSON document parses and carries the numbers the text shows.
     #[test]
     fn the_document_is_json_with_the_answer() {
@@ -1574,7 +1779,6 @@ mod tests {
     fn decks_it_cannot_solve_faithfully_are_refused_by_name() {
         let held = "*BOUNDARY\nX0, 11, 11, 300.\nX1, 11, 11, 400.\n";
         let slab = cube(2, 1.0, 2.0, held);
-        let lone = "*BOUNDARY\n1, 11, 11, 300.\n*DFLUX\n1, S1, 5.\n";
         let interior = {
             // A face of the first tetrahedron that is not on the cube's surface.
             let tet = kuhn(2)[0];
@@ -1592,7 +1796,11 @@ mod tests {
         for (deck, reason) in [
             (
                 slab.replace("TYPE=DC3D4", "TYPE=DC3D8"),
-                "only linear tetrahedra",
+                "element 1 has 4 nodes; a DC3D8 has 8",
+            ),
+            (
+                slab.replace("TYPE=DC3D4", "TYPE=DC3D6"),
+                "only tetrahedra (DC3D4, DC3D10, C3D4, C3D10)",
             ),
             (
                 slab.replace("*HEAT TRANSFER, STEADY STATE", "*HEAT TRANSFER\n0.1, 1."),
@@ -1611,24 +1819,33 @@ mod tests {
             ),
             (cube(2, 1.0, 2.0, &interior), "is inside the part"),
             (
-                cube(2, 1.0, 2.0, lone),
-                "no boundary face has all three of its corners prescribed",
+                cube(2, 1.0, 2.0, &format!("{held}*FILM\n1, F5, 20., 5.\n")),
+                "the faces of tetrahedra are 1 to 4",
             ),
             (
                 slab.replace("*SOLID SECTION, ELSET=ALL, MATERIAL=M\n", ""),
                 "is in no *SOLID SECTION",
             ),
             (
-                cube(2, 1.0, 2.0, &format!("{held}*CFLUX\n14, 11, 5.\n")),
-                "*CFLUX",
+                cube(2, 1.0, 2.0, &format!("{held}*CFLUX\n999, 11, 5.\n")),
+                "*CFLUX 999 names node 999, which no element uses",
             ),
             (
                 cube(2, 1.0, 2.0, &format!("{held}*TEMPERATURE\nX0, 300.\n")),
                 "which a heat-transfer step solves for",
             ),
             (
-                cube(2, 1.0, 2.0, &format!("{held}*DFLUX\n1, BF, 5.\n")),
-                "every element has the same one",
+                cube(
+                    2,
+                    1.0,
+                    2.0,
+                    &format!("{held}*DFLUX\nALL, BF, 5.\n1, BF, 6.\n"),
+                ),
+                "element 1 has two different body fluxes",
+            ),
+            (
+                slab.replace("*CONDUCTIVITY\n2", "*CONDUCTIVITY\n-2"),
+                "material M: its conductivity -2 is not above zero",
             ),
             (
                 cube(2, 1.0, 2.0, &format!("{held}*RADIATE\n1, R1, 20., 0.8\n")),
@@ -1636,7 +1853,7 @@ mod tests {
             ),
             (
                 cube(2, 1.0, 2.0, "*DFLUX\nALL, BF, 5.\n"),
-                "could not be found",
+                "neither a prescribed temperature nor a film",
             ),
             (
                 cube(2, 1.0, 2.0, &format!("{held}*BOUNDARY\n1, 11, 11, 310.\n")),

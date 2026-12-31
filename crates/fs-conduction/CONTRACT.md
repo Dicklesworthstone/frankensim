@@ -36,6 +36,29 @@ and [composite wall](https://doc.comsol.com/6.4/doc/com.comsol.help.models.heat.
 descriptions. The square test evaluates the analytical series directly.
 These two checks alone confer no building standard classification.
 
+## Steady conduction on elements of any shape and order (`isoparametric`)
+
+`fs_conduction::isoparametric::IsoparametricHeat` gathers the equations of steady conduction with a
+constant isotropic conductivity in each element (bead `frankensim-h7xrc`). An element is its nodes and
+a rule of `RulePoint`s: every shape function and its reference derivatives at the points of a
+quadrature. The caller gives the rules, so tetrahedra of 4 or 10 nodes and hexahedra of 8 or 20 take
+the same path. `film`, `flux` and `node_heat` add a film to a sink, a flux into a face and heat at a
+node; `solve` prescribes temperatures and returns them all with the heat that enters at each node,
+which at a prescribed node is the reaction of the assembled operator.
+
+It refuses, with the errors of `ConductionError`: a rule that does not fit its nodes, a point where an
+element is flat or inverted, a conductivity that is not above zero, a film coefficient below zero, a
+node in no element, a connected piece with neither a prescribed temperature nor a film, and a linear
+solve whose recomputed residual stays above the caller's limit. The elements are added and the matrix is solved in a fixed
+order on one thread, so the answer is the same to the bit on one machine. Cancellation is polled in
+the assembly and the solve.
+
+No claim: nothing bounds the error of the mesh or of the caller's rules, and a conductivity that depends
+on temperature or direction, radiation, contact and storage have no form here; `solve` has them on
+linear tetrahedra. Tests: the same answer as `solve` on the same linear tetrahedra, with a prescribed
+face, a film, a flux and a source, and the refusals. `heat-deck` in fs-cli tests linear and quadratic
+exact fields on all the shapes.
+
 ## Canonical scalar diffusion operator on P1 tetrahedral FEM (`diffusion`)
 
 `fs_conduction::diffusion` implements the P1 tetrahedral finite-element
