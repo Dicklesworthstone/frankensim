@@ -549,7 +549,8 @@ in the performance. A drum struck with the mouse or a finger is struck exactly
 where it is touched.
 
 One stroke on each piece, half a second, measured with that panel on 26
-December 2026, and the two rides on 28 December. The level is the finer solution's against the live one, at the
+December 2026, the two rides on 28 December and the bongos, struck at the edge,
+on 30 December. The level is the finer solution's against the live one, at the
 place where the live drums are heard:
 
 | Piece | Live: points, clock | Finer: points, clock | All of it | Grid alone | Time step alone | More air shapes alone |
@@ -565,8 +566,8 @@ place where the live drums are heard:
 | Splash | 220, 48 kHz | 400, 96 kHz | −0.2 dB | −1.2 dB | +1.0 dB | |
 | Left kettle | 697, 12 kHz | 1933, 48 kHz | −0.2 dB | −0.2 dB | 0.0 dB | +0.2 dB |
 | Right kettle | 697, 12 kHz | 1933, 48 kHz | −0.3 dB | 0.0 dB | 0.0 dB | −0.2 dB |
-| Macho | 221, 48 kHz | 1049, 144 kHz | +1.5 dB | +1.6 dB | 0.0 dB | 0.0 dB |
-| Hembra | 261, 48 kHz | 1049, 96 kHz | −2.1 dB | −2.1 dB | 0.0 dB | −0.1 dB |
+| Macho | 221, 48 kHz | 1049, 144 kHz | −1.5 dB | −1.4 dB | 0.0 dB | 0.0 dB |
+| Hembra | 221, 48 kHz | 1049, 96 kHz | −0.4 dB | −0.4 dB | 0.0 dB | 0.0 dB |
 
 Level says nothing about pitch or colour. The page's table "How much does the
 live grid change the sound?" gives both, by octave, from
@@ -595,6 +596,14 @@ shows what a coarse grid does:
   18 dB too weak and the one at 2 kHz 6 dB too strong, so played live it
   sounds softer and darker than the finer solution. The coarse grid and the
   long time step each cost it about 2 dB of its level.
+- The larger bongo has as many points as the smaller one, and follows the waves
+  of the air inside it up to 2,400 Hz. Until 30 December it had 261 points and
+  air up to 4,000 Hz. It then took almost as long to solve as it sounds, and
+  played hard on a busy Mac it lost 2 to 33 % of its sound in gaps. Now it
+  loses about as little as the smaller one, 0 to 1 %. Over twelve strokes its
+  octaves lie 2.3 dB from the finer solution on average, where they lay 1.9 dB
+  before, and its pitch 4 cents, where it lay 25. The octave around 1 kHz is
+  3.5 dB too strong and the one around 4 kHz 4.6 dB too weak.
 
 ## Limits
 

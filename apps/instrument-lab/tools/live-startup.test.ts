@@ -80,9 +80,9 @@ test("shared hi-hat retains preparation and schedules pedal commands independent
     lane.sequence(2400, 4800, [{ offset: 0, pedalForceN: 0, transitionSeconds: 0.12 }]);
     assert.deepEqual(messages.slice(1), [
       { type: "pedal", forceN: 0, transitionSeconds: 0.12, frame: 480 },
-      { type: "strike", x: 0.12, y: 0, speed: 2.5, frame: 960 },
+      { type: "strike", x: 0.12, y: 0, speed: 2.5, frame: 960, takeId: undefined, others: undefined, striker: undefined },
       { type: "score", events: [{ frame: 1440, pedalForceN: 80, transitionSeconds: 0.12 },
-        { frame: 1920, x: 0.1, y: 0.02, speed: 3 }] },
+        { frame: 1920, x: 0.1, y: 0.02, speed: 3 }], fromFrame: undefined },
       { type: "sequence", startFrame: 2400, loopFrames: 4800,
         events: [{ offset: 0, pedalForceN: 0, transitionSeconds: 0.12 }] },
     ]);
