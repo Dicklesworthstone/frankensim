@@ -74,7 +74,8 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   scene.add(new T.HemisphereLight(0xe9eefc,0x3a2c22,.42));
   key.castShadow=true;key.shadow.mapSize.set(2048,2048);
   Object.assign(key.shadow.camera,{left:-330,right:330,bottom:-330,top:330,near:300,far:2600});
-  key.shadow.bias=-.0001;key.shadow.normalBias=.35;key.shadow.radius=6;
+  // The edge is drawn with five samples turned at random: any wider and its grain shows where it cuts the lamp's light inside the bell.
+  key.shadow.bias=-.0001;key.shadow.normalBias=.35;key.shadow.radius=2.5;
   const webgl=key.shadow,webgpu=key.shadow.clone();
 
   let fast:T.WebGLRenderer|undefined,native:GPURenderer|undefined,gpu:GPURenderer|undefined,pending:Promise<void>|undefined;
