@@ -972,6 +972,27 @@ pub(super) fn finer_edges(
     Ok(wanted)
 }
 
+/// Whether a loop encloses nothing, because it is a single vertex or walks each of its edges there and
+/// back. On a sphere that is a seam that meets no other edge. No other face has it.
+fn is_idle(lp: &StepBrepLoop) -> bool {
+    lp.edges.iter().all(|one| {
+        let same = lp.edges.iter().filter(|e| e.edge_index == one.edge_index);
+        same.map(|e| if e.forward { 1 } else { -1 }).sum::<i32>() == 0
+    })
+}
+
+fn refusal(face: &StepBrepFace, source_fingerprint: u64, what: &str) -> StepBrepRefusal {
+    StepBrepRefusal::Geometry {
+        source_fingerprint,
+        stage: "round_face",
+        what: format!(
+            "face #{} is a {}, and {what}",
+            face.step_id,
+            face.surface.kind_label()
+        ),
+    }
+}
+
 /// Mesh a trimmed round or spline face between its sampled edges, which it leaves as they are.
 /// Returns the triangles and how far they may be from the surface.
 pub(super) fn mesh_round_face(
@@ -983,22 +1004,17 @@ pub(super) fn mesh_round_face(
     source_fingerprint: u64,
     cx: &Cx<'_>,
 ) -> Result<(Vec<[u32; 3]>, f64), StepBrepRefusal> {
-    let refused = |what: String| StepBrepRefusal::Geometry {
-        source_fingerprint,
-        stage: "round_face",
-        what: format!(
-            "face #{} is a {}, and {what}",
-            face.step_id,
-            face.surface.kind_label()
-        ),
-    };
+    let ball = matches!(face.surface, StepBrepSurface::Sphere { .. });
     let rings: Vec<Vec<u32>> = face
         .loops
         .iter()
+        .filter(|lp| !(ball && is_idle(lp)))
         .map(|lp| assemble_loop_vertices(lp, edge_samples, true))
         .filter(|ring| ring.len() >= 3)
         .collect();
-    let rings = rings.as_slice();
+    if ball && face.loops.iter().all(is_idle) {
+        return mesh_whole_ball(face, positions, limits, source_fingerprint, cx);
+    }
     let ends = |lp: &StepBrepLoop| assemble_loop_vertices(lp, edge_samples, true).len() == 2;
     let open = matches!(
         face.surface,
@@ -1011,6 +1027,89 @@ pub(super) fn mesh_round_face(
         // along the chord. On a closed surface it might be all of it but the sliver.
         return Ok((Vec::new(), 2.0 * EDGE_SHARE * limits.chord_tol_m));
     }
+    mesh_between(
+        face,
+        spline,
+        &rings,
+        positions,
+        limits,
+        source_fingerprint,
+        cx,
+    )
+}
+
+/// Mesh a ball that is one face: its two halves, between the points of a great circle.
+fn mesh_whole_ball(
+    face: &StepBrepFace,
+    positions: &mut Vec<Point3>,
+    limits: StepBrepLimits,
+    source_fingerprint: u64,
+    cx: &Cx<'_>,
+) -> Result<(Vec<[u32; 3]>, f64), StepBrepRefusal> {
+    let StepBrepSurface::Sphere {
+        center,
+        x_dir,
+        y_dir,
+        radius,
+        ..
+    } = face.surface
+    else {
+        return Err(refusal(face, source_fingerprint, "not a ball"));
+    };
+    // Within a tenth of the radius it is still a ball, however wide the tolerance.
+    let limits = StepBrepLimits {
+        chord_tol_m: limits.chord_tol_m.min(0.1 * radius),
+        ..limits
+    };
+    // A chord over the angle a rises by less than a² / 8 of the radius.
+    let rise = EDGE_SHARE * limits.chord_tol_m / radius;
+    let n = (TAU / det::sqrt(8.0 * rise)).ceil() as usize;
+    if n > limits.max_curve_segments {
+        return Err(StepBrepRefusal::Resource {
+            source_fingerprint,
+            stage: "round_face",
+            what: format!(
+                "the ball of face #{} needs {n} segments round it for {} m, more than {}",
+                face.step_id, limits.chord_tol_m, limits.max_curve_segments
+            ),
+        });
+    }
+    let first = positions.len() as u32;
+    for k in 0..n {
+        let (sin, cos) = det::sin_cos(TAU * k as f64 / n as f64);
+        let arm = vec_add(x_dir.scale(radius * cos), y_dir.scale(radius * sin));
+        positions.push(center.offset(arm));
+    }
+    let ring: Vec<u32> = (first..positions.len() as u32).collect();
+    let back: Vec<u32> = ring.iter().rev().copied().collect();
+    let (mut triangles, mut strays) = (Vec::new(), 0.0_f64);
+    for half in [ring, back] {
+        let (made, off) = mesh_between(
+            face,
+            None,
+            &[half],
+            positions,
+            limits,
+            source_fingerprint,
+            cx,
+        )?;
+        triangles.extend(made);
+        strays = strays.max(off);
+    }
+    Ok((triangles, strays))
+}
+
+/// Mesh a face between its loops, given as rings of vertices with the face on their left.
+fn mesh_between(
+    face: &StepBrepFace,
+    spline: Option<&SplineSheet>,
+    rings: &[Vec<u32>],
+    positions: &mut Vec<Point3>,
+    limits: StepBrepLimits,
+    source_fingerprint: u64,
+    cx: &Cx<'_>,
+) -> Result<(Vec<[u32; 3]>, f64), StepBrepRefusal> {
+    let refused = |what: String| refusal(face, source_fingerprint, &what);
     let mut sheet = Sheet::new(face, spline, rings, positions)
         .ok_or_else(|| refused("not meshed as a round face".into()))?;
     let laid = if matches!(sheet.kind, Kind::Sphere) {

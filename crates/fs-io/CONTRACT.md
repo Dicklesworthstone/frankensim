@@ -1025,26 +1025,34 @@ NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane
   stage `spline_pieces`. A corner within 1e-4 of the surface's size of a collapsed
   side is on it, and its distance is charged. A loop that comes to such sides more
   than twice, or a single loop round a closed surface that ends in a point inside
-  the face, refuses at stage `round_face`. Cone
+  the face, refuses at stage `round_face`. On a sphere a loop that is a single
+  vertex, or walks each of its edges there and back, encloses nothing and is left
+  out; a sphere without any other loop is a whole ball. Cone
   angles are read in radians or degrees, whichever the file declares; any other
   angle unit refuses a file with a cone. `step_brep_solids` lists the solids of
   a file, each with its product's name in every place where the assembly puts it
   (`StepPlace`, a turn and a shift in metres; `decode_step_brep` still returns the
   solid where it is drawn). A place comes from `ITEM_DEFINED_TRANSFORMATION`; the
   product structure says which of the two representations is the part, and without
-  one the first is. It refuses mapped items, parts moved by an operator, inner
-  voids, solids of another kind, and an assembly whose places are not clear: a part
+  one the first is. It refuses mapped items that place a part, parts moved by an operator,
+  solids of another kind, and an assembly whose places are not clear: a part
   used without a place, a placement of no part, a solid of two products, a group
-  that contains itself. `tests/step_brep.rs` meshes
-  22 drawn solids of exactly known volume at 0.1 and 0.01 mm, and ten
+  that contains itself. The shells round enclosed cavities (`BREP_WITH_VOIDS`)
+  are meshed into the same soup and look into their cavity, whichever way the file
+  turns them. A cavity of which the first point is not inside the outer shell
+  refuses at stage `voids`; that two cavities, or a cavity and the outer shell,
+  do not cut each other is not checked. `tests/step_brep.rs` meshes
+  28 drawn solids of exactly known volume at 0.1 and 0.01 mm, and ten
   published supplier files (`data/cad-import-corpus`) against their
   makers' own STL meshes. These ten
   are simpler than most files: of 60 drawn at random from the same library
   (Adafruit_CAD_Parts, 27 December 2026), 45 move a part, 37 have rational
   spline faces, and only 13 have neither these nor any other spline face, void
-  or other kind of solid. Of another 60 (30 December), a separate script with the
-  same rules finds the places of all parts in 55; three have mapped items and two
-  have inner voids. Most of the first 60 are circuit boards with dozens of
+  or other kind of solid. Of another 60 drawn at random (30 December),
+  `frankensim part` reads all, each into closed bodies within the stated bound;
+  before spline faces of every kind, cavities and seams without a neighbour were
+  read, it read 34. No published mesh exists to compare those 60 with. Most of the
+  first 60 are circuit boards with dozens of
   solids; of the seven with at most three, six have none of it. The router
   charges the combined tessellation and mesh-to-SDF estimates in metres.
 - **Pure-Rust STEP AP203/AP214/AP242 B-rep export & SDF refit (`export_step_brep`,

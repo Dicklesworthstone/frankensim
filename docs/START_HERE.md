@@ -148,9 +148,9 @@ A STEP file may hold a whole assembly. The answer then names its parts, and `--o
 frankensim part examples/parts/adafruit-1782-mcp9808.step --only "MSOP8_0.65MM" --density "1850 kg/m^3"
 ```
 
-Most free-form (spline) faces are not read yet. A part without them can still be taken out of an assembly that has some.
-An STL file works too. It does not say its unit, so you have to: add `--unit mm`. The same file can take the place of the
-sizes in a heatsink file: write `shape my-part.step` instead of `base` and `fins`.
+If a face or an edge of a file cannot be read, the answer names it by its number there. Parts without such a face can still
+be taken out of the assembly. An STL file works too. It does not say its unit, so you have to: add `--unit mm`. The same
+file can take the place of the sizes in a heatsink file: write `shape my-part.step` instead of `base` and `fins`.
 
 So far the answer is the temperature of the metal. For a chip under it, say where the chip sits and what is in between, by
 thickness and conductivity or by the resistance on a data sheet (`0.4 K/W`), with how far off that may be. The limit then

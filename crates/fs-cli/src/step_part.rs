@@ -53,7 +53,8 @@ pub(crate) fn read(bytes: &[u8], wanted: f64, only: Option<&str>) -> Result<(Sou
 fn lay(bytes: &[u8], wanted: f64, only: Option<&str>, cx: &Cx<'_>) -> Result<(Soup, Laid), String> {
     let limits = |chord_tol_m| StepBrepLimits {
         chord_tol_m,
-        max_curve_segments: 1_024,
+        // The line in which two long coils meet can need some thousands.
+        max_curve_segments: 8_192,
         max_surface_grid: 128,
         ..StepBrepLimits::default()
     };

@@ -1082,6 +1082,7 @@ fn rational_nurbs_surface_and_curve_step_ap242_roundtrip() {
     };
     let solid = StepBrepSolid {
         name: "rational_patch".to_string(),
+        voids: Vec::new(),
         vertices: vec![
             StepBrepVertex {
                 step_id: 1,
@@ -1242,6 +1243,7 @@ impl Drawing {
             vertices: Vec::new(),
             edges: Vec::new(),
             faces: Vec::new(),
+            voids: Vec::new(),
         })
     }
 
@@ -1476,6 +1478,77 @@ fn capsule(r: f64, length: f64) -> (StepBrepSolid, f64) {
     (s.0, PI * r * r * length + 4.0 / 3.0 * PI * r.powi(3))
 }
 
+/// A round bar between two whole circles, written as rational splines. Each has its vertex elsewhere than
+/// where the spline begins, `turns` of the way round it. The upper one runs against its spline.
+fn ringed_bar(r: f64, height: f64, turns: [f64; 2]) -> (StepBrepSolid, f64) {
+    let mut s = Drawing::new();
+    let half = det::sqrt(0.5);
+    let rings = [(0.0, 1.0), (height, -1.0)].map(|(z, way)| {
+        let corner = [
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (-1, 1),
+            (-1, 0),
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+            (1, 0),
+        ];
+        let curve = StepBSplineCurve {
+            degree: 2,
+            control_points: corner
+                .map(|(x, y)| mm([r * f64::from(x), way * r * f64::from(y), z]))
+                .to_vec(),
+            weights: vec![1.0, half, 1.0, half, 1.0, half, 1.0, half, 1.0],
+            knots: vec![
+                0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+            ],
+            closed: true,
+        };
+        let begin = curve.eval(turns[usize::from(way < 0.0)]);
+        s.0.vertices.push(StepBrepVertex {
+            step_id: 0,
+            position: begin,
+        });
+        let vertex = s.0.vertices.len() - 1;
+        let edge = s.edge(vertex, vertex, StepBrepCurve::BSpline(curve));
+        s.0.edges[edge].same_sense = way > 0.0;
+        edge
+    });
+    let [low, high] = rings;
+    let wall = cylinder([0.0; 3], UP, ALONG_X, r);
+    s.face(wall, true, &[&[(low, true)], &[(high, false)]]);
+    s.plane([0.0; 3], [0.0, 0.0, -1.0], &[&[(low, false)]]);
+    s.plane([0.0, 0.0, height], UP, &[&[(high, true)]]);
+    (s.0, PI * r * r * height)
+}
+
+/// A solid with cavities of the shape of others in it.
+fn hollow(
+    (mut solid, mut volume): (StepBrepSolid, f64),
+    cavities: Vec<(StepBrepSolid, f64)>,
+) -> (StepBrepSolid, f64) {
+    for (cavity, gone) in cavities {
+        let (vertices, edges) = (solid.vertices.len(), solid.edges.len());
+        solid.voids.push(solid.faces.len());
+        solid.vertices.extend(cavity.vertices);
+        solid.edges.extend(cavity.edges.into_iter().map(|mut edge| {
+            edge.start_vertex += vertices;
+            edge.end_vertex += vertices;
+            edge
+        }));
+        solid.faces.extend(cavity.faces.into_iter().map(|mut face| {
+            for edge in face.loops.iter_mut().flat_map(|lp| &mut lp.edges) {
+                edge.edge_index += edges;
+            }
+            face
+        }));
+        volume -= gone;
+    }
+    (solid, volume)
+}
+
 /// A ball cut off flat at height `h` above its centre; the lower part is kept.
 fn flat_ball(r: f64, h: f64) -> (StepBrepSolid, f64) {
     let mut s = Drawing::new();
@@ -1484,6 +1557,32 @@ fn flat_ball(r: f64, h: f64) -> (StepBrepSolid, f64) {
     s.plane([0.0, 0.0, h], UP, &[&[(rim, true)]]);
     let gone = r - h;
     let volume = 4.0 / 3.0 * PI * r.powi(3) - PI * gone * gone * (3.0 * r - gone) / 3.0;
+    (s.0, volume)
+}
+
+/// A ball with a seam from pole to pole that meets no other edge: whole, or cut off flat at a height
+/// above its centre.
+fn seamed_ball(r: f64, cut: Option<f64>) -> (StepBrepSolid, f64) {
+    let (mut solid, mut volume) = (Drawing::new().0, 4.0 / 3.0 * PI * r.powi(3));
+    if let Some(h) = cut {
+        (solid, volume) = flat_ball(r, h);
+    }
+    let mut s = Drawing(solid);
+    let (one, other) = (s.vertex([-r, 0.0, 0.0]), s.vertex([r, 0.0, 0.0]));
+    let seam = s.arc(one, other, [0.0; 3], [0.0, -1.0, 0.0]);
+    let there_and_back = [(seam, true), (seam, false)];
+    if cut.is_none() {
+        s.face(sphere([0.0; 3], ALONG_X, UP, r), true, &[&there_and_back]);
+    } else {
+        let rim = s.0.faces[0].loops[0].clone();
+        s.face(sphere([0.0; 3], ALONG_X, UP, r), true, &[&there_and_back]);
+        let mut face = s.0.faces.pop().unwrap();
+        face.loops.push(StepBrepLoop {
+            is_explicit_outer: false,
+            ..rim
+        });
+        s.0.faces[0] = face;
+    }
     (s.0, volume)
 }
 
@@ -2114,6 +2213,7 @@ fn round_faces_hold_the_exact_volume_within_the_stated_bound() {
         ("ball cut above its centre", flat_ball(10.0, 6.0), ball),
         ("half ball", flat_ball(10.0, 0.0), ball),
         ("small cap of a ball", flat_ball(10.0, -7.0), ball),
+        ("cut ball, seam apart", seamed_ball(10.0, Some(6.0)), ball),
         ("bead", bead(10.0, 3.0), [1, 2, 1]),
         ("drilled block", drilled(Hole::Rings), ball),
         ("drilled block in halves", drilled(Hole::Halves), ball),
@@ -2137,6 +2237,16 @@ fn round_faces_hold_the_exact_volume_within_the_stated_bound() {
             ball,
         ),
         ("the same with a sliver", quarter_bar(8.0, 12.0, true), ball),
+        (
+            "bar between rings",
+            ringed_bar(8.0, 12.0, [0.3, 0.71]),
+            ball,
+        ),
+        (
+            "the same, half round",
+            ringed_bar(8.0, 12.0, [0.5, 0.5]),
+            ball,
+        ),
     ];
     with_cx(&CancelGate::new(), |cx| {
         for (name, (solid, volume), betti) in &shapes {
@@ -2144,6 +2254,37 @@ fn round_faces_hold_the_exact_volume_within_the_stated_bound() {
             for chord_tol_m in [1e-4, 1e-5] {
                 let facts = (*volume, *betti);
                 assert_within_its_bound(name, &bytes, facts, no_spline, chord_tol_m, cx);
+            }
+        }
+    });
+}
+
+/// G0: a ball that is one face. Its loop is a seam walked there and back, or a single vertex.
+#[test]
+fn a_whole_ball_is_meshed_whichever_way_its_file_closes_it() {
+    with_cx(&CancelGate::new(), |cx| {
+        // The last one is smaller than the coarser tolerance.
+        for r in [10.0, 0.05] {
+            let (solid, volume) = seamed_ball(r, None);
+            let seam = step_file(&solid, cx);
+            let mut document = parse_step(&seam).unwrap().into_document();
+            let is = |instance: &StepInstance, name: &str| instance.components[0].name == name;
+            let vertex = document.instances.iter().find(|i| is(i, "VERTEX_POINT"));
+            let vertex = vertex.unwrap().id;
+            let ring = document.instances.iter_mut().find(|i| is(i, "EDGE_LOOP"));
+            ring.unwrap().components[0] = entity(
+                "VERTEX_LOOP",
+                vec![
+                    StepValue::String(String::new()),
+                    StepValue::Reference(vertex),
+                ],
+            );
+            let one_vertex = write_step(&document).unwrap();
+            for (name, bytes) in [("seam", &seam), ("vertex", &one_vertex)] {
+                for chord_tol_m in [1e-4, 1e-5] {
+                    let facts = (volume, [1, 0, 1]);
+                    assert_within_its_bound(name, bytes, facts, no_spline, chord_tol_m, cx);
+                }
             }
         }
     });
@@ -2187,6 +2328,57 @@ fn a_spline_face_whose_edges_lie_beside_it_is_refused_by_its_number() {
         assert!(
             what.contains("face #") && what.contains("beside it"),
             "{what}"
+        );
+    });
+}
+
+/// G0: two cavities take their exact volumes out of a solid, whichever way their faces look in the
+/// file. One that is not inside its solid is refused.
+#[test]
+fn enclosed_cavities_are_taken_out_of_their_solid() {
+    let block = || rounded_box([40.0, 30.0, 20.0], 3.0);
+    // A ring round a capsule.
+    let two = vec![capsule(3.0, 5.0), bead(8.0, 4.0)];
+    let (drawing, volume) = hollow(block(), two);
+    with_cx(&CancelGate::new(), |cx| {
+        let bytes = step_file(&drawing, cx);
+        let text = String::from_utf8(bytes).unwrap();
+        assert_eq!(text.matches("=BREP_WITH_VOIDS(").count(), 1);
+        let shells: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("=ORIENTED_CLOSED_SHELL("))
+            .collect();
+        assert_eq!(shells.len(), 2);
+        let turned = shells.iter().fold(text.clone(), |text, line| {
+            text.replace(line, &line.replace(".F.", ".T."))
+        });
+        assert_ne!(text, turned);
+        for file in [&text, &turned] {
+            let solids = step_brep_solids(&parse_step(file.as_bytes()).unwrap()).unwrap();
+            assert_eq!(solids.len(), 1);
+            for chord_tol_m in [1e-4, 1e-5] {
+                let facts = (volume, [3, 2, 3]);
+                assert_within_its_bound(
+                    "hollow block",
+                    file.as_bytes(),
+                    facts,
+                    no_spline,
+                    chord_tol_m,
+                    cx,
+                );
+            }
+        }
+        // Read and written again, it is the same solid.
+        let (decoded, _) = mesh_solid(text.as_bytes(), None, 1e-4, cx).unwrap();
+        assert_eq!(decoded.solid.voids, drawing.voids);
+        let (again, _) = mesh_solid(&step_file(&decoded.solid, cx), None, 1e-4, cx).unwrap();
+        assert_eq!(again.solid.voids, drawing.voids);
+
+        let (outside, _) = hollow(flat_ball(2.0, 1.0), vec![capsule(3.0, 5.0)]);
+        let refusal = mesh_solid(&step_file(&outside, cx), None, 1e-4, cx).unwrap_err();
+        assert!(
+            refusal.to_string().contains("not inside its solid"),
+            "{refusal}"
         );
     });
 }
@@ -2332,6 +2524,22 @@ fn another_kind_of_solid_and_a_placement_operator_are_refused() {
                 id: next,
                 components: vec![entity(added, parameters)],
             });
+            if added == "MAPPED_ITEM" {
+                // Held by no representation, it stands nowhere.
+                let bytes = write_step(&document).unwrap();
+                let solids = step_brep_solids(&parse_step(&bytes).unwrap()).unwrap();
+                assert_eq!(solids.len(), 1);
+                for component in document
+                    .instances
+                    .iter_mut()
+                    .flat_map(|inst| &mut inst.components)
+                    .filter(|c| c.name == "ADVANCED_BREP_SHAPE_REPRESENTATION")
+                {
+                    if let StepValue::Aggregate(items) = &mut component.parameters[1] {
+                        items.push(StepValue::Reference(next));
+                    }
+                }
+            }
             let bytes = write_step(&document).unwrap();
             let refusal = step_brep_solids(&parse_step(&bytes).unwrap()).unwrap_err();
             assert!(refusal.to_string().contains(said), "{refusal}");

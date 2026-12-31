@@ -44,7 +44,10 @@ use fs_exec::{Cx, ExecMode};
 use fs_geom::router::{ConverterSpec, ErrorModel};
 use fs_geom::{Aabb, Chart, Point3, Vec3};
 use fs_math::det;
-use fs_rep_mesh::{Bvh, DcOptions, HalfEdgeMesh, Soup, dual_contour, repair, triangulate_polygon};
+use fs_rep_mesh::{
+    Bvh, DcOptions, HalfEdgeMesh, Soup, dual_contour, repair, signed_enclosed_volume,
+    triangulate_polygon, winding_exact,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::f64::consts::{PI, TAU};
 use std::fmt::Write as _;
@@ -71,7 +74,7 @@ const HARD_MAX_BREP_EDGES: usize = 600_000;
 const HARD_MAX_BREP_VERTICES: usize = 600_000;
 const HARD_MAX_BREP_CONTROL_POINTS: usize = 1_000_000;
 const HARD_MAX_BREP_TRIANGLES: usize = 1_000_000;
-const HARD_MAX_CURVE_SEGMENTS: usize = 1_024;
+const HARD_MAX_CURVE_SEGMENTS: usize = 8_192;
 const HARD_MAX_SURFACE_GRID: usize = 128;
 
 // ---------------------------------------------------------------------------
@@ -1093,7 +1096,7 @@ pub struct StepBrepFace {
     pub loops: Vec<StepBrepLoop>,
 }
 
-/// Pure-Rust representation of a closed STEP `MANIFOLD_SOLID_BREP` in SI metres.
+/// Pure-Rust representation of a closed STEP `MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS` in SI metres.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepBrepSolid {
     /// Product/solid name.
@@ -1102,8 +1105,11 @@ pub struct StepBrepSolid {
     pub vertices: Vec<StepBrepVertex>,
     /// Unique topological edges.
     pub edges: Vec<StepBrepEdge>,
-    /// Trimmed faces forming the closed shell.
+    /// Trimmed faces forming the closed shell, then those round each enclosed cavity.
     pub faces: Vec<StepBrepFace>,
+    /// Where the faces of each cavity begin among `faces`, in order. They look out of the cavity, like
+    /// those of a solid of its shape.
+    pub voids: Vec<usize>,
 }
 
 /// Receipt emitted alongside a decoded native STEP `ADVANCED_BREP`.
@@ -1115,9 +1121,9 @@ pub struct StepBrepDecodeReceipt {
     pub profile: StepBrepProfile,
     /// Original length unit declared in STEP before conversion to SI metres.
     pub source_unit: StepLengthUnit,
-    /// Selected `MANIFOLD_SOLID_BREP` Part-21 instance ID.
+    /// Selected `MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS` Part-21 instance ID.
     pub solid_step_id: u64,
-    /// Selected `CLOSED_SHELL` Part-21 instance ID.
+    /// Part-21 instance ID of the outer `CLOSED_SHELL`.
     pub shell_step_id: u64,
     /// Counts of vertices, unique edges, and faces.
     pub vertex_count: usize,
@@ -1142,9 +1148,9 @@ pub struct DecodedStepBrep {
 // Section 3: Native STEP AP203/AP214/AP242 ADVANCED_BREP Decoder
 // ---------------------------------------------------------------------------
 
-/// Decode a STEP `MANIFOLD_SOLID_BREP` from a parsed Part-21 document into SI metres.
+/// Decode a STEP `MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS` from a parsed Part-21 document into SI metres.
 ///
-/// If `solid_id` is `None`, selects the first `MANIFOLD_SOLID_BREP` (ordered deterministically
+/// If `solid_id` is `None`, selects the first of them (ordered deterministically
 /// by Part-21 instance ID, preferring solids referenced by `ADVANCED_BREP_SHAPE_REPRESENTATION`).
 ///
 /// # Errors
@@ -1181,23 +1187,49 @@ pub fn decode_step_brep(
     let angle_scale = detect_angle_scale(&by_id, context_id);
 
     let solid_inst = get_inst(&by_id, target_solid_id, "solid", source_fingerprint)?;
-    let solid_ent = find_component(solid_inst, "MANIFOLD_SOLID_BREP", "solid", source_fingerprint)?;
-    let solid_name = match solid_ent.parameters.first() {
+    let hollow = component(solid_inst, "BREP_WITH_VOIDS");
+    let solid_is: &[StepValue] = match hollow {
+        Some(parameters) => parameters,
+        None => &find_component(solid_inst, "MANIFOLD_SOLID_BREP", "solid", source_fingerprint)?.parameters,
+    };
+    let solid_name = match solid_is.first() {
         Some(StepValue::String(s)) if !s.is_empty() => s.clone(),
         _ => format!("solid_{target_solid_id}"),
     };
-    let shell_id = expect_ref(&solid_ent.parameters, 1, target_solid_id, "solid.outer", source_fingerprint)?;
+    let shell_id = expect_ref(solid_is, 1, target_solid_id, "solid.outer", source_fingerprint)?;
+    // Each shell, and whether its faces have to be turned round to look out of what it encloses. Round
+    // a cavity the solid uses them backwards, which is what the orientation .F. says.
+    let mut shells = vec![(shell_id, false)];
+    if hollow.is_some() {
+        for void in expect_ref_list(solid_is, 2, target_solid_id, "solid.voids", source_fingerprint)? {
+            let inst = get_inst(&by_id, void, "solid.voids", source_fingerprint)?;
+            shells.push(match component(inst, "ORIENTED_CLOSED_SHELL") {
+                Some(shell) => (
+                    expect_ref(shell, 2, void, "oriented_closed_shell.closed_shell_element", source_fingerprint)?,
+                    expect_bool(shell, 3, void, "oriented_closed_shell.orientation", source_fingerprint)?,
+                ),
+                None => (void, true),
+            });
+        }
+    }
 
-    let shell_inst = get_inst(&by_id, shell_id, "closed_shell", source_fingerprint)?;
-    let shell_ent = find_component(shell_inst, "CLOSED_SHELL", "closed_shell", source_fingerprint)?;
-    let face_refs = expect_ref_list(&shell_ent.parameters, 1, shell_id, "closed_shell.cfs_faces", source_fingerprint)?;
-    if face_refs.is_empty() {
-        return Err(StepBrepRefusal::Entity {
-            source_fingerprint,
-            instance_id: shell_id,
-            relationship: "closed_shell.cfs_faces",
-            what: "CLOSED_SHELL has zero faces".to_string(),
-        });
+    let (mut face_refs, mut voids) = (Vec::new(), Vec::new());
+    for (shell_id, turned) in shells {
+        let shell_inst = get_inst(&by_id, shell_id, "closed_shell", source_fingerprint)?;
+        let shell_ent = find_component(shell_inst, "CLOSED_SHELL", "closed_shell", source_fingerprint)?;
+        let refs = expect_ref_list(&shell_ent.parameters, 1, shell_id, "closed_shell.cfs_faces", source_fingerprint)?;
+        if refs.is_empty() {
+            return Err(StepBrepRefusal::Entity {
+                source_fingerprint,
+                instance_id: shell_id,
+                relationship: "closed_shell.cfs_faces",
+                what: "CLOSED_SHELL has zero faces".to_string(),
+            });
+        }
+        if !face_refs.is_empty() {
+            voids.push(face_refs.len());
+        }
+        face_refs.extend(refs.into_iter().map(|id| (id, turned)));
     }
     if face_refs.len() > limits.max_faces {
         return Err(StepBrepRefusal::Resource {
@@ -1226,11 +1258,17 @@ pub fn decode_step_brep(
 
     let mut faces = Vec::with_capacity(face_refs.len());
     let mut face_counts_by_kind: BTreeMap<String, usize> = BTreeMap::new();
-    for (fi, &fid) in face_refs.iter().enumerate() {
+    for (fi, &(fid, turned)) in face_refs.iter().enumerate() {
         if fi.is_multiple_of(POLL_STRIDE) {
             check_cx(cx, "decode_faces")?;
         }
-        let face = decoder.decode_face(fid, cx)?;
+        let mut face = decoder.decode_face(fid, cx)?;
+        if turned {
+            face.same_sense = !face.same_sense;
+            for lp in &mut face.loops {
+                lp.orientation = !lp.orientation;
+            }
+        }
         *face_counts_by_kind
             .entry(face.surface.kind_label().to_string())
             .or_insert(0) += 1;
@@ -1255,12 +1293,18 @@ pub fn decode_step_brep(
             vertices: decoder.vertices,
             edges: decoder.edges,
             faces,
+            voids,
         },
         receipt,
     })
 }
 
-/// Solids that a file may hold beside a `MANIFOLD_SOLID_BREP`.
+/// Whether an instance is a solid that [`decode_step_brep`] reads.
+fn is_solid(inst: &StepInstance) -> bool {
+    component(inst, "MANIFOLD_SOLID_BREP").is_some() || component(inst, "BREP_WITH_VOIDS").is_some()
+}
+
+/// Solids that a file may hold beside those.
 const OTHER_SOLIDS: [&str; 8] = [
     "FACETED_BREP",
     "TESSELLATED_SOLID",
@@ -1351,7 +1395,7 @@ impl StepPlace {
 /// A solid of a file at one of the places where the file puts it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepPlacedSolid {
-    /// The `MANIFOLD_SOLID_BREP`, for [`decode_step_brep`].
+    /// The `MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS`, for [`decode_step_brep`].
     pub solid_step_id: u64,
     /// The name of its product. Empty where the file gives none.
     pub product: String,
@@ -1514,12 +1558,12 @@ impl Places<'_> {
     }
 }
 
-/// Every `MANIFOLD_SOLID_BREP` of a file in each of its places, ordered by its ID. A solid of a product that an assembly
+/// Every solid of a file, hollow or not, in each of its places, ordered by its ID. A solid of a product that an assembly
 /// uses five times comes five times.
 ///
 /// # Errors
-/// Returns [`StepBrepRefusal`] for a file without such a solid, for a solid with inner voids or of
-/// another kind, which would be missing from the list, and for a place that is not clear: a part would
+/// Returns [`StepBrepRefusal`] for a file without a solid, for a solid of another
+/// kind, which would be missing from the list, and for a place that is not clear: a part would
 /// stand elsewhere or be missing.
 #[allow(clippy::too_many_lines)] // The product structure is read once, from top to bottom.
 pub fn step_brep_solids(parsed: &ParsedStep) -> Result<Vec<StepPlacedSolid>, StepBrepRefusal> {
@@ -1535,13 +1579,20 @@ pub fn step_brep_solids(parsed: &ParsedStep) -> Result<Vec<StepPlacedSolid>, Ste
         space: BTreeMap::new(),
     };
     let mut solids = BTreeSet::new();
+    // A mapped item that no representation holds, only a style, places nothing.
+    let held: BTreeSet<u64> = by_id
+        .values()
+        .filter_map(|inst| representation(inst))
+        .flat_map(|(items, _)| items)
+        .filter_map(|item| match item {
+            StepValue::Reference(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
     // The part that an assembly uses, by the instance that says so.
     let mut uses: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
     for (&id, inst) in &by_id {
-        if component(inst, "BREP_WITH_VOIDS").is_some() {
-            return Err(places.refused(id, "a solid with inner voids is not read yet"));
-        }
-        if component(inst, "MAPPED_ITEM").is_some() {
+        if component(inst, "MAPPED_ITEM").is_some() && held.contains(&id) {
             return Err(
                 places.refused(id, "a part that is placed as a mapped item is not read yet")
             );
@@ -1557,7 +1608,7 @@ pub fn step_brep_solids(parsed: &ParsedStep) -> Result<Vec<StepPlacedSolid>, Ste
                 return Err(places.refused(id, &format!("a solid of kind {kind} is not read here")));
             }
         }
-        if component(inst, "MANIFOLD_SOLID_BREP").is_some() {
+        if is_solid(inst) {
             solids.insert(id);
         }
         if representation(inst).is_some() {
@@ -1810,11 +1861,7 @@ fn find_manifold_solid_and_context(
             if let Some(StepValue::Aggregate(items)) = ent.parameters.get(1) {
                 for item in items {
                     if let StepValue::Reference(item_id) = item
-                        && let Some(target) = by_id.get(item_id)
-                        && target
-                            .components
-                            .iter()
-                            .any(|c| c.name.eq_ignore_ascii_case("MANIFOLD_SOLID_BREP"))
+                        && by_id.get(item_id).is_some_and(|&target| is_solid(target))
                     {
                         rep_context_by_solid.entry(*item_id).or_insert(*ctx_id);
                     }
@@ -1833,7 +1880,9 @@ fn find_manifold_solid_and_context(
 
     if let Some(requested) = solid_id {
         let inst = get_inst(by_id, requested, "solid", source_fingerprint)?;
-        let _ = find_component(inst, "MANIFOLD_SOLID_BREP", "solid", source_fingerprint)?;
+        if !is_solid(inst) {
+            find_component(inst, "MANIFOLD_SOLID_BREP", "solid", source_fingerprint)?;
+        }
         let ctx = rep_context_by_solid.get(&requested).copied().or(fallback_context);
         return Ok((requested, ctx));
     }
@@ -1842,11 +1891,7 @@ fn find_manifold_solid_and_context(
         return Ok((sid, Some(ctx)));
     }
     for (&id, inst) in by_id {
-        if inst
-            .components
-            .iter()
-            .any(|c| c.name.eq_ignore_ascii_case("MANIFOLD_SOLID_BREP"))
-        {
+        if is_solid(inst) {
             return Ok((id, fallback_context));
         }
     }
@@ -3575,6 +3620,48 @@ fn mesh_faces(
     }))
 }
 
+/// Turn the triangles round each cavity to look into it. That it is one says the list it stands in, so
+/// a file whose faces look the wrong way there is read right too.
+fn turn_voids(
+    solid: &StepBrepSolid,
+    positions: &[Point3],
+    triangles: &mut [[u32; 3]],
+    face_ids: &[usize],
+    source_fingerprint: u64,
+    cx: &Cx<'_>,
+) -> Result<(), StepBrepRefusal> {
+    let Some(&first) = solid.voids.first() else {
+        return Ok(());
+    };
+    let start = |face: usize| face_ids.partition_point(|&id| id < face);
+    let outer = Soup {
+        positions: positions.to_vec(),
+        triangles: triangles[..start(first)].to_vec(),
+    };
+    for (n, &face) in solid.voids.iter().enumerate() {
+        check_cx(cx, "voids")?;
+        let end = solid.voids.get(n + 1).map_or(face_ids.len(), |&next| start(next));
+        let shell = &mut triangles[start(face)..end];
+        let within = |t: &[u32; 3]| winding_exact(&outer, positions[t[0] as usize]).abs() > 0.5;
+        if !shell.first().is_some_and(within) {
+            return Err(StepBrepRefusal::Geometry {
+                source_fingerprint,
+                stage: "voids",
+                what: format!(
+                    "the cavity with face #{} is not inside its solid",
+                    solid.faces[face].step_id
+                ),
+            });
+        }
+        if signed_enclosed_volume(positions, shell) > 0.0 {
+            for triangle in shell {
+                triangle.swap(1, 2);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Crack-free adaptive tessellation of a decoded STEP `ADVANCED_BREP` solid.
 ///
 /// Every unique `EDGE_CURVE` is sampled once into a shared vertex pool so adjacent
@@ -3610,7 +3697,7 @@ pub fn tessellate_step_brep(
     let mut parts = vec![1_usize; solid.edges.len()];
     let MeshedFaces {
         positions,
-        triangles,
+        mut triangles,
         face_ids,
         max_dev_m,
     } = loop {
@@ -3642,6 +3729,7 @@ pub fn tessellate_step_brep(
             what: "STEP B-rep tessellation produced zero triangles".to_string(),
         });
     }
+    turn_voids(solid, &positions, &mut triangles, &face_ids, source_fingerprint, cx)?;
 
     // Compact any unused vertices deterministically.
     let (compact_pos, compact_tris) = compact_mesh(&positions, &triangles);
@@ -3903,6 +3991,11 @@ fn sample_edge_curve(
             let (start, end) = if edge.same_sense { (t0, t1) } else { (t1, t0) };
             let offset = p_start.delta_from(bs.eval(start)).norm()
                 .max(p_end.delta_from(bs.eval(end)).norm());
+            let chord = curvature / (8.0 * (n * n) as f64) + kink / (4.0 * n as f64);
+            if closed_loop && spline_segments == 0 && offset + chord > limits.chord_tol_m {
+                let vertex = (v_start, p_start);
+                return round_from_its_vertex(bs, edge, vertex, n, chord, positions, cx);
+            }
             let mut verts = Vec::with_capacity(n + 1);
             verts.push(v_start);
             for k in 1..n {
@@ -3920,10 +4013,80 @@ fn sample_edge_curve(
                 verts.push(id);
             }
             verts.push(v_end);
-            let chord = curvature / (8.0 * (n * n) as f64) + kink / (4.0 * n as f64);
             Ok((verts, (offset + chord).next_up()))
         }
     }
+}
+
+/// The samples of a closed spline edge whose one vertex lies elsewhere than where the curve begins. They go
+/// round from the vertex. One stands where the curve begins, so that no chord, which costs at most `chord`,
+/// goes over that joint.
+fn round_from_its_vertex(
+    bs: &StepBSplineCurve,
+    edge: &StepBrepEdge,
+    (vertex, p): (u32, Point3),
+    n: usize,
+    chord: f64,
+    positions: &mut Vec<Point3>,
+    cx: &Cx<'_>,
+) -> Result<(Vec<u32>, f64), StepBrepRefusal> {
+    let (t0, t1) = bs.domain();
+    let whole = t1 - t0;
+    let far = |share: f64| bs.eval(t0 + whole * share).delta_from(p).norm();
+    // Where the vertex is: the nearest of many samples, then thirds between its neighbours.
+    let tries = 8 * bs.control_points.len();
+    let (mut nearest, mut least) = (0, f64::INFINITY);
+    for k in 0..=tries {
+        if k.is_multiple_of(POLL_STRIDE) {
+            check_cx(cx, "spline_edge_samples")?;
+        }
+        let distance = far(k as f64 / tries as f64);
+        if distance < least {
+            (nearest, least) = (k, distance);
+        }
+    }
+    let (mut low, mut high) = (
+        nearest.saturating_sub(1) as f64 / tries as f64,
+        (nearest + 1).min(tries) as f64 / tries as f64,
+    );
+    for _ in 0..80 {
+        let third = (high - low) / 3.0;
+        if far(low + third) < far(high - third) {
+            high -= third;
+        } else {
+            low += third;
+        }
+    }
+    let from = 0.5 * (low + high);
+
+    // How far round from the vertex each sample is, as a share of the whole.
+    let joint = if edge.same_sense { 1.0 - from } else { from };
+    let mut shares: Vec<f64> = (1..n)
+        .map(|k| k as f64 / n as f64)
+        .filter(|share| (share - joint).abs() > 1e-3 / n as f64)
+        .collect();
+    if joint > 0.0 && joint < 1.0 {
+        shares.push(joint);
+    }
+    shares.sort_by(f64::total_cmp);
+    let mut verts = vec![vertex];
+    for (k, share) in shares.into_iter().enumerate() {
+        if k.is_multiple_of(POLL_STRIDE) {
+            check_cx(cx, "spline_edge_samples")?;
+        }
+        let over = if share > joint { 1.0 } else { 0.0 };
+        let at = if edge.same_sense {
+            from + share - over
+        } else {
+            from - share + over
+        };
+        verts.push(positions.len() as u32);
+        positions.push(bs.eval(t0 + whole * at));
+    }
+    verts.push(vertex);
+    // Beside the joint a chord can be longer by the thousandth above.
+    let gap = bs.eval(t0).delta_from(bs.eval(t1)).norm();
+    Ok((verts, (far(from) + gap + 1.01 * chord).next_up()))
 }
 
 // Triangulate the straight outline first. Projecting dozens of collinear
@@ -5076,6 +5239,27 @@ pub fn export_step_brep(
         face_step_ids.push(StepValue::Reference(af_id));
     }
 
+    let mut voids = Vec::new();
+    for &first in solid.voids.iter().rev() {
+        let faces = face_step_ids.split_off(first.min(face_step_ids.len()));
+        let shell = b.push_simple(
+            "CLOSED_SHELL",
+            vec![
+                StepValue::String(String::new()),
+                StepValue::Aggregate(faces),
+            ],
+        );
+        let turned = b.push_simple(
+            "ORIENTED_CLOSED_SHELL",
+            vec![
+                StepValue::String(String::new()),
+                StepValue::Derived,
+                StepValue::Reference(shell),
+                step_bool(false),
+            ],
+        );
+        voids.insert(0, StepValue::Reference(turned));
+    }
     let shell_id = b.push_simple(
         "CLOSED_SHELL",
         vec![
@@ -5083,13 +5267,17 @@ pub fn export_step_brep(
             StepValue::Aggregate(face_step_ids),
         ],
     );
-    let solid_id = b.push_simple(
-        "MANIFOLD_SOLID_BREP",
-        vec![
-            StepValue::String(solid.name.clone()),
-            StepValue::Reference(shell_id),
-        ],
-    );
+    let mut solid_is = vec![
+        StepValue::String(solid.name.clone()),
+        StepValue::Reference(shell_id),
+    ];
+    let kind = if voids.is_empty() {
+        "MANIFOLD_SOLID_BREP"
+    } else {
+        solid_is.push(StepValue::Aggregate(voids));
+        "BREP_WITH_VOIDS"
+    };
+    let solid_id = b.push_simple(kind, solid_is);
     let absr_id = b.push_simple(
         "ADVANCED_BREP_SHAPE_REPRESENTATION",
         vec![
@@ -6632,6 +6820,7 @@ fn fit_six_patch_nurbs_brep(
         vertices,
         edges,
         faces,
+        voids: Vec::new(),
     })
 }
 
@@ -6818,6 +7007,7 @@ pub fn soup_to_planar_step_brep(
         vertices,
         edges,
         faces,
+        voids: Vec::new(),
     })
 }
 
