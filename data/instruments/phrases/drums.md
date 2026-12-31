@@ -497,6 +497,19 @@ the snare wires, or everything at once. Both results can be heard at one
 gain. A bongo's enclosed air sets that drum's time step, so its comparisons
 run at twice its own clock.
 
+"Listen from above" moves the microphone of each kettledrum and bongo to a
+place straight above the middle of its head, at the same distance as before.
+Nothing else changes, and the drums are solved again. A mode of the head whose
+parts swing against each other, left against right for instance, sends nothing
+straight up: the parts cancel there. A kettledrum's note is made of such
+modes. One stroke on the left kettle, over 0.6 s from 60 ms after the stroke:
+in front its strongest tones are 170 Hz at 68 dB and 111 Hz at 64 dB; from
+above neither is among the seven strongest, and the loudest left is 396 Hz at
+53 dB. The small bongo's main tone, where the whole head moves as one, goes from
+57 to 60 dB, and its second one, near 715 Hz, falls from 56 to 33 dB. No room
+is added to the drums played live; in a real one the walls send back some of
+what is missing.
+
 Every piece is solved in a thread of its own, about 21 milliseconds ahead of
 the speakers. It writes its samples into memory that the browser's sound
 thread reads, so drawing the picture cannot hold the sound up. A browser that

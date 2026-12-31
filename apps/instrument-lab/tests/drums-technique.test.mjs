@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {decodeMidiExpression} from "../src/live/midiInput.ts";
 import {readFileSync} from "node:fs";
-import {Bearing,driveOf,effort,flankingPads,headTensions,kettleRange,kitSettings,restingHand,strainerOf,restPosition,secondPad,StrokeClock,strayed,technique,threeFingers} from "../src/drums/technique.ts";
+import {Bearing,driveOf,effort,flankingPads,headTensions,heardFromAbove,kettleRange,kitSettings,restingHand,strainerOf,restPosition,secondPad,StrokeClock,strayed,technique,threeFingers} from "../src/drums/technique.ts";
 import {stickFactor} from "../src/midi/drums.ts";
 import {compareHeads,compareLoads,mismatch} from "../src/drums/tone.ts";
 import {alongWire,surfaceMap,wireRow} from "../src/drums/surface.ts";
@@ -78,6 +78,31 @@ test("only the damper changes in a whole-hand comparison",()=>{
   assert.equal(compareHeads([a],b),a);
   for(const changed of [{gold:true},{atmosphere:2},{setting:50}])
     assert.equal(compareHeads([a],{...b,...changed}),undefined);
+});
+
+test("from straight above, a drum is heard at the same distance and nothing else on its card changes",()=>{
+  for(const name of ["bongo-macho","bongo-hembra","kettle-73cm-a2","kettle-73cm-d3"])for(const metal of ["",".gold-14k"]){
+    const card=readFileSync(new URL(`../../../data/instruments/descriptions/drums/${name}${metal}.tsv`,import.meta.url),"utf8");
+    const a=card.split("\n"),b=heardFromAbove(card).split("\n"),changed=a.flatMap((row,i)=>row===b[i]?[]:[i]);
+    assert.equal(a.length,b.length);
+    assert.equal(changed.length,1,name+metal);
+    const [was,is]=[a,b].map(rows=>rows[changed[0]].split("\t")),place=row=>row[1].split(",").map(Number);
+    assert.equal(was[0],"receiver");
+    assert.deepEqual(is.toSpliced(1,1),was.toSpliced(1,1));
+    assert.deepEqual(place(is).slice(0,2),[0,0]);
+    assert.ok(Math.hypot(place(was)[0],place(was)[1])>.2,"the card's own listener stands to one side");
+    assert.ok(Math.abs(place(is)[2]-Math.hypot(...place(was)))<1e-4);
+    assert.throws(()=>heardFromAbove(card.replace(/^receiver/m,"# receiver")),/no listener/);
+  }
+});
+
+test("only the listening place changes in a comparison from above",()=>{
+  const front={gold:false,atmosphere:1,wholeHand:true,setting:0,above:false},over={...front,above:true},past=[front];
+  assert.equal(compareHeads(past,over),front);
+  assert.equal(compareHeads(past,over),front);
+  assert.equal(compareHeads(past,front),over);
+  for(const changed of [{gold:true},{atmosphere:2},{setting:50},{wholeHand:false}])
+    assert.equal(compareHeads([front],{...over,...changed}),undefined);
 });
 
 test("retuning changes only the chosen kettle’s tension and respects the material",()=>{

@@ -109,6 +109,13 @@ export function fingersOnly(deck:string,small:boolean){
     ["pad.contact",[hand.contact.join(","),hand.law]],
   ]));
 }
+/** The same drum heard from straight above the middle of its head, as far away as the card's own listener.
+ * Only the direction changes. */
+export function heardFromAbove(deck:string){
+  const row=/^receiver\t([^\t]+)\tm\t/m,at=deck.match(row)?.[1]!.split(",").map(Number);
+  if(at?.length!==3||!at.every(Number.isFinite))throw Error("The vessel has no listener.");
+  return deck.replace(row,`receiver\t0,0,${Math.hypot(...at).toFixed(4)}\tm\t`);
+}
 function padRows(deck:string,changes:Map<string,string[]>){
   const rows=deck.split("\n").map(line=>{
     const fields=line.split("\t"),key=fields[0]!,patch=changes.get(key);

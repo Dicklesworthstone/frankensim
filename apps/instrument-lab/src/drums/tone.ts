@@ -38,13 +38,13 @@ export function compareLoads<T>(past:T[],now:T,read:(t:T)=>number|undefined,gold
   return other;
 }
 
-/** Compare one change at a time. Keep two tensions or resting hands
- * per material in ordinary air and the most recent other atmosphere. */
-export function compareHeads<T extends {gold:boolean;atmosphere:number|"helium";setting?:number;wholeHand?:boolean}>(past:T[],now:T){
+/** Compare one change at a time. Keep two tensions, resting hands or
+ * listening places per material in ordinary air and the most recent other atmosphere. */
+export function compareHeads<T extends {gold:boolean;atmosphere:number|"helium";setting?:number;wholeHand?:boolean;above?:boolean}>(past:T[],now:T){
   const otherGas=(t:T)=>(t.atmosphere===1)!==(now.atmosphere===1);
-  const moved=(t:T)=>t.gold===now.gold&&t.atmosphere===now.atmosphere&&
-    (t.setting!==now.setting)!==(t.wholeHand!==now.wholeHand);
-  const before=past.find(t=>t.setting!==now.setting||t.wholeHand!==now.wholeHand?moved(t):
+  const changes=(t:T)=>Number(t.setting!==now.setting)+Number(t.wholeHand!==now.wholeHand)+Number(t.above!==now.above);
+  const moved=(t:T)=>t.gold===now.gold&&t.atmosphere===now.atmosphere&&changes(t)===1;
+  const before=past.find(t=>changes(t)?moved(t):
     t.gold!==now.gold?t.atmosphere===now.atmosphere:otherGas(t));
   const keep=past.filter(t=>t.gold!==now.gold||otherGas(t));
   const previous=past.find(moved);

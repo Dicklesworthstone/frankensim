@@ -695,7 +695,7 @@ const volumeSetting=()=>(input("volume").valueAsNumber/100)**1.6;
 let volume=volumeSetting(),muted=false;
 const liveLevel=()=>muted?0:1.6*volume;
 let stroke:Articulation="single",rollSpeed=12,midiWanted:boolean|undefined;
-type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;wholeHand:boolean;wire?:number;setting?:number;tension?:number;pull?:readonly [number,number];dials?:readonly [number,number];load:number|undefined;rate:number};
+type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;wholeHand:boolean;above:boolean;wire?:number;setting?:number;tension?:number;pull?:readonly [number,number];dials?:readonly [number,number];load:number|undefined;rate:number};
 const kHz=(hz:number)=>`${hz/1000} kHz`;
 const samples=new Map<Piece,Capture[]>();
 const repeatable=new Map<Station,Hit>();
@@ -828,6 +828,12 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
       if(point)target.blur();
     };
     label.append("Damp ",target);padBar.append(label);
+    const ear=document.createElement("button");
+    ear.id="fromAbove";ear.textContent="Listen from above";
+    ear.title="Hear each drum from straight above the middle of its head, as far away as before. Strike the same place again and compare. Both drums restart.";
+    pressed(ear,l.above);
+    ear.onclick=()=>{l.above=!l.above;pressed(ear,l.above);};
+    padBar.append(ear);
     if(!kettles){
       const hand=document.createElement("button");
       hand.id="wholeHand";hand.textContent="Damp with whole hand";
@@ -1237,8 +1243,8 @@ function hear(station:Station,l:LiveSet){
   text.textContent=l.gold&&station==="kit"?"The heads, snare wires and cymbals are 14K gold. They keep the same thickness, and the heads are tuned to the same notes at the lugs. The shells, stands and sticks stay as they were. Strike the same point on both kits to compare."
     :l.gold?"The gold heads have the same thickness as the plastic ones. They weigh nearly ten times as much and are tuned tighter. Strike the same drum on both materials to compare."
     :station==="kit"?"Strike the snare with S. Switch off the wires and strike again to compare the first half second of each sound."
-    :station==="timpani"?"The head has to move the gas inside and around the kettle. Strike the same drum in air and in helium to see how its pitches change."
-    :"A film carries the air it moves. Strike, change the air pressure, strike again, and watch the tones shift against each other.";
+    :station==="timpani"?"The head has to move the gas inside and around the kettle. Strike the same drum in air and in helium to see how its pitches change. Then listen from straight above the drum: the note goes, and a thud is left."
+    :"A film carries the air it moves. Strike, change the air pressure, strike again, and watch the tones shift against each other. Heard from straight above, the drum loses most of its second tone.";
   const review=document.createElement("div");
   review.className="bodyTools replays";review.id="replayStrike";
   const listen=(label:string,pressure:Float32Array)=>{
@@ -1279,7 +1285,7 @@ function hear(station:Station,l:LiveSet){
     const setting=l.setting(p),tension=setting===undefined?undefined:l.range.tension(setting);
     const pull=l.canTune?l.tensions(p):undefined,dials=pull&&hasHeads(p)?l.dials(p):undefined;
     const rate=l.solverRate(p);
-    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere,hit,wholeHand:l.wholeHand,load,setting,tension,wire,pull,dials,rate};
+    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere,hit,wholeHand:l.wholeHand,above:l.above,load,setting,tension,wire,pull,dials,rate};
     let before:Capture|undefined;
     if(station!=="kit"){
       const past=samples.get(p)??[];
@@ -1304,17 +1310,18 @@ function hear(station:Station,l:LiveSet){
     const material=(gold:boolean)=>gold?"14K gold":plate?"bronze":wire?"film and steel":"film";
     const tuned=before&&before.setting!==setting;
     const handChanged=before&&before.wholeHand!==l.wholeHand;
+    const moved=station!=="kit"&&before&&before.above!==l.above,ear=(above:boolean)=>above?"straight above":"in front";
     const damper=(whole:boolean)=>whole?"whole hand":p==="bongo-macho"?"thumb":"two fingers";
     const changed=dials&&before?.dials?(dials[0]!==before.dials[0]?0:dials[1]!==before.dials[1]?1:undefined):undefined;
     const dial=(pair:readonly [number,number])=>Math.round(pair[changed!])+" N/m";
     drawn();
     const rateChange=station==="kit"&&before&&before.rate!==rate?before:undefined;
-    const label=rateChange?kHz(rate):handChanged?damper(l.wholeHand):changed!==undefined?dial(pull!):alloys?material(l.gold):hat?(load===undefined?"moving":unit(load,"N")):wire!==undefined?wireLabel(wire):station==="kit"?"strike":tuned?`${tension} N/m`:heads?(l.gold?"14K gold":"plastic"):
+    const label=rateChange?kHz(rate):moved?ear(l.above):handChanged?damper(l.wholeHand):changed!==undefined?dial(pull!):alloys?material(l.gold):hat?(load===undefined?"moving":unit(load,"N")):wire!==undefined?wireLabel(wire):station==="kit"?"strike":tuned?`${tension} N/m`:heads?(l.gold?"14K gold":"plastic"):
       l.atmosphere==="helium"?"helium":`${l.atmosphere} atm`;
     review.replaceChildren(listen(label,pressure));
     const otherWires=wireLabel(before?.wire??0);
     const otherGas=before?.atmosphere==="helium"?"helium":before?.atmosphere===1?"1 atm air":`${before?.atmosphere} atm air`;
-    const other=rateChange?kHz(rateChange.rate):handChanged?damper(!l.wholeHand):changed!==undefined?dial(before!.pull!):alloys?material(!l.gold):hat&&before?unit(before.load!,"N"):p==="snare"?otherWires:tuned?`${before!.tension} N/m`:heads?(before?.gold?"14K gold":"plastic"):otherGas;
+    const other=rateChange?kHz(rateChange.rate):moved?ear(!l.above):handChanged?damper(!l.wholeHand):changed!==undefined?dial(before!.pull!):alloys?material(!l.gold):hat&&before?unit(before.load!,"N"):p==="snare"?otherWires:tuned?`${before!.tension} N/m`:heads?(before?.gold?"14K gold":"plastic"):otherGas;
     if(before)review.append(listen(other,before.pressure));
     bands.hidden=!plate&&p!=="snare";
     if(!bands.hidden)bands.replaceChildren(bandTable(before?[[label,pressure],[other,before.pressure]]:[[label,pressure]]));
@@ -1327,12 +1334,14 @@ function hear(station:Station,l:LiveSet){
       text.textContent=`${names[p]}${grid} · ${kHz(rate)} steps · ${note}`;return;
     }
     const gas=l.atmosphere==="helium"?"helium at 1 atm":`air at ${l.atmosphere} atm`;
-    const name=station==="kit"?(wire!==undefined?"Snare · "+wireLabel(wire)+" · "+kHz(rate)+" steps":names[p])+pullLabel(pull):`${liveNames[p]}${tension===undefined?"":" · "+tension+" N/m"} · ${l.gold?"14K gold":"plastic"} · ${gas}`;
+    const name=station==="kit"?(wire!==undefined?"Snare · "+wireLabel(wire)+" · "+kHz(rate)+" steps":names[p])+pullLabel(pull):`${liveNames[p]}${tension===undefined?"":" · "+tension+" N/m"} · ${l.gold?"14K gold":"plastic"} · ${gas}${l.above?" · heard from straight above":""}`;
     const ratios=root&&tone.peaks.length>1?", 1 : "+tone.peaks.slice(1).map(q=>(q.hz/root.hz).toFixed(2)).join(" : "):"";
     let hint="";
     if(reason)hint=" "+reason;
     else if(clockNote)hint=" "+clockNote;
     else if(load===undefined)hint=" The hand pressure changed during this strike. Hold it steady to compare.";
+    else if(moved)hint=l.above?" Blue shows the same strike heard from in front. What is missing here comes from parts of the head that move against each other: straight above the drum they cancel.":
+      " Blue shows the same strike heard from straight above, where parts of the head that move against each other cancel.";
     else if(handChanged)hint=load?` Blue shows the same strike damped with the ${other} at ${unit(load,"N")}.`:" Set a steady hand pressure, then compare the two grips.";
     else if(changed!==undefined)hint=` Blue shows the same stroke with the ${changed===0?"struck":"opposite"} head at ${other}.`;
     else if(alloys)hint=` Blue shows the same stroke on ${other}, tuned to the same notes at the lugs.`;
@@ -1340,7 +1349,7 @@ function hear(station:Station,l:LiveSet){
       ` Blue shows the same stroke at ${before.tension} N/m.`:heads?
       ` Blue shows the same stroke on ${before.gold?"14K gold":"plastic"}${before.tension===undefined?"":" at "+before.tension+" N/m"} in the same gas.`:
       ` Blue shows your last stroke in ${before.atmosphere===1?"ordinary air":otherGas}.`;
-    else if(station!=="kit"&&l.atmosphere===1)hint=station==="timpani"?" Now try helium and strike again.":" Now change the pressure and strike again.";
+    else if(station!=="kit"&&l.atmosphere===1)hint=(station==="timpani"?" Now try helium":" Now change the air pressure")+(l.above?", or listen from in front, and strike again.":", or listen from above, and strike again.");
     text.textContent=name+(root?` · ${root.hz.toFixed(0)} Hz${ratios}.`:" · No distinct peaks.")+hint;
   };
 }
@@ -1439,7 +1448,7 @@ function impactSpeed(hit:Hit){
 function paintLive(l:LiveSet){
   const h=l.latest,joules=h&&l.kinetic(h);
   if(h)write("liveStroke",`${h.limb==="thumb"?"Thumb":h.limb==="foot"?"Foot":h.limb==="left"?"Left hand":"Right hand"} · ${liveNames[h.piece]} · ${impactSpeed(h)}`
-    +(h.peakN?` · ${unit(h.peakN,"N")} peak`:"")+(joules===undefined?"":` · ${unit(joules,"J")} kinetic`));
+    +(h.peakN?` · ${unit(h.peakN,"N")} peak`:"")+(joules===undefined?"":" · "+(unit(joules,"J")==="0 J"?"at rest again":unit(joules,"J")+" of motion now")));
   else write("liveStroke","");
   const loads=l.station==="timpani"?["kettle-low","kettle-high"] as const:l.station==="bongos"?["bongo-macho","bongo-hembra"] as const:["hihat"] as const;
   write("bearing",loads.map(p=>(p==="hihat"?"Pedal":liveNames[p])+" · "+unit(l.loadOn(p),"N")).join("    /    "));

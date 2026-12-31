@@ -5,7 +5,7 @@ import {createLiveAudioContext,LIVE_BASE_URL} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
-import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,flankingPads,hasHeads,headTensions,holdLoad,kettleRange,kitSettings,restPosition,secondPad,steadyLimit,strayed,strainerOf,StrokeClock,technique,threeFingers,fingersOnly,wristSeconds,type Attack,type Contact,type Damping,type Drum,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
+import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,flankingPads,hasHeads,headTensions,heardFromAbove,holdLoad,kettleRange,kitSettings,restPosition,secondPad,steadyLimit,strayed,strainerOf,StrokeClock,technique,threeFingers,fingersOnly,wristSeconds,type Attack,type Contact,type Damping,type Drum,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
 import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {surfaceMap} from "./surface";
@@ -195,6 +195,7 @@ export class LiveSet{
   private pressed:number;
   private sweep=false;
   private palm=true;
+  private over=false;
   private readonly voices:Voice[];
   /** The latest strokes, for the drawing. */
   readonly hits:Hit[]=[];
@@ -216,6 +217,13 @@ export class LiveSet{
   set wholeHand(on:boolean){
     if(this.closed||this.station!=="bongos"||this.palm===on)return;
     this.palm=on;
+    this.rebuild(this.voices);
+  }
+  /** Whether each drum is heard from straight above its head instead of from in front. */
+  get above(){return this.over;}
+  set above(on:boolean){
+    if(this.closed||this.station==="kit"||this.over===on)return;
+    this.over=on;
     this.rebuild(this.voices);
   }
   get handPlaces(){return this.palm?this.gold?goldPadPlace:padPlace:(this.gold?goldFingers:fingers).places;}
@@ -315,6 +323,7 @@ export class LiveSet{
       this.tuning={...previous.tuning};
       this.sweep=previous.sweep;
       this.palm=previous.palm;
+      this.over=previous.over;
       this.damp(previous.panel.damping);
       if(previous.manual)this.press(previous.manual);
     }
@@ -476,6 +485,7 @@ export class LiveSet{
     const skins=this.palm?this.gold?goldVessels:vessels:(this.gold?goldFingers:fingers).cards;
     const gasRecord=fill==="helium"?"mixture 293.15 101325 mole 1 He 1":fill===1?undefined:`293.15 ${101325*fill} 0`;
     const off=piece==="snare"&&!wires;
+    const deck=!vessel(piece)?undefined:kettle(piece)?this.range.deck(piece,this.tuning[piece]):skins[piece];
     // The first nonuniform cavity modes in helium lie above the 900 Hz
     // live air cutoff. Retain the kettle description's full 1400 Hz.
     const {airReach,shortWaves,without,contactAccuracy,heldClockHz}=this.row(piece,light);
@@ -484,7 +494,7 @@ export class LiveSet{
       strikers:piece.startsWith("bongo-")?bongoStrikers:undefined,
       reduction:{slowestClockHz:this.minimumRate(piece,light),airReach:fill==="helium"?undefined:airReach??undefined,
         ...(shortWaves&&{shortWaves}),...(without&&{without}),...(contactAccuracy&&{contactAccuracy}),...(heldClockHz&&{heldClockHz})},
-      ...(vessel(piece)?{description:kettle(piece)?this.range.deck(piece,this.tuning[piece]):skins[piece],gasRecord}:
+      ...(vessel(piece)?{description:this.over?heardFromAbove(deck!):deck,gasRecord}:
         {cards:{settings:this.settings(piece,!off)}})};
   }
   /** Snapshot only commands whose time has come. A change of
