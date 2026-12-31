@@ -102,6 +102,7 @@ fn decode(bytes: &[u8]) -> Result<Decoded, Box<dyn Error>> {
         move_cells: reader.number()?, ell0: reader.number()?, mu_al: reader.number()?,
         sobolev_alpha: reader.number()?, nucleation_period: reader.count()?,
         hole_radius_cells: reader.number()?, youngs: reader.number()?, poisson: reader.number()?,
+        member_width: None,
     };
     let next_iteration = reader.count()?;
     let ell = reader.number()?;

@@ -6,6 +6,9 @@
 //! is re-solved under every load before any trajectory row or caller mutation is
 //! published. Weighted-sum and active worst-weighted objectives therefore bind
 //! objective, per-case compliance, area, and snapshot to the same design.
+//!
+//! Boundary speeds, holes and the area schedule are those of
+//! [`crate::optimize_compliance`], so one load of weight one gives the same run.
 
 use crate::fim::{RedistanceAudit, redistance};
 use crate::gridsdf::GridSdf;
@@ -15,7 +18,7 @@ use crate::robust::{
     RobustAggregate, RobustCandidate, RobustEvaluation, RobustLoadCase, RobustOptimizeReport,
     RobustStop, evaluate_robust_design,
 };
-use crate::topder::{NucleationEvent, nucleate, topological_derivative};
+use crate::topder::{NucleationEvent, topological_derivative};
 use crate::veloext::extend_velocity;
 use crate::weno::{Velocity, advect, build_band};
 use fs_cutfem::{
@@ -82,6 +85,9 @@ fn validate(
 ) -> Result<Vec<EdgeBand>, CutFemError> {
     if load_cases.is_empty() || !load_cases.iter().any(|case| case.weight() > 0.0) {
         return Err(invalid("multi-load descent requires at least one case and one positive weight"));
+    }
+    if settings.member_width.is_some() {
+        return Err(invalid("multi-load and projected descent cannot hold a smallest member width; optimize_compliance can"));
     }
     if !(settings.volfrac.is_finite() && settings.volfrac > 0.0 && settings.volfrac <= 1.0) {
         return Err(invalid("multi-load descent requires volfrac in (0, 1]"));
@@ -298,6 +304,32 @@ mod tests {
         assert_eq!(report.trajectory.compliance.last().unwrap().to_bits(), replay.objective.to_bits());
         assert_eq!(report.trajectory.volume.last().unwrap().to_bits(), replay.volume.to_bits());
         assert_eq!(report.case_compliances.last().unwrap(), &replay.case_compliances);
+    }
+
+    #[test]
+    fn one_load_repeats_the_single_load_run() {
+        let settings = OptimizeSettings {
+            level: 4,
+            volfrac: 0.6,
+            iterations: 5,
+            move_cells: 0.5,
+            nucleation_period: 2,
+            hole_radius_cells: 1.0,
+            ..OptimizeSettings::default()
+        };
+        let start = GridSdf::from_fn(16, &|x: f64, y: f64| 0.12 - (x - 0.4).hypot(y - 0.5));
+        let mut single = start.clone();
+        let load = crate::Cantilever { load: 1.0, band: 0.125 };
+        let expected = crate::optimize_compliance(&mut single, load, settings).unwrap();
+        assert!(!expected.events.is_empty(), "the run has to open a hole");
+        let case = RobustLoadCase::new(DesignBoxEdge::Right, 0.375, 0.625, [0.0, -1.0], 1.0).unwrap();
+        for aggregate in [RobustAggregate::WeightedSum, RobustAggregate::WorstWeightedCase] {
+            let mut phi = start.clone();
+            let run = optimize_compliance_multi_load(&mut phi, &[case], settings, aggregate).unwrap();
+            assert_eq!(phi.nodes(), single.nodes(), "{aggregate:?}");
+            assert_eq!(run.trajectory.compliance, expected.compliance);
+            assert_eq!(run.trajectory.ell, expected.ell);
+        }
     }
 
     #[test]

@@ -133,6 +133,9 @@ fn validate_controls(
     if projection.target.to_bits() != settings.volfrac.to_bits() {
         return Err(refused("projected descent and volume projection must declare the same material target"));
     }
+    if settings.member_width.is_some() {
+        return Err(refused("projected descent cannot hold a smallest member width; the plain single-load run can"));
+    }
     if !(1..=8).contains(&settings.level)
         || settings.iterations == 0 || settings.iterations > 10_000
         || !(settings.move_cells.is_finite() && settings.move_cells > 0.0)

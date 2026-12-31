@@ -7684,7 +7684,15 @@ fine (`grids`). With `r` the ratio of the last two steps, at least 1/4, the step
 still to come add up to `r / (1 - r)` times the last one. `estimate_j` is the
 finest value plus that amount, and the amount is also the margin, stated under
 `error_terms` as `discretization_cut_cells_and_quadrature_j`: the three are not
-separated. `solver_relative_residual_at_most` is the gate every solve passed.
+separated, because each finer grid also cuts its cells finer, and `quadrature`
+says so. `geometry` compares the area the solver integrated on the study's grid
+(`integrated_material_area_m2`) with proved bounds on the area of the shape
+itself (`material_area_from_m2`, `material_area_to_m2`: pieces of 1/65,536 of the
+design box's side that are certainly material, plus those its boundary crosses),
+and states how far apart the two can be (`material_area_error_at_most_m2`). The
+claim's text and the HTML report repeat it; the text output does not, because the
+short form prints study lines to readers whose part is not the unit design box.
+`solver_relative_residual_at_most` is the gate every solve passed.
 `rounding`, `material_data`, `load` and `two_dimensional_model` are `NO-DATA`. The
 package carries the estimate as an estimated claim with the margin as its
 dispersion; changing either breaks the claim's hash. `above_limit_percent` holds
@@ -7693,6 +7701,25 @@ grid (`stopped`) and the end of the study's wall time give `estimate_j` null, th
 margin `NO-DATA` and no claim. The margin is not a bound: in six test cases it reached
 the range of the exact value found by a separate program, covering all of it in
 five and part of it in one.
+
+`narrowest_member` is the width of the narrowest member of the finished shape and
+a point on its outline (`width_m`, `at_m`, `cells`), read straight across the
+member from the level set to `resolution_m`, a tenth of a cell. It is null for a
+shape without a member, such as the full plate. The clamped edge does not bound a
+member; the other three edges of the plate do.
+
+`:min-member-width-m W` under `constraints` states a smallest member width for the
+plain single-load study. The run is the one without a width until the last quarter
+of the declared steps. Then every narrower member is widened or removed, whichever
+leaves the smaller compliance at the same area, decided by solving the plate both
+ways one member at a time. No hole opens after that. `stated_minimum_m` and
+`meets_stated_minimum` compare the measured width with `W`, and the measurement
+shares no code with the step that holds it. `W` has to span at least two cells and
+at most half the plate; a smaller one is refused with the mesh level that resolves
+it. The projected and multi-load optimizers refuse a width. A width the area cannot
+accommodate ends above the area target, which the study reports as
+`constraint-unmet`. The choice of members is one pass and not a search over all
+combinations.
 
 For the plain or projected-volume single-load `elasticity-2d` producer, append
 `(assessment :type elasticity-dwr :max-solves-per-attempt 2)` after the optimizer

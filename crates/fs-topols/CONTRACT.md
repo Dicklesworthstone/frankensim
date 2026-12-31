@@ -73,12 +73,20 @@ with zero meshing anywhere in the loop.
   area at most 0.04 toward the target per update, cannot overshoot it,
   and holds it within 1e-3 once reached; best effort, since the plain step
   stands if no offset meets the tolerance on a very coarse grid).
-  `ell0` and `mu_al` steer only the multi-load optimizers. Until 2026-12-22
-  the velocity was `w − ℓ` divided by its LARGEST value, which the stress peaks
-  at the clamp and the load pad set, so most of the boundary hardly moved: the
+  `ell0` and `mu_al` are still checked but no longer steer any optimizer. Until
+  2026-12-22 the velocity was `w − ℓ` divided by its LARGEST value, which the
+  stress peaks at the clamp and the load pad set, so most of the boundary hardly
+  moved: the
   32-step bracket ended at 23.38 J with settings that now give 12.29 J. The
-  multi-load optimizers (`robust_descent`, `robust_descent_v2`) still divide by
-  the largest value. Scheduled nucleation by EXCHANGE RATE
+  multi-load optimizers use the same speeds, holes and area schedule, with the
+  weighted sum of the cases' energy densities, or the governing case's for the
+  worst weighted case; one load of weight one repeats the single-load run bit for
+  bit. With the old rule, four families of one to three loads all ended a 32-step
+  level-5 run in a refused solve; all eight runs now finish. They
+  cannot hold a member width: a load on the right plus one on top ended with a
+  member of 0.05 cells and gives 12.4 J in the worst case on its own grid, 38.7 J
+  on one twice as fine. The worst-case search follows only the governing case;
+  there the other case once rose by a third in one step. Scheduled nucleation by EXCHANGE RATE
   (`topder::nucleate_by_exchange`): a hole is punched where the compliance
   topological derivative `DT(x)` is below `Λ`, the median interface
   `σ:ε = 2w`. Because the area is re-projected, a hole is a trade of interior
@@ -105,8 +113,37 @@ with zero meshing anywhere in the loop.
   Reported compliance is canonical assembled-load `b^T u`, not the former
   node-mask/trapezoid proxy. With zero body force and embedded displacement
   data here, it is the exact discrete external work.
+- `OptimizeSettings::member_width` (`HeldWidth { width, from_step }`): a smallest
+  member width for `optimize_compliance`. The width at a boundary point is the
+  diameter of the largest disc that touches the outline there and stays inside.
+  Up to `from_step` the run is the one without a width, bit for bit. At that step
+  each narrower member is tried widened and removed, narrowest first, at the same
+  area, and the stiffer plate stays; material over the target area is charged
+  `2ℓ` per unit area. From then on no hole opens, narrower members are widened,
+  corners sharper than the disc are rounded, material the clamp does not hold is
+  removed and the area follows its schedule. The load pad is as deep as the width.
+  Widths below two cells or above half the box are refused, and the multi-load,
+  projected and resumable optimizers refuse any width. The bottom, top and loaded
+  edges bound a member along them; the clamped edge does not. The width is held on
+  the study's bilinear level set to about 0.05 cells. One pass over the members is
+  not a search over all their combinations. On the 32-step bracket at level 5
+  (compliance in J at levels 5, 6 and 7, 2026-12-22): free 11.954, 12.386, 12.669
+  with a narrowest member of 0.45 cells; 3 cells 12.205, 12.669, 12.834; 4 cells
+  12.131, 12.633, 12.786. At level 6 with 64 steps, 6 cells give 12.223 J and
+  12.350 J at level 7. Dropping members by their share of the load during the
+  whole run was tried and rejected: later holes undid it, and compliances ran from
+  11.7 to 14.4 J with the width.
+- `member_width::narrowest_member`: the narrowest member of any level set by rays
+  straight into the material from a lattice finer than the grid. It uses neither
+  the discs nor the outline samples of the step that holds the width.
 - `optimize::material_volume`: certified cut-quadrature area of
   `{φ < 0}`.
+- `GridSdf::material_area_enclosure(halvings)`: proved lower and upper
+  bounds on the area of `{φ < 0}` for the exact bilinear field. Each grid
+  cell is halved up to `halvings` times; a piece whose certified range is
+  below zero counts as material, one at or above zero as none, and a piece
+  still cut at the end only in the upper bound. For a power-of-two `n` both
+  sums are exact; at most `2^26` finest pieces per side.
 
 ## Final-design goal-error assessment
 

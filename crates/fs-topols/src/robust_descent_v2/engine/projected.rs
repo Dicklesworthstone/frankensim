@@ -349,7 +349,7 @@ impl MultiLoadProjectedOptimizer {
             let mut attempt = MultiLoadProjectedAttempt {
                 index, move_cells, projection: None, state: None, stress: None, refusal: None,
             };
-            let trial = self.kernel.propose_with_move(&self.current, &direction, self.ell, move_cells);
+            let trial = self.kernel.propose_with_move(&self.current, &direction, move_cells);
             move_cells *= self.controls.contraction;
             let Trial { mut phi, audit, events, load_pad_nodes } = match trial {
                 Ok(trial) => trial,
@@ -432,12 +432,6 @@ impl MultiLoadProjectedOptimizer {
                     }
                     ControlFlow::Continue(None) => {}
                 }
-                let next_ell = self.ell + self.kernel.settings.mu_al
-                    * direction.mean_energy.abs().max(1e-30)
-                    * (candidate.volume - self.kernel.settings.volfrac) / self.kernel.settings.volfrac;
-                if !next_ell.is_finite() {
-                    return Err(invalid("projected multi-load search multiplier overflowed"));
-                }
                 if let ControlFlow::Break(reason) = control(MultiLoadProjectedStage::Publish(index)) {
                     return Ok(ControlFlow::Break(reason));
                 }
@@ -451,7 +445,7 @@ impl MultiLoadProjectedOptimizer {
                 };
                 self.current = candidate;
                 self.current_stress = stress;
-                self.ell = next_ell.max(0.0);
+                self.ell = direction.multiplier;
                 self.next_iteration += 1;
                 if restoring { self.restoration_updates += 1; }
                 return Ok(ControlFlow::Continue(MultiLoadProjectedProgress::Accepted(Box::new(step))));

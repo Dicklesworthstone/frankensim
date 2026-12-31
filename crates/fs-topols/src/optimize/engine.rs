@@ -1,6 +1,9 @@
 /// Reusable discretization and material. The background grid is built once,
 /// including when a guarded iteration backtracks over several geometries.
 use super::*;
+use crate::member_width::HeldStep;
+use std::convert::Infallible;
+use std::ops::ControlFlow;
 
 struct ComplianceKernel {
     grid: Quadtree,
@@ -68,6 +71,9 @@ fn validate_evolution(phi: &GridSdf, settings: OptimizeSettings) -> Result<(), C
         && !(settings.hole_radius_cells.is_finite() && settings.hole_radius_cells > 0.0)
     {
         return Err(invalid_input("enabled nucleation requires a finite positive hole radius"));
+    }
+    if settings.member_width.is_some_and(|held| !(2.0 * phi.h()..=0.5).contains(&held.width)) {
+        return Err(invalid_input("smallest member width must be at least two cells and at most half the box"));
     }
     Ok(())
 }
@@ -210,7 +216,8 @@ impl ComplianceKernel {
         Ok(ShapeDirection { speeds, multiplier, topological, interface_exchange })
     }
 
-    fn propose(
+    /// Move the outline along its speeds. The area is not yet scheduled.
+    fn moved(
         &self,
         state: &EvaluatedDesign,
         direction: &ShapeDirection,
@@ -225,9 +232,19 @@ impl ComplianceKernel {
         }
         advect(&mut phi, &band, &Velocity::Normal(&direction.speeds), duration, 0.45);
         let mut load_pad_nodes = retain_cantilever_load_pad(&mut phi, self.support);
-        let mut audit = redistance(&mut phi, settings.band_cells);
+        let audit = redistance(&mut phi, settings.band_cells);
         load_pad_nodes += retain_cantilever_load_pad(&mut phi, self.support);
-        let mut events = Vec::new();
+        Ok(GeometryTrial { phi, audit, events: Vec::new(), load_pad_nodes })
+    }
+
+    fn propose(
+        &self,
+        state: &EvaluatedDesign,
+        direction: &ShapeDirection,
+    ) -> Result<GeometryTrial, CutFemError> {
+        let settings = self.settings;
+        let h = state.phi.h();
+        let GeometryTrial { mut phi, mut audit, mut events, mut load_pad_nodes } = self.moved(state, direction)?;
         if let Some(dt_field) = &direction.topological {
             events = crate::topder::nucleate_by_exchange(
                 &mut phi, dt_field, direction.interface_exchange,
@@ -251,6 +268,31 @@ impl ComplianceKernel {
         schedule_material_area(&mut phi, state.volume, settings);
         load_pad_nodes += retain_cantilever_load_pad(&mut phi, self.support);
         Ok(GeometryTrial { phi, audit, events, load_pad_nodes })
+    }
+
+    /// A step that opens no hole and leaves no member below the stated width.
+    fn propose_held(
+        &self,
+        state: &EvaluatedDesign,
+        direction: &ShapeDirection,
+        width: f64,
+        choose: bool,
+    ) -> Result<GeometryTrial, CutFemError> {
+        let GeometryTrial { phi: moved, audit, events, load_pad_nodes } = self.moved(state, direction)?;
+        if moved.nodes().iter().any(|v| !v.is_finite()) || !audit.interface_drift_h.is_finite() {
+            return Err(invalid_input("level-set evolution or redistancing audit is non-finite"));
+        }
+        let step = HeldStep {
+            grid: &self.grid, support: self.support, settings: self.settings, width,
+            multiplier: direction.multiplier,
+        };
+        let solve = |phi| ControlFlow::<Infallible, _>::Continue(
+            self.evaluate(phi).ok().map(|s| (s.compliance, s.volume)),
+        );
+        match step.shape(&moved, state.volume, choose, solve) {
+            ControlFlow::Continue(phi) => Ok(GeometryTrial { phi, audit, events, load_pad_nodes }),
+            ControlFlow::Break(never) => match never {},
+        }
     }
 }
 
@@ -314,8 +356,12 @@ pub fn optimize_compliance(
     let mut current = kernel.evaluate(phi.clone())?;
     for iteration in 0..settings.iterations {
         let direction = kernel.direction(&current, iteration)?;
-        let GeometryTrial { phi: trial_phi, audit, events, load_pad_nodes } =
-            kernel.propose(&current, &direction)?;
+        let GeometryTrial { phi: trial_phi, audit, events, load_pad_nodes } = match settings.member_width {
+            Some(held) if iteration >= held.from_step => {
+                kernel.propose_held(&current, &direction, held.width, iteration == held.from_step)?
+            }
+            _ => kernel.propose(&current, &direction)?,
+        };
         let candidate = kernel.evaluate(trial_phi)?;
         append_iteration(&mut report, &candidate, iteration, direction.multiplier, audit, events, load_pad_nodes);
         *phi = candidate.phi.clone();

@@ -26,6 +26,26 @@ const MATERIAL_STRAIN_LIMIT: f64 = 1.0;
 pub(crate) const SOLVER_TOL: f64 = 1e-12;
 pub(crate) const SOLVER_MAX_ITERS: usize = 60_000;
 
+/// A smallest member width and the step from which it is held. Before that step
+/// the run is the one without a width, so the layout is found freely. At that
+/// step every narrower member is widened or removed, whichever leaves the
+/// stiffer plate. No hole opens from then on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeldWidth {
+    /// Smallest member width [box units]: at least two cells, at most 0.5.
+    pub width: f64,
+    /// First step that holds it. A run that ends earlier does not.
+    pub from_step: usize,
+}
+
+impl HeldWidth {
+    /// Hold `width` over the last quarter of a run of `steps` steps.
+    #[must_use]
+    pub const fn over_last_quarter(width: f64, steps: usize) -> Self {
+        Self { width, from_step: steps - steps.div_ceil(4) }
+    }
+}
+
 /// Optimizer controls.
 #[derive(Debug, Clone, Copy)]
 pub struct OptimizeSettings {
@@ -39,11 +59,11 @@ pub struct OptimizeSettings {
     pub band_cells: f64,
     /// Interface travel per iteration, in cells.
     pub move_cells: f64,
-    /// Initial volume multiplier ℓ of the multi-load optimizer. The single-load
-    /// optimizer reads its multiplier off the boundary and holds the area with a
-    /// schedule; there this is only the value before the first step.
+    /// Volume multiplier ℓ recorded before the first step. It steers nothing: the
+    /// optimizers read their multiplier off the boundary and hold the area with a
+    /// schedule.
     pub ell0: f64,
-    /// Multiplier gain of the multi-load optimizer; the single-load one ignores it.
+    /// Former multiplier gain. Checked, but no optimizer uses it.
     pub mu_al: f64,
     /// Sobolev smoothing α (≈ h²·scale).
     pub sobolev_alpha: f64,
@@ -61,6 +81,9 @@ pub struct OptimizeSettings {
     /// Poisson ratio in the canonical certified plane-strain regime:
     /// `(lambda + 2*mu) / mu <= 4` (equivalently `nu <= 1/3`).
     pub poisson: f64,
+    /// Smallest member width; `None` leaves it free. Only the single-load
+    /// optimizer holds one. The multi-load and projected optimizers refuse it.
+    pub member_width: Option<HeldWidth>,
 }
 
 impl Default for OptimizeSettings {
@@ -78,6 +101,7 @@ impl Default for OptimizeSettings {
             hole_radius_cells: 2.5,
             youngs: 1024.0,
             poisson: 0.3,
+            member_width: None,
         }
     }
 }
@@ -221,15 +245,20 @@ pub fn require_cantilever_support(
 /// initial geometry cuts the support; this policy repairs only geometry changes
 /// made by the optimizer after a successful canonical solve.
 pub(crate) fn retain_cantilever_load_pad(phi: &mut GridSdf, support: EdgeBand) -> usize {
+    retain_load_pad(phi, support, 2.0 * phi.h())
+}
+
+/// [`retain_cantilever_load_pad`] with a pad of the given depth.
+pub(crate) fn retain_load_pad(phi: &mut GridSdf, support: EdgeBand, depth: f64) -> usize {
     let n = phi.n();
     let h = phi.h();
-    let x_min = 1.0 - 2.0 * h;
+    let x_min = 1.0 - depth;
     let x_max = 1.0 + h;
     let y_min = support.start() - h;
     let y_max = support.end() + h;
     let mut changed = 0usize;
     for j in 0..=n {
-        for i in n.saturating_sub(2)..=n {
+        for i in 0..=n {
             let [x, y] = phi.pos(i, j);
             let pad = (x_min - x).max(x - x_max).max(y_min - y).max(y - y_max);
             if pad <= 0.0 && pad < phi.node(i, j) {

@@ -28,9 +28,12 @@ enum CaseProgress {
 }
 
 struct Direction {
-    smooth: Vec<f64>,
-    mean_energy: f64,
+    /// Speed of each node for one boundary update (`optimize::boundary_speeds`).
+    speeds: Vec<f64>,
+    /// Median aggregate energy density on the boundary: the area multiplier.
+    multiplier: f64,
     topological: Option<Vec<f64>>,
+    interface_exchange: f64,
 }
 
 struct Trial {
@@ -254,11 +257,8 @@ impl Kernel {
         if smooth.iter().any(|value| !value.is_finite()) {
             return Err(invalid("multi-load Sobolev smoothing produced non-finite values"));
         }
-        #[allow(clippy::cast_precision_loss)]
-        let mean_energy = smooth.iter().sum::<f64>() / smooth.len() as f64;
-        if !mean_energy.is_finite() {
-            return Err(invalid("multi-load mean shape energy is non-finite"));
-        }
+        let interface_exchange = crate::optimize::interface_exchange_rate(&energy, &seeded);
+        let (speeds, multiplier) = crate::optimize::boundary_speeds(&smooth, &seeded);
 
         let topological = if self.settings.nucleation_period > 0 && iteration > 0
             && iteration % self.settings.nucleation_period == 0
@@ -268,7 +268,7 @@ impl Kernel {
                 for i in 0..=n {
                     let k = i + j * stride;
                     let p = phi.pos(i, j);
-                    if phi.value_at(p) > -2.0 * h { continue; }
+                    if phi.value_at(p) > -2.0 * h || self.near_a_load(p) { continue; }
                     let mut value = 0.0;
                     let mut any = false;
                     match active {
@@ -305,44 +305,63 @@ impl Kernel {
         } else {
             None
         };
-        Ok(Direction { smooth, mean_energy, topological })
+        Ok(Direction { speeds, multiplier, topological, interface_exchange })
     }
 
-    fn propose(&self, state: &MultiState, direction: &Direction, ell: f64) -> Result<Trial, CutFemError> {
-        self.propose_with_move(state, direction, ell, self.settings.move_cells)
+    /// Whether a hole centred at `p` would touch the clamp or a load pad.
+    fn near_a_load(&self, p: [f64; 2]) -> bool {
+        let h = self.grid_step();
+        let guard = self.settings.hole_radius_cells * h + 2.0 * h;
+        let near = |x: f64, start: f64, end: f64| x >= start - guard && x <= end + guard;
+        p[0] <= guard || self.supports.iter().any(|support| {
+            let (start, end) = (support.start(), support.end());
+            match support.edge() {
+                DesignBoxEdge::Right => near(p[0], 1.0 - 2.0 * h, 1.0) && near(p[1], start, end),
+                DesignBoxEdge::Top => near(p[1], 1.0 - 2.0 * h, 1.0) && near(p[0], start, end),
+                DesignBoxEdge::Bottom => near(p[1], 0.0, 2.0 * h) && near(p[0], start, end),
+                DesignBoxEdge::Left => false,
+            }
+        })
+    }
+
+    fn grid_step(&self) -> f64 {
+        1.0 / f64::from(1u32 << self.settings.level)
+    }
+
+    fn propose(&self, state: &MultiState, direction: &Direction) -> Result<Trial, CutFemError> {
+        self.propose_with_move(state, direction, self.settings.move_cells)
     }
 
     fn propose_with_move(
         &self,
         state: &MultiState,
         direction: &Direction,
-        ell: f64,
         move_cells: f64,
     ) -> Result<Trial, CutFemError> {
         let h = state.phi.h();
         let mut phi = state.phi.clone();
-        let vn: Vec<f64> = direction.smooth.iter().map(|w| w - ell).collect();
-        if vn.iter().any(|value| !value.is_finite()) {
-            return Err(invalid("multi-load shape velocity overflowed"));
-        }
-        let vmax = vn.iter().fold(0.0f64, |m, value| m.max(value.abs())).max(1e-12);
         let band = build_band(&phi, self.settings.band_cells);
-        let duration = move_cells * h / vmax;
+        let duration = move_cells * h;
         if !duration.is_finite() {
             return Err(invalid("multi-load advection duration overflowed"));
         }
-        advect(&mut phi, &band, &Velocity::Normal(&vn), duration, 0.45);
+        advect(&mut phi, &band, &Velocity::Normal(&direction.speeds), duration, 0.45);
         let mut load_pad_nodes = retain_load_pads(&mut phi, &self.supports);
         let mut audit = redistance(&mut phi, self.settings.band_cells);
         load_pad_nodes += retain_load_pads(&mut phi, &self.supports);
         let mut events = Vec::new();
         if let Some(dt_field) = &direction.topological {
-            events = nucleate(
+            let radius = self.settings.hole_radius_cells * h;
+            events = crate::topder::nucleate_by_exchange(
                 &mut phi,
                 dt_field,
-                ell,
-                self.settings.hole_radius_cells * h,
-                6.0 * self.settings.hole_radius_cells * h,
+                direction.interface_exchange,
+                radius,
+                // `direction` leaves out the clamp and the load pads.
+                crate::topder::NucleationRegion {
+                    containment: radius + h,
+                    keep_out: [[0.0; 4]; 2],
+                },
                 2,
             );
             if !events.is_empty() {
@@ -356,6 +375,8 @@ impl Kernel {
         if phi.nodes().iter().any(|value| !value.is_finite()) || !audit.interface_drift_h.is_finite() {
             return Err(invalid("multi-load evolution produced non-finite geometry or audit"));
         }
+        crate::optimize::schedule_material_area(&mut phi, state.volume, self.settings);
+        load_pad_nodes += retain_load_pads(&mut phi, &self.supports);
         Ok(Trial { phi, audit, events, load_pad_nodes })
     }
 }
@@ -418,25 +439,18 @@ pub fn optimize_compliance_multi_load(
     }
     let kernel = Kernel::new(phi, load_cases, settings, aggregate)?;
     let mut current = kernel.evaluate(phi.clone())?;
-    let mut ell = settings.ell0;
     for iteration in 0..settings.iterations {
         let direction = kernel.direction(&current, iteration)?;
         let Trial { phi: trial_phi, audit, events, load_pad_nodes } =
-            kernel.propose(&current, &direction, ell)?;
+            kernel.propose(&current, &direction)?;
         let candidate = kernel.evaluate(trial_phi)?;
-        let next_ell = ell + settings.mu_al * direction.mean_energy.abs().max(1e-30)
-            * (candidate.volume - settings.volfrac) / settings.volfrac;
-        if !next_ell.is_finite() {
-            return Err(invalid("multi-load volume multiplier update overflowed"));
-        }
-        ell = next_ell.max(0.0);
         append_iteration(
             &mut trajectory,
             &mut case_history,
             &mut active_history,
             &candidate,
             iteration,
-            ell,
+            direction.multiplier,
             audit,
             events,
             load_pad_nodes,

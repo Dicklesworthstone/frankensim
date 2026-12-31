@@ -199,6 +199,7 @@ fn decode(bytes: &[u8], executable: &str) -> Result<Saved, Box<dyn Error>> {
         volfrac: reader.real()?, band_cells: reader.real()?, move_cells: reader.real()?,
         ell0: reader.real()?, mu_al: reader.real()?, sobolev_alpha: reader.real()?,
         hole_radius_cells: reader.real()?, youngs: reader.real()?, poisson: reader.real()?,
+        member_width: None,
     };
     let fixture = Cantilever { load: reader.real()?, band: reader.real()? };
     let projection = VolumeProjectionSettings {

@@ -70,7 +70,7 @@ fn g3_zero_weight_governing_case_has_a_real_unweighted_proposal() {
     let measured = stress_of(&run);
     assert_eq!(measured.worst_stress_case, 1);
     let direction = run.kernel.direction_for_case(&run.current, 0, Some(1)).unwrap();
-    assert!(direction.smooth.iter().any(|value| *value > 0.0));
+    assert!(direction.speeds.iter().any(|value| *value > 0.0));
     assert_eq!(run.load_cases()[1].weight(), 0.0);
     assert!(run.kernel.direction_for_case(&run.current, 0, Some(2)).is_err());
 }

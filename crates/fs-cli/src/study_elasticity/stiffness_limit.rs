@@ -8,6 +8,12 @@
 //! thin members look too stiff, and so does every finer one, only less. The same
 //! shape is therefore solved on two finer grids, and what the finest still
 //! misses is read off the trend. That is an estimate with a margin, not a bound.
+//!
+//! Beside it stands the geometry term: proved bounds on the area of the shape
+//! itself, and how far at most the area the solver integrated lies from it.
+//!
+//! The width of the narrowest member is measured on the finished shape too. It
+//! says whether the part can be made, and whether the grid resolves it at all.
 
 use super::*;
 use fs_checker::ComplianceLimit;
@@ -23,11 +29,71 @@ const FINER_GRIDS: u32 = 2;
 const POLL_ITERATIONS: usize = 64;
 /// Linear elements gain at most a factor of four from a grid twice as fine.
 const BEST_GRID_RATIO: f64 = 0.25;
+/// Finest pieces per side (as a power of two) of the enclosure of the shape's
+/// own material area: 65,536, pieces of 1/65,536 of the design box's side.
+const GEOMETRY_LEVEL: u32 = 16;
+/// Relative rounding of the solver's area sum: a gap below it between the
+/// integrated area and an exactly known shape area (a full plate) counts as none.
+const AREA_ROUNDING: f64 = 1e-12;
+/// A member's width is measured to a tenth of a cell of the study's grid.
+const WIDTH_RESOLUTION_CELLS: f64 = 0.1;
 
 /// What a finished single-load study says about its design.
 pub(super) struct Quality {
     limit: std::result::Result<Limit, String>,
     design: Design,
+    geometry: Geometry,
+    member: Option<Member>,
+}
+
+/// The shape the study's grid integrates against the shape itself.
+struct Geometry {
+    /// Material area the solver integrated on the study's own grid.
+    integrated: f64,
+    /// Proved lower and upper bounds on the area of the shape itself.
+    enclosed: (f64, f64),
+}
+
+impl Geometry {
+    fn of(phi: &GridSdf, integrated: f64) -> Self {
+        let halvings = GEOMETRY_LEVEL.saturating_sub(phi.n().ilog2());
+        Geometry {
+            integrated,
+            enclosed: phi.material_area_enclosure(halvings),
+        }
+    }
+
+    /// At most this far is the integrated area from the area of the shape.
+    fn error(&self) -> f64 {
+        let (lo, hi) = self.enclosed;
+        let error = (self.integrated - lo).max(hi - self.integrated);
+        if error <= AREA_ROUNDING * hi.max(self.integrated) {
+            0.0
+        } else {
+            error
+        }
+    }
+
+    fn sentence(&self) -> String {
+        let (lo, hi) = self.enclosed;
+        format!(
+            "The solver integrated {} m² of material; the shape itself has between {} and {} m², so the integrated area is off by at most {} m².",
+            near(self.integrated),
+            low(lo),
+            up(hi),
+            high(self.error())
+        )
+    }
+}
+
+/// The narrowest member of the design, in metres.
+struct Member {
+    width: f64,
+    at: [f64; 2],
+    /// Side of a cell of the study's grid.
+    cell: f64,
+    /// The smallest width the study allows, if it states one.
+    stated: Option<f64>,
 }
 
 struct Limit {
@@ -63,6 +129,7 @@ pub(super) fn assess(
     );
     let (compliance, area) = design.filter(|_| one_load && finished)?;
     let started = Instant::now();
+    let geometry = Geometry::of(phi, area);
     let limit = limit(spec, phi, area);
     let design = refine(
         spec,
@@ -70,12 +137,45 @@ pub(super) fn assess(
         compliance,
         seconds - started.elapsed().as_secs_f64(),
     );
-    Some(Quality { limit, design })
+    let member = Member::measure(spec, phi);
+    Some(Quality {
+        limit,
+        design,
+        geometry,
+        member,
+    })
+}
+
+impl Member {
+    /// Measured from outline points on the study's lattice and on one twice as
+    /// fine. `None` for a shape without a member, such as the full plate.
+    fn measure(spec: &ElasticitySpec, phi: &GridSdf) -> Option<Self> {
+        let (width, at) = [1, 2]
+            .into_iter()
+            .filter_map(|refine| fs_topols::narrowest_member(phi, refine))
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        Some(Self {
+            width,
+            at,
+            cell: phi.h(),
+            stated: spec.min_member_width_m,
+        })
+    }
+
+    fn cells(&self) -> f64 {
+        self.width / self.cell
+    }
+
+    fn meets_the_stated_width(&self) -> Option<bool> {
+        self.stated
+            .map(|stated| self.width >= stated - WIDTH_RESOLUTION_CELLS * self.cell)
+    }
 }
 
 fn own_settings(spec: &ElasticitySpec, phi: &GridSdf) -> OptimizeSettings {
     OptimizeSettings {
         level: phi.n().ilog2(),
+        member_width: None,
         ..settings(spec, 0)
     }
 }
@@ -202,6 +302,9 @@ fn near(value: f64) -> f64 {
 fn high(value: f64) -> f64 {
     significant(value, 2, f64::ceil)
 }
+fn up(value: f64) -> f64 {
+    significant(value, 5, f64::ceil)
+}
 
 fn listed(items: impl Iterator<Item = String>) -> String {
     let items: Vec<String> = items.collect();
@@ -221,16 +324,17 @@ impl Design {
         listed(self.grids.iter().map(|(_, value)| near(*value).to_string()))
     }
 
-    fn claim(&self) -> Option<Claim> {
+    fn claim(&self, geometry: &Geometry) -> Option<Claim> {
         let (value, margin) = extrapolated(&self.grids)?;
         Some(Claim::estimated(
             "design-compliance",
             format!(
-                "The compliance of this design is about {} J per metre of thickness, give or take {} J for the finite grids (discretization, cut cells and quadrature together). Read off the trend of {} J on grids of {} cells per side, each solved to a relative residual of at most {SOLVER_TOL:e}. Not covered: rounding, the material data, the load and the two-dimensional model.",
+                "The compliance of this design is about {} J per metre of thickness, give or take {} J for the finite grids (discretization, cut cells and quadrature together). Read off the trend of {} J on grids of {} cells per side, each solved to a relative residual of at most {SOLVER_TOL:e}. {} Not covered: rounding, the material data, the load and the two-dimensional model.",
                 near(value),
                 high(margin),
                 self.values(),
                 self.cells(),
+                geometry.sentence(),
             ),
             "three-grid-trend",
             margin,
@@ -242,7 +346,7 @@ impl Quality {
     /// The claims this assessment adds to the study's evidence package.
     pub(super) fn claims(&self) -> impl Iterator<Item = Claim> {
         let limit = self.limit.as_ref().ok().map(|limit| limit.claim.clone());
-        limit.into_iter().chain(self.design.claim())
+        limit.into_iter().chain(self.design.claim(&self.geometry))
     }
 
     /// How far above the limit the design is, in percent, from and to.
@@ -285,8 +389,36 @@ pub(super) fn json(quality: Option<&Quality>) -> String {
         || "null".to_string(),
         |(from, to)| format!("{{\"from\":{from:.6e},\"to\":{to:.6e}}}"),
     );
+    let geometry = &quality.geometry;
+    let geometry = format!(
+        "{{\"integrated_material_area_m2\":{:.17e},\"material_area_from_m2\":{:.17e},\"material_area_to_m2\":{:.17e},\"material_area_error_at_most_m2\":{:.17e},\"pieces_per_side\":{}}}",
+        geometry.integrated,
+        geometry.enclosed.0,
+        geometry.enclosed.1,
+        geometry.error(),
+        1_u64 << GEOMETRY_LEVEL
+    );
+    let member = quality.member.as_ref().map_or_else(
+        || "null".to_string(),
+        |member| {
+            format!(
+                "{{\"width_m\":{:.6e},\"at_m\":[{:.6e},{:.6e}],\"cells\":{:.3e},\"resolution_m\":{:.6e},\"stated_minimum_m\":{},\"meets_stated_minimum\":{}}}",
+                member.width,
+                member.at[0],
+                member.at[1],
+                member.cells(),
+                WIDTH_RESOLUTION_CELLS * member.cell,
+                member
+                    .stated
+                    .map_or("null".to_string(), |stated| format!("{stated:.17e}")),
+                member
+                    .meets_the_stated_width()
+                    .map_or("null".to_string(), |met| met.to_string()),
+            )
+        },
+    );
     format!(
-        ",\"compliance_limit\":{{{limit}}},\"design_compliance\":{{\"estimate_j\":{estimate},\"error_terms\":{{\"discretization_cut_cells_and_quadrature_j\":{margin},\"solver_relative_residual_at_most\":{SOLVER_TOL:e},\"rounding\":\"NO-DATA\",\"material_data\":\"NO-DATA\",\"load\":\"NO-DATA\",\"two_dimensional_model\":\"NO-DATA\"}},\"grids\":[{grids}],\"stopped\":{},\"above_limit_percent\":{above}}}",
+        ",\"narrowest_member\":{member},\"compliance_limit\":{{{limit}}},\"design_compliance\":{{\"estimate_j\":{estimate},\"error_terms\":{{\"discretization_cut_cells_and_quadrature_j\":{margin},\"geometry\":{geometry},\"quadrature\":\"in discretization_cut_cells_and_quadrature_j\",\"solver_relative_residual_at_most\":{SOLVER_TOL:e},\"rounding\":\"NO-DATA\",\"material_data\":\"NO-DATA\",\"load\":\"NO-DATA\",\"two_dimensional_model\":\"NO-DATA\"}},\"grids\":[{grids}],\"stopped\":{},\"above_limit_percent\":{above}}}",
         quality
             .design
             .stopped
@@ -343,8 +475,30 @@ pub(super) fn html(quality: Option<&Quality>) -> String {
     }
     let _ = write!(
         out,
-        "</p><p>The margin covers the grid: discretization, cut cells and quadrature together. Every solve ended with a relative residual of at most {SOLVER_TOL:e}. There is no data on rounding, the material data, the load or the two-dimensional model.</p>"
+        "</p><p>The margin covers the grid: discretization, cut cells and quadrature together. Quadrature is not separated from the rest because each finer grid also cuts its cells finer. Every solve ended with a relative residual of at most {SOLVER_TOL:e}. There is no data on rounding, the material data, the load or the two-dimensional model.</p><p>Geometry: {} The shape's bounds count pieces of 1/{} of the design box's side that are certainly material, and add those its boundary crosses.</p>",
+        quality.geometry.sentence(),
+        1_u64 << GEOMETRY_LEVEL
     );
+    if let Some(member) = &quality.member {
+        let verdict = match (member.stated, member.meets_the_stated_width()) {
+            (Some(stated), Some(true)) => {
+                format!(" The study asks for at least {stated} m, and the design keeps to it.")
+            }
+            (Some(stated), _) => format!(
+                " The study asks for at least {stated} m: the design does NOT keep to it."
+            ),
+            _ if member.cells() < 2.0 => " That is too thin for this grid to show how it carries load. State <code>:min-member-width-m</code> under <code>constraints</code> to keep members wider.".to_string(),
+            _ => String::new(),
+        };
+        let _ = write!(
+            out,
+            "<p>Its narrowest member is {} m wide ({:.1} cells of the study's grid), near ({:.2}, {:.2}) m.{verdict}</p>",
+            significant(member.width, 3, f64::round),
+            member.cells(),
+            member.at[0],
+            member.at[1],
+        );
+    }
     out
 }
 
@@ -372,6 +526,19 @@ pub(super) fn text(receipt: &str) -> String {
             near(value),
             high(margin)
         );
+    }
+    if let (Some(width), Some(cells)) = (
+        read(&["narrowest_member", "width_m"]),
+        read(&["narrowest_member", "cells"]),
+    ) {
+        let _ = writeln!(
+            out,
+            "narrowest_member_m={}\nnarrowest_member_cells={cells:.1}",
+            significant(width, 3, f64::round)
+        );
+    }
+    if let Some(stated) = read(&["narrowest_member", "stated_minimum_m"]) {
+        let _ = writeln!(out, "min_member_width_m={stated}");
     }
     let above = |end| read(&["design_compliance", "above_limit_percent", end]);
     if let (Some(from), Some(to)) = (above("from"), above("to")) {
@@ -564,6 +731,49 @@ mod tests {
     }
 
     #[test]
+    fn the_integrated_area_is_held_against_the_shape_itself() {
+        let spec = study(4, 1);
+        for (name, phi, exact) in [
+            ("solid plate", GridSdf::from_fn(16, &|_, _| -1.0), Some(1.0)),
+            ("bar", bar(16, 0.3), Some(0.6)),
+            ("starting plate", initial_phi(&spec), None),
+        ] {
+            let (_, integrated) = solve(&spec, &phi);
+            let geometry = Geometry::of(&phi, integrated);
+            let (lo, hi) = geometry.enclosed;
+            let error = geometry.error();
+            println!(
+                "{{\"shape\":{name:?},\"integrated\":{integrated},\"from\":{lo},\"to\":{hi},\"error\":{error}}}"
+            );
+            assert!(lo <= hi && hi - lo < 1e-3, "{name}: [{lo}, {hi}]");
+            assert!(error < 1e-3, "{name}: {error}");
+            if let Some(exact) = exact {
+                // A straight boundary is integrated exactly, and the bound
+                // then reaches no further than the shape's own range.
+                assert!(lo <= exact && exact <= hi, "{name}");
+                assert!(
+                    (integrated - exact).abs() <= AREA_ROUNDING,
+                    "{name}: {integrated}"
+                );
+                assert!(error <= hi - lo, "{name}: {error}");
+            }
+            let json = json(Some(&Quality {
+                limit: Err("not asked".into()),
+                design: Design {
+                    grids: vec![(16, 1.0)],
+                    stopped: None,
+                },
+                geometry,
+                member: None,
+            }));
+            assert!(
+                json.contains(&format!("\"material_area_error_at_most_m2\":{error:.17e}")),
+                "{json}"
+            );
+        }
+    }
+
+    #[test]
     fn missing_answers_are_named_and_never_filled_in() {
         let spec = study(3, 1);
         let phi = initial_phi(&spec);
@@ -584,7 +794,42 @@ mod tests {
                 && html(refused).contains("wall time ran out")
         );
         assert_eq!(refused.unwrap().claims().count(), 0);
-        assert_eq!(text(&format!("{{\"a\":1{}}}", json(refused))), "");
+        let printed = text(&format!("{{\"a\":1{}}}", json(refused)));
+        assert!(
+            printed
+                .lines()
+                .all(|line| line.starts_with("narrowest_member_")),
+            "{printed}"
+        );
+    }
+
+    #[test]
+    fn the_narrowest_member_is_measured_and_held_against_the_stated_width() {
+        // A strip 0.2 m wide with a neck of 0.08 m.
+        let neck = GridSdf::from_fn(32, &|x: f64, y: f64| {
+            (y - 0.5).abs() - if (x - 0.5).abs() < 0.15 { 0.04 } else { 0.1 }
+        });
+        let mut spec = study(5, 1);
+        let free = Member::measure(&spec, &neck).unwrap();
+        assert!((free.width - 0.08).abs() < 0.1 / 32.0, "{}", free.width);
+        assert!((free.at[0] - 0.5).abs() < 0.2);
+        assert_eq!(free.meets_the_stated_width(), None);
+        for (stated, met) in [(0.0625, true), (0.08, true), (0.125, false)] {
+            spec.min_member_width_m = Some(stated);
+            let member = Member::measure(&spec, &neck).unwrap();
+            assert_eq!(member.meets_the_stated_width(), Some(met), "{stated}");
+        }
+        let quality = assess(&spec, &neck, "completed", Some((1.0, 0.2)), 0.0);
+        let quality = quality.as_ref();
+        assert!(html(quality).contains("does NOT keep to it"));
+        let receipt = format!("{{\"a\":1{}}}", json(quality));
+        assert!(receipt.contains("\"meets_stated_minimum\":false"));
+        assert!(text(&receipt).contains("narrowest_member_m=0.08"));
+        assert!(text(&receipt).contains("min_member_width_m=0.125"));
+        assert!(
+            Member::measure(&spec, &GridSdf::from_fn(8, &|_, _| -1.0)).is_none(),
+            "the full plate has no member"
+        );
     }
 
     #[test]

@@ -119,6 +119,66 @@ impl GridSdf {
             ((v01 - v00) * (1.0 - xi) + (v11 - v10) * xi) * inv_h,
         ]
     }
+
+    /// Proved lower and upper bounds on the area of `{φ < 0}`, the material
+    /// of the shape this field describes. Every grid cell is halved up to
+    /// `halvings` times: a piece whose certified range lies below zero is
+    /// material, one at or above zero holds none, and a piece still cut after
+    /// the last halving counts only in the upper bound. The gap is at most the
+    /// area of the finest pieces the interface crosses. With `n` a power of two
+    /// every piece is a dyadic square and both sums are exact.
+    ///
+    /// # Panics
+    /// If the finest pieces would number more than `2^26` per side.
+    #[must_use]
+    pub fn material_area_enclosure(&self, halvings: u32) -> (f64, f64) {
+        assert!(
+            halvings <= 26 && (self.n as u64) << halvings <= 1 << 26,
+            "at most 2^26 finest pieces per side"
+        );
+        let (mut inside, mut cut) = (0_u64, 0_u64);
+        let h = self.h();
+        for cj in 0..self.n {
+            for ci in 0..self.n {
+                #[allow(clippy::cast_precision_loss)]
+                let lo = [ci as f64 * h, cj as f64 * h];
+                self.count_material(lo, h, halvings, &mut inside, &mut cut);
+            }
+        }
+        let piece = h / f64::from(1_u32 << halvings);
+        #[allow(clippy::cast_precision_loss)]
+        let area = |pieces: u64| pieces as f64 * piece * piece;
+        (area(inside), area(inside + cut))
+    }
+
+    /// Count the finest pieces of the square at `lo` with side `side` that are
+    /// certainly material (`inside`) or cannot be decided (`cut`).
+    fn count_material(
+        &self,
+        lo: [f64; 2],
+        side: f64,
+        halvings: u32,
+        inside: &mut u64,
+        cut: &mut u64,
+    ) {
+        let range = self.enclose(lo, [lo[0] + side, lo[1] + side]);
+        if range.lo() >= 0.0 {
+            return;
+        }
+        if range.hi() < 0.0 {
+            *inside += 1 << (2 * halvings);
+            return;
+        }
+        if halvings == 0 {
+            *cut += 1;
+            return;
+        }
+        let half = 0.5 * side;
+        for offset in [[0.0, 0.0], [half, 0.0], [0.0, half], [half, half]] {
+            let corner = [lo[0] + offset[0], lo[1] + offset[1]];
+            self.count_material(corner, half, halvings - 1, inside, cut);
+        }
+    }
 }
 
 impl CutSdf for GridSdf {
@@ -234,5 +294,37 @@ mod tests {
         assert_eq!(g.value_at([1.0, 0.5]).to_bits(), 1.0f64.to_bits());
         assert_eq!(g.value_at([0.5, 1.0]).to_bits(), 1.5f64.to_bits());
         assert_eq!(g.value_at([1.0, 1.0]).to_bits(), 2.0f64.to_bits());
+    }
+
+    #[test]
+    fn the_material_area_is_enclosed_and_the_enclosure_tightens_with_each_halving() {
+        // A straight interface: {x + 2y < 1} is the triangle of area 1/4.
+        let line = GridSdf::from_fn(8, &|x, y| x + 2.0 * y - 1.0);
+        let (lo, hi) = line.material_area_enclosure(10);
+        assert!(lo <= 0.25 && 0.25 <= hi && hi - lo < 1e-3, "[{lo}, {hi}]");
+        assert_eq!(
+            GridSdf::from_fn(4, &|_, _| -1.0).material_area_enclosure(6),
+            (1.0, 1.0)
+        );
+        assert_eq!(
+            GridSdf::from_fn(4, &|_, _| 1.0).material_area_enclosure(6),
+            (0.0, 0.0)
+        );
+
+        // A curved interface: two more halvings cut the gap about four times
+        // and never leave the coarser range.
+        let disk = GridSdf::from_fn(16, &|x, y| {
+            ((x - 0.5) * (x - 0.5) + (y - 0.4) * (y - 0.4)).sqrt() - 0.3
+        });
+        let coarse = disk.material_area_enclosure(6);
+        let fine = disk.material_area_enclosure(8);
+        println!(
+            "{{\"coarse\":[{},{}],\"fine\":[{},{}]}}",
+            coarse.0, coarse.1, fine.0, fine.1
+        );
+        assert!(coarse.0 <= fine.0 && fine.0 <= fine.1 && fine.1 <= coarse.1);
+        assert!(fine.1 - fine.0 < 0.35 * (coarse.1 - coarse.0));
+        let circle = std::f64::consts::PI * 0.09;
+        assert!((fine.0 - circle).abs() < 0.01, "{fine:?} against {circle}");
     }
 }

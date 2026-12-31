@@ -30,7 +30,8 @@ pub(super) fn require_feasible(
 }
 
 impl MultiLoadProjectedOptimizer {
-    /// Accepted augmented-Lagrange search state, not a stress KKT multiplier.
+    /// Median boundary energy density of the last accepted step's start: the
+    /// area multiplier of the search, not a stress KKT multiplier.
     #[must_use]
     pub const fn search_multiplier(&self) -> f64 { self.ell }
 

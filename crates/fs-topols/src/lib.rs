@@ -26,6 +26,8 @@
 //!   SDF, energy-density shape velocity with augmented-Lagrangian
 //!   volume control, extend → advect → redistance → audit → (maybe)
 //!   nucleate, everything ledgered.
+//! - [`member_width`]: a smallest member width for that loop, and a measurement
+//!   of the narrowest member that shares no code with it.
 //! - [`checkpoint`]: exact durable single-load continuation from retained level
 //!   set, global iteration ordinal, and augmented-Lagrange multiplier without
 //!   replaying earlier geometry updates.
@@ -60,6 +62,7 @@ pub mod fim;
 pub mod goal_resolution;
 pub mod gridsdf;
 pub mod guarded;
+pub mod member_width;
 pub mod optimize;
 pub mod projected;
 pub mod projected_stress;
@@ -100,7 +103,10 @@ pub use guarded::{
     GuardedCandidate, GuardedOptimizeReport, GuardedSettings, GuardedStop,
     optimize_compliance_guarded,
 };
-pub use optimize::{Cantilever, OptimizeReport, OptimizeSettings, material_volume, optimize_compliance};
+pub use member_width::narrowest_member;
+pub use optimize::{
+    Cantilever, HeldWidth, OptimizeReport, OptimizeSettings, material_volume, optimize_compliance,
+};
 pub use projected_stress::{ProjectedStressCheck, ProjectedStressOptimizer, ProjectedStressUpdate};
 pub use robust::{
     RobustAggregate, RobustCandidate, RobustEvaluation, RobustLoadCase, RobustOptimizeReport,

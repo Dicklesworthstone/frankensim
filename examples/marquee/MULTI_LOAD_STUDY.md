@@ -90,10 +90,11 @@ objective must also decrease at every matching grid; agreement of an aggregate
 cannot conceal an unresolved zero-weight constituent. Material area stays
 subject to the original target and the explicit mesh-comparison allowance.
 
-Measured 2026-12-30 with a debug build: the example completes both steps. On its
-own 32 by 32 grid the compliance of the weighted load falls from 1.0360e-3 to
-1.0257e-3 J, 1.0 %, and the highest sampled stress over both loads from 14.42 to
-13.90 Pa. In the second step the 64 by 64 grid confirms the gain, 0.5 %.
+Measured 2026-12-31: the example completes both steps. On its own 32 by 32 grid
+the compliance of the weighted load falls from 1.0360e-3 to 1.0024e-3 J, 3.2 %. The
+highest sampled stress over both loads goes from 14.42 to 13.79 and back to
+14.50 Pa: this study lowers the compliance, not the stress. In the second step the
+64 by 64 grid confirms the gain, 1.6 %.
 
 An unresolved baseline returns `mesh-unresolved` (exit 6) with its complete
 measurements and reason, before any geometry search. That is what this example
@@ -166,14 +167,17 @@ cargo run --release -p fs-cli -- --json study \
   examples/marquee/bracket-stress-restoration-2d.fsim ./restoration.db --budget 1
 ```
 
-Measured 2026-12-30 with a debug build, without `--budget 1`: the example
-completes all four updates. The initial design has 3.604 Pa, above the 3.5 Pa
-limit. Two repair updates bring it to 3.474 Pa. Two more lower the compliance by
-0.8 %, from 1.0257e-3 to 1.0171e-3 J, and end at 3.437 Pa. These are stresses
-sampled on a 32 by 32 grid; they still rise when the grid is refined.
+Measured 2026-12-31, without `--budget 1`: the example completes all four updates.
+The initial design has 3.604 Pa, above the 3.5 Pa limit. One repair update brings it
+to 3.449 Pa. Three more lower the compliance by 7.9 %, from 1.0196e-3 to 9.389e-4 J,
+and end at 2.969 Pa. These are stresses sampled on a 32 by 32 grid; they still rise
+when the grid is refined.
 
-A 3 Pa limit is out of reach of this search: with eight updates allowed it stops
-after four, at 3.437 Pa, with `no-feasible-descent`.
+The search can stop early. A sampled stress moves by several percent when the outline
+is only redrawn, so near its limit a design can refuse every next step. With
+`:move-cells 0.1` this example stops after three updates, at 1.0111e-3 J and 3.470 Pa.
+A 3 Pa limit stops it after two, at 3.414 Pa, although the run above ends below 3 Pa.
+Both report `no-feasible-descent`.
 
 The explicit opt-in is `:stress-restoration-reduction 0.01` immediately after
 `:max-recovery-solves` in the load family, before `:additional`. Its finite value

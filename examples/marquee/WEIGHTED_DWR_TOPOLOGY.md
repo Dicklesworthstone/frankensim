@@ -17,10 +17,10 @@ cargo run --locked -p fs-cli -- --json report study-<receipt-hash> weighted-dwr.
 cargo run --locked -p fs-cli -- --json package study-<receipt-hash> weighted-dwr.db
 ```
 
-Measured 2026-12-30 with a debug build: the example completes both steps. On its
-own 32 by 32 grid the weighted compliance falls from 2.0720e-3 to 2.0513e-3 J,
-1.0 %, at the same area. In the second step the estimated error changes by at
-most 9.6e-7 J, and half the gain, 5.30e-6 J, is allowed.
+Measured 2026-12-31: the example completes both steps. On its own 32 by 32 grid the
+weighted compliance falls from 2.0720e-3 to 2.0048e-3 J, 3.2 %, at the same area. In
+the second step the estimated error changes by at most 7.9e-7 J, and half the gain,
+1.72e-5 J, is allowed.
 
 With `:mesh-level 3` the check refuses all 16 candidates of the first search:
 the grid error is larger than the gain. `study` then ends `no-feasible-descent`

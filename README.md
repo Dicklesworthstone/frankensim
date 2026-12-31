@@ -599,6 +599,17 @@ take 0.23 J. That is 20 to 25 % above 10.48 J, which no layout of that area can
 beat. The report says what the margin leaves out: rounding, the material data,
 the load and the two-dimensional model.
 
+The report also measures the narrowest member. The bracket above has one of
+0.014 m, less than half a cell, so its grid cannot tell how that member carries
+load. `(constraints :volume-fraction 0.45 :min-member-width-m 0.125)` keeps every
+member at least 0.125 m wide. The layout is found as before; in the last quarter
+of the steps each narrower member is widened or removed, whichever leaves the
+stiffer plate. That bracket has 12.13, 12.63 and 12.79 J on the same three grids:
+about 12.85 J, give or take 0.07 J. It looks worse than the first on its own grid;
+on finer ones the two come out about equal, and its margin is eight times
+smaller. A width below two cells is refused, with the mesh level that would
+resolve it.
+
 The `bracket-*` variants add a projected hard-area mode, sampled
 von Mises limits, protected regions and independent load families. Each run
 retains iterates, the final level set, an HTML/JSON report and an evidence

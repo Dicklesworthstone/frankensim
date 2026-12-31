@@ -40,7 +40,7 @@
   (constraints :volume-fraction 0.75)
   (optimizer
     :type level-set-compliance
-    :move-cells 0.1
+    :move-cells 0.2
     :band-cells 6.0
     :ell0 0.0
     :mu-al 4.0

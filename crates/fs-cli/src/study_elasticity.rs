@@ -17,7 +17,9 @@ use fs_ir::ast::{Node, NodeKind};
 use fs_ledger::{EdgeRole, FiveExplicits, Ledger, LedgerError, OpOutcome};
 use fs_package::{EvidencePackage, Provenance};
 use fs_project::{ConsequenceClass, DecisionGate};
-use fs_topols::{Cantilever, GridSdf, OptimizeReport, OptimizeSettings, optimize_compliance};
+use fs_topols::{
+    Cantilever, GridSdf, HeldWidth, OptimizeReport, OptimizeSettings, optimize_compliance,
+};
 
 use super::{
     STUDY_OP_END_T, STUDY_OP_START_T, STUDY_RUN_RECEIPT_SCHEMA, record_study_wall_s,
@@ -114,6 +116,8 @@ struct ElasticitySpec {
     load_traction_pa: f64,
     load_direction: [f64; 2],
     load_band: [f64; 2],
+    /// Smallest member width the design may have; `None` leaves it free.
+    min_member_width_m: Option<f64>,
     move_cells: f64,
     band_cells: f64,
     ell0: f64,
@@ -309,11 +313,15 @@ fn canonical(spec: &ElasticitySpec) -> String {
         "  (objective :type {} :sense {} :unit {:?})",
         objective.objective_type, objective.sense, objective.unit
     );
-    let _ = writeln!(
+    let _ = write!(
         out,
-        "  (constraints :volume-fraction {})",
+        "  (constraints :volume-fraction {}",
         canonical_float(constraints.volume_fraction)
     );
+    if let Some(width) = spec.min_member_width_m {
+        let _ = write!(out, " :min-member-width-m {}", canonical_float(width));
+    }
+    out.push_str(")\n");
     let _ = writeln!(out, "  (optimizer");
     let _ = writeln!(out, "    :type level-set-compliance");
     let _ = writeln!(out, "    :move-cells {}", canonical_float(spec.move_cells));
@@ -375,6 +383,17 @@ fn parse(source: &str) -> Result<ElasticitySpec> {
     )?;
     let load_direction = pair(field(scenario_fields, "load-direction")?, "load-direction")?;
     let load_band = pair(field(scenario_fields, "load-band")?, "load-band")?;
+    let constraint_fields = section(&root, "constraints")?;
+    let min_member_width_m = constraint_fields
+        .iter()
+        .any(|node| matches!(&node.kind, NodeKind::Keyword(key) if key == "min-member-width-m"))
+        .then(|| {
+            number(
+                field(constraint_fields, "min-member-width-m")?,
+                "min-member-width-m",
+            )
+        })
+        .transpose()?;
     let move_cells = number(field(optimizer_fields, "move-cells")?, "move-cells")?;
     let band_cells = number(field(optimizer_fields, "band-cells")?, "band-cells")?;
     let ell0 = number(field(optimizer_fields, "ell0")?, "ell0")?;
@@ -417,6 +436,7 @@ fn parse(source: &str) -> Result<ElasticitySpec> {
         load_traction_pa,
         load_direction,
         load_band,
+        min_member_width_m,
         move_cells,
         band_cells,
         ell0,
@@ -585,6 +605,9 @@ fn validate_model(spec: &ElasticitySpec) -> Result<()> {
             "invalid finite level-set move/band/multiplier/smoothing/hole controls",
         ));
     }
+    if let Some(width) = spec.min_member_width_m {
+        validate_member_width(spec, width)?;
+    }
     if spec.steps == 0
         || spec.steps > MAX_STEPS
         || spec.steps > spec.max_iterations
@@ -602,6 +625,36 @@ fn validate_model(spec: &ElasticitySpec) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// A stated member width has to be one the study can hold and measure.
+fn validate_member_width(spec: &ElasticitySpec, width: f64) -> Result<()> {
+    let refuse = |what: String| Err(fail("cli-study-elasticity-member-width", what));
+    if spec.projected.is_some() {
+        return refuse(
+            "min-member-width-m needs the plain optimizer; the projected one cannot hold a member width"
+                .to_string(),
+        );
+    }
+    if !(width > 0.0 && width <= 0.5) {
+        return refuse(format!(
+            "min-member-width-m {width} must lie above 0 and be at most 0.5, half the plate"
+        ));
+    }
+    let level = spec.base.physics.as_ref().expect("physics").mesh_level;
+    let resolves = |level: u32| width * f64::from(1u32 << level) >= 2.0;
+    if resolves(level) {
+        return Ok(());
+    }
+    let cells = 1u32 << level;
+    refuse(match (level + 1..=6).find(|&finer| resolves(finer)) {
+        Some(finer) => format!(
+            "a member {width} m wide spans fewer than two of the {cells} cells per side; :mesh-level {finer} is the coarsest that resolves it"
+        ),
+        None => format!(
+            "a member {width} m wide spans fewer than two cells even at :mesh-level 6, the finest; the narrowest it resolves is 0.03125 m"
+        ),
+    })
 }
 
 fn initial_phi(spec: &ElasticitySpec) -> GridSdf {
@@ -641,6 +694,10 @@ fn settings(spec: &ElasticitySpec, iterations: usize) -> OptimizeSettings {
         hole_radius_cells: spec.hole_radius_cells,
         youngs: spec.youngs_pa,
         poisson: spec.poisson,
+        // Counted from the declared steps, so a paused study resumes the same run.
+        member_width: spec
+            .min_member_width_m
+            .map(|width| HeldWidth::over_last_quarter(width, spec.steps)),
     }
 }
 
@@ -1686,5 +1743,54 @@ mod tests {
         assert_eq!(first.1.rows[0], second.1.rows[0]);
         assert_eq!(first.1.snapshots[0], second.1.snapshots[0]);
         assert_eq!(trace_hash(&first.1.rows), trace_hash(&second.1.rows[..1]));
+    }
+
+    fn with_width(width: &str) -> String {
+        FIXTURE.replace(
+            ":volume-fraction 0.45)",
+            &format!(":volume-fraction 0.45 :min-member-width-m {width})"),
+        )
+    }
+
+    #[test]
+    fn a_member_width_is_read_and_one_the_grid_cannot_resolve_is_refused() {
+        let free = parse(FIXTURE).unwrap();
+        assert_eq!(free.min_member_width_m, None);
+        assert!(settings(&free, 32).member_width.is_none());
+        let spec = parse(&with_width("0.125")).unwrap();
+        assert_ne!(
+            spec.id, free.id,
+            "the width belongs to the study's identity"
+        );
+        assert_eq!(
+            settings(&spec, 3).member_width,
+            Some(HeldWidth {
+                width: 0.125,
+                from_step: 24
+            }),
+            "a paused run holds the width from the same step"
+        );
+        for (width, reason) in [
+            ("0.04", ":mesh-level 6 is the coarsest that resolves it"),
+            ("0.02", "even at :mesh-level 6"),
+            ("0.6", "half the plate"),
+            ("0.0", "must lie above 0"),
+            ("\"thin\"", "must be numeric"),
+        ] {
+            let error = parse(&with_width(width)).unwrap_err();
+            assert!(error.message.contains(reason), "{width}: {}", error.message);
+        }
+    }
+
+    #[test]
+    fn a_paused_study_with_a_member_width_repeats_the_steps_it_has() {
+        let mut spec = parse(&with_width("0.25")).unwrap();
+        spec.base.physics.as_mut().unwrap().mesh_level = 3;
+        spec.steps = 4;
+        let (_, whole) = run_prefix(&spec, 4).unwrap();
+        for count in 1..4 {
+            let (_, part) = run_prefix(&spec, count).unwrap();
+            assert_eq!(part.rows[..], whole.rows[..count]);
+        }
     }
 }

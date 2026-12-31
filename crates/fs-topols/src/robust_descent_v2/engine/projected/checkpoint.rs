@@ -196,7 +196,7 @@ impl MultiLoadProjectedOptimizer {
             band_cells: r.number()?, move_cells: r.number()?, ell0: r.number()?,
             mu_al: r.number()?, sobolev_alpha: r.number()?,
             nucleation_period: r.count(usize::MAX)?, hole_radius_cells: r.number()?,
-            youngs: r.number()?, poisson: r.number()?,
+            youngs: r.number()?, poisson: r.number()?, member_width: None,
         };
         let controls = MultiLoadProjectedSettings {
             max_candidates: r.count(64)?, contraction: r.number()?,

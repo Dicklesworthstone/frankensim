@@ -223,6 +223,27 @@ fn a_finished_study_says_how_good_its_design_is_and_how_sure_that_is() {
     for term in ["rounding", "material_data", "load", "two_dimensional_model"] {
         assert_eq!(terms.get(term).and_then(J::as_str), Some("NO-DATA"), "{term}");
     }
+    // The geometry term: proved bounds on the shape's own area beside the
+    // area the solver integrated, and how far apart they can be.
+    let geometry = terms.get("geometry").expect("a separate geometry term");
+    let area = report.f64_field("final_material_area_m2").unwrap();
+    assert_eq!(
+        geometry.f64_field("integrated_material_area_m2").unwrap(),
+        area
+    );
+    let shape = |key| geometry.f64_field(key).unwrap();
+    let (shape_from, shape_to) = (shape("material_area_from_m2"), shape("material_area_to_m2"));
+    let area_error = shape("material_area_error_at_most_m2");
+    assert!(
+        shape_from <= shape_to && shape_to - shape_from < 1e-3,
+        "{shape_from}..{shape_to}"
+    );
+    assert_eq!(area_error, (area - shape_from).max(shape_to - area));
+    assert!(area_error < 0.05 * area, "{area_error} of {area}");
+    assert_eq!(
+        terms.get("quadrature").and_then(J::as_str),
+        Some("in discretization_cut_cells_and_quadrature_j")
+    );
     let above = design.get("above_limit_percent").unwrap();
     let percent = |end, compliance: f64| {
         let stated = above.f64_field(end).unwrap();
@@ -235,6 +256,10 @@ fn a_finished_study_says_how_good_its_design_is_and_how_sure_that_is() {
     let html = String::from_utf8(retained(&database, &result, "report_html")).unwrap();
     assert!(html.contains("How good is this design?") && html.contains("4, 8 and 16 cells per side"));
     assert!(html.contains(&format!("{from:.1} to {to:.1} % above that limit")));
+    assert!(
+        html.contains("Geometry: The solver integrated")
+            && html.contains("the shape itself has between")
+    );
 
     let text = Command::new(env!("CARGO_BIN_EXE_frankensim")).arg("study").arg("--resume")
         .arg(run_id(&result)).arg(&database).output().unwrap();
@@ -252,6 +277,46 @@ fn a_finished_study_says_how_good_its_design_is_and_how_sure_that_is() {
     let surer = package.replace(&format!("{:016x}", margin.to_bits()), &format!("{:016x}", (0.5 * margin).to_bits()));
     assert_ne!(surer, package);
     assert!(!fs_checker::check_json(&surer, None, None).passed());
+}
+
+/// The README's `:min-member-width-m`, in the built program: the finished shape has no
+/// narrower member, a free one has, and a study stopped in the last quarter, where the
+/// width is held, ends the same.
+#[test]
+fn a_study_holds_the_smallest_member_width_it_states() {
+    let dir = scratch("member-width");
+    let short = FIXTURE.replace(":mesh-level 5", ":mesh-level 4")
+        .replace(":max-iterations 32", ":max-iterations 16")
+        .replace(":steps 32", ":steps 16");
+    let stated = short.replace(":volume-fraction 0.45", ":volume-fraction 0.45 :min-member-width-m 0.1875");
+    assert_ne!(stated, short);
+    let (free, held) = (dir.join("free.fsim"), dir.join("held.fsim"));
+    fs::write(&free, short).unwrap();
+    fs::write(&held, stated).unwrap();
+    let run = |args: &[&Path], budget: &[&str]| {
+        let output = command("study").args(args).args(budget).output().unwrap();
+        J::parse(std::str::from_utf8(&output.stdout).unwrap())
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
+    };
+    let narrowest = |database: &Path, result: &J| {
+        let report = J::parse(std::str::from_utf8(&retained(database, result, "report_json")).unwrap()).unwrap();
+        report.get("narrowest_member").and_then(|member| member.f64_field("width_m")).unwrap()
+    };
+    let (free_db, whole_db, parts_db) = (dir.join("free.db"), dir.join("whole.db"), dir.join("parts.db"));
+    let free = run(&[&free, &free_db], &[]);
+    let whole = run(&[&held, &whole_db], &[]);
+    assert_eq!(whole.str_field("status"), Some("completed"));
+    let width = narrowest(&whole_db, &whole);
+    assert!(width > 0.1875 - 0.1 / 16.0, "held at 0.1875, measured {width}");
+    let width = narrowest(&free_db, &free);
+    assert!(width < 0.1875 - 1.0 / 16.0, "the free shape would pass anyway: {width}");
+
+    let first = run(&[&held, &parts_db], &["--budget", "13"]);
+    assert_eq!(first.str_field("status"), Some("budget-exhausted"));
+    let rest = run(&[Path::new("--resume"), Path::new(run_id(&first)), &parts_db], &[]);
+    for key in ["design", "iterations"] {
+        assert_eq!(retained(&whole_db, &whole, key), retained(&parts_db, &rest, key));
+    }
 }
 
 #[test]
