@@ -29,6 +29,10 @@ const FINER_GRIDS: u32 = 2;
 const POLL_ITERATIONS: usize = 64;
 /// Linear elements gain at most a factor of four from a grid twice as fine.
 const BEST_GRID_RATIO: f64 = 0.25;
+/// Largest ratio of two steps that is continued. At 4/5 the steps still to come
+/// add up to four times the last one; beyond that nearly all of the estimate
+/// would be steps that no grid has shown.
+const WORST_GRID_RATIO: f64 = 0.8;
 /// Finest pieces per side (as a power of two) of the enclosure of the shape's
 /// own material area: 65,536, pieces of 1/65,536 of the design box's side.
 const GEOMETRY_LEVEL: u32 = 16;
@@ -261,14 +265,14 @@ fn refine(spec: &ElasticitySpec, phi: &GridSdf, compliance: f64, seconds: f64) -
 /// the ratio of the last two steps, the steps still to come add up to
 /// `r / (1 - r)` times the last one; the margin is that whole amount, so its
 /// near end is the value of the finest grid. `None` without three grids whose
-/// steps shrink in one direction.
+/// steps go in one direction and shrink to [`WORST_GRID_RATIO`] or less.
 fn extrapolated(grids: &[(usize, f64)]) -> Option<(f64, f64)> {
     let &[.., (_, coarse), (_, middle), (_, fine)] = grids else {
         return None;
     };
     let last = fine - middle;
     let ratio = last / (middle - coarse);
-    if !(ratio > 0.0 && ratio < 1.0) {
+    if !(ratio > 0.0 && ratio <= WORST_GRID_RATIO) {
         return None;
     }
     let ratio = ratio.max(BEST_GRID_RATIO);
@@ -703,6 +707,11 @@ mod tests {
         assert!(
             extrapolated(&[(1, 3.0), (2, 4.0), (4, 5.5)]).is_none(),
             "growing steps"
+        );
+        // The bracket with members four cells wide: continued, it came to 33.8 J.
+        assert!(
+            extrapolated(&[(32, 12.261), (64, 12.431), (128, 12.600)]).is_none(),
+            "steps that hardly shrink"
         );
         assert!(
             extrapolated(&[(1, 3.0), (2, 3.0), (4, 3.0)]).is_none(),

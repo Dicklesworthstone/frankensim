@@ -600,14 +600,15 @@ beat. The report says what the margin leaves out: rounding, the material data,
 the load and the two-dimensional model.
 
 The report also measures the narrowest member. The bracket above has one of
-0.014 m, less than half a cell, so its grid cannot tell how that member carries
+0.0125 m, less than half a cell, so its grid cannot tell how that member carries
 load. `(constraints :volume-fraction 0.45 :min-member-width-m 0.125)` keeps every
 member at least 0.125 m wide. The layout is found as before; in the last quarter
 of the steps each narrower member is widened or removed, whichever leaves the
-stiffer plate. That bracket has 12.13, 12.63 and 12.79 J on the same three grids:
-about 12.85 J, give or take 0.07 J. It looks worse than the first on its own grid;
-on finer ones the two come out about equal, and its margin is eight times
-smaller. A width below two cells is refused, with the mesh level that would
+stiffer plate. That bracket has 12.26, 12.43 and 12.60 J on the same three grids.
+Its steps do not shrink, so the report gives no estimate: members four cells wide
+are still too coarse for one. With 64 steps on a grid twice as fine, members of at
+least 0.09375 m, six cells, give 12.29, 12.39 and 12.42 J at 64, 128 and 256 cells:
+about 12.45 J, give or take 0.03 J. A width below two cells is refused, with the mesh level that would
 resolve it.
 
 The `bracket-*` variants add a projected hard-area mode, sampled

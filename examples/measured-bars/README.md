@@ -21,6 +21,15 @@ alloy is, so the numbers come from the card of the T3 sheet of the same alloy
 thickness was measured on each bar. The threads and the gauge add a little
 mass that the calculation leaves out.
 
+## A sheet clamped all round comes out too high
+
+A free bar is the easy case. A thin aluminium sheet with a rib, clamped along its
+four edges and measured in 1977, comes out 6 to 11 % above the measurement in all
+five modes, of which the mesh explains about 1.5 % in the first: see the
+[ribbed plate](../frequency-deck/README.md#a-rib-stiffened-plate-that-was-measured-in-1977).
+A real clamp gives way a little and the calculation's does not. Expect a clamped
+sheet to ring lower than the number you get.
+
 ## Your own part
 
 Save it as STEP or STL. Say where it is held, such as `--hold z=min` for the

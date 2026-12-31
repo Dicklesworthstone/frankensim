@@ -7680,7 +7680,7 @@ the reason.
 
 `design_compliance` is the compliance of the design itself, an estimate. The same
 bilinear shape is solved on the study's grid and on grids two and four times as
-fine (`grids`). With `r` the ratio of the last two steps, at least 1/4, the steps
+fine (`grids`). With `r` the ratio of the last two steps, taken as 1/4 if less, the steps
 still to come add up to `r / (1 - r)` times the last one. `estimate_j` is the
 finest value plus that amount, and the amount is also the margin, stated under
 `error_terms` as `discretization_cut_cells_and_quadrature_j`: the three are not
@@ -7696,7 +7696,8 @@ short form prints study lines to readers whose part is not the unit design box.
 `rounding`, `material_data`, `load` and `two_dimensional_model` are `NO-DATA`. The
 package carries the estimate as an estimated claim with the margin as its
 dispersion; changing either breaks the claim's hash. `above_limit_percent` holds
-both ends of the gap to the limit. Steps that grow or change direction, a refused
+both ends of the gap to the limit. Steps that grow, change direction or hardly shrink
+(`r` above 4/5, where the steps still to come would exceed four times the last), a refused
 grid (`stopped`) and the end of the study's wall time give `estimate_j` null, the
 margin `NO-DATA` and no claim. The margin is not a bound: in six test cases it reached
 the range of the exact value found by a separate program, covering all of it in
@@ -7706,7 +7707,8 @@ five and part of it in one.
 a point on its outline (`width_m`, `at_m`, `cells`), read straight across the
 member from the level set to `resolution_m`, a tenth of a cell. It is null for a
 shape without a member, such as the full plate. The clamped edge does not bound a
-member; the other three edges of the plate do.
+member; the other three edges of the plate do. The tip of a pointed corner is no
+member; a neck between two openings is one.
 
 `:min-member-width-m W` under `constraints` states a smallest member width for the
 plain single-load study. The run is the one without a width until the last quarter
@@ -7716,7 +7718,8 @@ ways one member at a time. No hole opens after that. `stated_minimum_m` and
 `meets_stated_minimum` compare the measured width with `W`, and the measurement
 shares no code with the step that holds it. `W` has to span at least two cells and
 at most half the plate; a smaller one is refused with the mesh level that resolves
-it. The projected and multi-load optimizers refuse a width. A width the area cannot
+it. A study that is paused and resumed ends with the same shape. The projected and
+multi-load optimizers refuse a width. A width the area cannot
 accommodate ends above the area target, which the study reports as
 `constraint-unmet`. The choice of members is one pass and not a search over all
 combinations.

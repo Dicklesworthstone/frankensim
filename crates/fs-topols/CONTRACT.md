@@ -84,8 +84,8 @@ with zero meshing anywhere in the loop.
   bit. With the old rule, four families of one to three loads all ended a 32-step
   level-5 run in a refused solve; all eight runs now finish. They
   cannot hold a member width: a load on the right plus one on top ended with a
-  member of 0.05 cells and gives 12.4 J in the worst case on its own grid, 38.7 J
-  on one twice as fine. The worst-case search follows only the governing case;
+  member of 0.05 cells and gave 12.4 J in the worst case on its own grid, 38.7 J
+  on one twice as fine (2026-12-22). The worst-case search follows only the governing case;
   there the other case once rose by a third in one step. Scheduled nucleation by EXCHANGE RATE
   (`topder::nucleate_by_exchange`): a hole is punched where the compliance
   topological derivative `DT(x)` is below `Λ`, the median interface
@@ -122,20 +122,24 @@ with zero meshing anywhere in the loop.
   `2ℓ` per unit area. From then on no hole opens, narrower members are widened,
   corners sharper than the disc are rounded, material the clamp does not hold is
   removed and the area follows its schedule. The load pad is as deep as the width.
-  Widths below two cells or above half the box are refused, and the multi-load,
-  projected and resumable optimizers refuse any width. The bottom, top and loaded
+  Widths below two cells or above half the box are refused, and the multi-load
+  and projected optimizers refuse any width. `OptimizeCheckpoint` holds it as the
+  uninterrupted run does, bit for bit, wherever it is stopped and resumed. The bottom, top and loaded
   edges bound a member along them; the clamped edge does not. The width is held on
   the study's bilinear level set to about 0.05 cells. One pass over the members is
   not a search over all their combinations. On the 32-step bracket at level 5
-  (compliance in J at levels 5, 6 and 7, 2026-12-22): free 11.954, 12.386, 12.669
-  with a narrowest member of 0.45 cells; 3 cells 12.205, 12.669, 12.834; 4 cells
-  12.131, 12.633, 12.786. At level 6 with 64 steps, 6 cells give 12.223 J and
-  12.350 J at level 7. Dropping members by their share of the load during the
-  whole run was tried and rejected: later holes undid it, and compliances ran from
-  11.7 to 14.4 J with the width.
+  (compliance in J at levels 5, 6 and 7, 2026-12-31): free 12.103, 12.415, 12.589
+  with a narrowest member of 0.40 cells; 3 cells 12.313, 12.531, 12.689; 4 cells
+  12.261, 12.431, 12.600. At level 6 with 64 steps, 6 cells give 12.288 J, then
+  12.385 J at level 7 and 12.424 J at level 8. Dropping members by their share of
+  the load during the whole run was tried and rejected: later holes undid it, and
+  compliances ran from 11.7 to 14.4 J with the width (2026-12-22).
 - `member_width::narrowest_member`: the narrowest member of any level set by rays
   straight into the material from a lattice finer than the grid. It uses neither
-  the discs nor the outline samples of the step that holds the width.
+  the discs nor the outline samples of the step that holds the width. A ray counts
+  where it leaves within 60 degrees of straight across. Where the two sides
+  converge, material must go on one cell further that way: the tip of a corner is
+  no member, a neck between two holes is one.
 - `optimize::material_volume`: certified cut-quadrature area of
   `{φ < 0}`.
 - `GridSdf::material_area_enclosure(halvings)`: proved lower and upper
