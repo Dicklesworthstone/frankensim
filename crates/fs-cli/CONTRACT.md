@@ -11143,14 +11143,21 @@ fs-solid integrates on 3 x 3 x 3 points, exact for a straight-sided brick. The a
 `C3D20R` and a Nastran `CHEXA` of 8, as `static-deck`'s does. `fs_modal::slice_window` then finds
 the modes of K φ = λ M φ in a window (low, end]. The frequency of each mode is √λ / 2π:
 
-- The window starts at the lowest frequency of interest, or at zero. From zero, fs-solid's
-  count of the rigid motions the supports hold must reach six. A part free to move is refused,
-  unless a lowest frequency above zero leaves its rigid motions below the window.
+- The window starts at the lowest frequency of interest, or at zero. fs-solid counts the rigid
+  motions the supports leave, six for each piece without supports (`frankensim-j9he1`). Rounding
+  spreads their zero eigenvalues over about 1e-16 of the largest one, where no count is possible, so
+  for a part free to move a window that would start below 1e-12 of the largest ratio of stiffness to
+  mass on the diagonals starts there instead. The inertia count of what lies within that distance of
+  zero must equal the number of rigid motions. When it does not, some other mode lies too near to
+  zero, a hinge between two elements for example, and the deck is refused. Without a lowest frequency
+  the rigid motions are the first of the modes asked for, as in Abaqus and CalculiX; the answer says
+  how many there are and lists the modes after them.
 - The window's end comes from inertia counts, which find no modes. A count is a slice with a
   budget of one Lanczos step: an empty window returns at once, and any other one reports its
-  count as `WindowUnresolved`. The search starts at one and a half times the smallest Rayleigh
-  quotient of the part moved as a whole along an axis; the lowest eigenvalue lies at or below
-  any Rayleigh quotient, so that window holds at least one mode. The window
+  count as `WindowUnresolved`. From zero the search starts at one and a half times the smallest
+  Rayleigh quotient of the part moved as a whole along an axis; the lowest eigenvalue lies at or
+  below any Rayleigh quotient, so that window holds at least one mode. From above zero it starts at
+  twice the window's start, or at a millionth of that largest ratio if this is higher. The window
   grows fourfold while it holds too few modes. Between a window with too few and one with more
   than twice the request plus eight, its end goes to their geometric mean. A highest frequency
   of interest caps the end.
@@ -11168,8 +11175,8 @@ The answer gives each mode's frequency, the interval [√(λ − r), √(λ + r)
 M⁻¹-norm residual bound r, and its effective mass along x, y and z: the square of the
 participation factor φᵀ M r of the translation r. It also names the node of each mode's largest
 motion. Finally it states the share of the movable mass rᵀ M r that the modes found carry along
-each axis, with the total mass. JSON (`frankensim.frequency-deck.v1`) adds every mode's
-eigenvalue and residual. It also adds every mode shape, mass-normalized, with its largest
+each axis, with the total mass. JSON (`frankensim.frequency-deck.v1`) adds `rigid_motions`, their
+number, and every mode's eigenvalue and residual. It also adds every mode shape, mass-normalized, with its largest
 component positive.
 
 This is FrankenSim's modal analysis of the unloaded part with a consistent mass, not the result
@@ -11184,7 +11191,10 @@ shapes carry no error bound. Discretization error is not estimated, and there is
   modes. These are bending in pairs, torsion, which carries no mass along any axis, and
   stretching. The fundamental lies within 1 % above the Euler-Bernoulli beam's (G2);
 - a free bar asked for its modes above 1 Hz. They are numbered 7 to 9 and agree with the dense
-  solve, and its movable mass is its whole mass (G2);
+  solve, and its movable mass is its whole mass (G2). Asked for its first nine, or for three above
+  1e-4 or 1e-9 Hz, it gives the same three;
+- two bricks that nothing joins, with twelve rigid motions, or six when one of them is held, and two
+  joined along one edge only, which turn about it without stiffness and are refused;
 - one free node of a tetrahedron, whose frequencies are √(10G/ρ)/2π twice and
   √(10(λ + 2G)/ρ)/2π, and whose three modes carry its whole movable mass, ρV/10, to 1e-10 (G1);
 - a held bar against numpy, and scaled. Four times the density halves the frequencies and

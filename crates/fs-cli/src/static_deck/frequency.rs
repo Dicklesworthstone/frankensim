@@ -102,6 +102,8 @@ struct Answer {
     connectivity: Vec<Vec<usize>>,
     materials: Vec<Material>,
     supports: Vec<Support>,
+    /// In how many ways the supports leave it free to move as a rigid body, at zero frequency.
+    motions: usize,
     request: Request,
     modes: Vec<Mode>,
     total_mass: f64,
@@ -293,32 +295,15 @@ fn request(deck: &FeModel) -> Result<Request, String> {
 }
 
 fn solver_error(error: &TetElasticError) -> String {
-    match error {
-        TetElasticError::UnconstrainedRigidModes {
-            constrained_rank, ..
-        } => format!(
-            "its supports leave the part free to move: they hold {constrained_rank} of the 6 ways \
-             a rigid body can move, and a part free to move has modes at zero frequency, which \
-             this command does not find; hold it with *BOUNDARY, or give a lowest frequency of \
-             interest above zero for the modes above it"
-        ),
-        other => format!("fs-solid refused it: {other}"),
-    }
+    format!("fs-solid refused it: {error}")
 }
 
 fn modal_error(error: &ModalError) -> String {
     format!("the eigensolver refused it: {error}")
 }
 
-/// fs-solid's reduced stiffness and consistent mass of the deck's elements. When `held_still`,
-/// the supports must first hold all six rigid motions, by fs-solid's own count.
-fn assemble(
-    mesh: &Mesh,
-    materials: &[Material],
-    of_element: &[usize],
-    fixed: &[usize],
-    held_still: bool,
-) -> Result<TetElasticAssembly, String> {
+/// fs-solid's form of the deck's materials.
+fn elastic_materials(materials: &[Material]) -> Result<Vec<TetElasticMaterial>, String> {
     let mut states = Vec::with_capacity(materials.len());
     for material in materials {
         let density = material.density.unwrap_or(0.0);
@@ -336,39 +321,100 @@ fn assemble(
         .map_err(|error| format!("material {}: {error}", material.name))?;
         states.push(state);
     }
-    let Some(first) = states.first() else {
-        return Err("it has no material".to_owned());
-    };
+    Ok(states)
+}
+
+/// Every node joined through elements to `start`.
+fn piece(mesh: &Mesh, start: usize) -> Vec<usize> {
+    let mut around = vec![Vec::new(); mesh.nodes.len()];
+    for (element, nodes) in mesh.elements.iter().enumerate() {
+        for node in nodes {
+            around[*node].push(element);
+        }
+    }
+    let mut seen = vec![false; mesh.nodes.len()];
+    seen[start] = true;
+    let mut found = vec![start];
+    let mut next = 0;
+    while let Some(node) = found.get(next).copied() {
+        next += 1;
+        for element in &around[node] {
+            for other in &mesh.elements[*element] {
+                if !seen[*other] {
+                    seen[*other] = true;
+                    found.push(*other);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// In how many ways the supports leave the part free to move as a rigid body, by fs-solid's own
+/// count: six for each piece without supports. A piece counted is then held whole, so that the
+/// next one shows.
+fn rigid_motions(
+    mesh: &Mesh,
+    material: &TetElasticMaterial,
+    fixed: &[usize],
+) -> Result<usize, String> {
+    // fs-solid joins groups of four nodes: an element's first node with each next three, the last
+    // group ending at its last node. A C3D4 is one group, its corners; a C3D10 is three.
+    let groups: Vec<[usize; 4]> = mesh
+        .elements
+        .iter()
+        .flat_map(|nodes| {
+            (1..nodes.len()).step_by(3).map(|k| {
+                let k = k.min(nodes.len() - 3);
+                [nodes[0], nodes[k], nodes[k + 1], nodes[k + 2]]
+            })
+        })
+        .collect();
+    let mut fixed = fixed.to_vec();
+    let mut motions = 0;
+    loop {
+        let checked = with_cx(2_806, |cx| {
+            TetLinearElasticProblem {
+                nodes_m: &mesh.positions,
+                tetrahedra: &groups,
+                materials: TetMaterialField::Uniform(material),
+                fixed_dofs: &fixed,
+                budget: TetAssemblyBudget::standard(),
+            }
+            .validate_static_constraints(cx)
+        });
+        match checked {
+            Ok(_) => return Ok(motions),
+            Err(TetElasticError::UnconstrainedRigidModes {
+                component,
+                constrained_rank,
+            }) => {
+                motions += 6 - constrained_rank;
+                fixed.extend(
+                    piece(mesh, component)
+                        .into_iter()
+                        .flat_map(|node| [3 * node, 3 * node + 1, 3 * node + 2]),
+                );
+                fixed.sort_unstable();
+                fixed.dedup();
+            }
+            Err(error) => return Err(solver_error(&error)),
+        }
+    }
+}
+
+/// fs-solid's reduced stiffness and consistent mass of the deck's elements.
+fn assemble(
+    mesh: &Mesh,
+    states: &[TetElasticMaterial],
+    of_element: &[usize],
+    fixed: &[usize],
+) -> Result<TetElasticAssembly, String> {
     let per_element: Vec<TetElasticMaterial> = of_element
         .iter()
         .map(|slot| states[*slot].clone())
         .collect();
     with_cx(2_807, |cx| {
-        if held_still {
-            // fs-solid counts the rigid motions the supports hold over groups of four nodes that
-            // connect each element's nodes as the element does: its first node with each next
-            // three, the last group ending at its last node. A C3D4 is one group, its corners; a
-            // C3D10 is three.
-            let groups: Vec<[usize; 4]> = mesh
-                .elements
-                .iter()
-                .flat_map(|nodes| {
-                    (1..nodes.len()).step_by(3).map(|k| {
-                        let k = k.min(nodes.len() - 3);
-                        [nodes[0], nodes[k], nodes[k + 1], nodes[k + 2]]
-                    })
-                })
-                .collect();
-            TetLinearElasticProblem {
-                nodes_m: &mesh.positions,
-                tetrahedra: &groups,
-                materials: TetMaterialField::Uniform(first),
-                fixed_dofs: fixed,
-                budget: TetAssemblyBudget::standard(),
-            }
-            .validate_static_constraints(cx)
-            .map_err(|error| solver_error(&error))?;
-        }
         let materials = TetMaterialField::PerElement(&per_element);
         let assembled = if mesh.width == 4 {
             let tetrahedra: Vec<[usize; 4]> = mesh
@@ -488,6 +534,49 @@ fn first_end(assembly: &TetElasticAssembly) -> f64 {
     1.5 * lowest
 }
 
+/// The largest stiffness over mass of one degree of freedom. The part's largest eigenvalue is at
+/// least this, since no Rayleigh quotient lies above it.
+fn scale(assembly: &TetElasticAssembly) -> f64 {
+    let (k, m) = (&assembly.stiffness, &assembly.mass);
+    let diagonal = |rows: &[usize], columns: &[usize], values: &[f64], row: usize| {
+        (rows[row]..rows[row + 1])
+            .filter(|at| columns[*at] == row)
+            .map(|at| values[at])
+            .sum::<f64>()
+    };
+    (0..assembly.free_dofs.len())
+        .map(|row| {
+            diagonal(k.row_ptr(), k.col_idx(), k.values(), row)
+                / diagonal(m.row_ptr(), m.col_idx(), m.values(), row)
+        })
+        .fold(0.0, f64::max)
+}
+
+/// The rigid motions of a free part have eigenvalue zero, which rounding spreads over about 1e-16
+/// of the largest one. There no count is possible, so a search that would start at or in that
+/// residue starts at this share of the largest instead.
+const ABOVE_ROUNDING: f64 = 1e-12;
+
+/// Where the search starts. For a free part whose lowest frequency of interest lies in the
+/// rounding of its rigid motions, that is just above them, once a count has shown that they are
+/// all that lies below: then no other mode is passed over.
+fn start(assembly: &TetElasticAssembly, lowest: f64, motions: usize) -> Result<f64, String> {
+    let floor = ABOVE_ROUNDING * scale(assembly);
+    if motions == 0 || lowest >= floor {
+        return Ok(lowest);
+    }
+    let below = count(assembly, -floor, floor)?;
+    if below != motions {
+        return Err(format!(
+            "its supports leave it {motions} motions as a rigid body, and {below} modes lie below \
+             {:.3e}, too near to zero frequency to tell them from those motions; give a lowest \
+             frequency of interest above that, or look for a hinge between its elements",
+            frequency(floor)
+        ));
+    }
+    Ok(floor)
+}
+
 /// The number of eigenvalues in (low, high], by Sylvester inertia, without finding them: with a
 /// budget of one Lanczos step, fs-modal reports the count it could not harvest.
 fn count(assembly: &TetElasticAssembly, low: f64, high: f64) -> Result<usize, String> {
@@ -531,7 +620,8 @@ fn window_end(assembly: &TetElasticAssembly, low: f64, request: &Request) -> Res
     let enough = 2 * want + 8;
     let (mut below, mut above) = (low, cap);
     let mut end = if low > 0.0 {
-        2.0 * low
+        // The middle, on a scale of powers, of what the search can meet.
+        (1e-6 * scale(assembly)).max(2.0 * low)
     } else {
         first_end(assembly)
     };
@@ -568,7 +658,7 @@ fn analyse(deck_text: &str, dialect: Dialect) -> Result<Answer, String> {
     let deck = dialect.read(deck_text)?;
     let words = Words::of(&deck);
     let mut ignored = census(&deck)?;
-    let request = request(&deck)?;
+    let mut request = request(&deck)?;
     let mesh = mesh(&deck)?;
     let (materials, of_element) = materials(&deck, &mesh)?;
     if let Some(material) = materials.iter().find(|material| {
@@ -597,16 +687,36 @@ fn analyse(deck_text: &str, dialect: Dialect) -> Result<Answer, String> {
             "its supports hold every degree of freedom, so nothing is left to vibrate".to_owned(),
         );
     }
-    let low = eigenvalue(request.lowest);
-    let assembly = assemble(&mesh, &materials, &of_element, &fixed, low <= 0.0)?;
+    let states = elastic_materials(&materials)?;
+    let Some(first) = states.first() else {
+        return Err("it has no material".to_owned());
+    };
+    let motions = rigid_motions(&mesh, first, &fixed)?;
+    // Asked for its first modes, a free part gives its rigid motions first, as Abaqus and CalculiX
+    // count them.
+    let asked = request.modes;
+    if request.lowest <= 0.0
+        && let Some(want) = asked
+    {
+        if want <= motions {
+            return Err(format!(
+                "it asks for {want} modes, and the first {motions} of a part free to move are its \
+                 motions as a rigid body, at zero frequency; ask for more than {motions}"
+            ));
+        }
+        request.modes = Some(want - motions);
+    }
+    let assembly = assemble(&mesh, &states, &of_element, &fixed)?;
+    let low = start(&assembly, eigenvalue(request.lowest), motions)?;
     let end = window_end(&assembly, low, &request)?;
-    let report = slice_window(
-        &assembly.stiffness,
-        &assembly.mass,
-        (low, end),
-        &SliceOptions::default(),
-    )
-    .map_err(|error| modal_error(&error))?;
+    // The default allows one solve for each unknown, too few where a part of a few elements has
+    // many equal frequencies: a sweep finds one of each. The number of sweeps ends the search.
+    let search = SliceOptions {
+        max_lanczos: usize::MAX,
+        ..SliceOptions::default()
+    };
+    let report = slice_window(&assembly.stiffness, &assembly.mass, (low, end), &search)
+        .map_err(|error| modal_error(&error))?;
     let pulls: [Vec<f64>; 3] =
         std::array::from_fn(|axis| times_mass(&assembly, &translation(&assembly, axis)));
     let movable: [f64; 3] =
@@ -614,6 +724,7 @@ fn analyse(deck_text: &str, dialect: Dialect) -> Result<Answer, String> {
     let take = request
         .modes
         .map_or(report.modes.len(), |want| want.min(report.modes.len()));
+    request.modes = asked;
     let mut modes = Vec::with_capacity(take);
     for (index, pair) in report.modes.iter().take(take).enumerate() {
         let largest = pair.phi.iter().fold(0.0_f64, |largest, value| {
@@ -651,6 +762,7 @@ fn analyse(deck_text: &str, dialect: Dialect) -> Result<Answer, String> {
         connectivity: mesh.elements,
         materials,
         supports,
+        motions,
         request,
         modes,
         total_mass: assembly.total_mass_kg,
@@ -756,7 +868,11 @@ fn document(deck: &str, answer: &Answer) -> String {
         push_json_string(&mut out, &axes(&support.axes));
         let _ = write!(out, ",\"nodes\":{}}}", support.nodes.len());
     }
-    out.push_str("],\"request\":{\"modes\":");
+    let _ = write!(
+        out,
+        "],\"rigid_motions\":{},\"request\":{{\"modes\":",
+        answer.motions
+    );
     match answer.request.modes {
         Some(modes) => {
             let _ = write!(out, "{modes}");
@@ -873,6 +989,14 @@ fn display(deck: &str, answer: &Answer) -> String {
             axes(&support.axes)
         );
     }
+    if answer.motions > 0 {
+        let _ = writeln!(
+            out,
+            "  free to move in {} ways as a rigid body: its first modes, at zero frequency, which \
+             are not listed",
+            answer.motions
+        );
+    }
     let mut range = String::new();
     if answer.request.lowest > 0.0 {
         let _ = write!(range, " above {}", answer.request.lowest);
@@ -897,13 +1021,18 @@ fn display(deck: &str, answer: &Answer) -> String {
             frequency(mode.eigenvalue)
         );
     }
+    let first = if answer.request.lowest > 0.0 {
+        0
+    } else {
+        answer.motions
+    };
     if let Some(asked) = answer.request.modes
-        && answer.modes.len() < asked
+        && first + answer.modes.len() < asked
     {
         let _ = writeln!(
             out,
             "  {asked} modes were asked for, and only {} lie in its range",
-            answer.modes.len()
+            first + answer.modes.len()
         );
     }
     let [x, y, z] = share(answer).map(|share| 100.0 * share);
@@ -1398,7 +1527,8 @@ mod tests {
 
     /// A part with no supports moves in six rigid ways, at zero frequency. Asked for the modes
     /// above 1 Hz, the command numbers them from seven, by inertia, and they are the seventh to
-    /// ninth of a dense numpy eigensolve (G2). Asked for modes from zero, it refuses.
+    /// ninth of a dense numpy eigensolve (G2). Asked for the first nine, or for three above a
+    /// frequency that rounding cannot tell from zero, it gives the same three.
     #[test]
     fn a_free_part_numbers_its_modes_after_its_rigid_motions() {
         let free = box_deck(4, [2, 1, 1], "", "3, 1.");
@@ -1412,10 +1542,69 @@ mod tests {
         for movable in answer.movable {
             near(movable, 312.0, 1e-12, "movable mass of a free part");
         }
+        assert_eq!(answer.motions, 6);
+        for line in ["9", "3, 0.0001", "3, 1e-9"] {
+            let asked = free.replace("*FREQUENCY\n3, 1.\n", &format!("*FREQUENCY\n{line}\n"));
+            let same = solve_deck(&asked).unwrap_or_else(|why| panic!("{line}: {why}"));
+            assert_eq!(numbers(&same), [7, 8, 9], "{line}");
+            for (got, want) in frequencies(&same).iter().zip(want) {
+                near(*got, want, 1e-8, line);
+            }
+            let said = display("free.inp", &same);
+            assert!(
+                said.contains("free to move in 6 ways as a rigid body"),
+                "{said}"
+            );
+            assert!(!said.contains("were asked for"), "{said}");
+        }
         let why = solve_deck(&free.replace("*FREQUENCY\n3, 1.\n", "*FREQUENCY\n3\n"))
             .err()
-            .expect("refused from zero");
-        assert!(why.contains("free to move: they hold 0 of the 6"), "{why}");
+            .expect("only rigid motions");
+        assert!(why.contains("ask for more than 6"), "{why}");
+    }
+
+    /// Two unit cubes of one brick each, touching along an edge: nodes 3 and 7 of the first. The
+    /// second is joined to it there only where `second` names those nodes.
+    fn two_bricks(second: [u64; 8], step: &str) -> String {
+        let mut deck = String::from("*NODE\n");
+        let corner = |k: usize| [[0, 0], [1, 0], [1, 1], [0, 1]][k % 4];
+        for (at, node) in second.iter().enumerate() {
+            let ([x, y], z) = (corner(at), at / 4);
+            let _ = writeln!(deck, "{}, {x}, {y}, {z}", at + 1);
+            if *node > 8 {
+                let _ = writeln!(deck, "{node}, {}, {}, {z}", x + 1, y + 1);
+            }
+        }
+        let second = second.map(|node| node.to_string()).join(", ");
+        let _ = write!(
+            deck,
+            "*ELEMENT, TYPE=C3D8, ELSET=ALL\n1, 1, 2, 3, 4, 5, 6, 7, 8\n2, {second}\n\
+             *NSET, NSET=ONE\n1, 2, 3, 4\n*MATERIAL, NAME=M\n*ELASTIC\n2e11, 0.3\n\
+             *DENSITY\n7800.\n*SOLID SECTION, ELSET=ALL, MATERIAL=M\n*STEP\n{step}*END STEP\n"
+        );
+        deck
+    }
+
+    /// Two bricks that nothing joins have twelve rigid motions, and six when one of them is held.
+    /// Joined along one edge they are one piece with six; turning about that edge is a seventh
+    /// motion without stiffness, no motion of a rigid body, and the deck is refused.
+    #[test]
+    fn rigid_motions_are_counted_piece_by_piece_and_a_hinge_is_none() {
+        let apart = [11, 12, 13, 14, 15, 16, 17, 18];
+        let two = solve_deck(&two_bricks(apart, "*FREQUENCY\n16\n")).expect("two free bricks");
+        assert_eq!(two.motions, 12);
+        assert_eq!(numbers(&two), [13, 14, 15, 16]);
+        let step = "*BOUNDARY\nONE, ENCASTRE\n*FREQUENCY\n16\n";
+        let one = solve_deck(&two_bricks(apart, step)).expect("one of two bricks held");
+        assert_eq!((one.motions, numbers(&one)[0]), (6, 7));
+        let hinge = [3, 12, 13, 14, 7, 16, 17, 18];
+        let why = solve_deck(&two_bricks(hinge, "*FREQUENCY\n12\n"))
+            .err()
+            .expect("a hinge");
+        assert!(
+            why.contains("6 motions as a rigid body, and 7 modes"),
+            "{why}"
+        );
     }
 
     /// One linear tetrahedron held at three corners leaves one node free. Its stiffness there is
