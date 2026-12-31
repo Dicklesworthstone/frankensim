@@ -26,14 +26,15 @@ export function layout(model:Model):Course[] {
     const end=near(bx,by,bass?bassPlane:treblePlane);
     // Lay out the hammer line in three sections. Leave every bridge
     // termination at the load point used in the finite element solve.
-    const axis=bass?-.613+i*.01385:i<51?-.303+(i-20)*.01535:.17285+(i-51)*.01320;
+    // That of key 40 is out of line, so its hammer moves away from key 39's.
+    const axis=bass?-.613+i*.01385+(i===19?.0045:0):i<51?-.303+(i-20)*.01535:.17285+(i-51)*.01320;
     const dx=clamp((axis-end.x)/(1-strike),-length*.68,length*.68);
     const start=end.clone().add(v(dx,0,Math.sqrt(length*length-dx*dx)));
     const along=end.clone().sub(start).normalize(),lateral=v(-along.z,0,along.x);
     const crown=start.clone().lerp(end,strike);
     // Count the strings from the right. The solve takes the last one out
     // of the blow under the left pedal, when the hammers have slid right.
-    const pins=Array.from({length:count},(_,k)=>lateral.clone().multiplyScalar((bass?.00435:.00324)*((count-1)/2-k)));
+    const pins=Array.from({length:count},(_,k)=>lateral.clone().multiplyScalar((!bass?.00324:count>2?.0038:.00435)*((count-1)/2-k)));
     const core=model.sections[i*2]!,radius=core+model.sections[i*2+1]!;
     return {key,x,ebony,start,end,crown,along,lateral,pins,count,length,mass,radius,core,T:tension,EI,
             strike,head,duplex,cents};
@@ -285,11 +286,11 @@ function bolt(g:T.Group,m:Finishes,p:T.Vector3){
 // Posts stand only on iron. From there low ribs run out to the rim.
 function struts(g:T.Group,m:Finishes){
   const at=(x:number,z:number)=>v(x,.138,z);
-  const low=at(-.658,-.425),fork=at(-.315,-.47),mid=at(.145,-.522),high=at(.426,-.546);
-  const split=at(-.316,-.655),cross=at(-.535,-1.755);
+  const low=at(-.658,-.425),fork=at(-.31,-.47),mid=at(.145,-.522),high=at(.426,-.546);
+  const split=at(-.31,-.655),cross=at(-.535,-1.755);
   const heel=at(-.613,-2.427),toe=at(-.355,-2.53),bend=at(-.06,-1.5);
   const notch=at(.146,-1.055),corner=at(.426,-.89),last=at(.674,-.55);
-  const front=[at(-.657,-.225),at(-.342,-.225),at(.145,-.225),at(.426,-.225),at(.657,-.225)];
+  const front=[at(-.657,-.232),at(-.342,-.232),at(.145,-.232),at(.426,-.232),at(.657,-.232)];
   function brace(a:T.Vector3,b:T.Vector3,w=.017){
     const top=v(0,.012);
     bar(g,m.plate,a,b,w,.029,.004);
@@ -320,7 +321,7 @@ function struts(g:T.Group,m:Finishes){
     [[.146,.1,-1.055],[.149,.082,-1.125],[.158,.069,-1.2],[.174,.067,-1.27],[.194,.069,-1.334]],
     [[.426,.1,-.89],[.424,.08,-.92],[.418,.07,-.955]]
   ])line(g,m.plate,rib.map(([x,y,z])=>v(x,y,z)),.0105,14,4);
-  section(g,m.plate,[[-.397,-.219],[-.294,-.219],[-.31,-.462],[-.32,-.462]],.127,.024,.003);
+  section(g,m.plate,[[-.397,-.219],[-.294,-.219],[-.305,-.462],[-.315,-.462]],.127,.024,.003);
 }
 
 // The pin plate ends short of the speaking lengths to clear the hammers.

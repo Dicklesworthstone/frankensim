@@ -689,9 +689,10 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
   const lifts=keys.filter(c=>c.key<=88).map(c=>{
     const w=Math.min(.040,.08*c.length);
     // Bring the lighter treble heads forward with their shorter felt.
-    // The wires must pass in front of the soundboard's sloping edge.
+    // The wires must pass in front of the soundboard's sloping edge, and
+    // between the courses. Three wound strings leave the narrowest gap.
     const position=c.start.clone().lerp(c.end,c.strike+(.033+.3*w)/c.length);
-    const rod=position.clone().addScaledVector(c.along,w/2-.003).addScaledVector(c.lateral,.005);
+    const rod=position.clone().addScaledVector(c.along,w/2-.003).addScaledVector(c.lateral,c.count>2&&c.key<41?.0062:.005);
     return {position,rod,w,yaw:-Math.asin(c.along.x),rest:tailHeight(c,pickup)};
   });
   const caps=repeat(damper,lifts.length,p=>box(p,m.ebony,0,.013,0,.010,.012,.046,.002));
