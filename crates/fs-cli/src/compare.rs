@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
+use fs_airflow::qoi::ThermalQoiKind;
+use fs_airflow::registered_qoi::QoiSemanticId;
 use fs_blake3::ContentHash;
 use fs_ledger::Ledger;
 
@@ -1438,7 +1440,13 @@ fn in_words(qoi: &[QoiDiff], requirements: &[RequirementDiff], terms: &[TermDiff
             Some((probe, "final")) => probe.to_owned(),
             _ => row.name.clone(),
         };
-        let say = |side: &QoiValue| amount(side.value, symbol(&side.unit));
+        // How hot something is stands in °C, as `run` says it. A difference stays in K.
+        let how_hot = QoiSemanticId::parse(&row.name)
+            .is_some_and(|qoi| qoi.qoi_kind() == ThermalQoiKind::AbsoluteTemperature);
+        let say = |side: &QoiValue| match symbol(&side.unit) {
+            "K" if how_hot => format!("{:.2} °C", side.value - 273.15),
+            unit => amount(side.value, unit),
+        };
         let line = match (&row.left, &row.right) {
             (Some(_), Some(_)) if row.classification() == "same" => {
                 same += 1;
@@ -2563,10 +2571,16 @@ mod tests {
                 ],
             ),
             "result
-  temperature-max: 309.04 K in the first run, 356.73 K in the second: 47.68 K more; that is more than the known errors of both runs, 13.33 K
+  temperature-max: 35.89 °C in the first run, 83.58 °C in the second: 47.68 K more; that is more than the known errors of both runs, 13.33 K
   1 value is the same in both runs
   the limit on temperature-max of body: kept in the first run, not decided in the second
 "
+        );
+        // How much warmer one place is than another is no temperature of a place.
+        let spread = [row("surface-temperature-spread", 1.25, 1.75, "kelvin")];
+        assert_eq!(
+            in_words(&spread, &[], &[]),
+            "result\n  surface-temperature-spread: 1.25 K in the first run, 1.75 K in the second: 0.5 K more\n"
         );
         let slab = [row("heat.final", 8.05, 7.95, "W")];
         let rounding = [term("heat.final:roundoff", Some("0.1"), Some("0.1"))];
