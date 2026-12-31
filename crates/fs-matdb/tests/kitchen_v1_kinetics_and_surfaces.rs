@@ -20,8 +20,8 @@
 //! - dielectric complex permittivity at 2.45 GHz and 915 MHz with >1000x thaw loss
 //!   contrast (`liquid-water` vs `ice-ih`) and high-water food vs cooking-oil contrast;
 //! - cookware surface Rohsenow `C_sf`, contact angle, clean vs seasoned IR emissivity,
-//!   dry vs oiled contact conductance reciprocity, PTFE hard `533.15 K` (`260 C`)
-//!   decomposition safety ceiling, Atkins blade-food cutting mechanics, Gosney-Olama
+//!   dry vs oiled contact conductance reciprocity, PTFE's `533.15 K` (`260 C`)
+//!   limit for continuous use, Atkins blade-food cutting mechanics, Gosney-Olama
 //!   `C_d = 0.663` doorway infiltration, and Wave-1 lumped cooling coils covering
 //!   Denver altitude (`80 kPa`) and Phoenix ambient (`320 K`);
 //! - planted-negative out-of-`ValidityDomain`, malformed-pack, and OEM-brand refusals.

@@ -2708,7 +2708,7 @@ fn validate_ptfe_thermal_limits(
                         path.clone(),
                         format!(
                             "PTFE-coated vessel {vid} on fixture {fid} exceeds 260 C \
-                             ({PTFE_MAX_SETPOINT_K} K) safety ceiling with setpoint {max_k:.2} K"
+                             ({PTFE_MAX_SETPOINT_K} K), the limit for continuous use, with setpoint {max_k:.2} K"
                         ),
                         vec![
                             format!("lower setpoint to <= {PTFE_MAX_SETPOINT_K} K (260 C)"),

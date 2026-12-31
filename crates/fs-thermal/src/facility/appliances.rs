@@ -53,8 +53,8 @@ const WATER_LATENT_HEAT_J_KG: f64 = 2_346_000.0;
 /// `180 F = (180 - 32) * 5/9 + 273.15 = 355.372222... K`.
 pub const NSF3_SANITIZING_RINSE_MIN_K: f64 = (180.0 - 32.0) * (5.0 / 9.0) + 273.15;
 
-/// Hard PTFE fluoropolymer cookware surface decomposition ceiling:
-/// `260.0 C = 533.15 K` (Saito et al. 2002; Ellis et al. 2001).
+/// PTFE cookware surface, limit for continuous use: `260.0 C = 533.15 K`
+/// (Gore, PTFE facts, March 2022).
 pub const PTFE_MAX_SAFE_TEMP_K: f64 = 533.15;
 
 /// Hard tin-lined copper cookware surface melting ceiling:

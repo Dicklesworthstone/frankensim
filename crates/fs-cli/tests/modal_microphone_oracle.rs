@@ -253,7 +253,12 @@ fn parity_multirate_cli_sign_geometry_dipole_and_refusals() {
         ("batter", "0", "", "z must be > 0"),
         ("batter", "-0.2", "", "z must be > 0"),
         ("batter", "0.02", "", ">= 0.05 m"),
-        ("batter", "0.5", ":pattern cardioid", "omnidirectional"),
+        (
+            "batter",
+            "0.5",
+            ":pattern shotgun",
+            "unknown microphone pattern",
+        ),
     ] {
         bad(&fsim_src(dt, 48_000, "", &mpr(tgt, z, pat, 48_000)), want);
     }

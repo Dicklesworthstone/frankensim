@@ -50,9 +50,9 @@ pub enum KitchenElementError {
         /// Observed scalar width.
         actual: usize,
     },
-    /// A cookware or heated-equipment surface exceeded its hard material thermal
-    /// safety ceiling (e.g., PTFE fluoropolymer decomposition above 260 C / 533.15 K
-    /// or tin-lined copper melting above 231.93 C / 505.08 K).
+    /// A cookware or heated-equipment surface exceeded the temperature its
+    /// material allows (e.g., PTFE's limit for continuous use, 260 C / 533.15 K,
+    /// or the melting point of the tin in tin-lined copper, 231.93 C / 505.08 K).
     SurfaceCeilingExceeded {
         /// Surface identifier or card slug.
         surface: String,
