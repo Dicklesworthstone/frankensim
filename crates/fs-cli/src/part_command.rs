@@ -98,7 +98,22 @@ struct Part {
     turned: bool,
     moments: MeshMoments,
     wall: Option<Wall>,
+    /// A shorter way through than the wall, if there is one, between faces that stand at an angle.
+    slanted: Option<Slanted>,
 }
+
+/// A way through the body from one face to another that stands at an angle to it. Where the two meet in an edge it goes
+/// to nothing, so its length says how fine the facets are there, and not how thick the part is.
+struct Slanted {
+    through: f64,
+    /// Half way between the two faces.
+    at: [f64; 3],
+    degrees: f64,
+}
+
+/// Two faces have a wall between them if they are parallel within 25 degrees: this is the cosine of that. No draft angle
+/// comes near it, and the usual edges of 30, 45 and 60 degrees are no walls.
+const FACING: f64 = 0.906_307_787;
 
 struct Wall {
     thinnest: f64,
@@ -461,23 +476,23 @@ fn across([a, b, c]: [Point3; 3]) -> Vec3 {
     )
 }
 
-/// From the middle of every facet straight through the body to the next face: how far, the middle of that way, and the
-/// area of the facet.
+/// From the middle of every facet straight through the body to the next face: how far, the middle of that way, the area
+/// of the facet, and the cosine of the angle between the two faces, 1 if they are parallel.
 fn ways_through(
     body: &Soup,
     size: [f64; 3],
     grain: f64,
-) -> impl Iterator<Item = (f64, [f64; 3], f64)> + '_ {
+) -> impl Iterator<Item = (f64, [f64; 3], f64, f64)> + '_ {
     let tree = Bvh::build(body);
     let far = 2.0 * size.iter().sum::<f64>();
     (0..body.triangles.len()).filter_map(move |facet| {
         let corners = body.tri(facet);
-        let across = across(corners);
-        let twice = across.norm();
+        let area = across(corners);
+        let twice = area.norm();
         if !(twice > 0.0 && twice.is_finite()) {
             return None;
         }
-        let inward = across.scale(-1.0 / twice);
+        let inward = area.scale(-1.0 / twice);
         let [a, b, c] = corners;
         let middle = Point3::new(
             (a.x + b.x + c.x) / 3.0,
@@ -489,15 +504,34 @@ fn ways_through(
             .raycast_exact_classified(body, middle, inward, grain, far)
             .filter(|hit| hit.orientation_sign > 0)?;
         let half_way = array(middle.offset(inward.scale(hit.t / 2.0)));
-        Some((hit.t, half_way, twice / 2.0))
+        let behind = across(body.tri(hit.tri_index as usize));
+        let facing = behind.dot(inward) / behind.norm();
+        Some((hit.t, half_way, twice / 2.0, facing))
     })
 }
 
-/// The wall behind the middle of every facet, straight through the body it belongs to.
-fn wall(body: &Soup, size: [f64; 3], grain: f64, limit: Option<f64>) -> Option<Wall> {
+/// The wall behind the middle of every facet, straight through the body it belongs to, and the shortest way to a face that
+/// stands at an angle.
+fn wall(
+    body: &Soup,
+    size: [f64; 3],
+    grain: f64,
+    limit: Option<f64>,
+) -> (Option<Wall>, Option<Slanted>) {
     let mut thinnest: Option<(f64, [f64; 3])> = None;
+    let mut slanted: Option<Slanted> = None;
     let (mut seen, mut thinner, mut thinner_area) = (0, 0, 0.0);
-    for (through, half_way, area) in ways_through(body, size, grain) {
+    for (through, half_way, area, facing) in ways_through(body, size, grain) {
+        if facing < FACING {
+            if slanted.as_ref().is_none_or(|least| through < least.through) {
+                slanted = Some(Slanted {
+                    through,
+                    at: half_way,
+                    degrees: fs_math::det::acos(facing.clamp(-1.0, 1.0)).to_degrees(),
+                });
+            }
+            continue;
+        }
         seen += 1;
         if limit.is_some_and(|limit| through < limit - grain) {
             thinner += 1;
@@ -507,13 +541,13 @@ fn wall(body: &Soup, size: [f64; 3], grain: f64, limit: Option<f64>) -> Option<W
             thinnest = Some((through, half_way));
         }
     }
-    let (thinnest, at) = thinnest?;
-    Some(Wall {
+    let wall = thinnest.map(|(thinnest, at)| Wall {
         thinnest,
         at,
         seen,
         thinner: limit.map(|_| (thinner, thinner_area)),
-    })
+    });
+    (wall, slanted)
 }
 
 /// What two bodies say together.
@@ -613,10 +647,17 @@ fn look(mut soup: Soup, unit: &str, limit: Option<f64>) -> Result<Part, Refused>
             .max((low[axis] + size[axis]).abs())
     });
     // Bodies may touch or overlap. A ray through one of them must not end at another.
-    let walls = bodies
+    let (walls, slanted): (Vec<_>, Vec<_>) = bodies
         .iter()
-        .filter_map(|(_, facets)| wall(&alone(&soup, facets), size, GRAIN * largest, limit));
-    let wall = walls.reduce(both);
+        .map(|(_, facets)| wall(&alone(&soup, facets), size, GRAIN * largest, limit))
+        .unzip();
+    let wall = walls.into_iter().flatten().reduce(both);
+    let least = wall.as_ref().map_or(f64::INFINITY, |wall| wall.thinnest);
+    let slanted = slanted
+        .into_iter()
+        .flatten()
+        .filter(|way| way.through < least)
+        .min_by(|a, b| a.through.total_cmp(&b.through));
     Ok(Part {
         size,
         facets: soup.triangles.len(),
@@ -626,6 +667,7 @@ fn look(mut soup: Soup, unit: &str, limit: Option<f64>) -> Result<Part, Refused>
         turned,
         moments,
         wall,
+        slanted,
         soup,
     })
 }
@@ -908,7 +950,7 @@ fn body(part: &Part, unit: Unit) -> Result<Body, Refused> {
         let ways = ways_through(solid, size, GRAIN * far);
         let deepest = ways.max_by(|a, b| a.0.total_cmp(&b.0));
         deepest
-            .map(|(_, at, _)| at.map(|x| x * unit.1))
+            .map(|(_, at, ..)| at.map(|x| x * unit.1))
             .ok_or_else(|| {
                 refused(
                     "no point inside it was found".to_owned(),
@@ -1756,6 +1798,17 @@ impl Answer {
             Some(wall) => self.walls(&mut out, wall),
             None => out.push_str("  thinnest wall  none found behind the middle of any facet\n"),
         }
+        if let Some(way) = &part.slanted {
+            let unit = self.unit.0;
+            let _ = writeln!(
+                out,
+                "                 {} {unit} at {} {unit} between two faces at {:.0} degrees to each other;\n\
+                 \x20                beside an edge where they meet, finer facets make this less",
+                figure(way.through),
+                place(way.at, part.size),
+                way.degrees
+            );
+        }
         if let (Some(held), Some(density)) = (&self.held, &self.density) {
             held.text(&mut out, part, self.unit, density);
         }
@@ -1901,6 +1954,13 @@ impl Answer {
                     area / part.moments.surface_area
                 );
             }
+        }
+        if let Some(way) = &part.slanted {
+            let _ = write!(
+                out,
+                ",\"shorter_between_slanted_faces\":{{\"distance\":{:?},\"at\":{:?},\"degrees\":{:?}}}",
+                way.through, way.at, way.degrees
+            );
         }
         if let (Some(held), Some(density)) = (&self.held, &self.density) {
             held.json(&mut out, self.unit, density);
@@ -2051,6 +2111,60 @@ mod tests {
         let wall = part.wall.unwrap();
         close(wall.thinnest, 1.5);
         assert!(wall.thinner.unwrap().0 >= 4);
+    }
+
+    /// Every facet cut into four.
+    fn finer(soup: &Soup) -> Soup {
+        let mut positions = soup.positions.clone();
+        let mut middles = BTreeMap::new();
+        let mut middle = |a: u32, b: u32| {
+            *middles.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                let (p, q) = (positions[a as usize], positions[b as usize]);
+                positions.push(p.offset(q.delta_from(p).scale(0.5)));
+                (positions.len() - 1) as u32
+            })
+        };
+        let mut triangles = Vec::new();
+        for &[a, b, c] in &soup.triangles {
+            let (ab, bc, ca) = (middle(a, b), middle(b, c), middle(c, a));
+            triangles.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+        }
+        Soup {
+            positions,
+            triangles,
+        }
+    }
+
+    /// A triangular block with legs of 30 mm, 20 mm deep. Beside its two edges of 45 degrees every way through is short, the
+    /// shorter the finer the facets, and none of them is a wall.
+    #[test]
+    fn a_sharp_edge_is_no_thin_wall() {
+        let mut block = Soup {
+            positions: [0.0, 20.0]
+                .iter()
+                .flat_map(|&z| [(0.0, 0.0), (30.0, 0.0), (0.0, 30.0)].map(|(x, y)| (x, y, z)))
+                .map(|(x, y, z)| Point3::new(x, y, z))
+                .collect(),
+            triangles: vec![[0, 2, 1], [3, 4, 5]],
+        };
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            block
+                .triangles
+                .extend([[a, b, b + 3], [a, b + 3, a + 3_u32]]);
+        }
+        for halved in 0..5 {
+            let part = look(block.clone(), "mm", Some(1.0)).unwrap();
+            let wall = part.wall.as_ref().unwrap();
+            close(wall.thinnest, 20.0);
+            assert_eq!(wall.seen, 2 << (2 * halved));
+            assert_eq!(wall.thinner, Some((0, 0.0)), "halved {halved} times");
+            let beside = part.slanted.as_ref().unwrap();
+            close(beside.through, 10.0 / f64::from(1 << halved));
+            close(beside.degrees, 45.0);
+            block = finer(&block);
+        }
+        let upright = look(soup("heatsink-fan/film/box.stl"), "mm", None).unwrap();
+        assert!(upright.slanted.is_none(), "a box has no slanted face");
     }
 
     /// Beside the box, a second one: as it is, facing inward, and in the same place.

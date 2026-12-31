@@ -10467,8 +10467,9 @@ volume, or until a limit of the reader ends it. The answer states the distance
 and the share that were reached; the share is a first-order bound. The file
 gives the unit, and a different `--unit` is refused. Loose surfaces are left
 out. What `fs-io` refuses is refused here with the number of the face or
-entity (`cli-part-read`): rational spline faces, inner voids, other kinds of
-solids, mapped items, and assemblies whose places are not clear.
+entity (`cli-part-read`): solids of another kind than `MANIFOLD_SOLID_BREP`
+and `BREP_WITH_VOIDS`, mapped items that place a part, and assemblies whose
+places are not clear.
 
 The solids of an assembly stand where it puts them (`3gc12.29.140`). Each different
 solid is meshed once; the volume, its bound and the facet limit count every place.
@@ -10480,8 +10481,10 @@ The numbers belong to these facets, or to those of the STL file.
 `fs_query::MeshMoments` integrates over them, and
 `fs_rep_mesh::Bvh` follows a ray from the middle of every facet through the
 body it belongs to, with that body's own cavities. Bodies that touch or overlap
-do not end each other's rays. The thinnest wall is the shortest of these rays;
-a wall may be thinner between them. `--wall <length>` counts the facets behind which the wall is
+do not end each other's rays. The thinnest wall is the shortest of these rays
+that ends at a face parallel to its own within 25 degrees; a wall may be thinner
+between them. A shorter ray to a face at a larger angle is named by itself, with the
+angle: beside an edge where two faces meet it says how fine the facets are. `--wall <length>` counts the facets behind which the wall is
 thinner than that, and gives their share of the surface.
 
 - An STL file states no unit. Without `--unit` the command refuses
