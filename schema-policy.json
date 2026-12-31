@@ -469,9 +469,9 @@
       "title": "The FSMATPK material pack family",
       "owner": "fs-matdb",
       "version_kind": "integer-const",
-      "version_constant": "MATDB_SURFACE_PACK_SCHEMA_VERSION",
+      "version_constant": "MATDB_VARIATION_PACK_SCHEMA_VERSION",
       "version_location": "crates/fs-matdb/src/pack.rs",
-      "current_version": "8",
+      "current_version": "9",
       "lockstep": [
         {
           "constant": "MATDB_PACK_SCHEMA_VERSION",
@@ -507,6 +507,11 @@
           "constant": "MATDB_STRESS_PACK_SCHEMA_VERSION",
           "location": "crates/fs-matdb/src/pack.rs",
           "value": "7"
+        },
+        {
+          "constant": "MATDB_SURFACE_PACK_SCHEMA_VERSION",
+          "location": "crates/fs-matdb/src/pack.rs",
+          "value": "8"
         },
         {
           "constant": "SPECIES_PACK_SCHEMA_VERSION",
@@ -579,9 +584,17 @@
         {
           "test": "g0_model_association_refuses_substitution_and_silent_downgrade",
           "location": "crates/fs-matdb/tests/material_pack.rs"
+        },
+        {
+          "test": "product_variation_preserves_source_uncertainty_and_claim_identity",
+          "location": "crates/fs-matdb/src/compiler/mod.rs"
+        },
+        {
+          "test": "g3_surface_pack_retains_samples_cells_uncertainty_and_normalization_targets",
+          "location": "crates/fs-matdb/tests/surface.rs"
         }
       ],
-      "deprecation_horizon": "prior pack schema versions (v1..v7 material packs and v1 model-free material-card packs) remain frozen and decode byte-identically alongside the current version; version-tag substitution without matching payload structure is refused"
+      "deprecation_horizon": "prior pack schema versions (v1..v8 material packs and v1 model-free material-card packs) remain frozen and decode byte-identically alongside the current version; version-tag substitution without matching payload structure is refused"
     },
     {
       "id": "ledger.schema",

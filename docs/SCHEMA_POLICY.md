@@ -22,7 +22,7 @@ deprecation horizon.
 <!-- BEGIN GENERATED: frozen-schemas -->
 | Id | Owner | Version constant | Current | An older document | Constants that move with it |
 |----|-------|------------------|---------|-------------------|----------------------------|
-| `project.fsim` | `fs-project` | `FSIM_VERSION` | `18` | `auto-migration-receipt` | none |
+| `project.fsim` | `fs-project` | `FSIM_VERSION` | `19` | `auto-migration-receipt` | none |
 | `study.fsim` | `fs-project` | `STUDY_FSIM_VERSION` | `1` | `no-predecessor` | none |
 | `package.format` | `fs-package` | `FORMAT_VERSION` | `9` | `refuse-unmigratable` | `CHECKER_SUPPORTED_PACKAGE_FORMAT` = `9`, `CHECKER_DECISION_IDENTITY_VERSION` = `9`, `SUPPORTED_PACKAGE_FORMAT` = `9` |
 | `checker.protocol` | `fs-checker` | `CHECKER_PROTOCOL_VERSION` | `7` | `refuse-unmigratable` | none |
@@ -35,7 +35,7 @@ deprecation horizon.
 | `scenario.gesture` | `fs-scenario` | `GESTURE_SCHEDULE_SCHEMA_VERSION` | `2` | `auto-migration-receipt` | none |
 | `scenario.performance` | `fs-scenario` | `PERFORMANCE_SCHEMA_VERSION` | `1` | `no-predecessor` | none |
 | `scenario.kitchen` | `fs-scenario` | `KITCHEN_ASSEMBLY_SCHEMA_VERSION` | `1` | `no-predecessor` | none |
-| `matdb.pack` | `fs-matdb` | `MATDB_SURFACE_PACK_SCHEMA_VERSION` | `8` | `auto-migration-receipt` | `MATDB_PACK_SCHEMA_VERSION` = `1`, `MATDB_TYPED_PACK_SCHEMA_VERSION` = `2`, `MATDB_TYPED_AXIS_PACK_SCHEMA_VERSION` = `3`, `MATDB_HARDNESS_PACK_SCHEMA_VERSION` = `4`, `MATDB_TENSOR_PACK_SCHEMA_VERSION` = `5`, `MATDB_STRAIN_PACK_SCHEMA_VERSION` = `6`, `MATDB_STRESS_PACK_SCHEMA_VERSION` = `7`, `SPECIES_PACK_SCHEMA_VERSION` = `1`, `INTERFACE_PACK_SCHEMA_VERSION` = `1`, `MODEL_PACK_SCHEMA_VERSION` = `1`, `MATERIAL_CARD_PACK_SCHEMA_VERSION` = `1`, `MATERIAL_CARD_MODEL_PACK_SCHEMA_VERSION` = `2` |
+| `matdb.pack` | `fs-matdb` | `MATDB_VARIATION_PACK_SCHEMA_VERSION` | `9` | `auto-migration-receipt` | `MATDB_PACK_SCHEMA_VERSION` = `1`, `MATDB_TYPED_PACK_SCHEMA_VERSION` = `2`, `MATDB_TYPED_AXIS_PACK_SCHEMA_VERSION` = `3`, `MATDB_HARDNESS_PACK_SCHEMA_VERSION` = `4`, `MATDB_TENSOR_PACK_SCHEMA_VERSION` = `5`, `MATDB_STRAIN_PACK_SCHEMA_VERSION` = `6`, `MATDB_STRESS_PACK_SCHEMA_VERSION` = `7`, `MATDB_SURFACE_PACK_SCHEMA_VERSION` = `8`, `SPECIES_PACK_SCHEMA_VERSION` = `1`, `INTERFACE_PACK_SCHEMA_VERSION` = `1`, `MODEL_PACK_SCHEMA_VERSION` = `1`, `MATERIAL_CARD_PACK_SCHEMA_VERSION` = `1`, `MATERIAL_CARD_MODEL_PACK_SCHEMA_VERSION` = `2` |
 | `ledger.schema` | `fs-ledger` | `SCHEMA_VERSION` | `21` | `auto-migration-receipt` | none |
 | `sbom.source_manifest` | `xtask` | `SCHEMA` | `frankensim-source-manifest-v1` | `no-predecessor` | `SPDX_VERSION` = `SPDX-2.3` |
 | `maturity.registry` | `xtask` | `REGISTRY_SCHEMA` | `frankensim-capability-maturity-v1` | `no-predecessor` | none |
