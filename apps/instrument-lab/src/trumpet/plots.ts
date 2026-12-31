@@ -508,7 +508,7 @@ export function wallView(c:C,w:number,h:number,bore:Bore,q:Wall,phase:number,sou
   const box=narrow||slim?undefined:{x:w-side+18,y:m.t+26,w:side-44,h:min(170,H-(short?60:100))},most=max(1,mine,theirs)*1.08;
   if(box){
     const N=160,mid=box.y+box.h/2,X=(u:number)=>box.x+box.w*u,Y=(a:number)=>mid-box.h/2*a/most,course=(g:Wall)=>()=>{for(let j=0;j<=N;j++){const y=Y(rimAt(g,phase+2*(j/N-1)));if(j)c.lineTo(X(j/N),y);else c.moveTo(X(0),y);}};
-    text(c,"Rim, in and out",box.x,box.y-14,ink.text,12);text(c,`±${mine.toFixed(mine<1?2:1)} µm`,box.x+box.w,box.y-14,ink.text,12,"right",MONO);
+    text(c,"Rim, forward and back",box.x,box.y-14,ink.text,12);text(c,`±${mine.toFixed(mine<1?2:1)} µm`,box.x+box.w,box.y-14,ink.text,12,"right",MONO);
     line(c,ink.faint,1,()=>{c.moveTo(box.x,mid);c.lineTo(box.x+box.w,mid);});
     if(ghost)line(c,ghost.color,1.5,course(ghost),[5,4]);
     line(c,q.color,2,course(q));
@@ -544,9 +544,15 @@ export function wallView(c:C,w:number,h:number,bore:Bore,q:Wall,phase:number,sou
 const hex=(s:string)=>[1,3,5].map(i=>parseInt(s.slice(i,i+2),16));
 
 // --- Where the breath goes ----------------------------------------------------------------------------------------------------
-export function budget(v:Vibration,take:Take,l:Lobes,lungs:number){
-  const n=take.phases;let flow=0,lip=0,tube=0;
-  for(let j=0;j<n;j++){const u=v.tip(j/n,TIP.jet)*1e-6/n;flow+=u;lip+=u*v.tip(j/n,TIP.mouth);tube+=u*v.tip(j/n,TIP.cup);}
+/** Watts over one vibration. The tube gets what the jet carries and what the lips push into the cup as they swing: width x (arm x velocity) of the pair, as in flap_valve.rs. */
+export function budget(v:Vibration,take:Take,l:Lobes,lungs:number,{flaps:{width,hinge:[x,y]}}:Bore){
+  const n=take.phases,swing=n*take.rate/v.period/12;let flow=0,lip=0,tube=0;
+  const arm=(j:number)=>[v.tip(j/n,TIP.out)-x,v.tip(j/n,TIP.gap)-y] as const;
+  for(let j=0;j<n;j++){
+    const u=v.tip(j/n,TIP.jet)*1e-6/n,[px,py]=arm(j),[a,b,c,d]=[arm(j-2),arm(j-1),arm(j+1),arm(j+2)];
+    const speed=(k:0|1)=>swing*(8*(c![k]-b![k])-d![k]+a![k]),push=1e-9*width*(px*speed(1)-py*speed(0))/n;
+    flow+=u;lip+=u*v.tip(j/n,TIP.mouth);tube+=(u+push)*v.tip(j/n,TIP.cup);
+  }
   const sound=radiated(v,take,l);
   return{flow,breath:lungs*flow,mouth:lip,tube:max(0,tube),sound};
 }

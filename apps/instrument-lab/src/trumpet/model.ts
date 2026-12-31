@@ -11,14 +11,15 @@ const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
 const {PI,sin,cos,hypot,max,min,abs}=Math;
 export type Station=[x:number,r:number];
 /** Ducts of the described device in mm: the chain from the cup to the bell, whole and by the parts between the valves, the side loops, the airway.
- *  `slit` is the opening between the lips: its half width, and how far each edge closes in at the ends (0 for straight edges), going as `power` of the way there. */
+ *  `slit` is the opening between the lips: its half width, and how far each edge closes in at the ends (0 for straight edges), going as `power` of the way there.
+ *  `flaps` is what moves there: how wide it is, and where the upper one's hinge lies, along the breath and across it. */
 export type Bore={chain:Station[];parts:Station[][];cuts:number[];loops:[Station[],Station[],Station[]];tract:Station[];stroke:number;total:number;
-  slit:{free:number;sag:number;power:number}};
+  slit:{free:number;sag:number;power:number};flaps:{width:number;hinge:[x:number,y:number]}};
 
 /** Read the device description that also builds the solver. */
 export function readBore(text:string):Bore{
   const ducts=new Map<string,Station[]>();
-  let open:Station[]=[],order:string[]=[],stroke=16.5,slit:Bore["slit"]={free:6,sag:.5,power:1.25};
+  let open:Station[]=[],order:string[]=[],stroke=16.5,slit:Bore["slit"]={free:6,sag:.5,power:1.25},flaps:Bore["flaps"]={width:12,hinge:[0,4]};
   for(const line of text.split("\n")){
     const w=line.split("#")[0]!.trim().split(/\s+/);
     if(w[0]==="duct"){open=[];ducts.set(w[1]!,open);}
@@ -30,12 +31,12 @@ export function readBore(text:string):Bore{
       const through=ducts.get(w[1]!)!,half=500*Number(w[5]??0),a=through[0]!,b=through.at(-1)!;
       if(half){through.unshift([a[0]-half,a[1]]);through.push([b[0]+half,b[1]]);}
     }
-    else if(w[0]==="flaps")slit={free:500*Number(w[1]),sag:500*Number(w[9]??0),power:Number(w[10]??2)};
+    else if(w[0]==="flaps"){slit={free:500*Number(w[1]),sag:500*Number(w[9]??0),power:Number(w[10]??2)};flaps={width:1000*Number(w[1]),hinge:[1000*Number(w[3]),1000*Number(w[4])]};}
   }
   // The stations of the chain count on from the cup through every duct.
   const parts=order.map(n=>ducts.get(n)!),chain=parts.flat();
   const cuts=parts.slice(1).map((next,i)=>.5*(parts[i]!.at(-1)![0]+next[0]![0]));
-  return{chain,parts,cuts,loops:[1,2,3].map(k=>ducts.get("loop"+k)!) as Bore["loops"],tract:ducts.get("tract")!,stroke,total:chain.at(-1)![0],slit};
+  return{chain,parts,cuts,loops:[1,2,3].map(k=>ducts.get("loop"+k)!) as Bore["loops"],tract:ducts.get("tract")!,stroke,total:chain.at(-1)![0],slit,flaps};
 }
 export function radiusAt(st:Station[],x:number){
   let i=1;

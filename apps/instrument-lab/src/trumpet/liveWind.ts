@@ -15,7 +15,7 @@ type Engine = {
   body(): number; drive(): number; places(): number; reset(): void
 }
 export type Gesture =
-  | {press: Ask} | {release: true} | {strength: number} | {bend: number} | {vibrato: number} | {open: number}
+  | {press: Ask} | {release: true} | {strength: number} | {bend: number} | {vibrato: number} | {open: number} | {air: number}
 /** `linear`: air in which every pressure travels at one speed. */
 type Start = {module: WebAssembly.Module, card: string, linear: boolean, sink: MessagePort | SharedArrayBuffer}
 export type ToWind =

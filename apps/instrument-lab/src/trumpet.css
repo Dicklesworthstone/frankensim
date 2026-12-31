@@ -48,13 +48,15 @@ nav::-webkit-scrollbar{display:none}
 .shell nav button{flex:none;min-height:46px;padding:0 10px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;font-size:14px;color:var(--stage-dim);transition:none}
 .shell nav button:hover{color:var(--stage-ink)}
 .shell nav button[aria-pressed=true]{background:none;color:var(--stage-ink);border-bottom-color:var(--glow)}
+/* The last of the thirteen names would be cut off at these widths. */
+@media (min-width:761px) and (max-width:870px),(min-width:1081px) and (max-width:1190px){.shell nav button{padding:0 6px}}
 #scene{position:relative;flex:1;min-height:clamp(380px,50vh,720px);overflow:hidden;isolation:isolate}
 #space,#ink{position:absolute;inset:0;width:100%;height:100%;display:block}
 /* A finger that moves up or down scrolls the page; one that starts sideways turns the picture, and two fingers zoom it. */
 #space{touch-action:pan-y;cursor:grab}
 main.large #space{touch-action:none}
 #space:active{cursor:grabbing}
-#space:focus{outline:none}
+#space:focus,h1:focus{outline:none}
 #scene:has(>#space:focus-visible){outline:2px solid var(--glow);outline-offset:-3px}
 #ink,#headline,#renderStatus{pointer-events:none}
 #headline{position:absolute;left:22px;top:16px;max-width:min(560px,calc(100% - 44px));text-shadow:0 1px 8px #17121a}
@@ -125,6 +127,8 @@ body main .performance-cover button{background:var(--wine);color:#fff6e6}
 #keys small{font:11px var(--mono);color:var(--dim)}#keys .black small{color:#d9cab0}
 #keys button[aria-pressed=true]{background:var(--wine);border-color:var(--wine);color:#fff6e6}#keys button[aria-pressed=true] small{color:#ffe9cf}
 #keys button:focus-visible{z-index:2;outline-offset:-3px}#keys button[aria-pressed=true]:focus-visible{outline-color:#ffe9cf}
+/* Until its engine is here a key makes no sound. */
+#keys[aria-busy=true]{opacity:.55}
 #live .tiny{min-height:18px}
 #live,#transport,#keys{scroll-margin:12px}
 #live:focus{outline:none}
@@ -145,6 +149,10 @@ main.large .tiny{display:none}
 main.large .modes{display:none}
 /* The picture gives way, never the row with the button that brings the page back. */
 main.large #scene{min-height:0}
+/* So do the two drawings beside it in a low window, down to where they can still be read. */
+main.large aside{overflow-y:auto}main.large aside>*{flex-shrink:0}main.large aside>:is(#detail,#trace){flex:0 1 150px;min-height:90px}
+/* A narrow bar keeps its controls in one row: a second one would hide the line of time. */
+@media (min-width:761px) and (max-width:940px){main.large #transport .controls{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}main.large #transport .controls>*{flex:none}}
 @media (max-width:1300px){main.large :is(#guide,#again){display:none}}
 main.large:has(#live:not([hidden])){--bar:214px}
 main.large #live{position:fixed;inset:auto 0 0;z-index:5;height:var(--bar);margin:0;padding:9px 18px;border-width:1px 0 0;border-radius:0}
@@ -205,6 +213,6 @@ main.large #live{position:fixed;inset:auto 0 0;z-index:5;height:var(--bar);margi
   main.large .board{flex-wrap:nowrap;margin:0}main.large #keys{flex:1;height:108px}main.large :is(#lower,#higher){flex:none}
   main.large.live nav{display:none}
 }
-@media (max-height:600px){main.large #hint{display:none}}
+@media (max-height:600px){main.large :is(#hint,#trace){display:none}}
 @media (max-width:460px){aside{grid-template-columns:1fr}.readings,.pistons{grid-column:1}main.live:not(.large) .now{flex:1}main.live:not(.large) .pistons{flex:none}main.live:not(.large) #lock{display:none}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}

@@ -48,15 +48,46 @@ function asMusic(){
   try{if(audioSession?.type==="auto")audioSession.type="playback";}catch{/* The browser keeps its own choice. */}
 }
 
+// --- What is held down, and what a controller says ------------------------------------------------------------------------------
+/** The trumpet that is open now, as a controller sees it. */
+type Desk={
+  available():boolean;says(text:string,aloud?:boolean):void;
+  changed(attack?:boolean,release?:number,cancel?:string,stamp?:number,pressed?:boolean):void;
+  /** Its button connects, or disconnects. */
+  plug(denied?:boolean):void;
+};
+let desk:Desk|undefined,ports:ReturnType<typeof listenToMidi>|undefined;
+/** The visitor has disconnected MIDI. It stays so when another trumpet opens. */
+let unplugged=false;
+/** What the browser last said of the inputs. */
+let inputs="";
+const held=new Map<string,Held>();
+/** One for the life of the page: with another trumpet in hand the wheels and pedals of a controller are still where they were. */
+const attach=monophonicMidi(held,{
+  omniAccessories:true,cancelZone:true,
+  available:()=>desk?.available()??false,
+  supports:note=>NOTES.includes(note),
+  outside(name,note){desk?.says(`${nameOf(note)} is outside E3 to B♭5 · ${name}`);},
+  changed(...how){desk?.changed(...how);},
+});
+function connect(){
+  if(ports)return;
+  ports=listenToMidi(attach,(message,denied)=>{
+    inputs=message;desk?.says(message);
+    if(denied){ports?.dispose();ports=undefined;desk?.plug(true);}
+  });
+  desk?.plug();
+}
+
 export async function playLive(o:Setup){
   asMusic();
   const context=createLiveAudioContext(),worker=new Worker(new URL("./liveWind.ts",import.meta.url),{type:"module"});
   const send=(data:ToWind,transfer:Transferable[]=[])=>worker.postMessage(data,transfer);
-  const held=new Map<string,Held>(),lights=new Map<number,HTMLButtonElement>();
+  const lights=new Map<number,HTMLButtonElement>();
   let take:LiveTake|undefined,sink:{dispose():void}|undefined,ready=false,done=false,failed=false,asleep=true;
   let clock={frame:0,time:0,load:0,slowest_ms:0,queue_ms:0,gaps:0},sounding=-1,lit=-1,frozen=-1;
   let pending:{key:Held;until:number;up:boolean}|undefined;
-  const told={strength:-1,bend:0,vibrato:0,open:0};
+  const told={strength:-1,bend:0,vibrato:0,open:0,air:1};
   /** The line about MIDI. The name of a note that is played is not read aloud, everything else is. */
   const midiSays=(text:string,aloud=true)=>{o.midiStatus.ariaLive=aloud?"polite":"off";o.midiStatus.textContent=text;};
   // One room at a time. A new seat fades in while the old one rings out.
@@ -82,20 +113,37 @@ export async function playLive(o:Setup){
     setTimeout(()=>{inlet.disconnect(old.answer);old.answer.disconnect();old.out.disconnect();},80);
   }
 
+  /** Ask for sound. A device may refuse until a finger is lifted, and some never start and never say so: after ten looks at it, a second
+   *  apart, nobody waits any longer. A finger that is still down does not count: its end may be what starts it. */
+  let looks=0,looking=0;
+  const touched=()=>[...held.keys()].some(id=>id.startsWith("p"));
+  function wake(){
+    if(done||failed||context.state==="running")return;
+    void context.resume().then(catchUp,fail);
+    looking||=window.setInterval(()=>{
+      if(context.state==="running"){clearInterval(looking);looking=looks=0;}
+      else if(!touched()&&++looks===10)fail(Error("The sound does not start"));
+    },1000);
+  }
+  const greet=()=>{o.status.textContent=context.state==="running"?"Ready":"Press or touch a key to start the sound";};
+
   // --- What the player is asked to do -----------------------------------------------------------------------------------------
   /** A key's own moment on the audio clock. An event's time and the page's clock count alike. */
   const moment=(stamp?:number)=>context.currentTime+Math.min(0,(stamp??performance.now())-performance.now())/1000;
   const gesture=(g:Gesture,stamp?:number)=>send({gesture:g,time:moment(stamp)});
   function wish(key?:Held){
     const m=key?.read?.();
-    if(!m)return{strength:o.breath.valueAsNumber,bend:0,vibrato:o.vibrato.valueAsNumber,open:0};
+    if(!m)return{strength:o.breath.valueAsNumber,bend:0,vibrato:o.vibrato.valueAsNumber,open:0,air:1};
     const push=m.breath??clamp(m.velocity+.5*m.pressure*(1-m.velocity)-.25*m.soft);
-    return{strength:clamp(push*m.expression),bend:clamp(m.bend,-2,2),vibrato:clamp(Math.max(o.vibrato.valueAsNumber,m.modulation)),open:1.5e-5*clamp(m.timbre,-1,1)};
+    // A strength of 0 is still the softest note. Someone who stops blowing, or pulls the pedal back to nothing, wants no note: the last
+    // eighth of the way takes the breath itself away.
+    return{strength:clamp(push*m.expression),bend:clamp(m.bend/2,-1,1),vibrato:clamp(Math.max(o.vibrato.valueAsNumber,m.modulation)),open:1.5e-5*clamp(m.timbre,-1,1),
+      air:clamp(8*Math.min(m.breath??1,m.expression))};
   }
   /** Tell the player only what has changed. */
   function shape(key?:Held,stamp?:number){
     const w=wish(key);
-    for(const k of ["strength","bend","vibrato","open"] as const)if(Math.abs(w[k]-told[k])>1e-6*(k==="open"?1e-3:1)){told[k]=w[k];gesture({[k]:w[k]} as Gesture,stamp);}
+    for(const k of ["strength","bend","vibrato","open","air"] as const)if(Math.abs(w[k]-told[k])>1e-6*(k==="open"?1e-3:1)){told[k]=w[k];gesture({[k]:w[k]} as Gesture,stamp);}
   }
   function attack(key:Held,stamp?:number,again=false){
     shape(key,stamp);
@@ -120,8 +168,9 @@ export async function playLive(o:Setup){
     light(key?.note??-1);
     if(key?.device)midiSays(`${nameOf(key.note)} · ${key.device}`,false);
     if(!ready||context.state!=="running"){
-      // A tap can end while the engine still loads. The last one is kept for half a second, never an old row of them.
-      if(key)pending={key,until:performance.now()+500,up:false};else if(pending)pending.up=true;
+      // A tap can end while the engine still loads, or start the sound only by its end. The last one is kept for half a second after it,
+      // never an old row of them.
+      if(key)pending={key,until:Infinity,up:false};else if(pending&&!pending.up){pending.up=true;pending.until=performance.now()+500;}
       return;
     }
     if(!key){release(stamp);return;}
@@ -138,7 +187,7 @@ export async function playLive(o:Setup){
   function press(id:string,note:number,stamp?:number){
     if(done||failed||!NOTES.includes(note)||held.get(id)?.note===note)return;
     held.delete(id);held.set(id,{note});
-    if(context.state!=="running")void context.resume().then(catchUp,fail);
+    wake();
     changed(true,undefined,undefined,stamp,true);
   }
   function lift(id:string,stamp?:number){if(held.delete(id))changed(false,undefined,undefined,stamp);}
@@ -150,38 +199,29 @@ export async function playLive(o:Setup){
   }
 
   // --- MIDI -------------------------------------------------------------------------------------------------------------------
-  let ports:ReturnType<typeof listenToMidi>|undefined,byHand=false;
-  const attach=monophonicMidi(held,{
-    omniAccessories:true,cancelZone:true,
+  const mine:Desk=desk={
     available(){
       if(done||failed||document.hidden||document.querySelector("dialog[open]"))return false;
       if(context.state==="running")return true;
       midiSays("Press a key on this page once to allow sound.");return false;
     },
-    supports:note=>NOTES.includes(note),
-    outside(name,note){midiSays(`${nameOf(note)} is outside E3 to B♭5 · ${name}`);},
-    changed,
-  });
-  function connect(){
-    if(done||failed||ports)return;
-    o.midi.textContent="Disconnect MIDI";
-    ports=listenToMidi(attach,(message,denied)=>{
-      if(done||failed)return;
-      midiSays(message);
-      if(denied){ports?.dispose();ports=undefined;o.midi.textContent="Try MIDI again";}
-    });
-  }
-  const supported=typeof navigator.requestMIDIAccess==="function";
-  o.midi.hidden=!supported;o.midi.textContent="Connect MIDI";
-  midiSays(supported?"":"This browser has no MIDI. Play with keys or touch.");
-  const byButton=o.midi.onclick=()=>{
-    byHand=true;
-    if(!ports){connect();return;}
-    ports.dispose();ports=undefined;o.midi.textContent="Connect MIDI";midiSays("");
+    says:midiSays,changed,
+    plug(denied){o.midi.textContent=denied?"Try MIDI again":ports?"Disconnect MIDI":"Connect MIDI";},
   };
-  if(supported)void midiPermission().then(p=>{if(!byHand&&p==="granted")connect();});
+  const supported=typeof navigator.requestMIDIAccess==="function";
+  o.midi.hidden=!supported;mine.plug();
+  midiSays(!supported?"This browser has no MIDI. Play with keys or touch.":ports?inputs:"");
+  o.midi.onclick=()=>{
+    unplugged=!!ports;
+    if(!ports){connect();return;}
+    ports.dispose();ports=undefined;mine.plug();midiSays("");
+  };
+  if(supported&&!ports&&!unplugged)void midiPermission().then(p=>{if(!unplugged&&p==="granted")connect();});
 
   // --- Keys on the page -------------------------------------------------------------------------------------------------------
+  /** Fingers that hold a key while the arrows move the keys away under them. Each keeps its note until it is lifted. */
+  const fixed=new Set<string>();
+  o.keys.onscroll=()=>{for(const id of held.keys())if(id.startsWith("p"))fixed.add(id);};
   o.keys.replaceChildren();
   let whites=0;
   NOTES.forEach((note,i)=>{
@@ -190,14 +230,15 @@ export async function playLive(o:Setup){
     b.innerHTML=`<span></span><small></small>`;b.firstElementChild!.textContent=black?"":nameOf(note);b.lastElementChild!.textContent=cap(CODES[i]!);
     b.setAttribute("aria-pressed","false");b.setAttribute("aria-label",`${nameOf(note)}, ${down.length?`valve${down.length>1?"s":""} ${listed(down)}`:"no valve"}`);
     b.dataset.note=String(note);
-    b.onpointerdown=e=>{if(e.button)return;e.preventDefault();b.setPointerCapture(e.pointerId);press("p"+e.pointerId,note,e.timeStamp);};
+    b.setAttribute("aria-keyshortcuts",cap(CODES[i]!));
+    b.onpointerdown=e=>{if(e.button)return;e.preventDefault();b.setPointerCapture(e.pointerId);fixed.delete("p"+e.pointerId);press("p"+e.pointerId,note,e.timeStamp);};
     b.onpointermove=e=>{
-      const id="p"+e.pointerId;if(!held.has(id))return;
+      const id="p"+e.pointerId;if(!held.has(id)||fixed.has(id))return;
       const over=document.elementFromPoint(e.clientX,e.clientY)?.closest<HTMLElement>("[data-note]");
       if(over&&o.keys.contains(over))press(id,Number(over.dataset.note),e.timeStamp);
     };
     // Where a touch may start sound only when it ends, its end does so.
-    b.onpointerup=e=>{if(!done&&!failed&&context.state!=="running")void context.resume().then(catchUp,fail);lift("p"+e.pointerId,e.timeStamp);};
+    b.onpointerup=e=>{wake();lift("p"+e.pointerId,e.timeStamp);};
     b.onpointercancel=b.onlostpointercapture=e=>lift("p"+e.pointerId);
     // A screen reader or a switch presses without a pointer: a short note.
     b.onclick=e=>{if(e.detail===0&&!held.has("focus")){const id="a"+e.timeStamp;press(id,note);setTimeout(()=>lift(id),350);}};
@@ -208,23 +249,24 @@ export async function playLive(o:Setup){
    *  browser that knows better says so now, and in any other the first press does. */
   const letter=(code:string,s:string|undefined)=>{
     const note=NOTES[CODES.indexOf(code)],b=note===undefined?undefined:lights.get(note);
-    if(b&&s&&s.trim().length===1){const big=s.toUpperCase();b.lastElementChild!.textContent=big.length===1?big:s;}
+    if(b&&s&&s.trim().length===1){const big=s.toUpperCase(),one=big.length===1?big:s;b.lastElementChild!.textContent=one;b.setAttribute("aria-keyshortcuts",one);}
   };
   void (navigator as Navigator&{keyboard?:Printed}).keyboard?.getLayoutMap?.().then(m=>{for(const c of CODES)letter(c,m.get(c));},()=>{});
   // A long touch or a press with Ctrl would open the browser's menu over the keys, and the end of the press might never be told.
   o.keys.oncontextmenu=e=>e.preventDefault();
   const busy=(e:KeyboardEvent)=>e.ctrlKey||e.altKey||e.metaKey||!!document.querySelector("dialog[open]");
+  /** Nothing will tell when the keys that are down now are let go. So they are let go at once. */
+  const drop=(stamp:number)=>{let n=0;for(const id of ["focus",...CODES.map(c=>"k"+c)])if(held.delete(id))n++;if(n)changed(false,undefined,undefined,stamp);};
+  // An open menu of the Mac takes the keyboard for itself.
+  const onMenu=(e:PointerEvent)=>{if(e.target instanceof HTMLSelectElement)drop(e.timeStamp);};
   const onKey=(e:KeyboardEvent)=>{
     const focused=e.target instanceof HTMLElement?e.target.closest<HTMLElement>("[data-note]"):null,push=e.key==="Enter"||e.key===" ";
     if(e.type==="keyup"){
       if(push&&held.has("focus")){e.preventDefault();lift("focus",e.timeStamp);}
       lift("k"+e.code,e.timeStamp);return;
     }
-    // macOS tells of no other key that is let go while Command is down. So Command lets go of them.
-    if(e.key==="Meta"){
-      let n=0;for(const id of ["focus",...CODES.map(c=>"k"+c)])if(held.delete(id))n++;
-      if(n)changed(false,undefined,undefined,e.timeStamp);
-    }
+    // Nor does macOS tell of another key that is let go while Command is down.
+    if(e.key==="Meta")drop(e.timeStamp);
     if(busy(e))return;
     if(e.key==="Escape"){rest();return;}
     if(push&&focused&&o.keys.contains(focused)){e.preventDefault();if(!e.repeat)press("focus",Number(focused.dataset.note),e.timeStamp);return;}
@@ -239,7 +281,7 @@ export async function playLive(o:Setup){
   };
   const hidden=()=>{if(document.hidden)rest();};
   const adjust=()=>{if(ready&&!done)shape([...held.values()].at(-1));};
-  addEventListener("keydown",onKey,{capture:true});addEventListener("keyup",onKey,{capture:true});addEventListener("blur",rest);
+  addEventListener("keydown",onKey,{capture:true});addEventListener("keyup",onKey,{capture:true});addEventListener("blur",rest);addEventListener("pointerdown",onMenu,{capture:true});
   document.addEventListener("visibilitychange",hidden);
   o.breath.addEventListener("input",adjust);o.vibrato.addEventListener("input",adjust);
 
@@ -252,7 +294,7 @@ export async function playLive(o:Setup){
       const {nodes,places}=placesOf(o.bore,data.ready.places),walls=o.card.match(/^wall /gm)?.length??0;
       take=new LiveTake(places,o.like,walls);ready=true;
       send({watch:{nodes,walls}},[nodes.buffer]);
-      o.status.textContent="Ready";
+      greet();
       catchUp();
     }
     else if("seen" in data)take?.add(data.seen);
@@ -262,18 +304,18 @@ export async function playLive(o:Setup){
       const {load,gaps,queue_ms}=clock;
       // Nothing is claimed before the first blocks are timed. A screen reader would read every change of the status line aloud, and this
       // changes while a note sounds: it has a place of its own.
-      if(load>.01)o.load.textContent=`· solves ${(1/load).toFixed(1)}× faster than it sounds${gaps?` · ${gaps} ${gaps===1?"gap":"gaps"}, now ${queue_ms.toFixed(0)} ms ahead`:""}`;
+      if(load>1)o.load.textContent="· this device is too slow to play without gaps";
+      else if(load>.01)o.load.textContent=`· solves ${(1/load).toFixed(1)}× faster than it sounds${gaps?` · ${gaps} ${gaps===1?"gap":"gaps"}, now ${queue_ms.toFixed(0)} ms ahead`:""}`;
     }else if("asleep" in data)asleep=true;
   };
-  context.onstatechange=()=>{if(done||failed)return;if(context.state==="running")catchUp();else rest();};
-  o.status.textContent="Opening the engine…";
+  context.onstatechange=()=>{if(done||failed)return;if(ready)greet();if(context.state==="running")catchUp();else rest();};
   for(const code of o.keysDown){const i=CODES.indexOf(code);if(i>=0)press("k"+code,NOTES[i]!);}
 
   function close(keepKeys=false){
-    done=!keepKeys;held.clear();light(-1);
-    // Another trumpet may have the button already.
-    ports?.dispose();ports=undefined;if(o.midi.onclick===byButton)o.midi.onclick=null;
-    removeEventListener("keydown",onKey,{capture:true});removeEventListener("keyup",onKey,{capture:true});removeEventListener("blur",rest);
+    done=!keepKeys;light(-1);clearInterval(looking);
+    // Another trumpet may have the keys already.
+    if(desk===mine){desk=undefined;attach.clear();o.midi.onclick=o.keys.onscroll=null;}
+    removeEventListener("keydown",onKey,{capture:true});removeEventListener("keyup",onKey,{capture:true});removeEventListener("blur",rest);removeEventListener("pointerdown",onMenu,{capture:true});
     document.removeEventListener("visibilitychange",hidden);
     o.breath.removeEventListener("input",adjust);o.vibrato.removeEventListener("input",adjust);
     for(const b of lights.values())b.disabled=true;
@@ -282,7 +324,7 @@ export async function playLive(o:Setup){
   }
 
   try{
-    void context.resume();
+    void context.resume().catch(()=>{});
     const engine={module:o.module,card:o.card,linear:o.linear};
     let start=()=>{};
     o.signal.addEventListener("abort",()=>close(),{once:true});

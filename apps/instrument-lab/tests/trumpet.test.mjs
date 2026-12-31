@@ -15,7 +15,7 @@ import { harmonic, size, splitWaves } from "../src/ductWaves.ts";
 import { DRIVES, hz, LIMBS, LivePlayer, NOTES, PAST, PICTURE, PROBES, RATE, ROW, SNAP, STILL } from "../src/trumpet/livePlayer.ts";
 import { KEPT, LiveTake, placesOf } from "../src/trumpet/liveTake.ts";
 import { radiusAt, readBore } from "../src/trumpet/model.ts";
-import { route } from "../src/trumpet/plots.ts";
+import { budget, route } from "../src/trumpet/plots.ts";
 import { BODY, nameOf, Outdated, Pages, PHRASES, TIP, written } from "../src/trumpet/take.ts";
 
 test("G0 · the sound thread plays every frame that an engine wrote into shared memory, once and in order", () => {
@@ -142,6 +142,17 @@ test("G2 · the flow at the lips and at the rim follows from the stored pressure
     assert.ok(over(jet) < .92, `the jet without what the lips push: ${over(jet)}`);
   }
   assert.ok(caught >= 4, `a rim flow 12 % too large is seen in ${caught} of 5 harmonics`);
+});
+
+test("G1 · a pump's piston and a steady stream give the power that forces times speeds give", () => {
+  // A flap 12 mm wide hinged 5 mm over its edge, swung along the stream by -a cos and so moving with the pressure P sin behind it: width x arm x a x omega x P / 2.
+  const f = 250, a = .8, P = 3000, take = { phases: 24, rate: 48000 }, bore = { flaps: { width: 12, hinge: [.3, 5] } }, lobes = { f: [1, 1e5], angle: [1], lobe: [[1, 1]] };
+  const tip = (stream, along, across) => (phase, field) => { const p = 2 * Math.PI * phase; return [6000, P * Math.sin(p) + 500, -along * Math.cos(p), across * Math.cos(p), stream, 0][[TIP.mouth, TIP.cup, TIP.out, TIP.gap, TIP.jet, TIP.bell].indexOf(field)]; };
+  const power = (...q) => budget({ period: take.rate / f, tip: tip(...q) }, take, lobes, 7000, bore), near = (x, right) => assert.ok(Math.abs(x / right - 1) < 1e-3, `${x} W for ${right}`);
+  near(power(0, a, 0).tube, 12e-3 * 5e-3 * a * 1e-3 * 2 * Math.PI * f * P / 2);
+  // A stream of 100 cm³/s against the mean of 500 Pa, by itself: 700 mW from the lungs, 600 at the lips, 50 behind them.
+  const still = power(100, 0, 0); near(still.breath, .7); near(still.mouth, .6); near(still.tube, .05);
+  near(power(100, a, 0).tube, still.tube + power(0, a, 0).tube);
 });
 
 const sha = data => createHash("sha256").update(data).digest("hex");
@@ -296,6 +307,29 @@ test("G3 · however close two keys fall, the newer one is blown, and no tap is l
   // With empty lungs the player is awake until they are full again.
   const { player } = play([[5, press(70, true)], [400, { release: true }]], 500); player.filled(.6);
   player.rows(48000); assert.equal(player.idle, false); player.filled(.99); player.rows(4800); assert.equal(player.idle, true);
+});
+
+test("G3 · the wheel and the vibrato share the room a note leaves the lips, and a closed pedal lets no breath through", () => {
+  // The lips' own pitch follows from the orders for their mass and their spring. The wheel goes 85 % of the way to where the note would be lost, and leaves 15 % of the vibrato.
+  const at = t => 9600 + Math.round(48 * t), last = (note, events) => {
+    const player = new LivePlayer(); player.rows(9600);
+    for (const [t, e] of [[0, { press: { note, strength: .6, tongued: true } }], ...events]) player.tell({ at: at(t), ...e });
+    const flat = player.rows(48 * 2000), rows = []; for (let i = 0; i < flat.length; i += ROW) rows.push(flat.slice(i, i + ROW));
+    return rows.slice(-1000);
+  };
+  // The lips are uneven in the same way each time, and that is taken out moment by moment.
+  const pitch = rows => rows.map(r => 6 * Math.log2(r[6] / r[5]));
+  for (const note of NOTES) {
+    const still = pitch(last(note, [])), moved = events => pitch(last(note, events)).map((x, i) => x - still[i]), alone = moved([[1, { vibrato: 1 }]]);
+    assert.ok(Math.max(...alone) > .3 && Math.min(...alone) < -.3, `${nameOf(note)}: the vibrato moves the lips from ${Math.min(...alone)} to ${Math.max(...alone)} semitones`);
+    for (const way of [-1, 1]) {
+      const bent = moved([[1, { bend: way }]]).map(x => way * x), both = moved([[1, { bend: way }], [1, { vibrato: 1 }]]).map(x => way * x), turned = Math.max(...bent);
+      assert.ok(turned > .3 && turned - Math.min(...bent) < 1e-6, `${nameOf(note)}: the wheel turns the lips by ${turned}`);
+      const width = Math.max(...both.map(x => x - turned)), whole = Math.max(...alone.map(Math.abs));
+      assert.ok(width > .1 * whole && width < .2 * whole, `${nameOf(note)}: a vibrato of ${width} semitones on the bent note and of ${whole} on the straight one`);
+    }
+    assert.ok(last(note, [[1, { air: 0 }]]).every(r => Math.abs(r[1]) < 1), nameOf(note));
+  }
 });
 
 test("G3 · a phrase that repeats cuts none of the notes the trumpet plays, and every note belongs to one", () => {

@@ -21,14 +21,14 @@ const VIEWS:Record<View,{title:string;hint:string;instead?:Partial<Record<string
   hands:{title:"Hands",hint:"The right hand plays the valves. The left hand holds the trumpet.",solid:"hands"},
   chest:{title:"Lungs",hint:"Muscles round the ribs and belly press the air out. The diaphragm sinks when the player breathes in.",solid:"chest"},
   mouth:{title:"Mouth",hint:"The tongue holds the breath back behind the teeth. A note starts when it lets go.",solid:"mouth"},
-  lips:{title:"Lips",hint:"One opening for each vibration. Slow the piece down to follow it."},
+  lips:{title:"Lips",hint:"One opening for each vibration. Slow the piece down to follow it. The opening and the travel are solved, the shape of the lips is drawn."},
   valves:{title:"Valves",hint:"A pressed piston sends the air round an extra loop. Colour shows the pressure.",solid:"valves"},
   wave:{title:"Pressure along the tube",hint:"Crests run faster than troughs, so the front is still sharp at the bell.",
     instead:{linear:"In this air crests run no faster than troughs, so nothing sharpens the front on its way."}},
   slots:{title:"Resonances",hint:"The tube answers at these pitches. The lips choose which one sounds."},
   colour:{title:"Tone",hint:"The bell keeps the low harmonics in and lets the high ones out."},
   wall:{title:"Metal of the bell",hint:"The sound inside shakes the bell on its braces. It moves most when the note meets the pitch of the metal."},
-  air:{title:"Air in front of the bell",hint:"Low harmonics spread in every direction. High ones leave as a beam."},
+  air:{title:"Air in front of the bell",hint:"Low harmonics spread in every direction. High ones leave as a beam. This is open air without the church, and the colour leaves out how the sound weakens with distance."},
   power:{title:"Where the breath goes",hint:"Almost all of the breath is spent at the lips and in the tube. Very little leaves as sound."},
 };
 /** Moments worth watching, each with the view and the speed that show it best. In the gold trumpet or the other air some of them show something else. */
@@ -38,9 +38,9 @@ const MOMENTS:Moment[]=[
   {at:4.655,end:5.06,view:"slots",speed:20,name:"Four notes, no valve",text:"F, B♭, D and F in a third of a second, and no valve moves. The lips climb from the third resonance of the open tube to the sixth."},
   {at:6.35,end:7.62,view:"wave",speed:1,name:"A front grows steep",text:"The crests of this loud B♭ run faster than its troughs. The front is steeper at the bell than at the mouthpiece, and a steep front sounds bright.",
     instead:{linear:"In this imaginary air crests and troughs run equally fast. The front is no steeper at the bell than at the mouthpiece, and the B♭ loses its edge."}},
-  {at:7.75,end:9.25,view:"slots",speed:1,name:"The first trill",text:"One finger plays it. The first valve slides the whole ladder of resonances down a tone and back, and the lips stay on the fifth rung."},
+  {at:7.75,end:8.94,view:"slots",speed:1,name:"The first trill",text:"One finger plays it. The first valve slides the whole ladder of resonances down a tone and back, and the lips stay on the fifth rung."},
   {at:9.7,end:9.72,view:"lips",speed:400,name:"One puff of air",text:"On this D the lips open and shut 587 times a second. Slowed 400 times, one puff takes two thirds of a second."},
-  {at:20.75,end:21.85,view:"wall",speed:1,name:"The bell joins in",text:"This D sounds at 587 Hz, and the bell rings by itself at 590 Hz. No other note moves the rim as far.",
+  {at:20.75,end:21.65,view:"wall",speed:1,name:"The bell joins in",text:"This D sounds at 587 Hz, and the bell rings by itself at 590 Hz. No note of another pitch moves the rim as far.",
     instead:{gold:"The gold bell rings by itself at 398 Hz. This D sounds at 587 Hz and moves the rim about a ninth as far as it moves the brass one."}},
   {at:39.5,end:42.1,view:"chest",speed:1,name:"Air for the climb",text:"After almost 12 seconds of rest the player draws in 1.8 litres in half a second. The lungs hold 4 litres when the tune goes on."},
   {at:43.4,end:44.55,view:"air",speed:1,name:"A beam of high harmonics",text:"The low harmonics of this F spread to every side. The high ones leave straight ahead, so the note sounds darker from the side."},
@@ -50,7 +50,7 @@ const MOMENTS:Moment[]=[
 // Metres from the bell, and radians off the way it points: across the church and 8 degrees towards the floor.
 const SEATS:Record<string,{name:string;r:number;angle:number}>={front:{name:"Close by",r:1.81,angle:.659},beside:{name:"To the side",r:1.53,angle:1.797},first:{name:"In front",r:4.23,angle:.259},third:{name:"In the nave",r:10.0,angle:1.395}};
 const MODELS:Record<string,string>={
-  silver:"Silver-plated brass, solved in air that behaves as air does.",
+  silver:"Brass, solved in air that behaves as air does. The silver plating is drawn.",
   gold:"The same trumpet in solid 14-karat gold. Bell, pistons and fingers are solved again with the heavier metal.",
   linear:"The same lips, breath and fingers in imaginary air where every pressure travels at one speed. The brightness of the loud notes goes.",
 };
@@ -63,28 +63,32 @@ let model="silver",view:View="trumpet",cursor=0,shown=-1,phrase=0;
 let divisor=1,slowFrom=0,slowAt=0,loop=false,ready=false,wanted=false,edition=0,stamp=0,lastPages=-1,leadTo=-1;
 /** The sound did not load. Play then asks for it again. */
 let lost=false;
+/** It has been asked for and is on its way. */
+const awaited=()=>wanted&&!lost;
 const kept=new Map<string,Pages>();
 const pages=()=>kept.get(model);
 /** Someone plays: the views read the engine that runs, not a stored take. */
 let playsLive=false,live:Live|undefined,session=0,heldAt=0,pieceAt=0;
 /** Ends the live trumpet, also one that is still being opened. */
 let ending:AbortController|undefined;
+/** Where the picture stood, and at what speed, before "Hear this moment" played what leads to it. It returns there. */
+let origin:{at:number;speed:number}|undefined;
 /** Counts what moves the cursor or the sound. An answer that comes after something newer is dropped. */
 let act=0;
 const source=():Source|undefined=>playsLive?live?.take:pages();
 
 const say=(s:string)=>put("notice",s);
-let outdated=false;
-const fail=(e:unknown)=>{console.error(e);outdated||=e instanceof Outdated;say(e instanceof Error?e.message:String(e));btn("retry").hidden=false;showPlay();};
+let outdated=false,offered=false;
+const fail=(e:unknown)=>{console.error(e);outdated||=e instanceof Outdated;say(e instanceof Error?e.message:String(e));btn("retry").hidden=offered=false;showPlay();};
 /** The sound did not come, or broke off. If it was playing, it goes on from there once it has loaded. */
-const mute=(e:unknown)=>{wanted||=playing();lost=true;ready=false;audio.pause();fail(e);};
+const mute=(e:unknown)=>{wanted||=playing();lost=true;ready=false;audio.pause();fail(e);refresh();};
 /** The program that draws in three dimensions did not arrive. A browser may remember that, so a new page has to ask for it. */
 let unloaded=false;
 const MISSING="The picture in three dimensions did not load.";
 /** A page of the take is late. It is asked for again by itself, and the notice goes when what stands at the cursor is there. */
 const LATE="Part of the picture has not arrived yet. The page keeps asking for it.";
 const late=(e:unknown)=>{if(e instanceof Outdated){fail(e);return;}console.warn(e);if(!el("notice").textContent)say(LATE);setTimeout(refresh,REST+100);};
-const came=()=>{const p=pages();if(el("notice").textContent===LATE&&p?.controls(cursor)&&(playing()||p.history(TIP.gap,Math.round(cursor),1)))say("");};
+const came=()=>{const p=pages();if(el("notice").textContent===LATE&&p?.controls(cursor)&&(playing()||awaited()||p.history(TIP.gap,Math.round(cursor),1)))say("");};
 /** A part of the player is built when it is first looked at. The page says so in one picture and builds in the next, so that a tap is answered at once. */
 const BUILDING="Building this view…";
 const refresh=()=>{shown=-1;};
@@ -123,13 +127,13 @@ function progress(){
   put("phraseName",t>PHRASES[3]!.end&&t<PHRASES[4]!.at?"The organ plays alone":PHRASES[phrase]!.name);
 }
 function setSpeed(n:number){
-  divisor=n;pick("speed").value=String(n);leadTo=-1;
+  divisor=n;pick("speed").value=String(n);leadTo=-1;origin=undefined;
   if(n>1){audio.pause();slowFrom=cursor;slowAt=performance.now();}
   showPlay();
 }
 let slowRun=false;
 /** Something plays, or will as soon as its sound has arrived. */
-const going=()=>playing()||divisor>1&&slowRun||wanted&&!lost;
+const going=()=>playing()||divisor>1&&slowRun||awaited();
 function showPlay(){
   const on=going();
   for(const b of [btn("begin"),btn("play")]){
@@ -139,9 +143,21 @@ function showPlay(){
 }
 function seekTo(frame:number,still=false){
   act++;if(still){audio.pause();slowRun=false;wanted=false;}
-  cursor=frame;leadTo=-1;refresh();progress();slowFrom=cursor;slowAt=performance.now();
+  cursor=frame;leadTo=-1;origin=undefined;refresh();progress();slowFrom=cursor;slowAt=performance.now();
   if(ready)audio.currentTime=cursor/RATE;
   showPlay();
+}
+/** Stand at an instant that was looked for. A phrase that repeats would pull the cursor back into itself, so outside it the repeating ends. */
+function stand(frame:number){
+  seekTo(frame,true);const q=PHRASES[phrase]!;
+  if(loop&&(cursor<q.at*RATE||cursor>q.end*RATE)){loop=false;press(btn("loop"),false);progress();}
+}
+/** What was played to its end stands there. After "Hear this moment" the picture is back where it was, at the speed it had. */
+function close(end:number){
+  const q=origin;seekTo(q?.at??end,true);
+  if(!q){giveBack();return;}
+  if(q.speed!==divisor)setSpeed(q.speed);
+  if(own===q.speed)own=0;
 }
 /** A browser may allow sound only inside the press itself, and the press came while the sound was still on its way. */
 const PRESS="The sound is ready. Press play.";
@@ -160,7 +176,7 @@ function turnBack(){
   const end=leadTo>=0?leadTo:loop?PHRASES[phrase]!.end*RATE:Infinity,left=end-audio.currentTime*RATE;
   // That clock ticks four times a second, and a quarter of a second reaches into the next note.
   if(left>0){if(document.hidden&&left<.4*RATE)setTimeout(turnBack,left/RATE*1000);return;}
-  if(leadTo>=0){seekTo(leadTo,true);giveBack();}else seekTo(PHRASES[phrase]!.at*RATE);
+  if(leadTo>=0)close(leadTo);else seekTo(PHRASES[phrase]!.at*RATE);
 }
 /** The sound should run and stands, or has not come at all: for a moment on a slow line, for good on a lost one. The page says so, and
  *  the picture stands with the sound. Safari does not ask again by itself when the line is back, so after a while Try again is offered. */
@@ -171,8 +187,9 @@ function attend(ms:number){
   if(!due||t!==heard){heard=t;heardAt=ms;}
   const now=ms-heardAt>(ready?1000:3000);
   if(now!==stalled){stalled=now;refresh();}
-  if(now){if(!el("notice").textContent)say(WAIT);if(ms-heardAt>8000)btn("retry").hidden=false;}
-  else if(el("notice").textContent===WAIT){say("");btn("retry").hidden=!unloaded;}
+  if(now){if(!el("notice").textContent)say(WAIT);if(ms-heardAt>8000&&btn("retry").hidden){offered=true;btn("retry").hidden=false;}return;}
+  if(el("notice").textContent===WAIT)say("");
+  if(offered){offered=false;btn("retry").hidden=!unloaded;}
 }
 const words=(m:Moment)=>m.instead?.[pick("model").value]??m.text;
 /** The speed that stood before a moment brought its own, or 0. It returns when the moment ends or is left. */
@@ -216,7 +233,7 @@ async function open(){
       if(mine!==edition)return;
       // A media element does not say why. A server that holds another build no longer knows the file, or knows it by another digest.
       const answer=await fetch(url,{headers:{Range:"bytes=0-0"}}).then(r=>r.status,()=>0);if(mine!==edition)return;
-      mute(answer===404||answer===409?new Outdated("The page has changed since it was opened"):Error("The sound could not be loaded"));
+      mute(answer===404||answer===409?new Outdated(CHANGED):Error("The sound could not be loaded"));
     };
     audio.src=url;
     if(box("compare").checked)void takeOf(other()).then(refresh).catch(fail);
@@ -242,8 +259,11 @@ function showMode(){
 }
 function leaveLive(){
   if(!playsLive)return;
-  session++;ending?.abort();live=undefined;playsLive=false;cursor=pieceAt;showMode();
+  session++;ending?.abort();ending=live=undefined;playsLive=false;cursor=pieceAt;showMode();
+  if(el("notice").textContent===OPENING)say("");
   if(ready)audio.currentTime=cursor/RATE;
+  // Another trumpet may have been chosen that has not come yet. The piece asks for it itself.
+  if(pick("model").value!==model)void open();
 }
 const glide=():ScrollBehavior=>matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth";
 /** To the foot of the window, so that they are in sight with as much of the picture above them as there is room for. The page has just
@@ -262,24 +282,46 @@ addEventListener("keydown",e=>{
 },{capture:true});
 addEventListener("keyup",e=>keysDown.delete(e.code),{capture:true});
 addEventListener("blur",()=>keysDown.clear());
-/** Open the engine for the chosen trumpet. Called by a click, so that sound is allowed. */
+/** The picture says it too: on a phone the line about the engine lies below the keys. */
+const OPENING="Opening the playable trumpet…",CHANGED="The page has changed since it was opened";
+/** What the engine needs to become one of the trumpets. */
+async function parts(id:string){
+  const [{take},{playLive},module,card]=await Promise.all([takeOf(id),import("./trumpet/live"),
+    bytes("./engine.wasm",files?.["engine.wasm"]).then(b=>WebAssembly.compile(b)),bytes("./"+CARD[id],files?.[CARD[id]!]).then(b=>liveCard(new TextDecoder().decode(b)))]);
+  return{like:take,playLive,module,card,linear:id==="linear",room:async(seat:string)=>new Float32Array(await bytes(`./room-${seat}.f32`,files?.[`room-${seat}.f32`]))};
+}
+/** Say why nothing can be played. A browser does not tell a program that is no longer there from a lost line. So the page asks for its own:
+ *  if the server does not know that either, it holds another build, and only opening the page again helps. */
+function without(e:unknown,text:string){
+  if(e instanceof Outdated){fail(e);return;}
+  console.error(e);say(text);const now=session;
+  void fetch(import.meta.url,{method:"HEAD",cache:"no-store"}).then(r=>{if(r.status===404&&now===session)fail(new Outdated(CHANGED));},()=>{});
+}
+/** Open the engine for the chosen trumpet. Called by a click, so that sound is allowed. A trumpet that is being played goes on until
+ *  everything for the next one is here. */
 async function goLive(){
-  const mine=++session,id=pick("model").value;
-  stop();ending?.abort();const {signal}=ending=new AbortController();
-  live=undefined;if(!playsLive)pieceAt=cursor;playsLive=true;say("");put("liveStatus","Opening the engine…");put("liveLoad","");showMode();
+  const mine=++session,id=pick("model").value,before=live,board=el("keys");
+  stop();if(!before)ending?.abort();
+  if(!playsLive){pieceAt=cursor;playsLive=true;put("liveStatus","");put("liveLoad","");showMode();}
+  say(OPENING);
   try{
-    const like=(await takeOf(id)).take,room=async(seat:string)=>new Float32Array(await bytes(`./room-${seat}.f32`,files?.[`room-${seat}.f32`]));
-    const [{playLive},module,card]=await Promise.all([import("./trumpet/live"),
-      bytes("./engine.wasm",files?.["engine.wasm"]).then(b=>WebAssembly.compile(b)),bytes("./"+CARD[id],files?.[CARD[id]!]).then(b=>liveCard(new TextDecoder().decode(b)))]);
-    if(mine!==session)return;
-    const seat=pick("liveSeat").value,made=await playLive({bore,like,card,module,linear:id==="linear",room,seat,signal,keys:el("keys"),status:el("liveStatus"),load:el("liveLoad"),midi:btn("midi"),midiStatus:el("midiStatus"),
-      breath:box("liveBreath"),vibrato:box("liveVibrato"),start:pick("liveStart"),keysDown,report:s=>{if(mine===session){leaveLive();say(s);}}});
+    const all=await parts(id);if(mine!==session)return;
+    const left=before&&board.scrollLeft;
+    ending?.abort();const own=ending=new AbortController();live=undefined;board.ariaBusy="true";
+    if(model!==id)void open();
+    say(OPENING);
+    const seat=pick("liveSeat").value,made=await all.playLive({...all,bore,seat,signal:own.signal,keys:board,status:el("liveStatus"),load:el("liveLoad"),midi:btn("midi"),midiStatus:el("midiStatus"),
+      breath:box("liveBreath"),vibrato:box("liveVibrato"),start:pick("liveStart"),keysDown,report:s=>{if(ending===own){leaveLive();without(Error(s),s);}}});
     if(mine!==session)return;
     live=made;refresh();
     // Another seat may have been chosen while the engine opened.
     if(pick("liveSeat").value!==seat)moveSeat();
-    const board=el("keys");board.scrollLeft=7*board.scrollWidth/18;
-  }catch(e){if(mine===session){leaveLive();if(e instanceof Outdated){fail(e);return;}console.error(e);say(`The playable trumpet did not open (${e instanceof Error?e.message:e}). "Play it yourself" tries again.`);}}
+    board.scrollLeft=left??7*board.scrollWidth/18;
+  }catch(e){
+    if(mine!==session)return;
+    if(before&&live===before&&!before.failed){pick("model").value=model;without(e,"That trumpet did not load. You still play the one before it.");}
+    else{leaveLive();without(e,`The playable trumpet did not ${e instanceof TypeError?"arrive":`open (${e instanceof Error?e.message:e})`}. "Play it yourself" tries again.`);}
+  }
 }
 const STAYED="That seat did not load. You still hear the one before it.";
 /** Move the live listener. If the new seat does not load, the old one goes on sounding and the menu returns to it. */
@@ -345,12 +387,12 @@ function change(next:View){
 type Limbs="chest"|"mouth"|"hands"|"player";
 const limb=(q:View):q is Limbs=>q==="chest"||q==="mouth"||q==="hands"||q==="player"&&box("inside").checked;
 const nextBreath=(p:Pages,t:number)=>p.bodyEdge(BODY.in,60,t);
-const MOMENT:Record<Limbs,{text:string;find:(p:Pages,t:number)=>number|undefined}>={
-  chest:{text:"Next breath",find:nextBreath},player:{text:"Next breath",find:nextBreath},
-  mouth:{text:"Next tongue stroke",find:(p,t)=>p.bodyEdge(BODY.blade,.6,t)},
-  hands:{text:"Next press",find:(p,t)=>{const all=[0,1,2].map(i=>p.bodyEdge(BODY.finger+6*i+1,.6,t)).filter(x=>x!==undefined);return all.length?Math.min(...all):undefined;}},
+const MOMENT:Record<Limbs,{what:string;find:(p:Pages,t:number)=>number|undefined}>={
+  chest:{what:"breath",find:nextBreath},player:{what:"breath",find:nextBreath},
+  mouth:{what:"tongue stroke",find:(p,t)=>p.bodyEdge(BODY.blade,.6,t)},
+  hands:{what:"press",find:(p,t)=>{const all=[0,1,2].map(i=>p.bodyEdge(BODY.finger+6*i+1,.6,t)).filter(x=>x!==undefined);return all.length?Math.min(...all):undefined;}},
 };
-const offerMoment=()=>{el("moment").hidden=!limb(view)||playsLive;if(limb(view))put("moment",MOMENT[view].text);};
+const offerMoment=()=>{el("moment").hidden=!limb(view)||playsLive;if(limb(view))put("moment","Next "+MOMENT[view].what);};
 const FINGERS=[["Index","#ffb15c"],["Middle","#ff7d5e"],["Ring","#c79bff"]] as const;
 /** What the body does around the cursor, drawn beside the solid view. Tops are the largest values in the piece, rounded up. While the keys play, nothing lies ahead of the cursor. */
 function bodyCourses(p:Source,which:Limbs,t:number){
@@ -449,11 +491,12 @@ function draw(ms:number){
   const p=source();if(!p)return;
   if(playsLive){
     cursor=live!.frame;
+    if(el("keys").ariaBusy==="true"){el("keys").ariaBusy="false";if(el("notice").textContent===OPENING)say("");}
     if(box("back").hidden===live!.frozen){box("back").hidden=!live!.frozen;press(btn("freeze"),live!.frozen);}
   }else if(divisor>1&&slowRun){
     cursor=slowFrom+(ms-slowAt)/1000*RATE/divisor;
     const end=loop?PHRASES[phrase]!.end*RATE:leadTo>=0?leadTo:total()-1;
-    if(cursor>=end){if(loop)seekTo(PHRASES[phrase]!.at*RATE);else{cursor=end;leadTo=-1;slowRun=false;showPlay();giveBack();}}
+    if(cursor>=end){if(loop)seekTo(PHRASES[phrase]!.at*RATE);else close(end);}
   }else if(playing()&&!audio.seeking){
     cursor=audio.currentTime*RATE;turnBack();
   }
@@ -463,7 +506,9 @@ function draw(ms:number){
   stamp=ms;lastPages=revision();if(!playsLive)progress();shown=cursor;
   // The curve of the lungs' pressure reaches back past the cursor, after a jump into a page before the first one that is there.
   if(view==="power"||view==="player"&&box("inside").checked)p.want(Math.max(0,cursor-4*RATE),false);
-  const fine=!strobe;p.want(cursor,fine||view==="lips");
+  // The lips' own samples are many times larger than the rest of the picture. While the sound plays or is awaited it gets the whole line,
+  // and the stored vibration is drawn.
+  const fine=!strobe;p.want(cursor,fine&&(playsLive||!playing()&&!awaited()));
   const compare=box("compare").checked&&COMPARED.includes(view)&&!playsLive?kept.get(other()):undefined;compare?.want(cursor,false);
   const d=p.controls(cursor),v=p.vibration(cursor),shell=document.querySelector<HTMLElement>(".shell")!;
   shell.ariaBusy=String(!d||!v);
@@ -525,7 +570,7 @@ function draw(ms:number){
     const past=new Float32Array(160);for(let i=0;i<160;i++){const q=cursor-(159-i)*RATE/40;past[i]=q>0?p.controls(q)?.[DRIVE.lungs]??0:0;}
     // The lungs at the time of the vibration that is counted, which lies up to 40 ms before the cursor: on a falling breath that is a lot.
     const then=p.controls(v.start+v.period/2)?.[DRIVE.lungs]??d[DRIVE.lungs]!;
-    told=plot.powerView(c,w,h,sounding?plot.budget(v,take,lobes,then):undefined,d,past);
+    told=plot.powerView(c,w,h,sounding?plot.budget(v,take,lobes,then,bore):undefined,d,past);
   }
   describe(told,!strobe&&(playsLive||divisor===1||!slowRun));
   if(playsLive)return;
@@ -606,41 +651,54 @@ function wire(){
       const a=document.activeElement;if((a instanceof HTMLButtonElement||a instanceof HTMLInputElement&&a.type==="checkbox")&&!a.closest("dialog"))a.blur();
     });
   });
+  // Nor does a menu that the mouse has opened, once something is chosen from it.
+  let byMouse=false;
+  // An open menu keeps the keys to itself, also the news that one was let go.
+  addEventListener("pointerdown",e=>{const menu=e.target instanceof HTMLSelectElement;byMouse=menu&&e.pointerType==="mouse";if(menu)keysDown.clear();},{capture:true});
+  addEventListener("change",e=>{if(byMouse&&e.target instanceof HTMLSelectElement)e.target.blur();byMouse=false;});
   btn("retry").onclick=()=>{if(!bore||outdated||unloaded)location.reload();else void open();};
-  for(const b of document.querySelectorAll<HTMLButtonElement>("[data-view]"))b.onclick=()=>change(b.dataset.view as View);
+  // Another view leaves the moment: it no longer ends where the moment ends.
+  for(const b of document.querySelectorAll<HTMLButtonElement>("[data-view]"))b.onclick=()=>{if(!origin)leadTo=-1;change(b.dataset.view as View);};
   pick("seat").onchange=()=>void open();
-  pick("model").onchange=()=>{void open();if(playsLive)void goLive();};
+  pick("model").onchange=()=>{if(playsLive)void goLive();else void open();};
   const playable=import.meta.env.DEV||!!files?.["engine.wasm"];
   el("modes").hidden=el("liveNote").hidden=!playable;
   btn("toLive").onclick=()=>{if(!playsLive){void goLive();el("live").focus({preventScroll:true});bring(matchMedia("(max-width:760px)").matches?"keys":"live");}};btn("toPiece").onclick=()=>{leaveLive();bring("transport");};
   pick("liveSeat").onchange=moveSeat;
   // At the touch: a second finger makes no click while the first holds a key.
-  btn("liveTongue").onpointerdown=e=>{if(!e.button)live?.tongue(e.timeStamp);};btn("liveTongue").onclick=e=>{if(!e.detail)live?.tongue(e.timeStamp);};btn("freeze").onclick=()=>hold(!live?.frozen);
+  const touched=(id:string,act:(stamp:number)=>void)=>{btn(id).onpointerdown=e=>{if(!e.button)act(e.timeStamp);};btn(id).onclick=e=>{if(!e.detail)act(e.timeStamp);};};
+  touched("liveTongue",stamp=>live?.tongue(stamp));touched("freeze",()=>hold(!live?.frozen));
   box("back").oninput=()=>{live?.freeze(heldAt+box("back").valueAsNumber*RATE);refresh();};
   const slide=(by:number)=>{const b=el("keys");b.scrollBy({left:by*b.clientWidth*7/8,behavior:glide()});};
-  btn("lower").onclick=()=>slide(-1);btn("higher").onclick=()=>slide(1);
+  touched("lower",()=>slide(-1));touched("higher",()=>slide(1));
   pick("frame").onchange=()=>{scene?.reset(pick("frame").value as Focus);refresh();};
   btn("reset").onclick=()=>{scene?.reset();refresh();};btn("turn").onclick=()=>{scene?.turn();refresh();};
   for(const id of ["cut","names","force"])box(id).onchange=refresh;
   for(const id of ["ways","real","shake"])box(id).onchange=()=>{remark();refresh();};
   box("inside").onchange=()=>{remark();offerMoment();scene?.reset(box("inside").checked?"inside":"player");refresh();};
   box("bones").onchange=()=>{remark();scene?.reset(box("bones").checked?"bones":"hands");refresh();};
-  btn("moment").onclick=()=>{const p=pages();if(!p||!limb(view))return;const at=MOMENT[view].find(p,cursor/RATE);if(at!==undefined){stop();seekTo(Math.round(at*RATE),true);}};
+  /** A search that ran to the end of the piece says so, for as long as it takes to read. */
+  const none=(what:string)=>{const s=`The piece has no further ${what}.`;say(s);setTimeout(()=>{if(el("notice").textContent===s)say("");},4000);};
+  btn("moment").onclick=()=>{
+    const p=pages();if(!p?.body(cursor)||!limb(view))return;
+    const {find,what}=MOMENT[view],at=find(p,cursor/RATE);if(at===undefined){none(what);return;}
+    stop();plain();stand(Math.round(at*RATE));
+  };
   box("compare").onchange=()=>{refresh();if(box("compare").checked)void takeOf(other()).then(refresh).catch(fail);};
   btn("expand").onclick=()=>{
     const on=document.querySelector("main")!.classList.toggle("large");press(btn("expand"),on);
     // What stands behind the picture then is out of sight, and out of reach of the Tab key.
     for(const e of document.querySelectorAll<HTMLElement>("header,.heading,footer"))e.inert=on;
   };
-  btn("begin").onclick=btn("play").onclick=()=>{if(playsLive){leaveLive();start();}else if(going()||slowRun)stop();else{if(leadTo<0)giveBack();start();}};
+  btn("begin").onclick=btn("play").onclick=()=>{if(playsLive){leaveLive();start();}else if(going()||slowRun)stop();else{if(leadTo<0){giveBack();plain();}start();}};
   audio.onplay=audio.onpause=()=>{
-    // A media key or a headset knows only the piece. It stays silent under someone who plays.
-    if(playsLive&&playing())audio.pause();
+    // A media key or a headset knows only the sound. It stays silent under someone who plays, and slowed down it means the picture.
+    if(playing()&&(playsLive||divisor>1)){audio.pause();if(!playsLive)btn("play").click();}
     if(playing()&&el("notice").textContent===PRESS)say("");showPlay();refresh();
   };
   audio.ontimeupdate=turnBack;
   audio.onended=()=>{if(loop&&!playsLive){seekTo(PHRASES[phrase]!.at*RATE);start();}else seekTo(0,true);};
-  box("seek").oninput=()=>{loop=false;press(btn("loop"),false);seekTo(box("seek").valueAsNumber);giveBack();};
+  box("seek").oninput=()=>{loop=false;press(btn("loop"),false);seekTo(box("seek").valueAsNumber);giveBack();plain();};
   for(const [i,q] of PHRASES.entries())pick("cue").add(new Option(`${clock(q.at)}  ${q.name}`,String(i)));
   pick("cue").onchange=()=>{phrase=pick("cue").selectedIndex;plain();seekTo(PHRASES[phrase]!.at*RATE);giveBack();};
   for(const [i,m] of MOMENTS.entries())pick("guide").add(new Option(m.name,String(i)));
@@ -649,16 +707,27 @@ function wire(){
   // The menu of phrases follows the piece, and a menu does not tell when its own entry is chosen once more.
   btn("again").onclick=()=>{const m=chosen();if(m){visit(m);return;}seekTo(PHRASES[phrase]!.at*RATE);giveBack();if(!going())start();};
   btn("loop").onclick=()=>{loop=!loop;if(loop){leadTo=-1;plain();}press(btn("loop"),loop);const q=PHRASES[phrase]!;if(loop&&(cursor<q.at*RATE||cursor>q.end*RATE))seekTo(q.at*RATE);giveBack();};
-  pick("speed").onchange=()=>{const n=Number(pick("speed").value),go=playing()||slowRun;own=0;setSpeed(n);if(go){if(n===1)slowRun=false;start();}};
-  const step=(n:number)=>seekTo(Math.round(cursor)+n,true);
+  pick("speed").onchange=()=>{
+    // The end stays: a moment looked at more slowly is still that moment.
+    const speed=Number(pick("speed").value),go=playing()||slowRun,end=leadTo,at=origin?.at;
+    own=0;setSpeed(speed);leadTo=end;if(at!==undefined)origin={at,speed};
+    if(go){if(speed===1)slowRun=false;start();}
+  };
+  // A second on, the words of a moment no longer say what is seen.
+  const step=(n:number)=>{stand(Math.round(cursor)+n);if(Math.abs(n)>1)plain();};
   btn("minus").onclick=()=>step(-1);btn("plus").onclick=()=>step(1);
-  const jump=(find:Promise<number|undefined>)=>{const mine=act;find.then(n=>{if(n!==undefined&&mine===act)seekTo(n,true);}).catch(fail);};
-  btn("closing").onclick=()=>{stop();const p=pages();if(p){change("lips");jump(p.edge(Math.round(cursor),true));}};
-  btn("valve").onclick=()=>{stop();const p=pages();if(p){change("valves");jump(p.valve(Math.round(cursor)));}};
-  btn("hear").onclick=()=>{const at=Math.round(cursor);if(divisor>1)setSpeed(1);seekTo(Math.max(0,at-1.5*RATE),true);leadTo=at+.3*RATE;start();};
+  const jump=(find:Promise<number|undefined>,what:string)=>{const mine=act;find.then(n=>{if(mine!==act)return;if(n===undefined)none(what);else stand(n);}).catch(fail);};
+  btn("closing").onclick=()=>{stop();const p=pages();if(p){change("lips");jump(p.edge(Math.round(cursor),true),"closing of the lips");}};
+  btn("valve").onclick=()=>{stop();const p=pages();if(p){change("valves");jump(p.valve(Math.round(cursor)),"valve change");}};
+  btn("hear").onclick=()=>{
+    const at=origin?.at??Math.round(cursor),speed=origin?.speed??divisor;
+    if(divisor>1){own||=divisor;setSpeed(1);}
+    seekTo(Math.max(0,at-1.5*RATE),true);origin={at,speed};leadTo=at+.3*RATE;start();
+  };
   addEventListener("keydown",e=>{
     // With one of these keys down it is the browser's own: an arrow then goes back a page.
     if(e.ctrlKey||e.altKey||e.metaKey)return;
+    if(e.key==="Escape"&&!modal.open&&btn("expand").ariaPressed==="true"){btn("expand").click();return;}
     if(modal.open||e.target instanceof HTMLSelectElement||e.target instanceof HTMLInputElement&&e.target.type!=="checkbox"&&e.target.id!=="seek")return;
     if(playsLive){
       // The keys play (trumpet/live.ts). The arrows move a picture that is held still, by as little as the engine kept.
@@ -666,24 +735,26 @@ function wire(){
         e.preventDefault();const b=box("back");
         b.valueAsNumber+=(e.key==="ArrowRight"?1:-1)*(e.shiftKey?0.1:Number(b.step));live.freeze(heldAt+b.valueAsNumber*RATE);refresh();
       }
-      if(e.key==="Escape"&&btn("expand").ariaPressed==="true")btn("expand").click();
       return;
     }
     // The space bar presses a button or ticks a box that has the focus. The line of time has no use for it.
     if(e.key===" "&&!(e.target instanceof HTMLButtonElement||e.target instanceof HTMLInputElement&&e.target.type==="checkbox")){e.preventDefault();if(!e.repeat)btn("play").click();}
     if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();step((e.key==="ArrowRight"?1:-1)*(e.shiftKey?RATE:1));}
-    if(e.key==="Escape"&&btn("expand").ariaPressed==="true")btn("expand").click();
   });
   new ResizeObserver(refresh).observe(el("scene"));
 }
 async function main(){
-  wire();change("trumpet");
+  // A page that is loaded again finds its menus as they were left. The piece starts at its own speed.
+  pick("speed").value="1";wire();change("trumpet");
   // A plot on a canvas does not wait for a font, so it is drawn again with it.
   void document.fonts.load("12px 'Inter Variable'","♭♯").then(refresh);
-  await openPerformance("Trumpet Voluntary","Two simulated lips, 1.38 m of tube and a church. Watch one vibration at a four-hundredth of its speed.","12");
+  const opened=openPerformance("Trumpet Voluntary","Two simulated lips, 1.38 m of tube and a church. Watch one vibration at a four-hundredth of its speed.","12"),cover=document.querySelector(".performance-cover");
+  await opened;
+  // The button that was pressed is gone with the cover. Whoever goes by keyboard or by ear goes on from the title.
+  if(cover&&document.activeElement===document.body){const title=document.querySelector("h1")!;title.tabIndex=-1;title.focus({preventScroll:true});}
   const [device,s,l]=await Promise.all([bytes("./device.txt",files?.["device.txt"]),load<plot.Slots>("slots.json"),load<plot.Lobes>("lobes.json")]);
   bore=readBore(new TextDecoder().decode(device));slots=s;lobes=l;
-  void prepare();
+  btn("toLive").disabled=false;void prepare();
   const go=open();requestAnimationFrame(draw);await go;
 }
 main().catch(fail);
