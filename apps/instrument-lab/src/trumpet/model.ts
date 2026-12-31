@@ -422,7 +422,10 @@ export function trumpet(bore:Bore,finish:Finish):Trumpet{
   mesh(always,[
     // Ring for the left ring finger on the third slide. On the first, an open saddle for the thumb stands beside the bell's tube; it is
     // free, because this player never moves that slide.
-    ring(loop,v(1,0,0),10.8,1.35),rod(v(loop.x,LOW+24,ASIDE-5.6),v(loop.x,LOW+22,ASIDE-9.2),1.9),rod(v(loop.x,LOW+2,ASIDE-5.6),v(loop.x,LOW+4,ASIDE-9.2),1.9),
+    ring(loop,v(1,0,0),10.8,1.35),...[LOW,LOW+26].map(y=>{
+      const p=v(loop.x,y,ASIDE),d=loop.clone().sub(p),far=d.length()-10.8;d.normalize();
+      return rod(p.clone().addScaledVector(d,bore.loops[2]![0]![1]+.3),p.clone().addScaledVector(d,far),1.6);
+    }),
     ...hook([[-11.5,17],[-11.5,9],[-8.3,2.4],[0,0],[8.3,2.4],[11.5,9],[11.5,17]].map(([x,y])=>saddle.clone().add(v(x,y,0))),1.5),
     tube([v(saddle.x,LOW+26,ASIDE-5.6),v(saddle.x,LOW+29,ASIDE-9.6),v(saddle.x,saddle.y,saddle.z)],1.9),
     // Hook for the right little finger, on the leadpipe ahead of the third valve.
@@ -461,14 +464,25 @@ export function trumpet(bore:Bore,finish:Finish):Trumpet{
     const plate=new T.Group(),face=makerPlate(),back=face.clone();back.rotation.y=PI;plate.add(face,back);plate.name="Maker's plate";
     for(const side of plate.children)side.scale.set(58,58,26);
     plate.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(ahead,up,ahead.clone().cross(up)));plate.position.copy(low).lerp(high,.5);
-    plate.traverse(o=>{o.castShadow=o.receiveShadow=true;});always.add(plate);
+    // The enamel lies .001 above its silver bed, too little to keep the two apart from across the trumpet.
+    plate.traverse(o=>{o.castShadow=o.receiveShadow=true;if(o instanceof T.Mesh&&(o.material as T.MeshStandardMaterial).map)o.position.z+=.004;});always.add(plate);
     mesh(always,[rod(low,plate.position.clone().addScaledVector(up,-9.6),1.6),rod(plate.position.clone().addScaledVector(up,9.6),high,1.6)],m.trim,"Slide brace");
   }
-  // Water keys at the lowest points of the main and third slides.
-  const spit=(x:number,y:number,z:number,s:number)=>[
-    rod(v(x-24*s,y-6,z),v(x-24*s,y-10,z),1.5),tube([v(x-34*s,y-7.6,z),v(x-24*s,y-10.4,z),v(x-10*s,y-9.7,z),v(x,y-9,z)],1.15,false,40),rod(v(x,y-6.1,z),v(x,y-10.4,z),2.9)];
-  const R1=LEAD.length()/2;
-  mesh(always,[...spit(L.slideBow+R1*.62,1.5+R1*.18,1.6,1),...spit(tip+8,LOW+.6,ASIDE,1)],m.trim,"Water keys");
+  // Water keys on the main and the third slide. A nipple on the outermost line of the bow lets the water out. A cork in a cup shuts it, on a
+  // lever that turns on a pin between two posts behind the bow. `u` points from the bow's centre to the tube along which the lever lies.
+  const spit=(centre:V,u:V,R:number,r:number,turn:number)=>{
+    const side=v(1,0,0).cross(u),n=u.clone().multiplyScalar(cos(turn)).add(v(sin(turn),0,0)),hole=centre.clone().addScaledVector(n,R+r);
+    const back=(x:number,h:number,s=0)=>centre.clone().addScaledVector(u,R+h).addScaledVector(side,s).add(v(-x,0,0));
+    mesh(always,[
+      turned([[-.5,2.3],[1.2,2.3],[2.2,2.2]],hole,n,32),turned([[2.9,2.7],[3,3.1],[4.2,3.1],[4.9,2.3],[5,0]],hole,n,32),
+      ...hook([hole.clone().addScaledVector(n,4.6),back(5,9.7),back(17,9.3),back(25,9.6),back(31,10.6)],1.15),
+      turned([[-.7,0],[-.7,2.6],[0,3.1],[.7,2.6],[.7,0]],back(31,10.8),u,32),
+      rod(back(17,9.3,-3.8),back(17,9.3,3.8),.8,16),...[-2.5,2.5].map(s=>rod(back(17,Math.sqrt(r*r-s*s)-.4,s),back(17,10.4,s),.95,16)),
+    ],m.trim,"Water key");
+    mesh(always,[turned([[1.9,0],[1.9,2.6],[3.4,2.6]],hole,n,32)],m.cork,"Cork");
+  };
+  spit(lead.clone().multiplyScalar(.5).setX(L.slideBow),lead.clone().normalize().negate(),lead.length()/2,slide.out(L.slideBow),.33);
+  spit(v(tip,LOW+13,ASIDE),v(0,-1,0),13,bore.loops[2]![0]![1]+WALL+.1,.5);
 
   // --- The maker's mark, laid 0.05 mm over the left flank of the flare.
   const mark=(()=>{
