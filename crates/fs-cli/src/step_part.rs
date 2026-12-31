@@ -106,20 +106,33 @@ fn lay(bytes: &[u8], wanted: f64, only: Option<&str>, cx: &Cx<'_>) -> Result<(So
         // A ball or a ring may have a single corner.
         _ => 1e-4,
     };
-    let mut best = None;
+    let mut best: Option<(Soup, Laid)> = None;
+    // The tolerance and the share of the best mesh, and the finest one that was refused.
+    let (mut reached, mut share, mut refused) = (tolerance, f64::INFINITY, 0.0_f64);
     for _ in 0..MOST_TURNS {
-        let (soup, mut laid, volume) = match facets(&solids, unit, limits(tolerance), cx) {
-            Ok(found) => found,
+        match facets(&solids, unit, limits(tolerance), cx) {
+            Ok((soup, mut laid, volume)) => {
+                laid.products.clone_from(&products);
+                share = laid.volume_off / volume.abs();
+                reached = tolerance.min(laid.off * unit.1);
+                best = Some((soup, laid));
+                if share <= wanted || !share.is_finite() {
+                    break;
+                }
+            }
+            Err(why) if best.is_none() => return Err(why),
             // The mesh before this one, and its bound, still hold.
-            Err(why) => return best.ok_or(why),
-        };
-        laid.products.clone_from(&products);
-        let share = laid.volume_off / volume.abs();
-        tolerance = tolerance.min(laid.off * unit.1) * (0.8 * wanted / share).clamp(0.05, 0.5);
-        best = Some((soup, laid));
-        if share <= wanted || !share.is_finite() {
-            break;
+            Err(_) => refused = tolerance,
         }
+        let next = reached * (0.8 * wanted / share).clamp(0.05, 0.5);
+        tolerance = if refused == 0.0 {
+            next
+        } else if share > 2.0 * wanted && reached > 1.5 * refused {
+            // A loose bound may still be tightened by a mesh between the two.
+            next.max((reached * refused).sqrt())
+        } else {
+            break;
+        };
     }
     Ok(best.expect("there is at least one turn"))
 }

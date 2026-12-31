@@ -4,7 +4,8 @@
 //! 1. **Import lane (`[S]`):** Parses ISO 10303-21 Part-21 `ADVANCED_BREP_SHAPE_REPRESENTATION`
 //!    / `MANIFOLD_SOLID_BREP` solids (exported by OpenCASCADE, SolidWorks, Fusion 360,
 //!    Onshape, FreeCAD, Siemens NX, CATIA, Creo) with automatic length-unit scaling
-//!    (`SI_UNIT` mm/cm/m/um and `CONVERSION_BASED_UNIT` inch/foot -> SI metres),
+//!    (`SI_UNIT` mm/cm/m/um and `CONVERSION_BASED_UNIT` inch/foot, or any name for one
+//!    of these six lengths -> SI metres),
 //!    analytic & NURBS curves (`LINE`, `CIRCLE`, `ELLIPSE`, `B_SPLINE_CURVE_WITH_KNOTS`,
 //!    `RATIONAL_B_SPLINE_CURVE`, `SURFACE_CURVE`, `SEAM_CURVE`), and analytic & NURBS
 //!    surfaces (`PLANE`, `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `SPHERICAL_SURFACE`,
@@ -1579,9 +1580,11 @@ pub fn step_brep_solids(parsed: &ParsedStep) -> Result<Vec<StepPlacedSolid>, Ste
         space: BTreeMap::new(),
     };
     let mut solids = BTreeSet::new();
-    // A mapped item that no representation holds, only a style, places nothing.
+    // A mapped item that no representation holds, only a style, places nothing. One in a drawing shows the part again beside its
+    // dimensions and tolerances.
     let held: BTreeSet<u64> = by_id
         .values()
+        .filter(|inst| component(inst, "DRAUGHTING_MODEL").is_none())
         .filter_map(|inst| representation(inst))
         .flat_map(|(items, _)| items)
         .filter_map(|item| match item {
@@ -2015,6 +2018,8 @@ fn detect_length_unit(
                 StepLengthUnit::Inch
             } else if name.contains("FOOT") || name.contains("FEET") {
                 StepLengthUnit::Foot
+            } else if let Some(unit) = converted_unit(by_id, conv.parameters.get(1)) {
+                unit
             } else {
                 return Err(StepBrepRefusal::Unit {
                     source_fingerprint,
@@ -2034,6 +2039,58 @@ fn detect_length_unit(
     detected.ok_or_else(|| StepBrepRefusal::Unit {
         source_fingerprint,
         what: "STEP document declares no LENGTH_UNIT in representation context".to_string(),
+    })
+}
+
+/// The unit that so many of an SI unit are. Some exporters call the millimetre `1.0` times the SI millimetre. `None` for a
+/// length that is none of [`StepLengthUnit`].
+fn converted_unit(
+    by_id: &BTreeMap<u64, &StepInstance>,
+    factor: Option<&StepValue>,
+) -> Option<StepLengthUnit> {
+    let Some(StepValue::Reference(id)) = factor else {
+        return None;
+    };
+    let measure = by_id.get(id)?;
+    let Some(
+        [
+            StepValue::Typed { parameters, .. },
+            StepValue::Reference(unit),
+        ],
+    ) = component(measure, "LENGTH_MEASURE_WITH_UNIT")
+        .filter(|parameters| !parameters.is_empty())
+        .or_else(|| component(measure, "MEASURE_WITH_UNIT"))
+    else {
+        return None;
+    };
+    let [StepValue::Number(times)] = parameters.as_slice() else {
+        return None;
+    };
+    let Some([prefix, StepValue::Enumeration(name)]) = component(by_id.get(unit)?, "SI_UNIT")
+    else {
+        return None;
+    };
+    let metres = match prefix {
+        StepValue::Omitted => 1.0,
+        StepValue::Enumeration(prefix) => match prefix.to_ascii_uppercase().as_str() {
+            "MILLI" => 1e-3,
+            "CENTI" => 1e-2,
+            "MICRO" => 1e-6,
+            _ => return None,
+        },
+        _ => return None,
+    } * times.parse::<f64>().ok()?;
+    [
+        StepLengthUnit::Micrometre,
+        StepLengthUnit::Millimetre,
+        StepLengthUnit::Centimetre,
+        StepLengthUnit::Metre,
+        StepLengthUnit::Inch,
+        StepLengthUnit::Foot,
+    ]
+    .into_iter()
+    .find(|unit| {
+        name.eq_ignore_ascii_case("METRE") && (metres / unit.to_metres() - 1.0).abs() < 1e-9
     })
 }
 
@@ -2523,7 +2580,7 @@ impl BrepDecoder<'_> {
                 "bspline_curve.control_points_list",
                 self.source_fingerprint,
             )?;
-            let closed = expect_bool(&ent.parameters, 4, id, "bspline_curve.closed_curve", self.source_fingerprint)?;
+            let closed = expect_logical(&ent.parameters, 4, id, "bspline_curve.closed_curve", self.source_fingerprint)?;
             let mults = expect_usize_list(
                 &ent.parameters,
                 6,
@@ -2549,7 +2606,7 @@ impl BrepDecoder<'_> {
                 "bspline_curve.control_points_list",
                 self.source_fingerprint,
             )?;
-            let closed = expect_bool(&base.parameters, 3, id, "bspline_curve.closed_curve", self.source_fingerprint)?;
+            let closed = expect_logical(&base.parameters, 3, id, "bspline_curve.closed_curve", self.source_fingerprint)?;
             let mults = expect_usize_list(
                 &with_knots.parameters,
                 0,
@@ -2588,6 +2645,7 @@ impl BrepDecoder<'_> {
             vec![1.0; control_points.len()]
         };
         let expanded_knots = expand_knots(&mults, &knots, id, self.source_fingerprint)?;
+        let closed = closed.unwrap_or_else(|| control_points.first() == control_points.last());
         let curve = StepBSplineCurve {
             degree,
             control_points,
@@ -2828,8 +2886,8 @@ impl BrepDecoder<'_> {
                     "bspline_surface.control_points_list",
                     self.source_fingerprint,
                 )?;
-                let uc = expect_bool(&ent.parameters, 5, id, "bspline_surface.u_closed", self.source_fingerprint)?;
-                let vc = expect_bool(&ent.parameters, 6, id, "bspline_surface.v_closed", self.source_fingerprint)?;
+                let uc = expect_logical(&ent.parameters, 5, id, "bspline_surface.u_closed", self.source_fingerprint)?;
+                let vc = expect_logical(&ent.parameters, 6, id, "bspline_surface.v_closed", self.source_fingerprint)?;
                 let um = expect_usize_list(
                     &ent.parameters,
                     8,
@@ -2864,8 +2922,8 @@ impl BrepDecoder<'_> {
                     "bspline_surface.control_points_list",
                     self.source_fingerprint,
                 )?;
-                let uc = expect_bool(&base.parameters, 4, id, "bspline_surface.u_closed", self.source_fingerprint)?;
-                let vc = expect_bool(&base.parameters, 5, id, "bspline_surface.v_closed", self.source_fingerprint)?;
+                let uc = expect_logical(&base.parameters, 4, id, "bspline_surface.u_closed", self.source_fingerprint)?;
+                let vc = expect_logical(&base.parameters, 5, id, "bspline_surface.v_closed", self.source_fingerprint)?;
                 let um = expect_usize_list(
                     &with_knots.parameters,
                     0,
@@ -2929,6 +2987,9 @@ impl BrepDecoder<'_> {
 
         let knots_u = expand_knots(&u_mults, &u_knots, id, self.source_fingerprint)?;
         let knots_v = expand_knots(&v_mults, &v_knots, id, self.source_fingerprint)?;
+        let u_closed = u_closed.unwrap_or_else(|| control_points.first() == control_points.last());
+        let v_closed =
+            v_closed.unwrap_or_else(|| control_points.iter().all(|row| row.first() == row.last()));
         let surf = StepBSplineSurface {
             degree_u,
             degree_v,
@@ -3988,13 +4049,30 @@ fn sample_edge_curve(
             } else {
                 spline_segments
             };
-            let (start, end) = if edge.same_sense { (t0, t1) } else { (t1, t0) };
-            let offset = p_start.delta_from(bs.eval(start)).norm()
-                .max(p_end.delta_from(bs.eval(end)).norm());
+            let (mut start, mut end) = if edge.same_sense { (t0, t1) } else { (t1, t0) };
+            let off = |start: f64, end: f64| {
+                let gaps = [(p_start, start), (p_end, end)].map(|(p, t)| p.delta_from(bs.eval(t)));
+                gaps[0].norm().max(gaps[1].norm())
+            };
+            let mut offset = off(start, end);
             let chord = curvature / (8.0 * (n * n) as f64) + kink / (4.0 * n as f64);
-            if closed_loop && spline_segments == 0 && offset + chord > limits.chord_tol_m {
-                let vertex = (v_start, p_start);
-                return round_from_its_vertex(bs, edge, vertex, n, chord, positions, cx);
+            if spline_segments == 0 && offset + chord > limits.chord_tol_m {
+                if closed_loop {
+                    let vertex = (v_start, p_start);
+                    return round_from_its_vertex(bs, edge, vertex, n, chord, positions, cx);
+                }
+                // The curve of an edge may go on beyond its vertices.
+                let from = t0 + (t1 - t0) * nearest_share(bs, p_start, cx)?;
+                let to = t0 + (t1 - t0) * nearest_share(bs, p_end, cx)?;
+                let onward = if edge.same_sense {
+                    from < to
+                } else {
+                    to < from
+                };
+                if onward {
+                    (start, end) = (from, to);
+                    offset = off(start, end);
+                }
             }
             let mut verts = Vec::with_capacity(n + 1);
             verts.push(v_start);
@@ -4002,12 +4080,7 @@ fn sample_edge_curve(
                 if k.is_multiple_of(POLL_STRIDE) {
                     check_cx(cx, "spline_edge_samples")?;
                 }
-                let frac = k as f64 / n as f64;
-                let t = if edge.same_sense {
-                    t0 + (t1 - t0) * frac
-                } else {
-                    t1 - (t1 - t0) * frac
-                };
+                let t = start + (end - start) * (k as f64 / n as f64);
                 let id = positions.len() as u32;
                 positions.push(bs.eval(t));
                 verts.push(id);
@@ -4018,22 +4091,11 @@ fn sample_edge_curve(
     }
 }
 
-/// The samples of a closed spline edge whose one vertex lies elsewhere than where the curve begins. They go
-/// round from the vertex. One stands where the curve begins, so that no chord, which costs at most `chord`,
-/// goes over that joint.
-fn round_from_its_vertex(
-    bs: &StepBSplineCurve,
-    edge: &StepBrepEdge,
-    (vertex, p): (u32, Point3),
-    n: usize,
-    chord: f64,
-    positions: &mut Vec<Point3>,
-    cx: &Cx<'_>,
-) -> Result<(Vec<u32>, f64), StepBrepRefusal> {
+/// Where a curve comes nearest to a point, as a share of its range: the nearest of many samples, then thirds
+/// between its neighbours.
+fn nearest_share(bs: &StepBSplineCurve, p: Point3, cx: &Cx<'_>) -> Result<f64, StepBrepRefusal> {
     let (t0, t1) = bs.domain();
-    let whole = t1 - t0;
-    let far = |share: f64| bs.eval(t0 + whole * share).delta_from(p).norm();
-    // Where the vertex is: the nearest of many samples, then thirds between its neighbours.
+    let far = |share: f64| bs.eval(t0 + (t1 - t0) * share).delta_from(p).norm();
     let tries = 8 * bs.control_points.len();
     let (mut nearest, mut least) = (0, f64::INFINITY);
     for k in 0..=tries {
@@ -4057,7 +4119,24 @@ fn round_from_its_vertex(
             low += third;
         }
     }
-    let from = 0.5 * (low + high);
+    Ok(0.5 * (low + high))
+}
+
+/// The samples of a closed spline edge whose one vertex lies elsewhere than where the curve begins. They go
+/// round from the vertex. One stands where the curve begins, so that no chord, which costs at most `chord`,
+/// goes over that joint.
+fn round_from_its_vertex(
+    bs: &StepBSplineCurve,
+    edge: &StepBrepEdge,
+    (vertex, p): (u32, Point3),
+    n: usize,
+    chord: f64,
+    positions: &mut Vec<Point3>,
+    cx: &Cx<'_>,
+) -> Result<(Vec<u32>, f64), StepBrepRefusal> {
+    let (t0, t1) = bs.domain();
+    let whole = t1 - t0;
+    let from = nearest_share(bs, p, cx)?;
 
     // How far round from the vertex each sample is, as a share of the whole.
     let joint = if edge.same_sense { 1.0 - from } else { from };
@@ -4086,7 +4165,8 @@ fn round_from_its_vertex(
     verts.push(vertex);
     // Beside the joint a chord can be longer by the thousandth above.
     let gap = bs.eval(t0).delta_from(bs.eval(t1)).norm();
-    Ok((verts, (far(from) + gap + 1.01 * chord).next_up()))
+    let off = bs.eval(t0 + whole * from).delta_from(p).norm();
+    Ok((verts, (off + gap + 1.01 * chord).next_up()))
 }
 
 // Triangulate the straight outline first. Projecting dozens of collinear
@@ -8187,6 +8267,20 @@ fn expect_bool(
             relationship,
             what: format!("expected boolean .T./.F. at param {idx}, got {other:?}"),
         }),
+    }
+}
+
+/// A `LOGICAL`: `None` where the file leaves it open with `.U.`.
+fn expect_logical(
+    params: &[StepValue],
+    idx: usize,
+    instance_id: u64,
+    relationship: &'static str,
+    source_fingerprint: u64,
+) -> Result<Option<bool>, StepBrepRefusal> {
+    match params.get(idx) {
+        Some(StepValue::Enumeration(e)) if e.eq_ignore_ascii_case("U") => Ok(None),
+        _ => expect_bool(params, idx, instance_id, relationship, source_fingerprint).map(Some),
     }
 }
 

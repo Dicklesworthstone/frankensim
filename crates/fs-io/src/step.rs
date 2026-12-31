@@ -699,9 +699,10 @@ fn validate_header_shape(header: &StepHeader, limits: &StepLimits) -> Result<(),
         StepValue::String(_),
         StepValue::Aggregate(authors),
         StepValue::Aggregate(organizations),
-        StepValue::String(_),
-        StepValue::String(_),
-        StepValue::String(_),
+        // Some exporters leave out who approved the file, or which program wrote it.
+        StepValue::String(_) | StepValue::Omitted,
+        StepValue::String(_) | StepValue::Omitted,
+        StepValue::String(_) | StepValue::Omitted,
     ] = header.file_name.as_slice()
     else {
         return Err(malformed(

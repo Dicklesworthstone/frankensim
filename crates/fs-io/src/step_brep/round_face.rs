@@ -758,8 +758,21 @@ impl<'a> Net<'a> {
         [end(a, p, q), end(b, q, p)]
     }
 
-    /// Whether a triangle at a collapsed side has its other two corners side by side, in order.
-    fn opens(&self, triangle: Triangle) -> bool {
+    /// The turn between the other two corners of a triangle at the tip of a cone, where the angle
+    /// has no value of its own. It is positive if the triangle lies the right way up.
+    fn turn_at_tip(&self, (corners, places): Triangle, positions: &[Point3]) -> Option<f64> {
+        let tip = |v: u32| self.sheet.at_tip(positions[v as usize]).is_some();
+        let at = corners.into_iter().position(tip)?;
+        let [tip, p, q] = [0, 1, 2].map(|k| places[(at + k) % 3]);
+        Some((q[0] - p[0]) * (tip[1] - p[1]).signum())
+    }
+
+    /// Whether a triangle at a tip or a collapsed side has its other two corners side by side, in
+    /// order.
+    fn opens(&self, triangle: Triangle, positions: &[Point3]) -> bool {
+        if let Some(turn) = self.turn_at_tip(triangle, positions) {
+            return turn > 1e-9;
+        }
         let (_, [p, q, r]) = self.placed(triangle);
         let wide = [q, r]
             .iter()
@@ -820,26 +833,30 @@ impl<'a> Net<'a> {
             };
             let ([_, _, c], [pa, pb, pc]) = self.starting(m, a);
             let ([_, _, d], [qb, qa, qd]) = self.starting(n, b);
-            let tip = |v: u32| self.sheet.at_tip(positions[v as usize]).is_some();
-            let pole = |v: u32| self.poles.contains_key(&v);
+            // A tip, or a side that is one point.
+            let point = |v: u32| {
+                self.poles.contains_key(&v) || self.sheet.at_tip(positions[v as usize]).is_some()
+            };
+            // The two sides of a seam, before they are sewn together.
+            let one_place = positions[a as usize] == positions[b as usize];
             if m == n
                 || c == d
                 || self.left.contains_key(&(c, d))
                 || self.left.contains_key(&(d, c))
-                || [a, b, c, d].into_iter().any(tip)
-                || pole(c)
-                || pole(d)
+                || (!one_place && (point(c) || point(d)))
             {
                 continue;
             }
             // The far corner as the first triangle would place it; they may differ by a turn.
-            let (here, there) = if pole(b) { (pa, qa) } else { (pb, qb) };
+            let (here, there) = if point(b) { (pa, qa) } else { (pb, qb) };
             let pd = [qd[0] + here[0] - there[0], qd[1] + here[1] - there[1]];
-            let should = if pole(a) || pole(b) {
-                // An edge to a collapsed side goes only where it has nothing on one side of it.
+            let should = if [a, b, c, d].into_iter().any(point) {
+                // An edge to such a point goes only where it has nothing on one side of it, and
+                // one across from it where its two ends are the same.
                 let new = [([a, d, c], [pa, pd, pc]), ([d, b, c], [pd, pb, pc])];
-                !(self.opens(self.triangles[m]) && self.opens(self.triangles[n]))
-                    && new.into_iter().all(|triangle| self.opens(triangle))
+                let opens = |triangle| self.opens(triangle, positions);
+                (one_place || !(opens(self.triangles[m]) && opens(self.triangles[n])))
+                    && new.into_iter().all(opens)
             } else {
                 self.should_turn([pa, pb, pc, pd])
             };
@@ -889,18 +906,12 @@ impl<'a> Net<'a> {
             .strays(places, vertices.map(|v| positions[v as usize]))
     }
 
-    /// Whether a triangle lies the right way up. At a tip the angle has no value of its own, so
-    /// there it is the turn between the other two corners that counts.
+    /// Whether a triangle lies the right way up.
     fn upright(&self, n: usize, positions: &[Point3]) -> bool {
-        let ([a, b, c], _) = self.triangles[n];
-        for first in [a, b, c] {
-            if self.sheet.at_tip(positions[first as usize]).is_some() {
-                let (_, [tip, p, q]) = self.starting(n, first);
-                return (q[0] - p[0]) * (tip[1] - p[1]) > 0.0;
-            }
-        }
         let [p, q, r] = self.triangles[n].1;
-        orient2d_f64(p, q, r) > 0.0
+        self.turn_at_tip(self.triangles[n], positions)
+            .unwrap_or_else(|| orient2d_f64(p, q, r))
+            > 0.0
     }
 }
 

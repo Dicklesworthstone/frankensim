@@ -1034,15 +1034,19 @@ NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane
   (`StepPlace`, a turn and a shift in metres; `decode_step_brep` still returns the
   solid where it is drawn). A place comes from `ITEM_DEFINED_TRANSFORMATION`; the
   product structure says which of the two representations is the part, and without
-  one the first is. It refuses mapped items that place a part, parts moved by an operator,
+  one the first is. A mapped item in a drawing (`DRAUGHTING_MODEL`) shows the part again
+  and places nothing. It refuses mapped items that place a part, parts moved by an operator,
   solids of another kind, and an assembly whose places are not clear: a part
   used without a place, a placement of no part, a solid of two products, a group
   that contains itself. The shells round enclosed cavities (`BREP_WITH_VOIDS`)
   are meshed into the same soup and look into their cavity, whichever way the file
   turns them. A cavity of which the first point is not inside the outer shell
   refuses at stage `voids`; that two cavities, or a cavity and the outer shell,
-  do not cut each other is not checked. `tests/step_brep.rs` meshes
-  28 drawn solids of exactly known volume at 0.1 and 0.01 mm, and ten
+  do not cut each other is not checked. The curve of an edge may go on beyond the
+  vertices of the edge: it is cut where it comes nearest to them, and what is left
+  of the distance is charged. A spline that leaves open whether it is closed (`.U.`)
+  is closed if its first and last control points are the same. `tests/step_brep.rs` meshes
+  31 drawn solids of exactly known volume at 0.1 and 0.01 mm, and ten
   published supplier files (`data/cad-import-corpus`) against their
   makers' own STL meshes. These ten
   are simpler than most files: of 60 drawn at random from the same library
@@ -1051,7 +1055,10 @@ NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane
   or other kind of solid. Of another 60 drawn at random (30 December),
   `frankensim part` reads all, each into closed bodies within the stated bound;
   before spline faces of every kind, cavities and seams without a neighbour were
-  read, it read 34. No published mesh exists to compare those 60 with. Most of the
+  read, it read 34. No published mesh exists to compare those 60 with. Of the 33 STEP
+  files of NIST's eleven machined test parts (AP203 and AP242) it reads 32, and the two or
+  three files of a part agree within their stated bounds; the last is a
+  `TESSELLATED_SOLID`. Most of the
   first 60 are circuit boards with dozens of
   solids; of the seven with at most three, six have none of it. The router
   charges the combined tessellation and mesh-to-SDF estimates in metres.

@@ -421,6 +421,12 @@ fn step_009_file_schema_shape_and_value_grammar_refuse() {
         Err(IoError::Malformed { .. })
     ));
 
+    let unsigned = document("CONFIG_CONTROL_DESIGN", "#1=ONE();")
+        .replace("'FrankenSim','')", "'FrankenSim',$)");
+    assert!(unsigned.contains(",$)"));
+    let unsigned = parse_step(unsigned.as_bytes()).expect("nobody approved this file");
+    assert_eq!(unsigned.document().header.file_name[6], StepValue::Omitted);
+
     let bad_name = document("CONFIG_CONTROL_DESIGN", "#1=ONE();").replace(
         "FILE_NAME('fixture.step','2026-07-16T00:00:00',('fs-io'),('FrankenSim'),'fs-io','FrankenSim','')",
         "FILE_NAME(1)",

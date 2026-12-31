@@ -1273,6 +1273,22 @@ impl Drawing {
         self.edge(from, to, StepBrepCurve::Line { origin, dir })
     }
 
+    /// The same line as a cubic spline: there are programs that write all their edges so.
+    fn spline_line(&mut self, from: usize, to: usize) -> usize {
+        let origin = self.0.vertices[from].position;
+        let along = self.0.vertices[to].position.delta_from(origin);
+        let curve = StepBSplineCurve {
+            degree: 3,
+            control_points: [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]
+                .map(|share| origin.offset(along.scale(share)))
+                .to_vec(),
+            weights: vec![1.0; 4],
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            closed: false,
+        };
+        self.edge(from, to, StepBrepCurve::BSpline(curve))
+    }
+
     /// The arc that turns left about `axis`; the whole circle if both ends are one vertex.
     fn arc(&mut self, from: usize, to: usize, center: [f64; 3], axis: [f64; 3]) -> usize {
         let (center, axis) = (mm(center), vec3(axis));
@@ -1609,8 +1625,14 @@ enum Hole {
     Seam,
 }
 
-/// A block with a blind hole that ends in the 118 degree cone of a drill.
-fn drilled(cut: Hole) -> (StepBrepSolid, f64) {
+/// A block with a blind hole that ends in the 118 degree cone of a drill. The lines to its tip may be
+/// written as splines, which puts points between their ends.
+fn drilled(cut: Hole, splines: bool) -> (StepBrepSolid, f64) {
+    let line = if splines {
+        Drawing::spline_line
+    } else {
+        Drawing::line
+    };
     let (side, height, r, depth) = (20.0, 30.0, 3.0, 15.0);
     let angle = 59.0_f64.to_radians();
     let (sin, cos) = det::sin_cos(angle);
@@ -1665,7 +1687,7 @@ fn drilled(cut: Hole) -> (StepBrepSolid, f64) {
         let rim = [0, 1].map(|i| s.arc(high[i], high[1 - i], [0.0, 0.0, height], UP));
         let ring = [0, 1].map(|i| s.arc(low[i], low[1 - i], [0.0, 0.0, floor], UP));
         let up = [0, 1].map(|i| s.line(low[i], high[i]));
-        let down = [0, 1].map(|i| s.line(low[i], tip));
+        let down = [0, 1].map(|i| line(&mut s, low[i], tip));
         s.plane(
             [0.0, 0.0, height],
             UP,
@@ -1690,7 +1712,7 @@ fn drilled(cut: Hole) -> (StepBrepSolid, f64) {
         if cut == Hole::Seam {
             let tip = s.vertex([0.0, 0.0, floor - tip_depth]);
             let start = s.0.edges[ring].start_vertex;
-            let seam = s.line(start, tip);
+            let seam = line(&mut s, start, tip);
             s.face(cone, false, &[&[(ring, true), (seam, true), (seam, false)]]);
         } else {
             s.face(cone, false, &[&[(ring, true)]]);
@@ -1755,7 +1777,9 @@ fn elbow(bend: f64, r: f64, turn: f64) -> (StepBrepSolid, f64) {
 
 /// A quarter of a round bar. Its arcs are written as rational splines, which are exact circles.
 /// With a sliver there is one more face at one of its edges, on a thin cylinder and without width.
-fn quarter_bar(r: f64, height: f64, sliver: bool) -> (StepBrepSolid, f64) {
+/// The curves of the arcs may go on by the two angles `past` beyond the vertices of their edges; one of
+/// them then runs the other way.
+fn quarter_bar(r: f64, height: f64, sliver: bool, past: [f64; 2]) -> (StepBrepSolid, f64) {
     let mut s = Drawing::new();
     let mut p = Vec::new();
     for z in [0.0, height] {
@@ -1763,25 +1787,41 @@ fn quarter_bar(r: f64, height: f64, sliver: bool) -> (StepBrepSolid, f64) {
             p.push(s.vertex([x, y, z]));
         }
     }
-    let arc = |z: f64| {
+    let turned = past != [0.0; 2];
+    let arc = |z: f64, turned: bool| {
+        let mut control_points = [[r, 0.0, z], [r, r, z], [0.0, r, z]].map(mm).to_vec();
+        let mut weight = det::sqrt(0.5);
+        if past != [0.0; 2] {
+            let (from, to) = (-past[0], FRAC_PI_2 + past[1]);
+            weight = det::cos((to - from) / 2.0);
+            let at = |angle: f64, far: f64| {
+                let (sin, cos) = det::sin_cos(angle);
+                mm([far * cos, far * sin, z])
+            };
+            control_points = vec![at(from, r), at((from + to) / 2.0, r / weight), at(to, r)];
+        }
+        if turned {
+            control_points.reverse();
+        }
         StepBrepCurve::BSpline(StepBSplineCurve {
             degree: 2,
-            control_points: [[r, 0.0, z], [r, r, z], [0.0, r, z]].map(mm).to_vec(),
-            weights: vec![1.0, det::sqrt(0.5), 1.0],
+            control_points,
+            weights: vec![1.0, weight, 1.0],
             knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
             closed: false,
         })
     };
     let low = [
         s.line(p[0], p[1]),
-        s.edge(p[1], p[2], arc(0.0)),
+        s.edge(p[1], p[2], arc(0.0, false)),
         s.line(p[2], p[0]),
     ];
     let high = [
         s.line(p[3], p[4]),
-        s.edge(p[4], p[5], arc(height)),
+        s.edge(p[4], p[5], arc(height, turned)),
         s.line(p[5], p[3]),
     ];
+    s.0.edges[high[1]].same_sense = !turned;
     let up = [0, 1, 2].map(|i| s.line(p[i], p[3 + i]));
     s.plane(
         [0.0; 3],
@@ -2215,9 +2255,19 @@ fn round_faces_hold_the_exact_volume_within_the_stated_bound() {
         ("small cap of a ball", flat_ball(10.0, -7.0), ball),
         ("cut ball, seam apart", seamed_ball(10.0, Some(6.0)), ball),
         ("bead", bead(10.0, 3.0), [1, 2, 1]),
-        ("drilled block", drilled(Hole::Rings), ball),
-        ("drilled block in halves", drilled(Hole::Halves), ball),
-        ("drilled block with a seam", drilled(Hole::Seam), ball),
+        ("drilled block", drilled(Hole::Rings, false), ball),
+        (
+            "drilled block in halves",
+            drilled(Hole::Halves, false),
+            ball,
+        ),
+        ("the same, splines", drilled(Hole::Halves, true), ball),
+        (
+            "drilled block with a seam",
+            drilled(Hole::Seam, false),
+            ball,
+        ),
+        ("the same, a spline", drilled(Hole::Seam, true), ball),
         ("shaft with a fillet", shaft(false), ball),
         ("shaft, fillet with a seam", shaft(true), ball),
         ("rod bent by 90 degrees", elbow(20.0, 4.0, FRAC_PI_2), ball),
@@ -2233,10 +2283,19 @@ fn round_faces_hold_the_exact_volume_within_the_stated_bound() {
         ),
         (
             "quarter bar with rational arcs",
-            quarter_bar(8.0, 12.0, false),
+            quarter_bar(8.0, 12.0, false, [0.0; 2]),
             ball,
         ),
-        ("the same with a sliver", quarter_bar(8.0, 12.0, true), ball),
+        (
+            "the same with a sliver",
+            quarter_bar(8.0, 12.0, true, [0.0; 2]),
+            ball,
+        ),
+        (
+            "the same, its arcs longer than their edges",
+            quarter_bar(8.0, 12.0, false, [0.2, 0.35]),
+            ball,
+        ),
         (
             "bar between rings",
             ringed_bar(8.0, 12.0, [0.3, 0.71]),
@@ -2311,6 +2370,40 @@ fn spline_faces_hold_the_exact_volume_within_the_stated_bound() {
             for chord_tol_m in [1e-4, 1e-5] {
                 assert_within_its_bound(name, &bytes, (*volume, *betti), *off, chord_tol_m, cx);
             }
+        }
+    });
+}
+
+/// A file may write `.U.`, unknown, where it would say whether a spline is closed.
+#[test]
+fn a_spline_that_leaves_open_whether_it_is_closed_is_looked_at() {
+    with_cx(&CancelGate::new(), |cx| {
+        for (drawing, _) in [spline_dome(8.0), drilled_roof(10.0, 4.0)] {
+            let bytes = step_file(&drawing, cx);
+            let mut document = parse_step(&bytes).unwrap().into_document();
+            let mut unknown = 0;
+            for component in document
+                .instances
+                .iter_mut()
+                .flat_map(|instance| &mut instance.components)
+                .filter(|component| component.name.starts_with("B_SPLINE"))
+            {
+                for value in &mut component.parameters {
+                    if matches!(value, StepValue::Enumeration(word) if word == "T" || word == "F") {
+                        *value = StepValue::Enumeration("U".to_string());
+                        unknown += 1;
+                    }
+                }
+            }
+            assert!(unknown > 0);
+            let decoded = |bytes: &[u8]| {
+                let parsed = parse_step(bytes).unwrap();
+                decode_step_brep(&parsed, None, StepBrepLimits::default(), cx)
+                    .unwrap()
+                    .solid
+            };
+            let left_open = write_step(&document).unwrap();
+            assert_eq!(decoded(&left_open), decoded(&bytes));
         }
     });
 }
@@ -2445,7 +2538,7 @@ fn entity(name: &str, parameters: Vec<StepValue>) -> StepEntity {
 
 /// A file that states its angles in this unit, with the drill cone of half angle `angle` in it.
 fn drilled_with_angles_in(unit: &str, radians: &str, angle: &str, cx: &Cx<'_>) -> Vec<u8> {
-    let bytes = step_file(&drilled(Hole::Rings).0, cx);
+    let bytes = step_file(&drilled(Hole::Rings, false).0, cx);
     let mut document = parse_step(&bytes).unwrap().into_document();
     let next = document.instances.iter().map(|i| i.id).max().unwrap() + 1;
     let (mut units, mut cones) = (0, 0);
@@ -2493,7 +2586,7 @@ fn drilled_with_angles_in(unit: &str, radians: &str, angle: &str, cx: &Cx<'_>) -
 #[test]
 fn a_cone_is_read_in_the_angle_unit_of_its_file() {
     with_cx(&CancelGate::new(), |cx| {
-        let exact = drilled(Hole::Rings).1;
+        let exact = drilled(Hole::Rings, false).1;
         let bytes = drilled_with_angles_in("DEGREE", "0.0174532925199433", "59.", cx);
         let facts = (exact, [1, 0, 1]);
         assert_within_its_bound("cone in degrees", &bytes, facts, no_spline, 1e-4, cx);
@@ -2503,6 +2596,59 @@ fn a_cone_is_read_in_the_angle_unit_of_its_file() {
             matches!(refusal, StepBrepRefusal::Unit { .. }),
             "{refusal:?}"
         );
+    });
+}
+
+/// One of NIST's test parts calls its unit a `MILLIMETRE` that is 1.0 of the SI millimetre.
+#[test]
+fn a_length_unit_with_a_name_of_its_own_is_read_by_its_size() {
+    with_cx(&CancelGate::new(), |cx| {
+        let (faces, exact) = capsule(5.0, 20.0);
+        let bytes = step_file(&faces, cx);
+        for (times, read) in [("1.0", true), ("1.1", false)] {
+            let mut document = parse_step(&bytes).unwrap().into_document();
+            let next = document.instances.iter().map(|i| i.id).max().unwrap() + 1;
+            let mut plain = Vec::new();
+            for instance in &mut document.instances {
+                if instance.components.iter().any(|c| c.name == "LENGTH_UNIT") {
+                    let name = StepValue::String("MILLIMETRE".to_string());
+                    let named = vec![
+                        entity(
+                            "CONVERSION_BASED_UNIT",
+                            vec![name, StepValue::Reference(next)],
+                        ),
+                        entity("LENGTH_UNIT", Vec::new()),
+                        entity("NAMED_UNIT", vec![StepValue::Derived]),
+                    ];
+                    assert!(plain.is_empty());
+                    plain = std::mem::replace(&mut instance.components, named);
+                }
+            }
+            let measure = StepValue::Typed {
+                name: "LENGTH_MEASURE".to_string(),
+                parameters: vec![StepValue::Number(times.to_string())],
+            };
+            let measure = vec![measure, StepValue::Reference(next + 1)];
+            document.instances.push(StepInstance {
+                id: next,
+                components: vec![entity("LENGTH_MEASURE_WITH_UNIT", measure)],
+            });
+            document.instances.push(StepInstance {
+                id: next + 1,
+                components: plain,
+            });
+            let bytes = write_step(&document).unwrap();
+            if read {
+                let facts = (exact, [1, 0, 1]);
+                assert_within_its_bound("named unit", &bytes, facts, no_spline, 1e-4, cx);
+            } else {
+                let refusal = mesh_solid(&bytes, None, 1e-4, cx).unwrap_err();
+                assert!(
+                    matches!(refusal, StepBrepRefusal::Unit { .. }),
+                    "{refusal:?}"
+                );
+            }
+        }
     });
 }
 
@@ -2526,6 +2672,26 @@ fn another_kind_of_solid_and_a_placement_operator_are_refused() {
             });
             if added == "MAPPED_ITEM" {
                 // Held by no representation, it stands nowhere.
+                let bytes = write_step(&document).unwrap();
+                let solids = step_brep_solids(&parse_step(&bytes).unwrap()).unwrap();
+                assert_eq!(solids.len(), 1);
+                // Held by a drawing, it shows the part once more beside its tolerances.
+                let context = document.instances.iter().flat_map(|inst| &inst.components);
+                let context = context
+                    .filter(|c| c.name == "ADVANCED_BREP_SHAPE_REPRESENTATION")
+                    .map(|c| c.parameters[2].clone())
+                    .next()
+                    .unwrap();
+                let shown = StepValue::Aggregate(vec![StepValue::Reference(next)]);
+                let shown = vec![StepValue::String(String::new()), shown, context];
+                document.instances.push(StepInstance {
+                    id: next + 1,
+                    components: vec![
+                        entity("DRAUGHTING_MODEL", Vec::new()),
+                        entity("REPRESENTATION", shown),
+                        entity("SHAPE_REPRESENTATION", Vec::new()),
+                    ],
+                });
                 let bytes = write_step(&document).unwrap();
                 let solids = step_brep_solids(&parse_step(&bytes).unwrap()).unwrap();
                 assert_eq!(solids.len(), 1);
