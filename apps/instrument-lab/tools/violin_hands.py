@@ -67,7 +67,18 @@ def wrist(score,stops,left,fingers,control,wires):
     return hand.soften(turn,9)
 
 
-def changes(score,position,control):
+def swing(before,after,edge):
+    """Angle the bow has to turn from some strings to others, rad.
+
+    `edge` holds the tangents of the bridge: under the lowest string, to each pair
+    of neighbours, over the highest. A pair has one of them, a single string
+    all from one to the next.
+    """
+    (low,high),(other_low,other_high) = ((max(s),min(s)+1) for s in (before,after))
+    return max(edge[low]-edge[other_high],edge[other_low]-edge[high],0.)
+
+
+def changes(score,position,control,edge):
     """Clear a leap on the preceding draw. Preserve the bass attack.
 
     A three-note roll pivots over its middle string. A leap to a new
@@ -128,12 +139,11 @@ def changes(score,position,control):
                         continue
                     control[a:a+n,k,3] *= hand.ease((np.arange(n)/n-.58)/.42)
             continue
-        gap = min(abs(i-j) for i in before for j in after)
-        travel = max(1,gap)-1+.5*(len(before)+len(after)-2)
-        if travel:
+        angle = swing(before.keys(),after.keys(),edge)
+        if angle > 1e-6:
             # Rest-to-rest sweep at an assumed 45 m/s². Even at the
             # heel the wrist needs time to roll across a skipped string.
-            dt = max(110,int(np.ceil(1000*np.sqrt(6*.28*travel*(position[a]+.04)/45))))
+            dt = max(110,int(np.ceil(1000*np.sqrt(6*angle*(position[a]+.04)/45))))
             early = min(remaining(j,a) for j in before.values())
             late = min(arrival(j,a) for j in after.values())
             free = min(early,dt)
@@ -236,18 +246,10 @@ def grip_drive(target,weight,distance,balance,cards,geometry,*,commands=None,tri
 RINGING_BASS = {(1,62):740, (2,61):600}
 
 
-def crossing_limits(position, turns, speed, fast, speed_limit):
-    """Convert the grip's local lever limit to a bound on each stroke."""
-    starts = np.array(sorted(turns))
-    index = np.searchsorted(starts,fast,side="right")-1
-    peak = np.maximum.reduceat(position,starts)[index]
+def crossing_limits(position, speed, fast, speed_limit):
+    """How far from the frog the bow may be at each moment the hand would be too fast."""
     shorter = np.minimum(position[fast],position[fast+1])
-    longer = np.maximum(position[fast],position[fast+1])
-    # The planner bounds the farthest point on the ribbon. During a
-    # crossing we can already be well inside that point. Recover this
-    # distance on either bow direction, then rehearse the new motion.
-    local = shorter*(speed_limit-.17)/speed[fast]
-    return np.maximum(.125,local+(peak-longer))
+    return np.maximum(.125,shorter*(speed_limit-.17)/speed[fast])
 
 
 def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial=None):
@@ -282,17 +284,19 @@ def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial
     # Allow 0.17 m/s for changes in neighbouring draws. Keep the
     # finger plan and recheck the revised grip path every time.
     limits = np.full(len(position),.595)
+    edge = hand.tangents(bridge+(nut-bridge)*(wires[:,6]/wires[:,0])[:,None],radii)
     speed_limit = HOLD["sweep_speed_mps"]
     for _ in range(6):
         hand.coordinate(score,control,position,left,prelude=False)
-        changes(score,position,control)
+        changes(score,position,control,edge)
         frog,angle,lift,distance = hand.right_arm(control,position,wires,radii,
                                                   nut=nut,bridge=bridge,offsets=offsets)
         speed = np.linalg.norm(np.diff(frog,axis=0),axis=1)*1000.
         fast = np.flatnonzero(speed > speed_limit)
         if not len(fast):
             break
-        cap = crossing_limits(position,strokes,speed,fast,speed_limit)
+        # An arm that gathers speed slowly can end up beyond its plan.
+        cap = crossing_limits(np.minimum(position,limits),speed,fast,speed_limit)
         limits[fast] = np.minimum(limits[fast],cap)
         position,control = plan(limits)[:2]
     else:

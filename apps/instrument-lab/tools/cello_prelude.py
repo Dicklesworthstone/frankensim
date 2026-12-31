@@ -767,7 +767,7 @@ def even_bow(notes, duration, level, tuning=OPEN):
     return np.clip(10**(wanted/20), 1/FURTHEST, FURTHEST)
 
 
-def hair_plan(lengths, durations, place=OPENS, step=.001, *, hair=HAIR, retake=RETAKE, reserve=RESERVE, nearest=0.):
+def hair_plan(lengths, durations, place=OPENS, step=.001, *, hair=HAIR, retake=RETAKE, reserve=RESERVE, nearest=0., within=None):
     """Where on the hair each stroke begins, and the last one ends, planned over the whole piece, m from the tip.
 
     Each stroke would like its own length. The bow turns at the end of every
@@ -777,7 +777,9 @@ def hair_plan(lengths, durations, place=OPENS, step=.001, *, hair=HAIR, retake=R
     the end of the bow that the strokes before it have to reach, and stops
     a hand's breadth before the other end. `retake` is one price or one for
     each stroke. `nearest` is how near to the tip each turn may lie, one
-    distance or one for the start and the end of each stroke. Without a
+    distance or one for the start and the end of each stroke. `within` says
+    the same of moments inside a stroke: for each, the shares of its hair
+    spent by then and how near to the tip the bow may be. Without a
     `place` the piece opens wherever that suits it.
     """
     grid = np.arange(hair[0], hair[1]+step/2, step)
@@ -789,14 +791,18 @@ def hair_plan(lengths, durations, place=OPENS, step=.001, *, hair=HAIR, retake=R
     opens = grid >= nearest[0]-1e-9 if place is None else np.argmin(abs(grid-place))
     cost[1, opens] = 0.               # as if after an up-bow, toward the frog: the piece opens on a down-bow
     history = []
-    for length, duration, price, end in zip(lengths, durations, prices, nearest[1:]):
+    for length, duration, price, end, moments in zip(lengths, durations, prices, nearest[1:],
+                                                     within or [()]*len(lengths)):
         with np.errstate(divide="ignore"):
             change = duration/1000*np.minimum((20*np.log10(np.abs(travel)/length))**2, far)
+        clear = grid >= end-1e-9
+        for share, near in moments:
+            clear = clear & ((1-share)*grid[:, None]+share*grid >= near-1e-9)
         new, back = np.empty_like(cost), []
         inside = reserve*(duration > LONG)
         for way, allowed in enumerate(((travel < 0) & (grid >= hair[0]+inside), (travel > 0) & (grid <= hair[1]-inside))):
             before = np.minimum(cost[1-way], cost[way]+price)
-            total = np.where(allowed & (grid >= end-1e-9), before[:, None]+change, far)
+            total = np.where(allowed & clear, before[:, None]+change, far)
             origin = total.argmin(0)
             new[way] = total[origin, np.arange(len(grid))]
             back.append((origin, cost[way]+price < cost[1-way]))

@@ -343,17 +343,19 @@ def tempo(last_bar, concert=False, *, score_cues=False):
 HOOK, HOOKED = 10., 400
 
 
-def directions(draws, spans, limit, turned):
-    """Way of each stroke, 1 toward the tip and -1 toward the frog, planned with the hair of the whole piece.
+def directions(draws, spans, limit, turned, within=None):
+    """Turn points of the bow, m from the frog, planned with the hair of the whole piece.
 
-    `turned` strokes always change direction.
+    `turned` strokes always change direction. `within` lists for each stroke
+    the shares of its draw at which the bow may only be so far from the frog.
     """
     long = np.array([z-a for a, z in spans]) >= HOOKED
     price = np.where((long | np.r_[False, long[:-1]]) & ~turned, HOOK, 1e6)
     # The planner measures from the tip, this player from the frog.
     places = hair_plan([d.sum()/1000 for d in draws], [z-a for a, z in spans], None, .003,
-                       hair=(.055, .595), retake=price, reserve=0., nearest=.65-limit)
-    return -np.sign(np.diff(places))
+                       hair=(.055, .595), retake=price, reserve=0., nearest=.65-limit,
+                       within=within and [[(s, .65-far) for s, far in m] for m in within])
+    return .65-np.array(places)
 
 
 def distribute(draws, *, concert=False, limit=.595, sign=None):
@@ -1111,18 +1113,26 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False,
             shape = (plain*lifts[a:z] if read[a:z].mean() > .5 else shape/np.sqrt(np.mean(shape**2)))*wish[a:z]
         draws.append(shape*v)
     bounds = np.array([reach.get(a, .595) for a, _ in spans]+[.595])
+    within = None
     if limits is not None:
-        # A stroke is monotone. Bounding both ends also bounds every
-        # point in between, including a shift while the bow is off.
-        cap = np.minimum.reduceat(limits, [a for a, _ in spans])
-        bounds[:-1] = np.minimum(bounds[:-1], cap)
-        bounds[1:] = np.minimum(bounds[1:], cap)
+        # While it turns to another string the bow may only be so far out.
+        # Where the stroke begins and ends is still free.
+        within = []
+        for (a, z), shape in zip(spans, draws, strict=True):
+            held = np.flatnonzero(limits[a:z] < .595)
+            within.append(list(zip((np.cumsum(shape)/shape.sum())[held], limits[a+held])))
     if concert:
         drag, inertia = resistance(notes, duration+1, wires, tuning)
         ways = None
         if score_cues:
             begun = {r[0] for r in strokes}
-            ways = directions(draws, spans, bounds, np.array([a not in begun for a, _ in spans]))
+            planned = directions(draws, spans, bounds, np.array([a not in begun for a, _ in spans]), within)
+            ways = np.sign(np.diff(planned))
+            for j, moments in enumerate(within or ()):
+                if moments:
+                    # Both ends may move by what the plan leaves free there.
+                    free = min(far-(1-s)*planned[j]-s*planned[j+1] for s, far in moments)
+                    bounds[j:j+2] = np.minimum(bounds[j:j+2], planned[j:j+2]+max(free, 0.))
         turns, needs = gather(draws, spans, drag, inertia, bounds, ways)
     else:
         turns = distribute(draws, limit=bounds)

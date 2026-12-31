@@ -63,13 +63,33 @@ class Chaconne(unittest.TestCase):
         """G3. Reversing the stroke leaves the same reach at the crossing."""
         from violin_hands import crossing_limits
         x = np.array([.20,.32,.33,.45,.28,.33,.32,.20])
-        # 0.32 m at the start of the crossing, twice the available
-        # angular speed. The two strokes peak 120 and 0 mm beyond it.
-        cap = crossing_limits(x,{0,4},np.full(7,4.16),np.array([1,5]),2.25)
-        np.testing.assert_allclose(cap,[.28,.16])
-        x[4:] = x[:4][::-1]
-        cap = crossing_limits(x,{0,4},np.full(7,4.16),np.array([1,5]),2.25)
-        np.testing.assert_allclose(cap,[.28,.28])
+        # 0.32 m at the crossing, twice the available angular speed.
+        cap = crossing_limits(x,np.full(7,4.16),np.array([1,5]),2.25)
+        np.testing.assert_allclose(cap,[.16,.16])
+
+    def test_swing_between_strings(self):
+        """G1. The bow turns through every tangent between two sets of strings."""
+        from violin_hands import swing
+        edge = np.array([-34., -14., 7., 19., 32.])
+        for before, after, angle in (({2, 3}, {0, 1}, 33.), ({3}, {0}, 33.), ({3}, {1}, 12.),
+                                     ({1, 2}, {0}, 21.), ({1}, {2}, 0.), ({1, 2}, {2}, 0.)):
+            self.assertEqual(swing(before, after, edge), angle)
+            self.assertEqual(swing(after, before, edge), angle)
+
+    def test_near_the_hand_only_while_crossing(self):
+        """G1. A stroke that crosses at once starts at the frog and still gets its whole length."""
+        # The first bow goes down, so the second comes back to the frog.
+        lengths = (.2, .2, .45)
+        wanted, spans = [np.full(1000, v) for v in lengths], [(0, 1000), (1000, 2000), (2000, 3000)]
+        free, turned = np.full(4, .595), np.ones(3, bool)
+        # Over the first tenth of the long stroke the bow may be .15 m out.
+        x = directions(wanted, spans, free, turned, [[], [], [(0., .15), (.1, .15)]])
+        self.assertLess(max(x[2], .9*x[2]+.1*x[3]), .15+1e-9)
+        np.testing.assert_allclose(abs(np.diff(x)), lengths, atol=.004)
+        # The same bound over the end of the stroke before it.
+        x = directions(wanted[::2], spans[:2], free[:3], turned[:2], [[], [(.9, .15), (1., .15)]])
+        self.assertLess(max(x[2], .1*x[1]+.9*x[2]), .15+1e-9)
+        np.testing.assert_allclose(abs(np.diff(x)), lengths[::2], atol=.004)
 
     def test_stopped_answers(self):
         """G3. Same pitches, but the opening replies now have a moving stop."""
@@ -546,7 +566,7 @@ class Chaconne(unittest.TestCase):
         never = np.ones(len(draws), bool)
         lost = {}
         for name, turned in (("hooked", ~never), ("alternate", never)):
-            sign = directions(draws, spans, limit, turned)
+            sign = np.sign(np.diff(directions(draws, spans, limit, turned)))
             way = abs(np.diff(distribute(draws, concert=True, limit=limit, sign=sign)))
             lost[name] = 20*np.log10([d/v.sum()*1000 for d, v in zip(way, draws)])
             hooks = np.flatnonzero(sign[1:] == sign[:-1])
