@@ -2,8 +2,10 @@
 
 `cantilever.inp` describes a steel bar 200 mm long and 20 mm square, cut into 240 quadratic
 tetrahedra (C3D10). One end is clamped (`ENCASTRE`). A pressure of 0.1 MPa on the top face pushes
-it down with 400 N in all. The file is an ordinary Abaqus or CalculiX linear static deck in SI
-units.
+it down with 400 N in all. The file is an ordinary Abaqus linear static deck in SI units.
+CalculiX 2.24 stops at its `ROOT, ENCASTRE`, because it reads only degree-of-freedom numbers on
+`*BOUNDARY`; with `ROOT, 1, 3` in its place, which holds the same three motions of a solid's
+nodes, CalculiX runs it.
 
 ```
 frankensim static-deck examples/static-deck/cantilever.inp
@@ -22,7 +24,9 @@ which an average over one of the two elements through the depth cannot reach.
 
 An independent dense numpy solve of the same mesh and loads moves node 273 by -1.412145709730e-4
 m. The test `the_example_cantilever_agrees_with_an_independent_solve` in
-`crates/fs-cli/src/static_deck.rs` holds the command to that within 1e-6.
+`crates/fs-cli/src/static_deck.rs` holds the command to that within 1e-6. CalculiX 2.24, given
+the deck with `ROOT, 1, 3`, moves node 273 by -1.41215e-4 m, the command's answer to the six
+digits its result file holds (2026-12-31).
 
 `cantilever.bdf` is the same bar as a Nastran `SOL 101` deck in small field: 240 `CTETRA` of ten
 grid points with the same numbers, `MAT1` and `PSOLID`, the root held by `SPC1` on components

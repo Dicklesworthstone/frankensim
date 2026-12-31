@@ -3,7 +3,9 @@
 `cantilever.inp` holds the steel bar of [`examples/static-deck`](../static-deck/README.md):
 200 mm long, 20 mm square, cut into 240 quadratic tetrahedra (C3D10), and clamped at one end
 (`ENCASTRE`). Its one step is a Lanczos `*FREQUENCY` request for the eight lowest modes. The
-file is an ordinary Abaqus or CalculiX deck in SI units, so the frequencies are in hertz.
+file is an ordinary Abaqus deck in SI units, so the frequencies are in hertz. CalculiX 2.24 stops
+at its `ROOT, ENCASTRE`, because it reads only degree-of-freedom numbers on `*BOUNDARY`; with
+`ROOT, 1, 3` in its place it runs.
 
 ```
 frankensim frequency-deck examples/frequency-deck/cantilever.inp
@@ -29,6 +31,14 @@ A dense generalized eigensolve of the same stiffness and mass in numpy gives 419
 for the first mode. The test `the_example_cantilever_agrees_with_a_dense_eigensolve` in
 `crates/fs-cli/src/static_deck/frequency.rs` holds the command to all eight frequencies within
 1e-8 and to their effective masses within 1e-6.
+
+CalculiX 2.24, on the same deck with `ROOT, 1, 3`, gives 419.1523 and 419.4508 Hz for the first
+pair and 6497.384 Hz for stretching, within 1e-6 of this command. Its other five modes stand
+higher: by 1.7e-5 to 4.1e-5 for the second pair and twisting, and by 1.3e-4 and 1.9e-4 for the
+third pair (6647.216 and 6673.950 Hz). Its static answer for the same bar agrees
+([`examples/static-deck`](../static-deck/README.md)), so the two programs build the same
+stiffness, and the difference is likely in how each integrates the mass of a C3D10 element. That
+was not checked (2026-12-31).
 
 `cantilever.bdf` is the same bar as a Nastran `SOL 103` deck in small field, its root held by
 `SPC1`. The case control's `METHOD = 10` selects `EIGRL,10,,,8`, the eight lowest modes, and
@@ -71,6 +81,8 @@ frankensim frequency-deck examples/frequency-deck/olson-hazell-plate.inp
 The script also solves the same mesh with numpy and scipy, and the test
 `the_rib_stiffened_plate_agrees_with_an_independent_solve` in
 `crates/fs-cli/src/static_deck/frequency.rs` holds the command to that solve within 1e-7.
+CalculiX 2.24 gives the same six frequencies to the seven digits it prints, once
+`EDGES, ENCASTRE` is written `EDGES, 1, 3` (2026-12-31).
 
 The deck stands 6 to 11 % above the measurement. The script measures where some of that comes
 from:
@@ -111,7 +123,9 @@ bricks are run on there.
 
 The test `the_nafems_solid_plate_gives_the_frequencies_of_two_other_solvers` holds the command to the
 independent solve of `plate_decks.py` within 1e-7 and to the ratios OptiStruct prints within half a
-unit of their last decimal.
+unit of their last decimal. CalculiX 2.24 runs this deck as it stands and gives 44.79627, 110.5427
+twice and 169.0955 Hz, within 2.3e-7 of this command. It reads `7, 1.` as seven modes counted from
+the lowest, the three rigid motions included, so it stops at mode 7 (2026-12-31).
 
 Finer meshes do not approach the benchmark's values. The first mode falls to 43.716 Hz on 8 x 8 x 2
 bricks and 43.259 Hz on 16 x 16 x 3 (the independent solve). A line of held nodes on a solid holds
