@@ -245,4 +245,12 @@ body.wide{overflow:hidden;--tray:calc(70px + env(safe-area-inset-bottom))}
   .brand svg{display:none}
   .settings label{min-width:0}
 }
+/* A phone on its side: the ten buttons and the whole picture share the screen. */
+@media(orientation:landscape) and (max-height:500px){
+  #views{display:grid;grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:2px;padding:3px 0}
+  #views button{flex-direction:column;justify-content:center;gap:1px;padding:3px 1px;font-size:11px}
+  #views button svg{width:17px;height:17px}
+  #workspace{grid-template-columns:minmax(0,1fr)}
+  .scene{min-height:0;height:max(230px,calc(100svh - 54px))}
+}
 @media(prefers-reduced-motion:reduce){button:active:not(:disabled){transform:none}}
