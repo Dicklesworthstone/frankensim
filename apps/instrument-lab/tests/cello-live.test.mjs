@@ -49,6 +49,17 @@ test("G0 MPE, per-note pressure and 14-bit controls move the player",()=>{
   assert.equal(send(0x91,50,70).voices[0].stop,1)
 })
 
+test("G0 An ordinary keyboard on channel 2 slides a finger by two semitones",()=>{
+  const {input}=keyboard(),{send}=input("keys")
+  send(0x91,50,90)
+  // A second key before the first is let go: slurred, on the same channel.
+  const slurred=send(0x91,52,90).voices[0]
+  assert.equal(slurred.stop,2)
+  send(0x81,50,64)
+  assert.equal(send(0xe1,0,96).voices[0].stop,3)
+  assert.equal(send(0xe1,0,0).voices[0].stop,0)
+})
+
 test("G3 Stop releases the pedal but keeps a connected device's zone and bend range",()=>{
   const {input,keys,last}=keyboard(),{send}=input("mpe")
   send(0xb0,101,0);send(0xb0,100,6);send(0xb0,6,1)

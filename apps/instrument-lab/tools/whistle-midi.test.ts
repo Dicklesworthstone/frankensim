@@ -113,7 +113,8 @@ test("14-bit breath follows the last strip until its channel resets or its port 
 
 test("MPE pressure, RPN bend range and expression stay local, reusing a channel clears poly pressure",()=>{
   const p=setup(),a=p.attach("A"),b=p.attach("B");
-  a.send(0x91,79,70);b.send(0x91,79,70);
+  // An MPE controller sends a note's pressure ahead of it.
+  a.send(0xd1,0);a.send(0x91,79,70);b.send(0x91,79,70);
   const base=p.effort()[0]!;
   a.send(0xd1,100);a.send(0xa1,79,0);expect(p.effort()).toEqual([base,base]);
   a.send(0x91,79,70);expect(p.effort()[1]).toBeGreaterThan(base);

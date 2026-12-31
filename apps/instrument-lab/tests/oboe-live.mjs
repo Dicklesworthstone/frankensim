@@ -837,7 +837,8 @@ try {
   assert.equal(await note(), "A♯4");
   await send([0xb0, 101, 0], [0xb0, 100, 0], [0xb0, 6, 6]);
   assert.equal(await note(), "C5");
-  await send([0xb0, 121, 0], [0x91, 72, 64], [0xe1, 0, 80]); // MPE +12
+  // MPE sends a note's pressure ahead of it. Then +12 semitones.
+  await send([0xb0, 121, 0], [0xd1, 0], [0x91, 72, 64], [0xe1, 0, 80]);
   assert.equal(await note(), "C6");
   await send([0xb0, 123, 0]);
   assert.equal(await note(), "C6", "All Notes Off crossed a channel");

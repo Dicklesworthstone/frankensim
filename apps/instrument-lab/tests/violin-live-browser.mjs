@@ -338,7 +338,9 @@ try{
     assert.equal(await text('#heard'),'E4')
     await midi('Keys',0xb0,64,0)
     assert.equal(await text('#heard'),'—')
-    // An MPE member bends forty-eight semitones at full travel.
+    // An MPE member bends forty-eight semitones at full travel. Its
+    // controller sends each note's pressure ahead of the note.
+    await midi('Pads',0xd1,0)
     await midi('Pads',0x91,69,90)
     await midi('Pads',0xe1,8192/48&127,64+(8192/48>>7))
     await pitch(equal(70))
@@ -367,6 +369,7 @@ try{
     // The shared CC 92 request overrides the selected short stop. Count
     // actual changes of direction in the solved probes, even during a bend.
     await midi('Keys',0xb0,92,64)
+    await midi('Keys',0xd1,0)
     await midi('Keys',0x91,64,90)
     await loadAt(true)
     assert.match(await text('#performer'),/Keys · Ch 2 · Tremolo 9\.0\/s/)

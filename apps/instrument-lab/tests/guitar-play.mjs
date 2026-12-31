@@ -703,6 +703,7 @@ test("G3/G5. Paired controllers, pressure and MPE bends reach the hand and survi
   const {player,port,live,advance,attacks,commands}=keyboard("ten-wood");
   const {send,reset}=port("keys");
   send(0xb1,11,64);send(0xb1,43,91);
+  send(0xd1,0); // An MPE controller sends a note's pressure ahead of it.
   send(0x91,60,100);send(0xb1,74,127);player.flush();
   const {move}=commands.at(-1);
   assert.equal(move.x,110-47.5-6);

@@ -1456,6 +1456,8 @@ run('G0 MIDI packets become ordered fingers, bends and bow gestures',()=>{
   assert.equal(bows.at(-1).legato,true)
   a(0xb0,68,0)
   assert(!bows.at(-1).legato)
+  // B is an MPE controller: it sends the note's pressure ahead of the note.
+  b(0xd1,0)
   assert.deepEqual(b(0x91,69,64),[['press','2',69,0,undefined]])
   // Two semitones on an ordinary channel, forty-eight on an MPE member.
   assert.deepEqual(a(0xe0,0,96),[['bend','1',1]])

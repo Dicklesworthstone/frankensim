@@ -115,6 +115,62 @@ test("MPE with no configuration: each member channel's bend, pressure and timbre
   assert.deepEqual(take(), [{ kind: "pressure", channel: 0, note: 62, value: 1 }]);
 });
 
+test("an ordinary keyboard on channel 2: a chord shows it, and the wheel bends all its keys by 2 semitones", () => {
+  const { send, take, midi } = play();
+  // The wheel was moved before the first key, as an MPE note's bend would be.
+  send([0xe1, 0, 96], [0x91, 60, 90]);
+  assert.equal(midi.bendRange(1), MEMBER_BEND_SEMITONES);
+  take();
+  send([0x91, 64, 90]);
+  assert.deepEqual(take(), [
+    { kind: "bend", channel: 1, note: null, semitones: 1 },
+    { kind: "press", channel: 1, note: 64, velocity: 90 / 127 },
+  ]);
+  // It stays one on any channel, and one key at a time.
+  send([0x81, 60, 64], [0x81, 64, 64], [0x92, 67, 90], [0xe2, 0, 0], [0xd2, 127]);
+  assert.deepEqual(take().slice(3), [
+    { kind: "bend", channel: 2, note: null, semitones: -2 },
+    { kind: "pressure", channel: 2, note: null, value: 1 },
+  ]);
+  // A pedal unit on channel 1 still reaches it.
+  assert.equal(midi.manager(1), 0);
+  // The controller has the last word.
+  send([0xb0, 101, 0], [0xb0, 100, 6], [0xb0, 6, 15]);
+  assert.equal(midi.bendRange(1), MEMBER_BEND_SEMITONES);
+  send([0x91, 60, 90], [0x91, 64, 90]);
+  assert.equal(midi.bendRange(1), MEMBER_BEND_SEMITONES);
+  midi.reset();
+  assert.equal(midi.bendRange(1), MEMBER_BEND_SEMITONES);
+});
+
+test("one key at a time on channel 2: nothing sent ahead means a keyboard, until another member plays", () => {
+  const { send, take, midi } = play();
+  send([0x91, 60, 90], [0xe1, 0, 96]);
+  assert.deepEqual(take().at(-1), { kind: "bend", channel: 1, note: 60, semitones: 1 });
+  // The wheel springs back after the key; the next key alone changes nothing.
+  send([0x81, 60, 64], [0xe1, 0, 64], [0x91, 62, 90], [0xe1, 0, 96]);
+  assert.deepEqual(take().at(-1), { kind: "bend", channel: 1, note: 62, semitones: 1 });
+  // A second member: each note has its own channel, so the held bend is an MPE one.
+  send([0xe2, 0, 64], [0x92, 65, 90]);
+  assert.deepEqual(take().slice(1), [
+    { kind: "bend", channel: 1, note: 62, semitones: 24 },
+    { kind: "press", channel: 2, note: 65, velocity: 90 / 127 },
+  ]);
+  assert.equal(midi.bendRange(2), MEMBER_BEND_SEMITONES);
+});
+
+test("MPE sends a note's expression ahead of it, and its first note already bends 48 semitones", () => {
+  for (const packet of [[0xe1, 0, 64], [0xd1, 0], [0xb1, 74, 64]]) {
+    const { send, midi } = play();
+    send(packet, [0x91, 60, 90]);
+    assert.equal(midi.bendRange(1), MEMBER_BEND_SEMITONES, `${packet}`);
+  }
+  // A range that the controller has set is not touched.
+  const { send, midi } = play();
+  send([0xb1, 101, 0], [0xb1, 100, 0], [0xb1, 6, 12], [0x91, 60, 90], [0x91, 64, 90]);
+  assert.equal(midi.bendRange(1), 12);
+});
+
 test("an MPE configuration message sets the zones and resets their bend ranges", () => {
   const { send, midi } = play();
   send([0xb1, 101, 0], [0xb1, 100, 0], [0xb1, 6, 12]);
@@ -132,6 +188,8 @@ test("an MPE configuration message sets the zones and resets their bend ranges",
 
 test("a held wheel follows its latest key, new sensitivity and zone on the same event", () => {
   const { send, take } = play();
+  // Notes share a member channel once all of a configured zone's are taken.
+  send([0xb0, 101, 0], [0xb0, 100, 6], [0xb0, 6, 15]);
   send([0x91, 60, 85], [0x91, 64, 85], [0x91, 60, 90], [0xe1, 0, 96]);
   assert.deepEqual(take().at(-1), { kind: "bend", channel: 1, note: 60, semitones: 24 });
   send([0xb1, 101, 0], [0xb1, 100, 0], [0xb1, 6, 12]);

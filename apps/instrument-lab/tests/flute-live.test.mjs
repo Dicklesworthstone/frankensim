@@ -259,6 +259,8 @@ test('G2. Light and firm MIDI strikes and both bend limits at the receiver',()=>
       const port=monophonicMidi(held,{
         available:()=>true,supports:()=>true,outside:assert.fail,changed:()=>{},
       })('a','MPE');
+      // An MPE controller sends a note's pressure ahead of it.
+      port.accept(decodeMidiExpression([0xd1,0]),0);
       port.accept(decodeMidiExpression([0x91,key,velocity]),0);
       port.accept(decodeMidiExpression([0xe1,wheel&127,wheel>>7]),0);
       const {level,...expression}=fluteExpression([...held.values()][0].read());
@@ -599,7 +601,7 @@ test('G3. MPE shapes a held jet, including a breath cut and a half-pedal release
     assert.ok(v.audio.every(Number.isFinite));
     return [...v.next];
   }
-  key(0x91,69,64);
+  key(0xd1,0);key(0x91,69,64);
   const start=blow(),neutral=controls();
   key(0xd2,127);key(0xb2,74,127);key(0xe2,127,127);
   assert.deepEqual(controls(),neutral,'another member cannot move these lips');
