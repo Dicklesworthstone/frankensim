@@ -220,30 +220,47 @@ function soundboard(parent:T.Group,m:Finishes,model:Model,gold:boolean) {
 
 // The cast perimeter follows the inside of the bent rim. The core prints
 // are holes through the casting, leaving the spruce visible underneath.
+// The web's outline, its openings and its bolts are traced on a straight-down
+// photograph of a model D, scaled by the eight round openings (within 7 mm).
+// Along the bass strings and round the tail it follows the solved bridge instead,
+// 31 to 45 mm outside it. The real iron reaches over the piece that joins the two
+// bridges. Here that piece has the full height that was solved.
+// The iron ends at the tail: beside the straight side the soundboard is open.
 function web(g:T.Group,m:Finishes){
   const holes=[
     [-.090,-2.394,.032],[-.031,-2.221,.043],[-.002,-2.038,.042],
     [.029,-1.752,.048],[.060,-1.534,.048],[.103,-1.32,.041],
     [.237,-1.05,.035],[.355,-.93,.029],
   ] as const;
-  const edge=casePath(-.091).filter(([,z])=>z!<-.209);
+  const tail=new T.CatmullRomCurve3([
+    [-.487,-2.537],[-.473,-2.505],[-.478,-2.475],[-.505,-2.455],
+    [-.54,-2.45],[-.566,-2.47],[-.57,-2.505],[-.553,-2.535]
+  ].map(([x,z])=>v(x,0,z)),true).getPoints(64).slice(0,-1);
+  // The case is walked from the front of the straight side round the tail.
+  const iron=(p:number[])=>p[1]!<-.209&&!(p[0]!<-.6&&p[1]!>-2.475);
+  const edge=casePath(-.091).filter(iron);
   const core=new T.CatmullRomCurve3([
-    [.653,-.215],[.653,-.562],[.625,-.628],[.391,-.731],[.241,-.833],
-    [.094,-.986],[.002,-1.144],[-.065,-1.342],[-.115,-1.555],
-    [-.074,-1.699],[-.095,-1.865],[-.145,-2.075],[-.214,-2.23],
-    [-.302,-2.32],[-.415,-2.372],[-.529,-2.374],[-.615,-2.318],
-    [-.651,-2.19],[-.654,-1.607],[-.654,-.218]
-  ].map(([x,z])=>v(x,0,z))).getPoints(216);
-  section(g,m.plate,[...edge,...core.map(p=>[p.x,p.z])],.041,.022,.002,holes);
-  line(g,m.plate,core.map(p=>p.clone().setY(.064)),.006,10,1);
-  const lip=casePath(-.105).filter(([,z])=>z!<-.212).map(([x,z])=>v(x,.081,z));
+    [.678,-.215],[.678,-.6],[.659,-.655],[.562,-.688],[.457,-.728],[.356,-.786],
+    [.267,-.824],[.194,-.896],[.136,-.968],[.089,-1.037],[.033,-1.129],
+    [-.038,-1.249],[-.085,-1.339],[-.134,-1.443],[-.115,-1.532],[-.036,-1.622],
+    [-.033,-1.72],[-.053,-1.845],[-.077,-1.981],[-.112,-2.126],[-.15,-2.245],
+    [-.21,-2.345],[-.275,-2.405],[-.345,-2.437],[-.41,-2.448],[-.475,-2.433],
+    [-.525,-2.372],[-.565,-2.345],[-.615,-2.365],[-.656,-2.42]
+  ].map(([x,z])=>v(x,0,z)),false,"centripetal").getPoints(279);
+  section(g,m.plate,[...edge,...core.map(p=>[p.x,p.z])],.041,.022,.002,holes,
+    [tail.map(p=>[p.x,p.z] as const)]);
+  // The bead on the inner edge runs on into the rim by the straight side.
+  line(g,m.plate,[...core,v(edge[0]![0],0,edge[0]![1])].map(p=>p.clone().setY(.064)),.006,10,1);
+  line(g,m.plate,[...tail,tail[0]!].map(p=>p.clone().setY(.063)),.005,10,1);
+  const lip=casePath(-.105).filter(iron).map(([x,z])=>v(x,.081,z));
   line(g,m.plate,lip,.019,14,1);
   line(g,m.brass,lip.map(p=>p.clone().setY(.098)),.003,8,1);
-  const curb=new T.CatmullRomCurve3(lip);
-  for(let i=0;i<=28;i++){
-    const p=curb.getPointAt((i+.16)/28.32);
+  for(const [x,z] of [[.649,-.89],[.463,-1.009],[.313,-1.166],[.225,-1.354],[.184,-1.576],
+                      [.164,-1.79],[.138,-2.008],[.116,-2.192],[.101,-2.376],[.024,-2.535],
+                      [-.158,-2.597],[-.356,-2.604],[-.545,-2.586],[-.7,-2.5]] as const){
+    const p=lip.reduce((a,b)=>Math.hypot(b.x-x,b.z-z)<Math.hypot(a.x-x,a.z-z)?b:a);
     peg(g,m.plate,p.clone().setY(.062),p.clone().setY(.10),.023,.017,20);
-    bolt(g,m,p.setY(.10));
+    bolt(g,m,p.clone().setY(.10));
   }
   for(const [x,z,r] of holes){
     rim(g,m.plate,v(x,.062,z),r+.009,.009);
@@ -260,42 +277,50 @@ function bolt(g:T.Group,m:Finishes,p:T.Vector3){
   box(g,m.dark,p.x,p.y+.00665,p.z,.006,.00012,.0009);
 }
 
-// Rounded top flanges and tapered gussets carry the cross-bracing
-// above both string planes. The bass and treble scale cross underneath.
+// The cross-bracing stands above both string planes. Its plan follows a
+// straight-down photograph of a model D, laid between this scale's own
+// dampers and strings. The cross bar runs over the hammers, in front of the
+// damper heads, which rise 10 mm into the space behind it. One tongue
+// passes the break between bass and tenor and forks behind the dampers.
+// Posts stand only on iron. From there low ribs run out to the rim.
 function struts(g:T.Group,m:Finishes){
   const at=(x:number,z:number)=>v(x,.138,z);
-  const fork=at(-.340,-.498),cross=at(-.49,-1.782);
-  const heel=at(-.599,-2.454),toe=at(-.335,-2.516);
-  const front=[at(-.662,-.225),at(-.342,-.225),at(.145,-.225),at(.426,-.225),at(.661,-.225)];
-  const low=at(-.662,-.431),mid=at(.145,-.522),high=at(.426,-.55),last=at(.667,-.572);
-  const waist=at(.11,-1.942),notch=at(.146,-1.003),corner=at(.426,-.89);
+  const low=at(-.658,-.425),fork=at(-.315,-.47),mid=at(.145,-.522),high=at(.426,-.546);
+  const split=at(-.316,-.655),cross=at(-.535,-1.755);
+  const heel=at(-.613,-2.427),toe=at(-.355,-2.53),bend=at(-.06,-1.5);
+  const notch=at(.146,-1.055),corner=at(.426,-.89),last=at(.674,-.55);
+  const front=[at(-.657,-.225),at(-.342,-.225),at(.145,-.225),at(.426,-.225),at(.657,-.225)];
   function brace(a:T.Vector3,b:T.Vector3,w=.017){
     const top=v(0,.012);
     bar(g,m.plate,a,b,w,.029,.004);
     bar(g,m.plate,a.clone().add(top),b.clone().add(top),w+.004,.009,.003);
     bar(g,m.brass,a.clone().add(v(0,.016)),b.clone().add(v(0,.016)),.005,.002,.0008);
   }
-  for(const [i,p] of [low,fork,mid,high,last].entries()){
-    const base=front[i]!;
-    brace(base,p);
-    peg(g,m.plate,base.clone().setY(.052),base.clone().setY(.154),.028,.021,28);
-    bolt(g,m,base.clone().setY(.154));
+  for(const p of front){
+    peg(g,m.plate,p.clone().setY(.052),p.clone().setY(.154),.028,.021,28);
+    bolt(g,m,p.clone().setY(.154));
   }
-  for(const [a,b] of [[low,cross],[cross,toe],[fork,cross],[cross,heel],[fork,waist],
-                      [fork,notch],[mid,notch],[high,corner],[low,fork],[fork,mid],[mid,high],[high,last]] as const)
-    brace(a,b,a===fork&&b===notch?.012:.017);
-  for(const p of [heel,toe,notch,waist,corner,low,last]){
+  for(const [i,p] of [low,fork,mid,high].entries())brace(front[i]!,p);
+  for(const [a,b] of [[low,fork],[fork,mid],[mid,high],[high,last],[low,cross],[fork,split],
+                      [split,cross],[split,bend],[cross,toe],[cross,heel],[mid,notch],[high,corner]] as const)
+    brace(a,b);
+  brace(fork,notch,.012);
+  for(const p of [heel,toe,bend,notch,corner]){
     peg(g,m.plate,p.clone().setY(.057),p.clone().setY(.154),.032,.018,24);
     bolt(g,m,p.clone().setY(.154));
   }
-  for(const p of [cross,fork,mid,high]){
+  // The treble end of the cross bar rests on the rim flange.
+  peg(g,m.plate,last.clone().setY(.081),last.clone().setY(.155),.011,.011,20);
+  for(const p of [low,fork,split,cross,mid,high]){
     peg(g,m.plate,p.clone().setY(.122),p.clone().setY(.155),.021,.019,24);
     bolt(g,m,p.clone().setY(.155));
   }
-  section(g,m.plate,[[-.397,-.219],[-.294,-.219],[-.338,-.492],[-.348,-.492]],.127,.024,.003);
-  section(g,m.plate,[[-.617,-2.527],[-.342,-2.57],[-.389,-2.294],[-.49,-1.858],
-    [-.518,-2.123]],.12,.024,.002,[[-.466,-2.359,.056]]);
-  rim(g,m.plate,v(-.466,.144,-2.359),.059,.005);
+  for(const rib of [
+    [[-.06,.1,-1.5],[-.034,.082,-1.572],[.018,.069,-1.628],[.078,.067,-1.663],[.145,.07,-1.684]],
+    [[.146,.1,-1.055],[.149,.082,-1.125],[.158,.069,-1.2],[.174,.067,-1.27],[.194,.069,-1.334]],
+    [[.426,.1,-.89],[.424,.08,-.92],[.418,.07,-.955]]
+  ])line(g,m.plate,rib.map(([x,y,z])=>v(x,y,z)),.0105,14,4);
+  section(g,m.plate,[[-.397,-.219],[-.294,-.219],[-.31,-.462],[-.32,-.462]],.127,.024,.003);
 }
 
 // The pin plate ends short of the speaking lengths to clear the hammers.
@@ -317,20 +342,46 @@ function casting(parent:T.Group,m:Finishes,keys:Course[]){
     }
     // The cap belongs to the FE bridge. Only the recessed hitch-pin
     // lands and the non-speaking lengths belong to this assembly.
-    const hitch=(c:Course)=>c.duplex>0?clamp(c.duplex,.024,.1):c.key<=40?.057:.063;
+    // The strings cross the bridge at a slant. A rear length that was not
+    // solved is long enough for the land to stand clear of the bridge,
+    // measured square to it. Behind a short solved length the land is narrow.
+    const slant=keys.map((c,i)=>{
+      const a=keys[i===20?20:Math.max(0,i-1)]!,b=keys[i===19?19:Math.min(87,i+1)]!;
+      const line=b.end.clone().sub(a.end).normalize();
+      return Math.abs(c.along.x*line.z-c.along.z*line.x);
+    });
+    const hitch=(c:Course)=>c.duplex>0?clamp(c.duplex,.024,.1):
+      clamp(.04/slant[c.key-21]!,c.key<=40?.057:.063,.13);
+    const width=(c:Course)=>clamp(2*(hitch(c)*slant[c.key-21]!-.018),.012,.036);
     for(const range of [keys.slice(0,20),keys.slice(20)]){
       const bass=range[0]!.key===21;
       const seats=range.map(c=>c.end.clone());
       const land=range.map(c=>c.end.clone().addScaledVector(c.along,hitch(c)));
       for(let j=0;j<range.length;j++){
         const b=seats[j]!,t=land[j]!;
-        if(j){
+        const c=range[j]!,w=j?Math.min(width(c),width(range[j-1]!)):width(c);
+        // The lowest pin of the long bridge stands in the piece that joins the bridges.
+        if(j&&c.key!==42){
           const s=land[j-1]!;
-          bar(g,m.plate,s.clone().setY(b.y-.021),t.clone().setY(b.y-.021),.036,.02,.001);
+          bar(g,m.plate,s.clone().setY(b.y-.021),t.clone().setY(b.y-.021),w,.02,.001);
         }
-        if(j%4===0)peg(g,m.plate,t.clone().setY(.035),t.clone().add(v(0,-.018)),.016,.014,16);
+        // Iron never touches the soundboard: these posts end inside the web.
+        if(j%4===0&&c.key!==41)peg(g,m.plate,t.clone().setY(.045),t.clone().add(v(0,-.018)),w*.44,w*.39,16);
       }
-      if(bass)line(g,m.felt,range.map(c=>c.end.clone().addScaledVector(c.along,.031)),.007,10,2);
+      // Felt mutes the rear lengths that were not solved.
+      const muted=range.filter(c=>!(c.duplex>0)&&c.key!==41);
+      if(muted.length>1)line(g,m.felt,muted.map(c=>c.end.clone().addScaledVector(c.along,.66*hitch(c))),.007,10,2);
+      if(bass)continue;
+      // Under the bass strings the pins of the tenor stand on a strip of iron.
+      // An arm cast over the end of the bridge ties it to the tail.
+      const pins=land.slice(1,16),near:[number,number][]=[],far:[number,number][]=[];
+      pins.forEach((p,j)=>{
+        const d=pins[Math.min(j+1,pins.length-1)]!.clone().sub(pins[Math.max(j-1,0)]!).setY(0).normalize();
+        near.push([p.x-d.z*.012,p.z+d.x*.012]);far.push([p.x+d.z*.048,p.z-d.x*.048]);
+      });
+      section(g,m.plate,[...near,...far.reverse()],.04,.02,.002);
+      line(g,m.plate,[v(-.572,.047,-2.404),v(-.549,.09,-2.354),v(-.519,.096,-2.316),
+        v(-.482,.088,-2.268),v(-.448,.054,-2.2)],.011,12,2);
     }
     for(const c of keys){
       c.pins.forEach(offset=>{

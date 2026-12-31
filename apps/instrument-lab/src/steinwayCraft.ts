@@ -96,9 +96,11 @@ export function line(g:T.Object3D,m:T.Material,points:T.Vector3[],r:number,n=8,d
   return mesh(g,new T.TubeGeometry(new T.CatmullRomCurve3(points),points.length*detail,r,n),m);
 }
 export function section(g:T.Object3D,m:T.Material,points:number[][],y:number,height:number,edge=.001,
-                        bores:ReadonlyArray<readonly [number,number,number]>=[]) {
+                        bores:ReadonlyArray<readonly [number,number,number]>=[],
+                        openings:ReadonlyArray<ReadonlyArray<readonly [number,number]>>=[]) {
   const s=new T.Shape(points.map(([x,z])=>new T.Vector2(x!,-z!)));
   s.closePath();
+  for(const outline of openings)s.holes.push(new T.Path(outline.map(([x,z])=>new T.Vector2(x,-z))));
   for(const [x,z,r] of bores){
     const core=new T.Path();
     core.absarc(x,-z,r,0,tau,true);
