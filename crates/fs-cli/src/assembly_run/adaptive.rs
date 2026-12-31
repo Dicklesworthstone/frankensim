@@ -10,10 +10,12 @@ use fs_exec::Cx;
 use fs_gas::component::ClosedGasParcel;
 use fs_scenario::assembly::draft::{ProbeDecl, ProbeKind, StepPolicy, TimePlan};
 use fs_system::elements::{ControllerState, GasContents, Motion, SignalClock, SourceAccount};
-use fs_system::{AdaptiveConfig, AdaptiveReport, Checkpoint, LoweredSystem, NodeId, System};
+use fs_system::{
+    AdaptiveConfig, AdaptiveError, AdaptiveReport, Checkpoint, LoweredSystem, NodeId, System,
+};
 
 use super::certified_enclosure::EnclosureAuthority;
-use super::{MAX_TRANSIENT_STEPS, SolveRefusal, staged_refusal};
+use super::{MAX_TRANSIENT_STEPS, SolveRefusal, outside_card, staged_refusal};
 
 pub(super) fn sample_tolerance(time_s: f64, sample_s: f64, period_s: f64) -> f64 {
     32.0 * f64::EPSILON * time_s.abs().max(sample_s.abs()).max(period_s)
@@ -185,12 +187,20 @@ impl AdaptiveRun {
                         "resume",
                     )
                 } else {
-                    staged_refusal(
-                        "cli-assembly-adaptive-step",
-                        "run",
-                        format!("adaptive kernel step failed: {error}"),
-                        "check the state scales, declared method order, and minimum step",
-                    )
+                    let outside = match &error {
+                        AdaptiveError::Step(step) => {
+                            outside_card("cli-assembly-adaptive-step", step)
+                        }
+                        _ => None,
+                    };
+                    outside.unwrap_or_else(|| {
+                        staged_refusal(
+                            "cli-assembly-adaptive-step",
+                            "run",
+                            format!("adaptive kernel step failed: {error}"),
+                            "check the state scales, declared method order, and minimum step",
+                        )
+                    })
                 }
             })?;
         self.next_step_s = report

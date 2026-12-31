@@ -3016,6 +3016,22 @@ fn nasa_steel316_heated_bar_runs_from_its_published_material_pack() {
     let hot = source.replace(":temperature 290K", ":temperature 401K");
     let refusal = run(&hot).unwrap_err();
     assert!(refusal.what.contains("thermal_conductivity"), "{}", refusal.what);
+    // Heated out of the 273 to 400 K of its card during the run, the bar is named with that range
+    // and with what helps, not with the kernel's own words.
+    let heated = source
+        .replace("(constant 20W)", "(constant 900W)")
+        .replace(":horizon 1s :dt 0.2s", ":horizon 1000s :dt 100s")
+        .replace(":sample-rate 5Hz", ":sample-rate 0.01Hz");
+    let refusal = run(&heated).unwrap_err();
+    assert_eq!(refusal.code, "cli-assembly-step");
+    assert!(
+        refusal.what.starts_with("`fe_conduction.bar` came to "),
+        "{}",
+        refusal.what
+    );
+    let range = "its material card covers 273 K to 400 K";
+    assert!(refusal.what.contains(range), "{}", refusal.what);
+    assert!(refusal.fix.contains("lower the heat"), "{}", refusal.fix);
 }
 
 fn clone_pack_with_rel_uncertainty(bytes: &[u8], tag: &str, frac: f64) -> RawCardPack {

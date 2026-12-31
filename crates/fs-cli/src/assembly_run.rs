@@ -28,6 +28,7 @@ use std::f64::consts::TAU;
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_blake3::identity::ContentId;
 use fs_blake3::{ContentHash, hash_bytes};
+use fs_conduction::ConductionError;
 use fs_exec::solver::{
     LegacySnapshotExpectationV1, LegacySnapshotLimitsV1, LegacySnapshotV1Adapter,
     LegacySolverStateV1, codec as snap_codec,
@@ -47,7 +48,7 @@ use fs_system::lowering::Observed;
 use fs_system::{
     AnalysisError, AnalysisOutcome, AnalysisRequest, BlockPrecision, FidelitySelectionPolicy,
     LinearizeConfig, LoweredSystem, LoweringRegistry, ModalConfig, NodeId, OutputChannel, StateMap,
-    StationaryConfig, System, format_rung_label,
+    StationaryConfig, System, SystemError, format_rung_label,
 };
 
 pub use fs_fsim::AssemblyAnalysisMode;
@@ -558,6 +559,32 @@ struct AssemblyPipeline<'a> {
     recompute_state: recompute_cache::AssemblyRecomputeState,
 }
 
+/// The refusal of a step in which a body left the temperatures its material card covers: it needs
+/// less heat or another card, and is told so in words. `None` for any other refusal.
+fn outside_card(code: &'static str, error: &SystemError) -> Option<SolveRefusal> {
+    let SystemError::Component { node, error, .. } = error else {
+        return None;
+    };
+    let ConductionError::OutsideTemperatureSpan {
+        temperature,
+        low,
+        high,
+    } = error.downcast_ref()?
+    else {
+        return None;
+    };
+    Some(staged_refusal(
+        code,
+        "run",
+        format!(
+            "`{node}` came to {temperature:.1} K in this step, and its material card covers \
+             {low} K to {high} K; nothing is guessed outside a card's range"
+        ),
+        "lower the heat, cool the body, or give it a card that covers the temperature; if it \
+         should stay within the range, try a shorter step",
+    ))
+}
+
 impl AssemblyPipeline<'_> {
     fn run_transient(
         &self,
@@ -865,12 +892,14 @@ impl AssemblyPipeline<'_> {
                     adaptive_max_error = adaptive_max_error.max(report.error_norm);
                 } else {
                     lowered.system.step_toward(end_s, dt_s, &cx).map_err(|e| {
-                        staged_refusal(
-                            "cli-assembly-step",
-                            "run",
-                            format!("kernel step failed: {e}"),
-                            "check step size",
-                        )
+                        outside_card("cli-assembly-step", &e).unwrap_or_else(|| {
+                            staged_refusal(
+                                "cli-assembly-step",
+                                "run",
+                                format!("kernel step failed: {e}"),
+                                "check step size",
+                            )
+                        })
                     })?;
                 }
                 let after_s = lowered.system.time_s();
