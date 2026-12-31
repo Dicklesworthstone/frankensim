@@ -2603,11 +2603,27 @@ mod tests {
             ("steel 1025", 7861.0, 248.0),
             ("aluminum 6063-T6", 2713.0, 172.0),
             ("aluminum A380", 2713.0, 159.0),
+            ("aluminum 7050-T7451", 2823.0, 379.0),
+            ("steel 4130", 7833.4, 517.11),
+            ("stainless 17-4PH", 7806.0, 1172.0),
+            ("Inconel 718", 8221.0, 1000.0),
+            ("polycarbonate", 1200.0, 65.087),
         ] {
             let own = ask(&["--material", name, "--load", "600 N along x on x=max"]).unwrap();
             close(own.density.as_ref().unwrap().si, density);
             let loads = own.held.as_ref().unwrap().loads.as_ref().unwrap();
             close(loads.yields.as_ref().unwrap().pascal, mpa * 1e6);
+        }
+        // How strong these are depends on how hard they were rolled, and their cards do not name one temper.
+        for (name, density) in [
+            ("aluminum 5052", 2685.0),
+            ("copper", 8913.0),
+            ("brass C36000", 8498.0),
+        ] {
+            let own = ask(&["--material", name, "--load", "600 N along x on x=max"]).unwrap();
+            close(own.density.as_ref().unwrap().si, density);
+            let loads = own.held.as_ref().unwrap().loads.as_ref().unwrap();
+            assert!(loads.yields.is_none(), "{name}");
         }
         // A print has a tensile strength and no yield strength: the answer does not call it yielding.
         let printed = ask(&["--material", "PLA", "--load", "60 N along x on x=max"]).unwrap();

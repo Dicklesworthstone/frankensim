@@ -668,6 +668,88 @@ const STIFF: &[BuiltIn] = &[
             "MIL-HDBK-698A Table XV, alloy 230, without an uncertainty",
         ),
     },
+    BuiltIn {
+        name: "aluminum 5052",
+        file: "aluminum-5052-mil-hdbk-5j.fsmcdpk",
+        bytes: include_bytes!("../../../../examples/packs/aluminum-5052-mil-hdbk-5j.fsmcdpk"),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-5J Table 3.5.1.0(b1) for sheet and plate, O and H32 to H38, typical values without an uncertainty",
+        ),
+    },
+    BuiltIn {
+        name: "aluminum 7050-T7451",
+        file: "aluminum-7050-t7451-mil-hdbk-5j.fsmcdpk",
+        bytes: include_bytes!("../../../../examples/packs/aluminum-7050-t7451-mil-hdbk-5j.fsmcdpk"),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-5J Table 3.7.4.0(b1) for plate, typical values without an uncertainty",
+        ),
+    },
+    BuiltIn {
+        name: "steel 4130",
+        file: "steel-4130-sheet-normalized-mil-hdbk-5j.fsmcdpk",
+        bytes: include_bytes!(
+            "../../../../examples/packs/steel-4130-sheet-normalized-mil-hdbk-5j.fsmcdpk"
+        ),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-5J Table 2.3.1.0(c1) for thin normalized sheet and tubing, without an uncertainty",
+        ),
+    },
+    BuiltIn {
+        name: "stainless 17-4PH H900",
+        file: "stainless-17-4ph-h900-mil-hdbk-5j.fsmcdpk",
+        bytes: include_bytes!(
+            "../../../../examples/packs/stainless-17-4ph-h900-mil-hdbk-5j.fsmcdpk"
+        ),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-5J Table 2.6.9.0(b) for sheet and plate, typical values without an uncertainty",
+        ),
+    },
+    BuiltIn {
+        name: "Inconel 718",
+        file: "inconel-718-mil-hdbk-5j.fsmcdpk",
+        bytes: include_bytes!("../../../../examples/packs/inconel-718-mil-hdbk-5j.fsmcdpk"),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-5J Table 6.3.5.0(b) for aged sheet and plate, typical values without an uncertainty",
+        ),
+    },
+    BuiltIn {
+        name: "copper C11000",
+        file: "copper-c11000-wrought-mil-hdbk-698a.fsmcdpk",
+        bytes: include_bytes!(
+            "../../../../examples/packs/copper-c11000-wrought-mil-hdbk-698a.fsmcdpk"
+        ),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-698A Table XV, alloy 110, without an uncertainty",
+        ),
+    },
+    BuiltIn {
+        name: "brass C36000",
+        file: "brass-free-cutting-c36000-wrought-mil-hdbk-698a.fsmcdpk",
+        bytes: include_bytes!(
+            "../../../../examples/packs/brass-free-cutting-c36000-wrought-mil-hdbk-698a.fsmcdpk"
+        ),
+        tolerance: (
+            0.0,
+            "MIL-HDBK-698A Table XV, alloy 360, without an uncertainty",
+        ),
+    },
+    BuiltIn {
+        name: "polycarbonate",
+        file: "polycarbonate-lexan-nasa-cr-71897.fsmcdpk",
+        bytes: include_bytes!(
+            "../../../../examples/packs/polycarbonate-lexan-nasa-cr-71897.fsmcdpk"
+        ),
+        tolerance: (
+            0.0,
+            "NASA CR-71897 Table 9, one batch of Lexan pulled at room temperature",
+        ),
+    },
 ];
 const YOUNG: [&str; 2] = ["young-modulus", "young_modulus"];
 const POISSON: [&str; 2] = ["poisson-ratio", "poisson_ratio"];
@@ -2081,6 +2163,47 @@ mod tests {
             let stiff = stiffness(&named, nowhere).expect(name);
             assert!((stiff.modulus * 1e-9 - modulus).abs() < 0.05, "{stiff:?}");
         }
+    }
+
+    #[test]
+    fn the_metals_of_a_machine_shop_are_stiff_under_their_names() {
+        let nowhere = Path::new("/nowhere/part.txt");
+        let bracket = |rest: &str| {
+            let named = Line {
+                rest: rest.to_owned(),
+                ..line()
+            };
+            stiffness(&named, nowhere)
+        };
+        for (names, gpa, poisson) in [
+            (["steel 4130", "AISI 4130"], 199.95, 0.32),
+            (["stainless 17-4PH", "17-4 PH"], 196.5, 0.27),
+            (["Inconel 718", "inconel"], 202.7, 0.29),
+            (["aluminum 7050", "7050-T7451"], 71.0, 0.33),
+            (["aluminum 5052", "AA5052"], 69.6, 0.33),
+            (["copper C11000", "copper"], 117.2, 0.33),
+            (["brass C36000", "free-cutting brass"], 96.5, 0.32),
+            (["polycarbonate", "Lexan"], 2.3373, 0.373),
+        ] {
+            for name in names {
+                let stiff = bracket(name).expect(name);
+                assert!((stiff.modulus * 1e-9 / gpa - 1.0).abs() < 1e-9, "{stiff:?}");
+                assert_eq!(stiff.poisson, poisson, "{name}");
+            }
+        }
+        // One yields at more than six times the stress of the other: the word alone does not say which is meant.
+        let which = bracket("stainless").unwrap_err();
+        for name in [
+            "`stainless 304` (199.9 GPa)",
+            "`stainless 17-4PH H900` (196.5 GPa)",
+        ] {
+            assert!(which.what.contains(name), "{}", which.what);
+        }
+        // This name has one card only, as before.
+        assert_eq!(
+            bracket("cartridge brass").unwrap().poisson,
+            bracket("brass 70/30").unwrap().poisson
+        );
     }
 
     #[test]

@@ -23,6 +23,14 @@ or in `packs` next to its folder, as here. The dozen-line heatsink (`frankensim 
 | `steel-1025-mil-hdbk-5j.fsmcdpk` | 51.9 W/(m K) at 0 C only | AISI 1025, for the weight, stiffness and strength of a part; MIL-HDBK-5J, Table 2.2.1.0(b) | public domain |
 | `aluminum-6063-t6-mil-hdbk-694a.fsmcdpk` | 200.5 W/(m K) at 25 C only | extruded 6063 in the T6 temper, for the weight, stiffness and strength of a part; MIL-HDBK-694A, Table VI and page 87 | public domain |
 | `aluminum-a380-die-cast-mil-hdbk-694a.fsmcdpk` | 100.2 W/(m K) at 25 C only | die cast A380, for the weight, stiffness and typical strength of a part; MIL-HDBK-694A, Tables VI and XVI | public domain |
+| `aluminum-5052-mil-hdbk-5j.fsmcdpk` | 137.4 W/(m K) at 295 K, 100 to 295 K | 5052 sheet and plate, for the weight and stiffness of a part; MIL-HDBK-5J, Figure 3.5.1.0 and Table 3.5.1.0(b1) | public domain |
+| `aluminum-7050-t7451-mil-hdbk-5j.fsmcdpk` | 157.5 W/(m K) at 298 K only | 7050-T7451 plate, for the weight, stiffness and strength of a part; MIL-HDBK-5J, Table 3.7.4.0(b1) | public domain |
+| `steel-4130-sheet-normalized-mil-hdbk-5j.fsmcdpk` | none | thin 4130 sheet and tubing, normalized, for the weight, stiffness and strength of a part; MIL-HDBK-5J, Table 2.3.1.0(c1) | public domain |
+| `stainless-17-4ph-h900-mil-hdbk-5j.fsmcdpk` | 17.26 W/(m K) at 367 K, 367 to 700 K | 17-4PH sheet and plate in condition H900, for the weight, stiffness and strength of a part; MIL-HDBK-5J, Figure 2.6.9.0 and Table 2.6.9.0(b) | public domain |
+| `inconel-718-mil-hdbk-5j.fsmcdpk` | 11.73 W/(m K) at 300 K, 260 to 900 K | aged Inconel 718, for the weight, stiffness and strength of a part; MIL-HDBK-5J, Figure 6.3.5.0 and Table 6.3.5.0(b) | public domain |
+| `copper-c11000-wrought-mil-hdbk-698a.fsmcdpk` | 391.1 W/(m K) at 68 F only | electrolytic tough pitch copper, for the weight and stiffness of a part; MIL-HDBK-698A, Table XV | public domain |
+| `brass-free-cutting-c36000-wrought-mil-hdbk-698a.fsmcdpk` | 116.0 W/(m K) at 68 F only | free-cutting brass, for the weight and stiffness of a part; MIL-HDBK-698A, Table XV | public domain |
+| `polycarbonate-lexan-nasa-cr-71897.fsmcdpk` | 0.207 W/(m K) at 300 K, 290 to 390 K, to 17 percent | one batch of Lexan, for the weight, stiffness and strength of a part; NASA CR-71897, Table 9, and NBS Monograph 132 | NASA: public use permitted |
 | `pla-printed-90-percent-infill-pastor-artigues-2020.fsmcdpk` | none | printed PLA, for the weight, stiffness and strength of a part; Pastor-Artigues and others (2020), Tables 1 to 3 | CC BY 4.0 |
 | `stainless-304-nist-nasa-mil-hdbk-5j.fsmcdpk` | 15.3 W/(m K) at 300 K, 200 to 900 K | annealed 304; NIST up to 300 K, NASA-CR-71699 Table I-19 from 400 K | public domain |
 | `stainless-303-ho-chu-1977.fsmcdpk` | 14.9 W/(m K) at 300 K, 250 to 1500 K, to 5 percent | quench-annealed; Ho and Chu, CINDAS Report 45 (1977), Table 1 | numbers with their citation; no licence |
@@ -116,6 +124,22 @@ cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-6063-t6-
   --material-state "Aluminum 6063" wrought T6 0 --out aluminum-6063-t6-mil-hdbk-694a.fsmcdpk
 cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-a380-die-cast-mil-hdbk-694a/manifest.tsv \
   --material-state "Aluminum A380" die-cast as-cast 0 --out aluminum-a380-die-cast-mil-hdbk-694a.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-5052-mil-hdbk-5j/manifest.tsv \
+  --material-state "Aluminum 5052" sheet O-to-H38 0 --out aluminum-5052-mil-hdbk-5j.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/aluminum-7050-t7451-mil-hdbk-5j/manifest.tsv \
+  --material-state "Aluminum 7050" plate T7451 0 --out aluminum-7050-t7451-mil-hdbk-5j.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/steel-4130-sheet-normalized-mil-hdbk-5j/manifest.tsv \
+  --material-state "Alloy steel AISI 4130" sheet normalized 0 --out steel-4130-sheet-normalized-mil-hdbk-5j.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/stainless-17-4ph-h900-mil-hdbk-5j/manifest.tsv \
+  --material-state "Stainless steel 17-4 PH" sheet H900 0 --out stainless-17-4ph-h900-mil-hdbk-5j.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/inconel-718-mil-hdbk-5j/manifest.tsv \
+  --material-state "Nickel alloy Inconel 718" sheet aged 0 --out inconel-718-mil-hdbk-5j.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/copper-c11000-wrought-mil-hdbk-698a/manifest.tsv \
+  --material-state "Copper C11000 electrolytic tough pitch" wrought unspecified 0 --out copper-c11000-wrought-mil-hdbk-698a.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/brass-free-cutting-c36000-wrought-mil-hdbk-698a/manifest.tsv \
+  --material-state "Free-cutting brass C36000 360" wrought unspecified 0 --out brass-free-cutting-c36000-wrought-mil-hdbk-698a.fsmcdpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/polycarbonate-lexan-nasa-cr-71897/manifest.tsv \
+  --material-state "Polycarbonate Lexan" solid molded 0 --out polycarbonate-lexan-nasa-cr-71897.fsmcdpk
 cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/pla-printed-90-percent-infill-pastor-artigues-2020/manifest.tsv \
   --material-state "Printed PLA" printed 90-percent-infill 0 --out pla-printed-90-percent-infill-pastor-artigues-2020.fsmcdpk
 cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/stainless-304-nist-nasa-mil-hdbk-5j/manifest.tsv \
