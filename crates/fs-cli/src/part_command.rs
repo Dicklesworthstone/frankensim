@@ -53,6 +53,9 @@ const ROUGH: f64 = 0.03;
 const LARGE: f64 = 0.05;
 /// The share of the volume of a STEP part that may lie between its round faces and their facets.
 const WANTED: f64 = 1e-3;
+/// A STEP part with more facets than this is held with fewer, laid for that alone. Its small fillets would otherwise ask for
+/// more nodes than an answer can be computed with, and they hardly change how the part bends and rings.
+const HELD_FACETS: usize = 2_000;
 /// About five million facets.
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// The last digit of a coordinate in single precision, as a share of the largest one.
@@ -199,6 +202,8 @@ struct Held {
     apart: [f64; 2],
     /// The two meshes hardly differ and say nothing about the error.
     alike: bool,
+    /// The number of facets laid for this alone, and how far they are from the faces at most [m].
+    coarse: Option<(usize, f64)>,
 }
 
 struct Answer {
@@ -897,6 +902,13 @@ fn loads_in(text: &str, unit: Unit, soup: &Soup) -> Result<Vec<Loaded>, String> 
     text.split(';').map(load).collect()
 }
 
+/// A STEP part in about `most` facets at most, to be held. None where the coarser facets cannot be laid.
+fn coarser(file: &Path, only: Option<&str>, unit: &str, most: usize) -> Option<(Part, Laid)> {
+    let bytes = std::fs::read(file).ok()?;
+    let (soup, laid) = step_part::read_coarse(&bytes, most, only).ok()?;
+    Some((look(soup, unit, None).ok()?, laid))
+}
+
 /// The largest flat faces across an axis, by their coordinate.
 fn faces_across(soup: &Soup, axis: usize) -> Vec<f64> {
     let (low, size) = low_and_size(soup);
@@ -958,6 +970,7 @@ fn body(part: &Part, unit: Unit) -> Result<Body, Refused> {
                 )
             })
     };
+    let at: Vec<[f64; 3]> = soup.positions.iter().map(|p| array(*p)).collect();
     let (mut outer, mut cavities) = (Vec::new(), Vec::new());
     for facets in pieces(soup) {
         let corners: Vec<_> = facets
@@ -966,7 +979,8 @@ fn body(part: &Part, unit: Unit) -> Result<Body, Refused> {
             .collect();
         let volume =
             MeshMoments::signed_volume_and_area(&corners).map_or(0.0, |(volume, _)| volume);
-        let own: Vec<[u32; 3]> = facets.iter().map(|&facet| soup.triangles[facet]).collect();
+        let mut own: Vec<[u32; 3]> = facets.iter().map(|&facet| soup.triangles[facet]).collect();
+        solid::with_area(&mut own, &at);
         if volume > 0.0 {
             outer = own;
         } else {
@@ -1040,8 +1054,10 @@ struct Asks {
     yields: Option<Yields>,
 }
 
+/// `weighs` is the volume of the part as its own facets have it [m^3].
 fn held(
     part: &Part,
+    weighs: f64,
     unit: Unit,
     asks: Asks,
     density: &Density,
@@ -1058,7 +1074,7 @@ fn held(
     let least = 1e-6 * part.size.iter().sum::<f64>();
     let (mut parts, mut pushes) = (Vec::new(), Vec::new());
     for mut load in asks.loads {
-        let weight = load::GRAVITY * density.si * body.volume;
+        let weight = load::GRAVITY * density.si * weighs;
         let newtons = load.newtons.unwrap_or(weight);
         let mut force = None;
         if let Some((plane, area)) = &mut load.on {
@@ -1118,6 +1134,7 @@ fn held(
         nodes: [meshes.coarse.nodes.len(), meshes.fine.nodes.len()],
         apart: meshes.apart,
         alike: meshes.alike(),
+        coarse: None,
     })
 }
 
@@ -1231,27 +1248,55 @@ fn answer(args: &[OsString], points: f64) -> Result<Answer, Refused> {
     let part = look(soup, unit.0, limit)?;
     let held = match (request.hold, &density) {
         (Some(hold), Some(density)) => {
-            let loads = request.load.map(|text| loads_in(text, unit, &part.soup));
-            let elastic = match (request.elastic, request.material) {
-                (Some((modulus, poisson)), _) => Elastic {
-                    modulus,
-                    range: None,
-                    poisson,
-                    card: None,
-                },
-                (None, Some(name)) => elastic_of(name, request.file)?,
-                (None, None) => return Err(usage("it needs a stiffness".to_owned())),
+            let coarser = |most| {
+                laid.as_ref()?;
+                coarser(request.file, request.only, unit.0, most)
             };
-            let asks = Asks {
-                planes: planes_in(hold, unit, &part.soup).map_err(usage)?,
-                frequencies: request.frequencies,
-                loads: loads.transpose().map_err(usage)?.unwrap_or_default(),
-                yields: match (request.load, request.material) {
-                    (Some(_), Some(name)) => yields_of(name, request.file)?,
-                    _ => None,
-                },
+            let mut coarse = if part.soup.triangles.len() > HELD_FACETS {
+                coarser(HELD_FACETS)
+            } else {
+                None
             };
-            Some(held(&part, unit, asks, density, elastic, points)?)
+            loop {
+                let body = coarse.as_ref().map_or(&part, |(part, _)| part);
+                let loads = request.load.map(|text| loads_in(text, unit, &body.soup));
+                let elastic = match (request.elastic, request.material) {
+                    (Some((modulus, poisson)), _) => Elastic {
+                        modulus,
+                        range: None,
+                        poisson,
+                        card: None,
+                    },
+                    (None, Some(name)) => elastic_of(name, request.file)?,
+                    (None, None) => return Err(usage("it needs a stiffness".to_owned())),
+                };
+                let asks = Asks {
+                    planes: planes_in(hold, unit, &body.soup).map_err(usage)?,
+                    frequencies: request.frequencies,
+                    loads: loads.transpose().map_err(usage)?.unwrap_or_default(),
+                    yields: match (request.load, request.material) {
+                        (Some(_), Some(name)) => yields_of(name, request.file)?,
+                        _ => None,
+                    },
+                };
+                let weighs = part.moments.volume * unit.1.powi(3);
+                match held(body, weighs, unit, asks, density, elastic, points) {
+                    Ok(mut held) => {
+                        held.coarse = coarse
+                            .as_ref()
+                            .map(|(part, laid)| (part.soup.triangles.len(), laid.off * unit.1));
+                        break Some(held);
+                    }
+                    // Facets too narrow or too many for the mesher may be gone in the next coarser layout.
+                    Err(why) if why.code == "cli-part-solid" => {
+                        let facets = body.soup.triangles.len();
+                        let fewer = coarser(facets - 1);
+                        let fewer = fewer.filter(|(part, _)| part.soup.triangles.len() < facets);
+                        coarse = Some(fewer.ok_or(why)?);
+                    }
+                    Err(why) => return Err(why),
+                }
+            }
         }
         _ => None,
     };
@@ -1597,7 +1642,16 @@ impl Held {
     }
 
     fn mesh_text(&self, out: &mut String, unit: Unit) {
-        let _ = write!(out, "  mesh           {} nodes. ", self.nodes[1]);
+        let _ = write!(out, "  mesh           {} nodes", self.nodes[1]);
+        if let Some((facets, off)) = self.coarse {
+            let _ = write!(
+                out,
+                " between {facets} facets laid for this, within {} {} of the faces",
+                figure(off / unit.1),
+                unit.0
+            );
+        }
+        out.push_str(". ");
         if self.alike {
             out.push_str(
                 "The facets are so small that a second mesh hardly differs, so the error of the mesh is not known\n",
@@ -1659,7 +1713,8 @@ impl Held {
         let _ = write!(
             out,
             ",\"held\":{{\"planes\":[{}],\"area_m2\":{:?},\"young_modulus_pa\":{:?},\"poisson_ratio\":{:?},\"modes\":[{}],\
-             \"frequency_range\":{},\"load\":{},\"mesh_nodes\":{:?},\"mesh_error_measured\":{}}}",
+             \"frequency_range\":{},\"load\":{},\"mesh_nodes\":{:?},\"mesh_error_measured\":{},\
+             \"mesh_facets\":{},\"mesh_facets_off_m\":{}}}",
             planes.join(","),
             self.area,
             self.elastic.modulus,
@@ -1673,7 +1728,11 @@ impl Held {
                 .as_ref()
                 .map_or("null".to_owned(), |loads| loads.json(unit)),
             self.nodes,
-            !self.alike
+            !self.alike,
+            self.coarse
+                .map_or("null".to_owned(), |(facets, _)| facets.to_string()),
+            self.coarse
+                .map_or("null".to_owned(), |(_, off)| format!("{off:?}")),
         );
     }
 }

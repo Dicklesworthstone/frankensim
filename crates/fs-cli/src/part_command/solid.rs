@@ -129,6 +129,52 @@ fn area([a, b, c]: [[f64; 3]; 3]) -> f64 {
     0.5 * across.iter().map(|x| x * x).sum::<f64>().sqrt()
 }
 
+/// Facets with their three corners on one line, as CAD programs write them where a corner of one face lies on an edge of the
+/// next, have no area, and no tetrahedron can stand on them. Each and the facet across its longest side become the two facets
+/// that meet at its middle corner. The surface stays where it is.
+pub(super) fn with_area(facets: &mut [[u32; 3]], corners: &[[f64; 3]]) {
+    // The facet to the left of each side.
+    let mut beside: BTreeMap<[u32; 2], usize> = BTreeMap::new();
+    for (n, &[a, b, c]) in facets.iter().enumerate() {
+        beside.extend([[a, b], [b, c], [c, a]].map(|side| (side, n)));
+    }
+    // The place of the middle corner of a facet without area.
+    let middle = |facet: [u32; 3]| {
+        let at = facet.map(|corner| corners[corner as usize]);
+        let across = |k: usize| {
+            let (p, q) = (at[(k + 1) % 3], at[(k + 2) % 3]);
+            (0..3).map(|axis| (p[axis] - q[axis]).powi(2)).sum::<f64>()
+        };
+        let middle = (0..3).max_by(|a, b| across(*a).total_cmp(&across(*b)))?;
+        (2.0 * area(at) <= 1e-9 * across(middle)).then_some(middle)
+    };
+    let mut next: Vec<usize> = (0..facets.len()).collect();
+    let mut turns = facets.len();
+    while let Some(n) = next.pop() {
+        let Some(k) = middle(facets[n]) else {
+            continue;
+        };
+        let [b, c, a] = [0, 1, 2].map(|i| facets[n][(k + i) % 3]);
+        let Some(&other) = beside.get(&[a, c]) else {
+            continue;
+        };
+        let far = facets[other].into_iter().find(|v| *v != a && *v != c);
+        let Some(d) = far.filter(|d| *d != b && !beside.contains_key(&[b, *d])) else {
+            continue;
+        };
+        if turns == 0 {
+            break;
+        }
+        turns -= 1;
+        beside.remove(&[a, c]);
+        beside.remove(&[c, a]);
+        (facets[n], facets[other]) = ([a, b, d], [b, c, d]);
+        beside.extend([([b, d], n), ([d, a], n)]);
+        beside.extend([[b, c], [c, d], [d, b]].map(|side| (side, other)));
+        next.extend([n, other]);
+    }
+}
+
 impl Body {
     /// How much of its surface lies in the plane of `side` [m^2].
     pub(super) fn on(&self, side: Side) -> f64 {
@@ -366,6 +412,46 @@ impl Meshes {
 pub(super) mod tests {
     use super::*;
     use crate::kitchen_appliance::with_cx;
+
+    /// G0: a cube whose top has one more corner half way along an edge, cut so that three corners of a facet lie on one line.
+    /// The mesher refuses it. Turned, it is meshed and holds the same volume.
+    #[test]
+    fn a_facet_without_area_is_turned_and_the_part_can_be_held() {
+        let mut cube = bar([0.01, 0.01, 0.01]);
+        // Corner 8 lies half way between 4 and 5, both on the top.
+        cube.corners.push([0.005, 0.0, 0.01]);
+        let split = |facets: &mut Vec<[u32; 3]>| {
+            let front = facets
+                .iter()
+                .position(|facet| facet.contains(&4) && facet.contains(&5) && facet.contains(&0))
+                .unwrap();
+            // The front face gets the corner. The top gets it only as a facet without area.
+            let [a, b, c] = facets[front];
+            let third = [a, b, c].into_iter().find(|v| *v != 4 && *v != 5).unwrap();
+            assert_eq!((third, facets[front]), (0, [0, 5, 4]));
+            facets[front] = [0, 5, 8];
+            facets.extend([[0, 8, 4], [4, 8, 5]]);
+        };
+        split(&mut cube.outer.facets);
+        let refused = with_cx(1, |cx| mesh(&cube, &STEEL, &[], 0.005, cx)).err();
+        assert!(refused.unwrap().what.contains("zero area"));
+        with_area(&mut cube.outer.facets, &cube.corners);
+        assert_eq!(cube.outer.facets.len(), 14);
+        let areas = cube.outer.facets.iter().map(|facet| {
+            let at = facet.map(|corner| cube.corners[corner as usize]);
+            area(at)
+        });
+        let (least, whole) = areas.fold((f64::INFINITY, 0.0), |(least, whole), area| {
+            (area.min(least), whole + area)
+        });
+        assert!(
+            least > 1e-6 && (whole - 6e-4).abs() < 1e-15,
+            "{least} {whole}"
+        );
+        let model = with_cx(1, |cx| mesh(&cube, &STEEL, &[], 0.005, cx)).unwrap();
+        let weighs: f64 = model.carries.iter().sum();
+        assert!((weighs / (7800.0 * 1e-6) - 1.0).abs() < 1e-9, "{weighs}");
+    }
 
     pub(in crate::part_command) const STEEL: Material = Material {
         density: 7800.0,

@@ -28,6 +28,8 @@ pub(crate) struct Laid {
     pub(crate) unit: Unit,
     /// No facet is farther than this from its face, in that unit.
     pub(crate) off: f64,
+    /// The volume of all solids, in that unit cubed.
+    pub(crate) volume: f64,
     /// About the most volume that can lie between the round faces and their facets, in that unit cubed.
     pub(crate) volume_off: f64,
 }
@@ -43,6 +45,15 @@ struct Drawn {
     places: Vec<StepPlace>,
 }
 
+/// The solids of a file, before they are laid with facets.
+struct Drawing {
+    solids: Vec<Drawn>,
+    products: Vec<(String, usize)>,
+    unit: Unit,
+    /// The first distance allowed between a facet and its face [m].
+    first: f64,
+}
+
 /// `wanted` is the largest share of the volume that may lie between the round faces and their facets. Where the reader's own
 /// limits end the refinement before that, the answer is the finest mesh it reached, with the bound of that mesh. `only` names
 /// one product of an assembly, which is then read once and without the others.
@@ -50,14 +61,48 @@ pub(crate) fn read(bytes: &[u8], wanted: f64, only: Option<&str>) -> Result<(Sou
     crate::kitchen_appliance::with_cx(0, |cx| lay(bytes, wanted, only, cx))
 }
 
-fn lay(bytes: &[u8], wanted: f64, only: Option<&str>, cx: &Cx<'_>) -> Result<(Soup, Laid), String> {
-    let limits = |chord_tol_m| StepBrepLimits {
+/// The same solids in about `most` facets at most, to compute with: the finest of a few ever coarser meshes that needs no
+/// more, or the coarsest. Every hole, step and fillet of the file is still there, with fewer facets round it.
+pub(crate) fn read_coarse(
+    bytes: &[u8],
+    most: usize,
+    only: Option<&str>,
+) -> Result<(Soup, Laid), String> {
+    crate::kitchen_appliance::with_cx(0, |cx| {
+        let drawing = drawing(bytes, only, cx)?;
+        let mut best: Option<(Soup, Laid)> = None;
+        for times in [1.0, 3.0, 10.0] {
+            let limits = StepBrepLimits {
+                min_circle_segments: 12,
+                ..limits(times * drawing.first)
+            };
+            match facets(&drawing, limits, cx) {
+                Ok((soup, laid)) => {
+                    let few = soup.triangles.len() <= most;
+                    best = Some((soup, laid));
+                    if few {
+                        break;
+                    }
+                }
+                Err(why) if best.is_none() => return Err(why),
+                Err(_) => break,
+            }
+        }
+        Ok(best.expect("there is at least one turn"))
+    })
+}
+
+fn limits(chord_tol_m: f64) -> StepBrepLimits {
+    StepBrepLimits {
         chord_tol_m,
         // The line in which two long coils meet can need some thousands.
         max_curve_segments: 8_192,
         max_surface_grid: 128,
         ..StepBrepLimits::default()
-    };
+    }
+}
+
+fn drawing(bytes: &[u8], only: Option<&str>, cx: &Cx<'_>) -> Result<Drawing, String> {
     let parsed = parse_step(bytes).map_err(|why| why.to_string())?;
     let mut placed = step_brep_solids(&parsed).map_err(|why| why.to_string())?;
     if let Some(name) = only {
@@ -99,21 +144,30 @@ fn lay(bytes: &[u8], wanted: f64, only: Option<&str>, cx: &Cx<'_>) -> Result<(So
         StepLengthUnit::Inch => "inch",
         other => other.symbol(),
     };
-    let unit = (name, source.to_metres());
-
-    let mut tolerance = match span(&solids) {
+    let first = match span(&solids) {
         span if span > 0.0 => COARSE * span,
         // A ball or a ring may have a single corner.
         _ => 1e-4,
     };
+    Ok(Drawing {
+        solids,
+        products,
+        unit: (name, source.to_metres()),
+        first,
+    })
+}
+
+fn lay(bytes: &[u8], wanted: f64, only: Option<&str>, cx: &Cx<'_>) -> Result<(Soup, Laid), String> {
+    let drawing = drawing(bytes, only, cx)?;
+    let unit = drawing.unit;
+    let mut tolerance = drawing.first;
     let mut best: Option<(Soup, Laid)> = None;
     // The tolerance and the share of the best mesh, and the finest one that was refused.
     let (mut reached, mut share, mut refused) = (tolerance, f64::INFINITY, 0.0_f64);
     for _ in 0..MOST_TURNS {
-        match facets(&solids, unit, limits(tolerance), cx) {
-            Ok((soup, mut laid, volume)) => {
-                laid.products.clone_from(&products);
-                share = laid.volume_off / volume.abs();
+        match facets(&drawing, limits(tolerance), cx) {
+            Ok((soup, laid)) => {
+                share = laid.volume_off / laid.volume.abs();
                 reached = tolerance.min(laid.off * unit.1);
                 best = Some((soup, laid));
                 if share <= wanted || !share.is_finite() {
@@ -205,19 +259,15 @@ fn span(solids: &[Drawn]) -> f64 {
     along(|p| p.x).max(along(|p| p.y)).max(along(|p| p.z))
 }
 
-/// All solids in one soup, in the unit of the file, and their volume in that unit cubed.
-fn facets(
-    solids: &[Drawn],
-    unit: Unit,
-    limits: StepBrepLimits,
-    cx: &Cx<'_>,
-) -> Result<(Soup, Laid, f64), String> {
+/// All solids in one soup, in the unit of the file.
+fn facets(drawing: &Drawing, limits: StepBrepLimits, cx: &Cx<'_>) -> Result<(Soup, Laid), String> {
+    let unit = drawing.unit;
     let mut soup = Soup {
         positions: Vec::new(),
         triangles: Vec::new(),
     };
     let (mut count, mut off, mut volume_off, mut volume) = (0, 0.0_f64, 0.0, 0.0);
-    for drawn in solids {
+    for drawn in &drawing.solids {
         let left = (MOST_FACETS - soup.triangles.len()) / drawn.places.len();
         let limits = StepBrepLimits {
             max_output_triangles: left.min(limits.max_output_triangles),
@@ -249,12 +299,13 @@ fn facets(
     }
     let laid = Laid {
         solids: count,
-        products: Vec::new(),
+        products: drawing.products.clone(),
         unit,
         off: off / unit.1,
+        volume: volume / unit.1.powi(3),
         volume_off: volume_off / unit.1.powi(3),
     };
-    Ok((soup, laid, volume / unit.1.powi(3)))
+    Ok((soup, laid))
 }
 
 /// The area of the facets on faces that are not flat [m^2]. The facets of a flat face lie in it.
@@ -306,6 +357,12 @@ mod tests {
             narrow.volume_off
         );
         assert!(narrow.off < wide.off && fine.triangles.len() > coarse.triangles.len());
+        // To compute with: fewer facets, and their bound still holds.
+        let (few, rough) = read_coarse(&bytes, coarse.triangles.len() / 2, None).unwrap();
+        assert!(few.triangles.len() < coarse.triangles.len());
+        assert!((volume(&few) - other).abs() <= rough.volume_off + narrow.volume_off);
+        let (all, _) = read_coarse(&bytes, usize::MAX, None).unwrap();
+        assert!(all.triangles.len() >= few.triangles.len());
     }
 
     /// The loudspeaker has weighted spline faces at the tight bends of its wires.

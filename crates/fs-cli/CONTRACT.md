@@ -10530,6 +10530,18 @@ count from the signs of a factorization, so none is passed over; a search that
 finds fewer is refused, not shown. A part that nothing holds has to have
 exactly six motions without bending below its first frequency.
 
+- The weight and the volume need fine facets, a mesh of tetrahedra does not.
+  A STEP part with more than 2,000 facets is laid out again for the mesh
+  (`step_part::read_coarse`): with the first tolerance of the reader or 3 or
+  10 times that, the finest of them that stays under 2,000, and at least 12
+  facets round a circle. If the mesher refuses those, the next coarser ones are
+  tried before the part is refused. No hole, step or fillet is left out. The answer says
+  how many facets it used and how far they lie from the faces at most
+  (`mesh_facets`, `mesh_facets_off_m`); the weight stays that of the fine
+  ones. An STL file has only its own facets.
+- A facet with its three corners on one line has no area, and no tetrahedron
+  stands on it. `solid::with_area` turns it and the facet across its longest
+  side into two that meet at its middle corner. The surface stays where it is.
 - Every answer is computed on two meshes of the same solid, the second with
   points 1.5 times closer. On both, the frequencies lie above those of the
   solid between the facets, up to rounding. The answer states how far the
