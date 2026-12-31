@@ -302,6 +302,9 @@ export class Bearing{
 // has the 8-inch splash itself, at the same fractional strike position.
 const kitNote=(note:number)=>note===55?
   {...DRUM_MAP[55]!,piece:"splash" as const,g:1,label:"Splash cymbal"}:DRUM_MAP[note];
+/** Electronic kits send the hi-hat's edge, closed and open, and the third tom's rim on notes that General MIDI leaves
+ * free or gives to small percussion. */
+const padNote=(note:number)=>note===22?42:note===26?46:note===58?43:note;
 
 function midiKey(station:Station,note:number,{firm,thumb}:Actions):Attack{
   if(station!=="kit"){
@@ -312,7 +315,7 @@ function midiKey(station:Station,note:number,{firm,thumb}:Actions):Attack{
     }
     return {piece,u:station==="bongos"?.76:.12,v:station==="bongos"?-.32:-.71,speed:firm(piece)};
   }
-  const {piece:voice,u,v,g}=kitNote(note)??kitNote(choice.kitKeysFromC[note%12]!)!;
+  const {piece:voice,u,v,g}=kitNote(padNote(note))??kitNote(choice.kitKeysFromC[note%12]!)!;
   const piece=voice==="snare-off"?"snare":voice;
   return {piece,u,v,speed:firm(piece)*g};
 }
@@ -484,8 +487,8 @@ export function technique(station:Station,actions:Actions){
           const token=prefix+m.channel;
           if(m.kind==="cc"){
             if([120,121,123].includes(m.controller))foot.delete(token);
-          }else if(m.kind==="noteon"&&!foot.size&&[42,44,46].includes(m.key)&&actions.available("hihat")){
-            manual=m.key===46?0:hat;
+          }else if(m.kind==="noteon"&&!foot.size&&[42,44,46].includes(padNote(m.key))&&actions.available("hihat")){
+            manual=padNote(m.key)===46?0:hat;
           }
         }
         port.accept(m,stamp);

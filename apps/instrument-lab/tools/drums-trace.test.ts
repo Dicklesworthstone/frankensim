@@ -389,7 +389,7 @@ test("a kettle damper follows the packed contact on its moving film, falling bac
   const hands=new Sticks({g:new Group(),m:{hickory:m,leather:m},faces:{snare:face,"kettle-low":face,"kettle-high":face},
     pedal:{swing:noop},footOnHat:noop} as unknown as DrumSet);
   const piece="kettle-low",head={pad_m:[.21,-.15,.035]} as Meta["pieces"][number];
-  const take={motions:new Map([[piece,{head}]]),meta:{touch_frames:4,forces:[{piece,t:0,n:5,ramp:.1}]}} as unknown as Take;
+  const take={motions:new Map([[piece,{head}]]),meta:{touch_frames:4,forces:[{piece,t:0,n:-5,ramp:.1}]}} as unknown as Take;
   hands.station="timpani";
   const contact=()=>{
     hands.show(take,RATE,true);

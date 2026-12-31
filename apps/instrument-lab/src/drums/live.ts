@@ -10,6 +10,7 @@ import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {surfaceMap} from "./surface";
 import {watched} from "./trace";
+import {running} from "./transport";
 import {names} from "./plots";
 import detail from "./liveDetail.json";
 import sessionKit from "../../../../data/instruments/descriptions/drums/session-kit.tsv?raw";
@@ -116,6 +117,13 @@ const speeds=Object.fromEntries(Object.values(pads).flat().reverse().map(p=>[p.p
  * All pieces share it so a chord stays together. */
 const AHEAD=1024;
 const MAX_AHEAD=2048;
+/** What has not come by then does not come: a line can die without a word, and nothing else would say so. */
+function within<T>(ms:number,coming:Promise<T>){
+  let timer=0;
+  return Promise.race([coming,new Promise<never>((_,refuse)=>{
+    timer=window.setTimeout(()=>refuse(Error("The drums did not arrive. Look at the connection and try again.")),ms);
+  })]).finally(()=>clearTimeout(timer));
+}
 /** How long the panel names a piece whose sound had a gap. */
 const GAP_SHOWN_MS=8000;
 // Share the compiled code across stations and rebuilds. Each worker still
@@ -362,10 +370,10 @@ export class LiveSet{
     const arriving=typeof WebAssembly.compileStreaming==="function"?kitEngine():Promise.resolve(undefined);
     const broken=new Promise<never>((_,refuse)=>{arriving.catch(refuse);});
     broken.catch(()=>{});
-    await c.resume();
+    await running(c,"Play the drums");
     if(this.closed)return;
     const monitor=this.monitor=c.createGain();monitor.connect(out);
-    const mix=this.mix=await Promise.race([createLiveMix(c,monitor),broken]);
+    const mix=this.mix=await Promise.race([within(30000,createLiveMix(c,monitor)),broken]);
     if(this.closed){mix.dispose();return;}
     mix.onStats((_,delivered)=>{
       // Count actual missing samples at the speaker end, including
@@ -596,8 +604,14 @@ export class LiveSet{
     await Promise.all(voices.map(async piece=>{
       const l=this.lane(mix,piece,hasLight(piece)),{lane}=l;this.lanes.set(piece,l);
       try{
-        const ready=await lane.ready;
+        // A slow phone may still bring it, so it is only reported as late.
+        const late=window.setTimeout(()=>{
+          if(this.closed||this.lanes.get(piece)!==l)return;
+          this.problems.set(piece,"Not here after 90 seconds. Look at the connection, or start the drums again.");this.change();
+        },90000);
+        const ready=await lane.ready.finally(()=>clearTimeout(late));
         if(this.closed||this.lanes.get(piece)!==l)return;
+        this.problems.delete(piece);
         this.open(piece,l,ready);
         const force=this.forces.get(piece)?.last;
         if(force){
@@ -744,11 +758,6 @@ export class LiveSet{
   select(stroke:typeof this.player.panel.stroke){this.player.select(stroke);this.schedule();}
   hold(on:boolean){this.player.hold(on);this.change();}
   damp(which:Damping){this.player.damp(which);this.change();}
-  reset(){
-    clearTimeout(this.timer);this.timer=0;
-    this.pressed=this.station==="kit"?HIHAT_CLOSED_FORCE_N:0;
-    this.player.reset();this.midi?.ports.reset();this.schedule();
-  }
   private trim(){
     // Never evict a pending hit in order to store an older one.
     const now=this.mix?.frame()??0;

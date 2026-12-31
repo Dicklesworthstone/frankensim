@@ -31,13 +31,19 @@ export type Meta={
 export const clamp=(x:number,a:number,b:number)=>Math.max(a,Math.min(b,x));
 
 /** A file as it arrives. A line can die without a word, and the browser then waits for minutes. After this long without a
- * byte the request is given up, so that it can be made again. */
+ * byte the request is given up, so that it can be made again. The files share one line, and on a slow one some wait their
+ * turn, so a byte of any file counts for all. */
 const QUIET_MS=20000;
+let latest=0;
 export async function watched(url:string,init:RequestInit={},quiet=()=>{}):Promise<Response>{
   const stop=new AbortController();
   let timer:ReturnType<typeof setTimeout>|undefined;
-  const alive=()=>{clearTimeout(timer);timer=setTimeout(()=>{quiet();stop.abort();},QUIET_MS);};
-  alive();
+  const alive=()=>{latest=performance.now();};
+  const look=()=>{
+    const left=latest+QUIET_MS-performance.now();
+    if(left>0)timer=setTimeout(look,left);else{quiet();stop.abort();}
+  };
+  alive();timer=setTimeout(look,QUIET_MS);
   try{
     const r=await fetch(url,{...init,signal:stop.signal});
     if(!r.ok||!r.body){clearTimeout(timer);return r;}

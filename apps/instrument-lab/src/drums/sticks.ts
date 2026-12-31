@@ -39,16 +39,17 @@ export function rehearsal(s:Stroke){
   if(!drive){drive=rehearse(driveOf(s.piece,s.limb),s.v);command.set(s,drive);}
   return drive;
 }
-/** A force command is a ramp. Read between its endpoints on the score clock. */
+/** How hard a foot or a hand presses. A force command is a ramp, read between its endpoints on the score clock. The score
+ * counts upwards: an open hi-hat's foot has let go, and presses nothing. */
 export function bearing(take:Take,piece:Piece,t:number){
   let last=0,from=0,goal=0,duration=0;
   const at=(time:number)=>duration?from+(goal-from)*clamp((time-last)/duration,0,1):goal;
   for(const f of take.meta.forces){
     if(f.t>t)break;
     if(f.piece!==piece)continue;
-    from=at(f.t);goal=Math.abs(f.n);duration=f.ramp;last=f.t;
+    from=at(f.t);goal=-f.n;duration=f.ramp;last=f.t;
   }
-  return at(t);
+  return Math.max(0,at(t));
 }
 /** From the tip to the middle of the hand [m]. On the timpani stick the forefinger lies in the first groove of the
  *  handle, and the other three fingers within 8 mm of the next ones. */

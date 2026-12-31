@@ -43,7 +43,7 @@
       <div id="timeline"><canvas id="wave" aria-hidden="true"></canvas><input type="range" id="seek" aria-label="Position in the performance" min="0" max="1" value="0"></div>
       <div class="tempo">
         <button id="loop" class="icon" aria-pressed="false" title="Loop two seconds around here" aria-label="Loop two seconds around here"><svg><use href="#repeat"/></svg></button>
-        <select aria-label="Playback speed" id="speed" title="Slow motion is silent">
+        <select aria-label="Playback speed" id="speed" autocomplete="off" title="Slow motion is silent">
           <option value="1">1×</option><option value=".25">¼×</option><option value=".04">1/25×</option><option value=".0025">1/400×</option>
         </select>
         <button id="mute" class="icon" title="Mute" aria-pressed="false" aria-label="Mute"><svg><use href="#sound"/></svg></button>
@@ -78,7 +78,7 @@
         <h3 id="probe"></h3>
         <div id="switches"></div>
         <div id="plotHeader"><span id="plotName"></span><output id="plotValue" aria-live="off"></output></div>
-        <canvas id="plot"></canvas>
+        <canvas id="plot" role="img" aria-labelledby="plotName plotValue"></canvas>
         <dl id="metrics"></dl>
         <p id="lesson"></p>
       </aside>
@@ -93,7 +93,7 @@
         <div class="fine"><button id="less" title="One sample back (left arrow)">−1</button><output id="sample" aria-live="off" title="Audio sample number">0</output><button id="more" title="One sample forward (right arrow)">+1</button></div>
       </div>
       <canvas id="roll" aria-label="Every stroke of the performance. Select one to see its impact."></canvas>
-      <div class="key"><span>Left hand</span><span>Right hand</span><span>Foot</span><small>Size shows the solved peak force. Choose a stroke to stop at its impact.</small></div>
+      <div class="key"><span>Left hand</span><span>Right hand</span><span>Foot</span><small>Size shows the solved peak force beside the hardest stroke on the same drum. Choose a stroke to stop at its impact.</small></div>
     </div>
   </section>
   <footer>

@@ -487,7 +487,15 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
   host.addEventListener("lostpointercapture",e=>{if(pointers.delete(e.pointerId)){moving=pointers.size;if(!moving)draw();}},{signal});
   // Two quick strokes on a drum are two strokes.
   host.addEventListener("dblclick",e=>{if(!document.body.classList.contains("live")||!pick(e.clientX,e.clientY))reset();},{signal});
-  host.addEventListener("wheel",e=>{e.preventDefault();zoom(Math.exp(T.MathUtils.clamp(e.deltaY*(e.ctrlKey?.012:.0015),-.5,.5)));},{signal,passive:false});
+  // Where the picture fills the window, the wheel has to bring the rest of the page: there it zooms once the picture has
+  // been pressed, until the pointer leaves it.
+  let taken=false;
+  host.addEventListener("pointerdown",()=>{taken=true;},{signal,capture:true});
+  host.addEventListener("pointerleave",()=>{taken=false;},{signal});
+  host.addEventListener("wheel",e=>{
+    if(!taken&&!e.ctrlKey&&host.clientHeight>.75*innerHeight&&!document.body.classList.contains("wide"))return;
+    e.preventDefault();zoom(Math.exp(T.MathUtils.clamp(e.deltaY*(e.ctrlKey?.012:.0015),-.5,.5)));
+  },{signal,passive:false});
   const resize=new ResizeObserver(()=>draw());resize.observe(canvas);
 
   // On browsers that relay audio through the UI thread, a long Studio

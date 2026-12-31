@@ -358,6 +358,14 @@ test("General MIDI foot and continuous position on a separate controller, includ
   assert.equal(hits.at(-1).piece,"snare");
 });
 
+test("An electronic kit's hi-hat edge and third tom's rim play the hi-hat and the floor tom",()=>{
+  const {m,hits,loads}=player();
+  m(0x99,26,110);assert.equal(hits.at(-1).piece,"hihat");assert.equal(loads.at(-1).n,0);
+  m(0x99,22,110);assert.equal(hits.at(-1).piece,"hihat");assert.equal(loads.at(-1).n,80);
+  m(0x99,58,90);assert.equal(hits.at(-1).piece,"tom-14");
+  m(0x99,46,110);assert.equal(loads.at(-1).n,0);
+});
+
 test("A thumb and two fingertips speak separately. Both fingertip centres stay on the head",()=>{
   const {m,hits}=player("bongos");
   m(0x99,62,100);m(0x99,64,100);

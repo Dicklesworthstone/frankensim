@@ -4,15 +4,24 @@ import {RATE,clamp,type Sounds,type Take} from "./trace";
 import type {Piece} from "./set";
 import {playAsMusic} from "../live/liveAudio";
 
-let context:AudioContext|undefined,stopped=()=>{};
+let context:AudioContext|undefined,stopped=()=>{},unused=0;
 export function output(){
   if(!context){
     playAsMusic();
-    context=new AudioContext({sampleRate:RATE,latencyHint:"interactive"});
+    const c=context=new AudioContext({sampleRate:RATE,latencyHint:"interactive"});
     // A phone call, Siri or another program can take the device away. The clock then stands still.
-    context.onstatechange=()=>{if(context!.state!=="running")stopped();};
+    c.onstatechange=()=>{if(c===context&&c.state!=="running")stopped();};
   }
   return context;
+}
+/** Settles when the sound device runs. Some never start, and never say so. A page that is busy with its picture misses
+ * many of these looks, so ten of them are counted, not ten seconds. */
+export async function running(c:AudioContext,press="Play"){
+  let timer=0,looks=0;
+  const dead=new Promise<never>((_,refuse)=>{timer=window.setInterval(()=>{
+    if(c.state!=="running"&&++looks===10)refuse(Error(`The sound does not start. Press “${press}” to try again.`));
+  },1000);});
+  try{await Promise.race([c.resume(),dead]);}finally{clearInterval(timer);}
 }
 export type Loop={from:number;to:number};
 type Voice={source:AudioBufferSourceNode;gain:GainNode};
@@ -20,7 +29,7 @@ type Voice={source:AudioBufferSourceNode;gain:GainNode};
 export class Transport{
   private voices:Voice[]=[];
   private readonly faders=new Map<Piece,GainNode>();
-  private readonly master:GainNode;
+  private master!:GainNode;
   private began=0;
   private from=0;
   private at=0;
@@ -36,9 +45,15 @@ export class Transport{
   readonly silent=new Set<Piece>();
   /** `sounds` are the take's pieces as they are heard from `place`. */
   constructor(readonly take:Take,public sounds:Sounds,public place:number,private readonly change:()=>void,private readonly fail:(e:unknown)=>void){
+    this.connect();
+  }
+  /** The way to the speakers, through the device that is open now. */
+  private connect(){
     const c=output();
-    this.master=c.createGain();this.master.gain.value=this.level;this.master.connect(c.destination);
-    for(const piece of sounds.keys()){const g=c.createGain();g.connect(this.master);this.faders.set(piece,g);}
+    this.master=c.createGain();this.master.gain.value=this.muted?0:this.level;this.master.connect(c.destination);
+    for(const piece of this.sounds.keys()){
+      const g=c.createGain();g.gain.value=this.silent.has(piece)?0:1;g.connect(this.master);this.faders.set(piece,g);
+    }
   }
   get end(){return this.take.meta.samples;}
   get rate(){return this.speed;}
@@ -51,10 +66,10 @@ export class Transport{
   set volume(v:number){this.level=clamp(v,0,1);this.fade();}
   get mute(){return this.muted;}
   set mute(m:boolean){this.muted=m;this.fade();this.change();}
-  private fade(){this.master.gain.setTargetAtTime(this.muted?0:this.level,output().currentTime,.008);}
+  private fade(){this.master.gain.setTargetAtTime(this.muted?0:this.level,this.master.context.currentTime,.008);}
   hush(piece:Piece,off:boolean){
     if(off)this.silent.add(piece);else this.silent.delete(piece);
-    this.faders.get(piece)?.gain.setTargetAtTime(off?0:1,output().currentTime,.006);
+    this.faders.get(piece)?.gain.setTargetAtTime(off?0:1,this.master.context.currentTime,.006);
     this.change();
   }
   private wrap(s:number){
@@ -74,13 +89,16 @@ export class Transport{
     ++this.epoch;clearInterval(this.timer);this.playing=false;
     for(const {source,gain} of this.voices){source.onended=null;source.stop();gain.disconnect();}
     this.voices=[];
+    // An open device costs a phone its battery and can keep another program's music waiting. Play wakes it.
+    clearTimeout(unused);unused=window.setTimeout(()=>{void context?.suspend();},30000);
   }
   pause(){this.at=this.position();this.halt();this.change();}
   seek(s:number){
     const on=this.playing;
     this.halt();this.at=clamp(s,0,this.end-1);
     if(this.loop&&(this.at<this.loop.from||this.at>=this.loop.to))this.loop=undefined;
-    if(on)this.play();else this.change();
+    // Drawn to the end, the music has ended. Play would begin again from the start.
+    if(on&&(this.loop||this.at<this.end-2))this.play();else this.change();
   }
   setLoop(l?:Loop){
     const on=this.playing,p=this.position();
@@ -126,12 +144,19 @@ export class Transport{
     this.playing=true;this.wall=performance.now();
     if(this.speed===1){
       const c=output();
+      clearTimeout(unused);
+      if(this.master.context!==c)this.connect(); // the device before this one never started
       // The context's clock stands still until the device runs, and the drawn position with it. Scheduled now, the sound
       // does not have to wait for the page, which may be busy building its picture.
       this.from=this.at;this.began=c.currentTime+.03;
       this.launch(this.began,this.from);
       stopped=()=>{if(id===this.epoch&&this.playing){this.pause();this.fail(Error("The sound was interrupted. Press Play to go on."));}};
-      c.resume().catch(e=>{if(id===this.epoch){this.halt();this.fail(e);this.change();}});
+      running(c).catch(e=>{
+        if(id!==this.epoch)return;
+        this.halt();
+        if(c===context){context=undefined;c.close().catch(()=>{});}
+        this.fail(e);this.change();
+      });
     }else this.timer=window.setInterval(()=>{if(!this.loop&&this.position()>=this.end-2)this.finish();},60);
     this.change();
   }
