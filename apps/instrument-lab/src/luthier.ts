@@ -111,11 +111,20 @@ export function recitalStage(room:{size:[number,number,number];source:[number,nu
 
 // Optical finish only. The growth rings and the split maple figure share
 // book-matched coordinates across both halves, including on the recurve.
-export function varnishes() {
-  const pass=varnishRows();
-  let next=pass.next();
-  while(!next.done)next=pass.next();
-  return next.value;
+export const varnishes=()=>paced(varnishRows());
+
+/** Lets the page answer a key or a touch between two parts of a scene. */
+export const breath=()=>new Promise<void>(resolve=>setTimeout(resolve,0));
+
+/** Runs long work to its end with a breath about every 15 ms. */
+export async function paced<R>(work:Generator<unknown,R>) {
+  for(let start=performance.now();;){
+    const next=work.next();
+    if(next.done)return next.value;
+    if(performance.now()-start<15)continue;
+    await breath();
+    start=performance.now();
+  }
 }
 
 // Both plates start with the same seed. Draw the pores and wear once,

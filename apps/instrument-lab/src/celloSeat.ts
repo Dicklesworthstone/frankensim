@@ -9,6 +9,7 @@ import * as T from "three";
 import {mergeVertices} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import adult from "../../../data/anatomy/human/arm.json" with {type:"json"};
 import {seatedPlayer} from "./anatomy/seated";
+import {keepWhole} from "./anatomy/shortHairs";
 import {SHOULDERS,type Posture} from "./celloAnatomy";
 import type {Layer} from "./celloHands";
 import {oxford} from "./steinwayOxford";
@@ -89,7 +90,8 @@ export function behindPlayer(camera:V,target:V){
 }
 
 /** A cellist behind the instrument whose arms are the solver's. Returns the
- * drawing for one posture, hidden without one. */
+ * drawing for one posture, hidden without one. `pixel` is the size of a
+ * pixel at the player [m]. */
 export function cellist(parent:T.Object3D,floor:number){
   const root=new T.Group();
   root.name="Seated cellist";
@@ -127,15 +129,17 @@ export function cellist(parent:T.Object3D,floor:number){
   chair(outer,floor,hips.y-.099,hips.z+.10);
   // The scroll passes the left ear. The head looks along the string
   // over the player's left hand.
-  const sit=seatedPlayer(root,{left,right:other,up,throat:50,collar:{lean:.3,drop:38},hairline:true,
+  const sit=seatedPlayer(root,{left,right:other,up,throat:50,collar:{lean:.3,drop:38},hairline:true,closeUp:true,
     jaw:mid.clone().add(offset(.050,.104,.147)),crown:offset(.10,.02,.99),look:offset(-.14,.92,-.36),
     knees:knees as [V,V],shins:shins as [V,V],worn:true,
     bearing:{point:mid.clone().addScaledVector(right,2),normal:front},hem:-590});
   const focus=v();
-  return (pose?:Posture,layer:Layer="skin")=>{
+  const hairs=keepWhole(root.getObjectByName("Short hairs") as Parameters<typeof keepWhole>[0]);
+  return (pose?:Posture,layer:Layer="skin",pixel=0)=>{
     root.visible=!!pose;
     if(!pose)return;
     outer.visible=layer==="skin";
+    hairs(.5*pixel);
     focus.copy(pose.left.digits[1]!.origin).lerp(pose.frog,.35);
     sit(pose,focus,layer);
   };

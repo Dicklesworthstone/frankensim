@@ -12,9 +12,14 @@ const FINE=.0026,BAND=.02;
 /** How far the roots show in the skin before the hair [m], and how dark they make it. */
 const ROOTS=.0048,DARK=.95,UNDER=.0042;
 
+/** What `shortHairs` needs to know of a head that has been through here: the places, colours and normals of the sculpture,
+ *  its separate parts, largest first, which of them are hair and skin, and how densely short hairs grow at each vertex. */
+export type Scalp={from:number[];tones:number[];sculpted:number[];parts:number[][];hair:number[];flesh:Set<number>;growth:Float32Array};
+
 type Fits=(i:number)=>boolean;
-/** The nearest of the listed points within a radius, and its distance. With `some` the first that is found will do. */
-function finder(p:number[],list:Iterable<number>,cell:number){
+/** The nearest of the listed points within a radius, and its distance. With `some` the first that is found will do.
+ *  `guess` is a listed point that may be near: a good one saves most of the search. */
+export function finder(p:number[],list:Iterable<number>,cell:number){
   // Cells that share a place in the table do no harm: the distance to every point is taken.
   const ids=Int32Array.from(list),size=2**Math.ceil(Math.log2(2*ids.length+2));
   const first=new Int32Array(size).fill(-1),next=new Int32Array(ids.length);
@@ -24,15 +29,26 @@ function finder(p:number[],list:Iterable<number>,cell:number){
     const i=ids[m]!,k=key(part(p[3*i]!),part(p[3*i+1]!),part(p[3*i+2]!));
     next[m]=first[k]!;first[k]=m;
   }
-  return (at:number[],radius:number,some=false,fits?:Fits):[number,number]=>{
+  /** Square of how far a coordinate in cell `own` is from the cell `off` farther on, a nanometre less for rounding. */
+  const gap=(x:number,own:number,off:number)=>{
+    const d=off>0?(own+off)*cell-x:off<0?x-(own+off+1)*cell:0;
+    return d>1e-9?(d-1e-9)**2:0;
+  };
+  return (at:number[],radius:number,some=false,fits?:Fits,guess=-1):[number,number]=>{
     const x=at[0]!,y=at[1]!,z=at[2]!;
     let best=-1,least=radius*radius;
+    if(guess>=0){
+      const d=(p[3*guess]!-x)**2+(p[3*guess+1]!-y)**2+(p[3*guess+2]!-z)**2;
+      if(d<least){least=d;best=guess}
+    }
     const n=Math.ceil(radius/cell),a=part(x),b=part(y),c=part(z);
     // Ring by ring from the point's own cell. What lies farther out is at least so many cells away.
     for(let ring=0;ring<=n&&((ring-1)*cell)**2*Math.sign(ring-1)<least;ring++){
       for(let i=-ring;i<=ring;i++)for(let j=-ring;j<=ring;j++){
-        const wall=Math.abs(i)===ring||Math.abs(j)===ring;
+        const wall=Math.abs(i)===ring||Math.abs(j)===ring,aside=gap(x,a,i)+gap(y,b,j);
+        if(aside>=least)continue;
         for(let k=-ring;k<=ring;k+=wall||!ring?1:2*ring){
+          if(aside+gap(z,c,k)>=least)continue;
           for(let m=first[key(a+i,b+j,c+k)]!;m>=0;m=next[m]!){
             const q=ids[m]!,d=(p[3*q]!-x)**2+(p[3*q+1]!-y)**2+(p[3*q+2]!-z)**2;
             if(d>=least||fits&&!fits(q))continue;
@@ -56,8 +72,8 @@ function normalsOf(p:number[],faces:number[]){
 
 /** Changes the arrays of the drawn head in place and returns its normals. `c` holds three and `wash` four numbers
  *  to a vertex, `ears` how far each vertex belongs to an ear, where no hair grows, and `above` how far to the strip
- *  over an ear, which short hair covers. */
-export function thinHair(p:number[],c:number[],wash:number[],faces:number[],ears:number[],above:number[]){
+ *  over an ear, which short hair covers. Fills `scalp`, if one is given. */
+export function thinHair(p:number[],c:number[],wash:number[],faces:number[],ears:number[],above:number[],scalp?:Partial<Scalp>){
   const normals=normalsOf(p,faces),count=p.length/3;
   // The hair and the skin are the two largest separate parts. The hair is the darker one.
   const part=Uint32Array.from({length:count},(_,i)=>i);
@@ -65,7 +81,7 @@ export function thinHair(p:number[],c:number[],wash:number[],faces:number[],ears
   for(let k=0;k<faces.length;k+=3)for(const j of [1,2])part[root(faces[k+j]!)]=root(faces[k]!);
   const parts=new Map<number,number[]>();
   for(let i=0;i<count;i++){const r=root(i),q=parts.get(r);if(q)q.push(i);else parts.set(r,[i])}
-  const [m,n]=[...parts.values()].sort((a,b)=>b.length-a.length) as [number[],number[]];
+  const pieces=[...parts.values()].sort((a,b)=>b.length-a.length),[m,n]=pieces as [number[],number[]];
   const light=(list:number[])=>list.reduce((s,i)=>s+c[3*i+1]!,0)/list.length;
   const [hair,skin]=light(m)<light(n)?[m,n]:[n,m];
   const flesh=new Set(skin),shell=finder(p,hair,.006);
@@ -76,7 +92,7 @@ export function thinHair(p:number[],c:number[],wash:number[],faces:number[],ears
   // Skin with hair standing over it is covered. Bare skin hangs together with the
   // foot of the neck, so a gap between two vertices of the hair is not taken for a clearing.
   function bareSkin(){
-    const open=new Set<number>(),next=new Map<number,number[]>();
+    const open=new Set<number>();
     for(const i of flesh){
       const over=(q:number)=>{
         const h=height(q,i);
@@ -84,6 +100,11 @@ export function thinHair(p:number[],c:number[],wash:number[],faces:number[],ears
       };
       if(ears[i]!>.5||shell(at(i),.017,true,over)[0]<0)open.add(i);
     }
+    return largest(open);
+  }
+  /** The largest piece of a set of vertices that hangs together by the sides of the triangles. */
+  function largest(open:Set<number>){
+    const next=new Map<number,number[]>();
     for(let k=0;k<faces.length;k+=3)for(let j=0;j<3;j++){
       const a=faces[k+j]!,b=faces[k+(j+1)%3]!;
       if(!open.has(a)||!open.has(b))continue;
@@ -108,11 +129,11 @@ export function thinHair(p:number[],c:number[],wash:number[],faces:number[],ears
     const half=(i:number,j:number)=>{
       const key=Math.min(i,j)*1048576+Math.max(i,j),known=middle.get(key);
       if(known!==undefined)return known;
-      const a=at(i),b=at(j),mid=a.map((x,k)=>.5*(x+b[k]!));
+      const x=p[3*i]!,y=p[3*i+1]!,z=p[3*i+2]!,u=p[3*j]!,v=p[3*j+1]!,w=p[3*j+2]!;
       let to=-1;
-      if(Math.hypot(...a.map((x,k)=>x-b[k]!))>FINE&&rim(mid,BAND,true)[0]>=0){
+      if((x-u)**2+(y-v)**2+(z-w)**2>FINE**2&&rim([.5*(x+u),.5*(y+v),.5*(z+w)],BAND,true)[0]>=0){
         to=p.length/3;
-        p.push(...mid);
+        p.push(.5*(x+u),.5*(y+v),.5*(z+w));
         const up=new T.Vector3().fromArray(normals,3*i).add(new T.Vector3().fromArray(normals,3*j)).normalize();
         normals.push(up.x,up.y,up.z);
         for(let k=0;k<3;k++)c.push(.5*(c[3*i+k]!+c[3*j+k]!));
@@ -139,12 +160,15 @@ export function thinHair(p:number[],c:number[],wash:number[],faces:number[],ears
     }
   }
 
-  const open=bareSkin(),scalp=(i:number)=>ears[i]!<.1;
-  const bare=finder(p,[...open].filter(scalp),.012),any=finder(p,[...flesh].filter(scalp),.004);
-  const covered=finder(p,[...flesh].filter(i=>!open.has(i)),.005);
+  const open=bareSkin(),noEar=(i:number)=>ears[i]!<.1;
+  const bare=finder(p,[...open].filter(noEar),.012),any=finder(p,[...flesh].filter(noEar),.004);
+  const hidden=new Set([...flesh].filter(i=>!open.has(i))),covered=finder(p,hidden,.005);
+  // The hollow of an ear is covered too, but it does not hang together with the scalp.
+  const grown=scalp&&largest(hidden),growth=new Float32Array(p.length/3);
   const mean=[0,1,2].map(k=>hair.reduce((s,i)=>s+c[3*i+k]!,0)/hair.length);
   const rooted=(tone:number,k:number,share:number)=>tone+share*(1.3*mean[k]!-tone);
   const from=p.slice(),edges:[number,number,number][]=[];
+  if(scalp)Object.assign(scalp,{from,tones:c.slice(),sculpted:normals.slice(),parts:pieces,hair,flesh,growth});
   for(const i of hair){
     const here=at(i,from),[near,d]=bare(here,THIN+.012);
     if(near<0)continue;
@@ -156,6 +180,7 @@ export function thinHair(p:number[],c:number[],wash:number[],faces:number[],ears
     // At its edge the shell has the colour and the slope of the skin with roots in it.
     const edge=1-step(along,UNDER,UNDER+.007),even=.5*(1-step(along,.004,THIN));
     edges.push([i,foot,.85*(1-step(along,.004,THIN))]);
+    growth[i]=step(along,.001,.006)*(1-step(along,.014,THIN));
     for(let k=0;k<3;k++){
       p[3*i+k]!+=lay*normals[3*foot+k]!;
       const tone=c[3*i+k]!+even*(mean[k]!-c[3*i+k]!);
@@ -170,6 +195,8 @@ export function thinHair(p:number[],c:number[],wash:number[],faces:number[],ears
     const reach=open.has(i)?Math.max(0,d-UNDER)*(1-.85*above[i]!)*(1+.45*uneven(here)):0;
     const share=DARK*Math.exp(-((reach/ROOTS)**2))*(1-ears[i]!);
     for(let k=0;k<3;k++)c[3*i+k]=rooted(c[3*i+k]!,k,share);
+    // Short hairs thin out over the bare skin, and stop where the shell above takes over.
+    if(grown?.has(open.has(i)?near:i))growth[i]=open.has(i)?share**1.6:1-step(bare(here,.012)[1],.004,.01);
   }
   const drawn=normalsOf(p,faces);
   for(const i of hair)for(let k=0;k<3;k++)normals[3*i+k]=drawn[3*i+k]!;

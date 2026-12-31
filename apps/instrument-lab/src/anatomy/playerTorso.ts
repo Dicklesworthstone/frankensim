@@ -2,7 +2,8 @@
 // illustrative. No head or fabric dynamics enter a contact force.
 import * as T from "three";
 import {Surface} from "../celloHands";
-import {thinHair} from "./hairline";
+import {thinHair,type Scalp} from "./hairline";
+import {shortHairs} from "./shortHairs";
 import {fold as ridge} from "./wornTrouser";
 import study from "../../../../data/anatomy/human/study-head.tsv?raw";
 
@@ -29,6 +30,9 @@ export type Seat={
   column?:[number,number];
   /** Let the hair begin flat and sparse on the skin. By default it ends in the thick lip of the sculpture. */
   hairline?:boolean;
+  /** Finish the head for a close view: colour both lips and, with `hairline`, draw single short hairs along the edge
+   *  of the hair, in the brows and on the eyelids. */
+  closeUp?:boolean;
   /** Lay the coat in the folds of a player who sits with both arms forward. By default it hangs almost smooth. */
   worn?:boolean;
 };
@@ -52,13 +56,30 @@ const WAIST=60;
 /** Sideways run of the collar at a height above the shoulders [mm]. */
 export const run=(z:number,lean=0)=>lean*Math.max(0,z-WAIST);
 
-function portrait(parent:T.Group,{jaw,crown,look,throat=-29,collar,hairline}:Seat,frame:T.Matrix4){
+const SKIN=new T.Color(0xcd967c),LIP=new T.Color(0xa9665a);
+/** Half the width of the mouth, and the heights of the upper and lower borders of the lips from the middle outwards, read
+ *  where the profile of the sculpture turns out of the skin around them [mm, in its own frame]. */
+const MOUTH=28,UPPER=[198.3,199.5,198.7,196.6,193.7,189.4],LOWER=[180.8,180.9,181.4,182.7,185.2,188.8];
+/** The scan has red paint under its lower lip only. Take that off, and colour both lips as far as their own borders. */
+function paintLips(color:T.Color,x:number,y:number,z:number){
+  const out=Math.abs(x)/MOUTH;
+  if(out>1.15||y>-100||z<174||z>206)return;
+  const paint=step(color.r/Math.max(1e-4,color.g),2.6,4.2);
+  // The sculpted shade in the parting of the lips stays.
+  const shade=lerp(Math.min(1,color.r/SKIN.r),.55+.45*step(189-z,.4,3.2),paint);
+  color.lerp(new T.Color().copy(SKIN),paint);
+  const k=Math.min(4.999,5*out),i=Math.floor(k),border=(h:number[])=>lerp(h[i]!,h[i+1]!,k-i);
+  const inside=step(border(UPPER)-z,-1,1.4)*step(z-border(LOWER),-1,1.4)*(1-step(out,.93,1.08));
+  color.lerp(LIP.clone().multiplyScalar(shade*(z>189?.92:1)),inside);
+}
+
+function portrait(parent:T.Group,{jaw,crown,look,throat=-29,collar,hairline,closeUp}:Seat,frame:T.Matrix4){
   // Local left, posterior, superior. Fit the jaw patch, then rotate
   // about that point rather than about the centre of the head.
   const up=crown.clone().normalize(),left=up.clone().cross(look).normalize();
   const back=up.clone().cross(left);
   const rows=study.trimEnd().split("\n");
-  const data=(i:number)=>rows[i]!.split("\t");
+  const cells:string[][]=[],data=(i:number)=>cells[i]??=rows[i]!.split("\t");
   const start=rows.findIndex(r=>r.startsWith("vertices\t"))+1;
   const end=start+Number(data(start-1)[1]);
   const p:number[]=[],c:number[]=[],faces:number[]=[],wash:number[]=[];
@@ -83,7 +104,9 @@ function portrait(parent:T.Group,{jaw,crown,look,throat=-29,collar,hairline}:Sea
       point.applyMatrix4(frame);
     }
     point.toArray(p,p.length);
-    color.setHex(parseInt(rgb!,16)).toArray(c,c.length);
+    color.setHex(parseInt(rgb!,16));
+    if(closeUp)paintLips(color,.1*Number(x),.1*Number(y),.1*Number(z));
+    color.toArray(c,c.length);
     // Trim the neutral cast where the neck opens to the muscle layer.
     // Keep the underside of the jaw over the chin rest.
     const ink=.19+.81*color.r;
@@ -130,7 +153,7 @@ function portrait(parent:T.Group,{jaw,crown,look,throat=-29,collar,hairline}:Sea
       point.applyMatrix4(frame).toArray(p,3*i);
     }
   }
-  let normals:number[]|undefined;
+  let normals:number[]|undefined,short:ReturnType<typeof shortHairs>|undefined;
   if(hairline){
     const ears:number[]=[],above:number[]=[];
     for(let i=start;i<end;i++){
@@ -138,9 +161,19 @@ function portrait(parent:T.Group,{jaw,crown,look,throat=-29,collar,hairline}:Sea
       ears.push(step(abs(x),lerp(70,76,up),lerp(74,79,up))*step(y,-56,-51)*(1-step(y,-13,-7))*step(z,203,208)*(1-step(z,266,271)));
       above.push(step(abs(x),62,68)*step(y,-66,-56)*(1-step(y,-4,8))*up);
     }
-    normals=thinHair(p,c,wash,faces,ears,above);
+    const scalp:Partial<Scalp>={};
+    normals=thinHair(p,c,wash,faces,ears,above,closeUp?scalp:undefined);
+    if(closeUp){
+      const brow=(i:number)=>Number(data(start+i)[2])>2700;
+      short=shortHairs(p,c,normals,faces,ears,scalp as Scalp,brow,up);
+    }
   }
   const face=surface(parent,"Portrait",p,c,faces,.59,normals);
+  if(short){
+    // A child of the face, so that it is hidden with it.
+    const hairs=surface(face as unknown as T.Group,"Short hairs",short.p,short.c,short.faces,.5,short.n);
+    hairs.castShadow=false;
+  }
   const head=new T.BufferGeometry();
   for(const key of ["position","normal"])head.setAttribute(key,face.geometry.getAttribute(key));
   head.setIndex(face.geometry.index);

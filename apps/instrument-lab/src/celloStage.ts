@@ -13,7 +13,7 @@ import { seatedHands, type Layer } from "./celloHands";
 import { behindPlayer, cellist, STAND, UPRIGHT } from "./celloSeat";
 import { alongGrain, plateVelocity, type PlateModes, type Air } from "./celloAcoustics";
 import { radiation, fieldMap, modalSkin, bridgePixels, bridgeVectors } from "./celloRadiation";
-import { bowModel, bridgeMap, plate, varnishes } from "./luthier";
+import { bowModel, breath, bridgeMap, plate, varnishes } from "./luthier";
 import { hallStage, roomStage, type Hall, type Room } from "./hallStage";
 import { fairPlate, meshedPlate } from "./meshedPlate";
 import { forcePlate, forceRibbon, type ForceSample } from "./forcePlate";
@@ -336,8 +336,8 @@ function fittings(parent:T.Group,materials:T.Material[]) {
   }
 }
 
-export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuffer) {
-  const [wood,figured] = varnishes();
+export async function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuffer) {
+  const [wood,figured] = await varnishes();
   const finish = (color: number, metalness = .06) => new T.MeshStandardMaterial({
     color, roughness: .4, metalness, side: T.DoubleSide,
   });
@@ -497,6 +497,7 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
     }
   }
   const shade = finish(0x1c0b08,0);
+  await breath();
   shade.roughness=.83;
   shade.map=wood.map;
   shade.normalMap=wood.normalMap;
@@ -590,6 +591,7 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
   }
   // The Prelude exports the four slots in shell coordinates. The
   // separate open-D experiment keeps its original unequal lengths.
+  await breath();
   const nuts: T.Vector3[] = [];
   // Each metal is drawn to its own thickness. The slots stay where they are.
   const gauges=stroke.spans.map(([,r])=>r);
@@ -1148,22 +1150,25 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   const {scene,cello,studio,polished,key}=celloStudio(stroke.material==="gold-14k-px0314");
   const space=stroke.room,room=space && ("platform" in space ? hallStage(space) : roomStage(space));
   if(room)scene.add(room);
-  const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,plateNodes,axes,temperature,edgeMarkers,strings,history,bowPlane,bowCentre}=makeCello(cello,stroke,stress);
+  await breath();
+  const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,plateNodes,axes,temperature,edgeMarkers,strings,history,bowPlane,bowCentre}=await makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
   // Whole sleeves run into the coat, and whole arms into the shoulder girdle.
   // Where the player's back would cover a close view, only the arms are
   // drawn. A faded sleeve is kept for the thumb behind the neck.
   const dressed=seatedHands(cello,undefined,{fullSleeve:true,softWeb:true,bentElbow:true},UPRIGHT),
     bare=seatedHands(cello,undefined,{softWeb:true});
+  await breath();
   const sitter=cellist(cello,-(stroke.room?.source[2]??STAND));
-  function musician(p:Posture|undefined,layer:Layer){
+  await breath();
+  function musician(p:Posture|undefined,layer:Layer,pixel:number){
     // Clothes would hide the hands from behind. Bones and tendons do not.
     // A picture that reaches up to the shoulders shows the whole player.
     const wide=lens==="player" ? playerView==="both" : framing==="full" || framing==="neck" || zoom<1;
     const covered=layer==="skin" && !wide && behindPlayer(camera.position,target);
     dressed(followThumb ? undefined : p,layer);
     bare(followThumb ? p : undefined,layer);
-    sitter(followThumb || covered ? undefined : p,layer);
+    sitter(followThumb || covered ? undefined : p,layer,pixel);
   }
   let playerLayer:Layer="skin", playerView="both", followThumb=false;
   let player:Posture|undefined;
@@ -1314,14 +1319,14 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   function preparePose(){
     pose();
     if(room)room.visible=(lens==="whole" || lens==="player") && camera.position.y>-(stroke.room!.source[2])+.02;
-    musician(lens==="whole" || lens==="player" ? player : undefined,lens==="player" ? playerLayer : "skin");
+    const pixel=height/Math.max(canvas.clientHeight,1);
+    musician(lens==="whole" || lens==="player" ? player : undefined,lens==="player" ? playerLayer : "skin",pixel);
     // Commit the readout and mesh from one probe, even when the audio
     // clock has delivered several samples during the last GPU frame.
     if(inspection)stressMap(heat,inspection,lens==="whole");
     if(inspection)plateField(inspection);
     if(heat)mark(lensCamera,canvas);
     const show=!layer.hidden && lens!=="air" && lens!=="player" && lens!=="modes" && !detail;
-    const pixel=height/Math.max(canvas.clientHeight,1);
     const signal=show ? inspection?.signal : undefined;
     temperature(camera,pixel,show && lens!=="power" ? inspection?.rise : undefined,inspection?.bridgeSide);
     edgeMarkers(camera,pixel,lens==="whole" && framing==="bow-detail" ? inspection?.edge : undefined);
@@ -1565,6 +1570,8 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     frameCello();
     distance(1);
   };
+  // The shaders compile beside the page, and the first picture finds them ready.
+  if(fast)await fast.compileAsync(scene,lensCamera);
   return {
     plateNodes,
     focusPlayer(view:string,layer:Layer,thumb:boolean){

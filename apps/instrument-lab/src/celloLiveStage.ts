@@ -8,6 +8,7 @@ import { seatedHands, type Layer } from "./celloHands";
 import { liveHands } from "./celloLiveHands";
 import { behindPlayer, cellist, UPRIGHT } from "./celloSeat";
 import { hallStage, type Hall } from "./hallStage";
+import { breath } from "./luthier";
 
 export type Assembly = {
   tuning:number[]; rate:number; modes:number; samples:number; scalePa:number; hair:number;
@@ -37,8 +38,9 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   const spans=strung(body.radii);
   const hall=hallStage(body.hall),floor=-body.hall.source[2];
   scene.add(hall);
+  await breath();
   const g=body.wires[1]!;
-  const model=makeCello(cello,{
+  const model=await makeCello(cello,{
     rate:body.rate,spans,ribbon:true,nut:order.map(i=>body.nut[i]!),
     bowDistance:.059,bowStation:spans[0]![2]-.059/spans[0]![0],
     weight:g.mass ? {string:1,distance:g.sleeve,mass:g.mass} : undefined,stand:-floor,
@@ -57,7 +59,9 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   // A faded sleeve is kept for the thumb behind the neck.
   const dressed=seatedHands(cello,undefined,{fullSleeve:true,softWeb:true,bentElbow:true},UPRIGHT),
     bare=seatedHands(cello,undefined,{softWeb:true});
+  await breath();
   const sitter=cellist(cello,floor);
+  await breath();
   const idle=Float32Array.from(body.idle);
   let pending:Float32Array|undefined=idle, gesture=mount(idle), pose=anatomy(gesture);
   let layer:Layer="skin", thumb=false;
@@ -106,6 +110,12 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
       }catch(error){recover(error);}
     });
   }
+  if(fast){
+    // The shaders compile beside the page, and the first picture finds them ready.
+    fast.shadowMap.enabled=true;
+    fast.shadowMap.type=T.PCFShadowMap;
+    await fast.compileAsync(scene,camera);
+  }
   await draw();
   async function draw(pass=0){
     const target=renderer;
@@ -153,7 +163,7 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
       const covered=mode==="skin" && lens!=="body" && span<.5 && behindPlayer(camera.position,orbit.target);
       dressed(thumb ? undefined : player,mode);
       bare(thumb ? player : undefined,mode);
-      sitter(thumb || covered ? undefined : player,mode);
+      sitter(thumb || covered ? undefined : player,mode,span/heightPx);
       model.strings(span/heightPx);
     }
     if("expose" in target){

@@ -13,9 +13,10 @@ import { anatomy } from "../src/celloAnatomy.ts";
 import { seatedHands } from "../src/celloHands.ts";
 import { forceRibbon, phaseWindow } from "../src/forcePlate.ts";
 import { varnishes } from "../src/luthier.ts";
-import { Group, Vector3, Triangle, Ray, Box3, Float32BufferAttribute, IcosahedronGeometry } from "three";
+import { BufferGeometry, Group, Vector3, Triangle, Ray, Box3, Float32BufferAttribute, IcosahedronGeometry, Mesh, MeshStandardMaterial } from "three";
 import { mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { thinHair } from "../src/anatomy/hairline.ts";
+import { keepWhole, shortHairs } from "../src/anatomy/shortHairs.ts";
 import { bridgePixels, bridgeVectors, fieldMap } from "../src/celloRadiation.ts";
 import { readAir, readModes, readPower, plateVelocity, pressureGrid, alongGrain, secondMoment, fftSize, spectrum, strongest } from "../src/celloAcoustics.ts";
 
@@ -25,8 +26,8 @@ const take = decodeStroke(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset 
 const performanceDir=process.env.CELLO_PERFORMANCE_DIR ??
   fileURLToPath(new URL("../src/cello-performance/",import.meta.url));
 
-test("Spruce and maple share the wear pattern but keep distinct pigment and relief",()=>{
-  const [front,back]=varnishes();
+test("Spruce and maple share the wear pattern but keep distinct pigment and relief",async()=>{
+  const [front,back]=await varnishes();
   assert.ok(front.roughnessMap && front.roughnessMap===back.roughnessMap);
   assert.equal(front.clearcoatRoughnessMap,back.roughnessMap);
   for(const field of ["map","normalMap"]){
@@ -591,8 +592,8 @@ test("G3. The cellist's neck stands in the shirt collar and no skin folds over a
   } finally { await server.close(); }
 });
 
-test("G3. Sculpted hair comes down to the scalp, its roots show in the skin and the skin stays closed",()=>{
-  // A bald ball with a cap of hair a centimetre thick, and an ear just under the edge of the cap.
+/** A bald ball with a cap of hair a centimetre thick, and an ear just under the edge of the cap. */
+function cappedBall(){
   const R=.09,EDGE=1.2,EAR=1.35;
   const ball=new IcosahedronGeometry(1,14);
   ball.deleteAttribute("normal");
@@ -611,7 +612,11 @@ test("G3. Sculpted hair comes down to the scalp, its roots show in the skin and 
     }
     faces.push(...t.map(i=>shell.get(i)));
   }
-  const hair=new Set(shell.values()),old=p.length/3,was=p.slice();
+  return {p,c,faces,ears,hair:new Set(shell.values()),R,EDGE,EAR};
+}
+
+test("G3. Sculpted hair comes down to the scalp, its roots show in the skin and the skin stays closed",()=>{
+  const {p,c,faces,ears,hair,R,EDGE}=cappedBall(),old=p.length/3,was=p.slice();
   const far=(i,a=p)=>Math.hypot(a[3*i],a[3*i+1],a[3*i+2]);
   // The steepest rise of the hair over the skin along any side.
   const steepest=()=>{
@@ -644,6 +649,75 @@ test("G3. Sculpted hair comes down to the scalp, its roots show in the skin and 
       else if(ears[i]===0&&down>0&&down<.002)assert.ok(green<.25,`bare skin at the edge of the hair: ${green}`);
       else if(down>.035)assert.ok(Math.abs(green-.6)<1e-6);
     }
+  }
+});
+
+test("G3. Short hairs root in the scalp along the edge of the hair, lie on the head and leave the ear free",()=>{
+  const zeros=n=>Array(n).fill(0),plain=cappedBall(),{p,c,faces,ears,hair,R,EDGE,EAR}=cappedBall(),old=p.length/3,scalp={};
+  const normals=thinHair(p,c,zeros(4*old),faces,ears,zeros(old),scalp);
+  // Asking for the scalp changes nothing of the head itself.
+  assert.deepEqual(thinHair(plain.p,plain.c,zeros(4*old),plain.faces,plain.ears,zeros(old)),normals);
+  assert.deepEqual([plain.p,plain.c,plain.faces],[p,c,faces]);
+  const before=[p,c,normals].map(a=>a.slice()),up=new Vector3(0,0,1);
+  const grow=()=>shortHairs(p,c,normals,faces,ears,scalp,()=>false,up),out=grow();
+  assert.deepEqual([p,c,normals],before,"with no brow and no lid the head stays as it was");
+  assert.deepEqual(grow(),out,"the same head grows the same hairs");
+  // The middle of each pair of points, hair by hair.
+  const going=new Set(),strands=[];
+  for(let k=0;k<out.faces.length;k+=6)going.add(out.faces[k+2]);
+  for(let i=0;i<out.p.length/3;i+=2){
+    const at=new Vector3(...[0,1,2].map(q=>.5*(out.p[3*i+q]+out.p[3*i+3+q])));
+    if(!going.has(i))strands.push([]);
+    strands.at(-1).push(at);
+  }
+  assert.ok(strands.length>2000&&out.p.every(Number.isFinite)&&out.n.every(Number.isFinite)&&out.c.every(q=>q>=0&&q<1));
+  const place=(side)=>new Vector3(side*Math.sin(EAR),0,Math.cos(EAR)),count={ear:0,other:0,edge:0,far:0};
+  let rise=0,whole=0;
+  for(const s of strands){
+    const root=s[0],away=root.length()-R,angle=Math.acos(root.z/root.length()),way=root.clone().normalize();
+    assert.ok(away>-.0004&&away<.0105,`a hair starts ${(1000*away).toFixed(2)} mm from the skin`);
+    if(way.distanceTo(place(1))<.14)count.ear++;
+    if(way.distanceTo(place(-1))<.14)count.other++;
+    if(Math.abs(R*(angle-EDGE))<.006)count.edge++;
+    if(R*(angle-EDGE)>.03)count.far++;
+    let long=0;
+    for(let j=0;j<s.length;j++){
+      // Over the ridge where the thinned hair meets the cap a hair passes a little above it.
+      const high=s[j].length()-R;
+      assert.ok(high>-.0004&&high<.0115,`a hair runs ${(1000*high).toFixed(2)} mm from the skin`);
+      if(j)long+=s[j].distanceTo(s[j-1]);
+    }
+    assert.ok(long<.026,`a hair is ${(1000*long).toFixed(1)} mm long`);
+    if(s.length>2){whole++;if(s.at(-1).z>root.z)rise++}
+  }
+  assert.ok(count.other>20&&count.ear===0,`${count.ear} hairs root on the ear and ${count.other} at the same place on the other side`);
+  assert.ok(count.edge>.3*strands.length&&count.far===0,`${count.edge} of ${strands.length} hairs root at the edge, ${count.far} far below it`);
+  assert.ok(rise>.97*whole,`${whole-rise} of ${whole} hairs lie away from the tied hair`);
+});
+
+test("G3. A hair finer than half a pixel is drawn that wide and as much fainter, and comes back as it was",()=>{
+  // Two hairs of one piece each, the second half as wide at its end.
+  const own=[0,0,0,.00027,0,0, 0,.01,0,.00027,.01,0, .1,.2,.3,.1,.20027,.3, .11,.2,.3,.11,.200135,.3];
+  const mesh=new Mesh(new BufferGeometry().setAttribute("position",new Float32BufferAttribute(own,3)),new MeshStandardMaterial());
+  const at=mesh.geometry.getAttribute("position"),first=Array.from(at.array),shown=keepWhole(mesh);
+  const pairs=a=>Array.from({length:a.length/6},(_,i)=>{
+    const p=new Vector3().fromArray(a,6*i),q=new Vector3().fromArray(a,6*i+3);
+    return {wide:p.distanceTo(q),middle:p.lerp(q,.5)};
+  });
+  const was=pairs(first);
+  for(const least of [.0003,.0011,.004,.0008]){
+    shown(least);
+    const now=pairs(at.array);
+    assert.ok(now[0].wide>=least&&now[0].wide<1.21*least,`${now[0].wide} m for ${least} m`);
+    now.forEach((q,i)=>{
+      assert.ok(Math.abs(q.wide*mesh.material.opacity/was[i].wide-1)<1e-3,"a hair covers more or less than before");
+      assert.ok(q.middle.distanceTo(was[i].middle)<1e-7,"a hair moved");
+    });
+  }
+  for(const near of [.0001,0]){
+    shown(near);
+    assert.deepEqual(Array.from(at.array),first);
+    assert.equal(mesh.material.opacity,1);
   }
 });
 

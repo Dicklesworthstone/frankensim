@@ -29,10 +29,10 @@ const views=[
   {name:"twitter-image",height:600,az:-.310,el:-.673,roll:.432,span:.349,cx:317,cy:310},
 ];
 
-// Expose the private stage builders only in the in-memory bundle. Use the
-// player's actual raw shell imports, geometry, fittings, finishes and decoders.
+// Use the player's actual raw shell imports, geometry, fittings, finishes and
+// decoders.
 async function portrait(){
-  const stage=resolve(root,"src/celloStage.ts"), entry=resolve(root,"src/share-portrait.mjs");
+  const entry=resolve(root,"src/share-portrait.mjs");
   const bundle=await build({
     root,configFile:false,publicDir:false,logLevel:"error",
     build:{write:false,minify:false,target:"esnext",rolldownOptions:{input:entry,output:{codeSplitting:false}}},
@@ -47,8 +47,7 @@ async function portrait(){
         import * as GPU from "three/webgpu";
         import {createWebGPURendererClass} from "../../../../franken_threed/tools/ingest/three_renderer.mjs";
         window.portrait=(${shoot});
-      `;},
-      transform(code,id){if(id===stage)return code+"\nexport {makeCello,studioLights};";}
+      `;}
     }]
   });
 
@@ -90,7 +89,7 @@ async function shoot({views,time}){
   const rays=air.rays.map(row=>Array.from(row.subarray(first,first+70)));
 
   const scene=new T.Scene(),body=new T.Group();
-  const cello=makeCello(body,take,await read("/stress"));
+  const cello=await makeCello(body,take,await read("/stress"));
   cello.perform(frame);
   cello.stick.position.x=take.position(sample)+frame.bowOffset;
   scene.environment=studioLights(false);
