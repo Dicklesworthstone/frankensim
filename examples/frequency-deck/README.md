@@ -37,8 +37,9 @@ pair and 6497.384 Hz for stretching, within 1e-6 of this command. Its other five
 higher: by 1.7e-5 to 4.1e-5 for the second pair and twisting, and by 1.3e-4 and 1.9e-4 for the
 third pair (6647.216 and 6673.950 Hz). Its static answer for the same bar agrees
 ([`examples/static-deck`](../static-deck/README.md)), so the two programs build the same
-stiffness, and the difference is likely in how each integrates the mass of a C3D10 element. That
-was not checked (2026-12-31).
+stiffness. The difference is in the mass: this command integrates each element's consistent mass
+exactly, and the same numpy solve with the four-point rule of a tetrahedron in its place gives
+CalculiX's eight frequencies within 1.7e-7 (2026-12-31).
 
 `cantilever.bdf` is the same bar as a Nastran `SOL 103` deck in small field, its root held by
 `SPC1`. The case control's `METHOD = 10` selects `EIGRL,10,,,8`, the eight lowest modes, and
