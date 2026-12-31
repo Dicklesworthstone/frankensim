@@ -209,7 +209,10 @@ export class CelloKeys {
 
   // One decoder per port. Do not let a disconnect or an All Sound Off
   // leave a pedal-held key behind or cancel a key on another device.
-  input(id:string, device:string, ready:()=>boolean, show:(text:string)=>void) {
+  // `stroke` takes the keys of the octave below the lowest string, which
+  // plays nothing, and names the bow stroke that key has chosen.
+  input(id:string, device:string, ready:()=>boolean, show:(text:string)=>void,
+      stroke?:(key:number)=>string|undefined) {
     const prefix = "m/"+encodeURIComponent(id)+"/";
     const channels = Array.from({length:16},rest);
     let poly = false;
@@ -219,6 +222,12 @@ export class CelloKeys {
       switch (g.kind) {
         case "press": {
           port.keyboard = true;
+          const key = g.note-this.tuning[0]!+12;
+          const chosen = key>=0 && key<12 ? stroke?.(key) : undefined;
+          if (chosen) {
+            show(device+" · Ch "+(g.channel+1)+" · "+chosen);
+            break;
+          }
           const ok = this.add(token,g.note,g.velocity,false,undefined,
             {port,channel:g.channel,captured:new Set()});
           show(device+" · Ch "+(g.channel+1)+(ok ? "" : " · "+g.note+" outside this tuning"));

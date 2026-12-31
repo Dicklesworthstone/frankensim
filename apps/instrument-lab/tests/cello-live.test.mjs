@@ -60,6 +60,30 @@ test("G0 An ordinary keyboard on channel 2 slides a finger by two semitones",()=
   assert.equal(send(0xe1,0,0).voices[0].stop,0)
 })
 
+test("G0 The keys below the lowest string choose the stroke of the next note and play nothing",()=>{
+  const sent=[],said=[],hold={...bow}
+  const keys=new CelloKeys([36,43,50,57],hold,r=>sent.push(r))
+  const names=["auto","detache","martele","staccato","portato","spiccato","tremolo","pizzicato"]
+  const port=keys.input("keys","Keys",()=>true,text=>said.push(text),key=>{
+    if(names[key])hold.articulation=names[key]
+    return names[key]
+  })
+  const send=(...bytes)=>{port.accept(decodeMidiExpression(bytes),0);return sent.at(-1).voices.map(v=>[v.stop,v.articulation])}
+  assert.deepEqual(send(0x91,50,90),[[0,"auto"]])
+  assert.deepEqual(send(0x91,31,90),[[0,"auto"]],"the held note keeps the stroke it was struck with")
+  assert.equal(said.at(-1),"Keys · Ch 2 · pizzicato")
+  assert.deepEqual(send(0x81,31,64),[[0,"auto"]])
+  assert.deepEqual(send(0x91,52,90),[[2,"pizzicato"]])
+  assert.deepEqual(send(0x91,29,90),[[2,"pizzicato"]])
+  assert.deepEqual(send(0x91,53,90),[[3,"spiccato"]])
+  // The octave has twelve keys, the page eight strokes. The rest are only out of reach.
+  send(0x91,32,90)
+  assert.match(said.at(-1),/32 outside this tuning/)
+  send(0x91,23,90)
+  assert.match(said.at(-1),/23 outside this tuning/)
+  assert.equal(hold.articulation,"spiccato")
+})
+
 test("G3 Stop releases the pedal but keeps a connected device's zone and bend range",()=>{
   const {input,keys,last}=keyboard(),{send}=input("mpe")
   send(0xb0,101,0);send(0xb0,100,6);send(0xb0,6,1)

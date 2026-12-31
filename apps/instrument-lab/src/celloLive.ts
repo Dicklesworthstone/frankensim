@@ -244,6 +244,11 @@ board.oncontextmenu=e=>e.preventDefault();
 window.addEventListener("keydown",e=>{
   if(e.key==="Escape"){release();return;}
   if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;
+  if(e.key===","||e.key==="."){
+    const at=strokes.findIndex(b=>b.dataset.stroke===bow.articulation);
+    if(!e.repeat)strokeKey((at+(e.key==="." ? 1 : strokes.length-1))%strokes.length);
+    return;
+  }
   const code=e.code||e.key;
   const b=e.target instanceof HTMLButtonElement && board.contains(e.target) &&
       ["Enter","NumpadEnter","Space"].includes(code) ? e.target : undefined;
@@ -292,6 +297,21 @@ choose("stroke",mode=>{
   $("stroke-hint").textContent=document.querySelector<HTMLButtonElement>("[data-stroke='"+mode+"']")!.title;
   if(phrase)player?.adjust(bow);
 });
+// The keys below the lowest string choose a stroke, as the keyboards of
+// sampled instruments do, in the order of the buttons.
+const strokes=[...document.querySelectorAll<HTMLButtonElement>("[data-stroke]")];
+const strokeKeys=strokes.map((b,i)=>{
+  const key=document.createElement("kbd");
+  key.textContent=note(tuning[0]!-12+i);
+  key.hidden=true;
+  b.append(key);
+  return key;
+});
+function strokeKey(i:number){
+  const b=strokes[i];
+  b?.click();
+  return b?.firstChild!.textContent!;
+}
 choose("view",name=>{
   view=name;
   thumb=false;
@@ -341,6 +361,7 @@ function report(text:string,fail=false){
   if(fail){midi?.dispose();midi=undefined;}
   pressed(connectButton,!!midi);
   connectButton.textContent=midi ? "Disconnect MIDI" : "Connect MIDI";
+  for(const key of strokeKeys)key.hidden=!midi;
 }
 function disconnect(){
   permissionCheck++;
@@ -350,7 +371,7 @@ function disconnect(){
 }
 function listen(){
   permissionCheck++;
-  midi=listenToMidi((id,name)=>keys.input(id,name,playing,report),report);
+  midi=listenToMidi((id,name)=>keys.input(id,name,playing,report,strokeKey),report);
   pressed(connectButton,true);
   connectButton.textContent="Disconnect MIDI";
 }

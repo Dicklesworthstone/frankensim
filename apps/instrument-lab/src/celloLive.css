@@ -52,6 +52,8 @@ button:focus-visible,summary:focus-visible,input:focus-visible,canvas:focus-visi
 .tabs [aria-pressed=true] { color:var(--text); background:#36403e }
 .tabs [data-kind=gold][aria-pressed=true] { color:#ffe8a4; background:#53432a }
 .strokes button { flex:1; padding:0 4px; min-height:33px }
+.strokes kbd { display:block; font:10px var(--mono); opacity:.69 }
+.strokes kbd[hidden] { display:none }
 .strokes [aria-pressed=true] { color:var(--mint); background:#1c3d35 }
 #stroke-hint { margin-top:-8px; color:var(--hint); font-size:12px }
 .views,.layers { position:absolute; top:13px; left:13px }
