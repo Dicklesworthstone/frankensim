@@ -253,6 +253,16 @@ physics is right: the package says which errors were measured and which were not
 | curiosity | `frankensim run examples/assemblies/drum_strike.fsim` |
 | a car's wheel on a bump | `frankensim run examples/system/quarter_car.json` |
 
+Do you have a deck for Abaqus, CalculiX or Nastran already, from FreeCAD or PrePoMax for example? It runs as it is:
+
+```sh
+frankensim run examples/static-deck/cantilever.inp
+```
+
+The answer gives the displacements, stresses and support forces on the deck's own elements. Decks for steady temperatures,
+for both together and for natural frequencies work the same way. A card that the program cannot follow is refused by its
+name, and a card without effect on the answer is listed.
+
 Each `new` file is run like the first one. `frankensim help` shows the main commands, and `frankensim help all` shows every
 command with an example. The examples work in this folder.
 

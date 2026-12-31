@@ -1767,19 +1767,9 @@ impl<S: SealedEmission> LedgeredSolveDriver<S> {
                 let prefix = &trimmed[..trimmed.len() - 1];
                 out.stdout = format!("{prefix},\"ledger\":{ledger_json}}}\n");
             } else {
-                let _ = writeln!(
-                    out.stderr,
-                    "ledger_run_id={}\nledger_package_root={}\nledger_merkle_dag_identity={}\nproducer={}\nresult_blake3={}\nartifact_graph_claim_id={}\nartifact_graph_evidence_id={}\nartifact_graph_policy_id={}\nartifact_graph_trace_id={}",
-                    sealed.run_id,
-                    sealed.package_root.to_hex(),
-                    merkle.digest.to_hex(),
-                    Producer::current().json(),
-                    merkle.witness_root.to_hex(),
-                    graph.claim_id,
-                    graph.evidence_id,
-                    graph.policy_id,
-                    graph.trace_id,
-                );
+                // The name is what `explain`, `report` and `package` take. The other identities
+                // are in the JSON; before the answer they are eight lines nobody reads.
+                let _ = writeln!(out.stderr, "ledger_run_id={}", sealed.run_id);
             }
         }
         out
@@ -1961,6 +1951,17 @@ mod typestate_driver_tests {
             stderr: String::new(),
         });
         assert_eq!(out1.stdout, out2.stdout);
+        // A reader of text gets the answer and one line more, the name of the run.
+        let text = drive_physics_verb("moist-air", &ok_args, OutputMode::Text, |_| CommandOutput {
+            exit_code: exit::SUCCESS,
+            stdout: String::from("wet bulb 292.41 K\n"),
+            stderr: String::new(),
+        });
+        assert_eq!(text.stdout, "wet bulb 292.41 K\n");
+        let [name] = text.stderr.lines().collect::<Vec<_>>()[..] else {
+            panic!("one line, not {}", text.stderr)
+        };
+        assert!(name.starts_with("ledger_run_id=verb-moist-air-"), "{name}");
 
         // 5. Ephemeral no-claim opt-out leaves stdout 100% unmodified when --ledger is absent!
         let plain_out = drive_physics_verb(
