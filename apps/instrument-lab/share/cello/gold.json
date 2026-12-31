@@ -23,7 +23,7 @@
     },
     {
       "at": "The bridge is drawn from the mesh that was solved, 11 mm thick at the feet and 2.5 mm at the strings.",
-      "say": "The bridge is drawn from the mesh that was solved, an even 4.4 mm thick."
+      "say": "The bridge is drawn from the mesh that was solved, an even 4.4 mm thick. The steps along its traced outline are smoothed by up to half a millimetre."
     },
     {
       "at": "5,180 triangular elements",

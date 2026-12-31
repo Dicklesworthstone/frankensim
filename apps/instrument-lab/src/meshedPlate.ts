@@ -25,6 +25,94 @@ export function outlineOf(faces:number[]) {
   return loops;
 }
 
+// The outline of a part that was read off a raster climbs in steps. Draw the
+// smoothest outline that stays within a given distance of the solved one.
+// Inner nodes and held ones do not move. A triangle at the edge is cut into
+// a fan along the new outline. Each point lies between two solved nodes, so
+// whatever is known at the nodes can be drawn on the finer edge as well.
+export function fairPlate(points:T.Vector3[],faces:number[],
+  {within,spacing,held=new Set<number>()}:{within:number;spacing:number;held?:Set<number>}) {
+  const between=points.map((_,k):[a:number,b:number,share:number]=>[k,k,0]);
+  const drawn=points.map(p=>p.clone()), cut=[...faces];
+  const element=Array.from({length:faces.length/3},(_,i)=>i);
+  const owner=new Map<string,number>();
+  const own=(i:number)=>{
+    for(let j=0;j<3;j++)owner.set(cut[3*i+j]!+","+cut[3*i+(j+1)%3]!,i);
+  };
+  element.forEach(i=>own(i));
+  for(const loop of outlineOf(faces)){
+    const line:number[]=[];
+    loop.forEach((a,k)=>{
+      const b=loop[(k+1)%loop.length]!, from=points[a]!, to=points[b]!;
+      const parts=held.has(a) && held.has(b) ? 1 : Math.max(1,Math.ceil(from.distanceTo(to)/spacing));
+      const chain=[a];
+      for(let j=1;j<parts;j++){
+        chain.push(drawn.length);
+        between.push([a,b,j/parts]);
+        drawn.push(from.clone().lerp(to,j/parts));
+      }
+      line.push(...chain);
+      if(parts===1)return;
+      chain.push(b);
+      const first=owner.get(a+","+b)!;
+      const c=cut.slice(3*first,3*first+3).find(i=>i!==a && i!==b)!;
+      for(let j=0;j<parts;j++){
+        const i=j ? element.length : first;
+        if(j)element.push(element[first]!);
+        cut.splice(3*i,3,chain[j]!,chain[j+1]!,c);
+        own(i);
+      }
+    });
+    if(within<=0)continue;
+    // Descend the bending energy of the line. After every step bring each
+    // point back to within the distance allowed.
+    const n=line.length, x0=line.map(k=>drawn[k]!.x), z0=line.map(k=>drawn[k]!.z), x=[...x0], z=[...z0];
+    const bend=(v:number[])=>v.map((_,i)=>v[(i+n-1)%n]!+v[(i+1)%n]!-2*v[i]!);
+    for(let step=0;step<300;step++){
+      const bx=bend(bend(x)), bz=bend(bend(z));
+      for(let i=0;i<n;i++){
+        if(held.has(line[i]!))continue;
+        const dx=x[i]!-.06*bx[i]!-x0[i]!, dz=z[i]!-.06*bz[i]!-z0[i]!;
+        const back=Math.min(1,within/(Math.hypot(dx,dz)||1));
+        x[i]=x0[i]!+back*dx;
+        z[i]=z0[i]!+back*dz;
+      }
+    }
+    line.forEach((k,i)=>{drawn[k]!.x=x[i]!;drawn[k]!.z=z[i]!;});
+  }
+  // Where a step was cut off, its triangle now folds over the next one.
+  // Exchange the edge the two share for the other diagonal, as long as that
+  // unfolds a definite area: on a mere difference in rounding two triangles
+  // could change places for ever. The ground belongs to the triangle below.
+  const step=1e-6*within**2;
+  const twice=(p:T.Vector3[],a:number,b:number,c:number)=>
+    (p[b]!.x-p[a]!.x)*(p[c]!.z-p[a]!.z)-(p[b]!.z-p[a]!.z)*(p[c]!.x-p[a]!.x);
+  const way=Math.sign(twice(points,faces[0]!,faces[1]!,faces[2]!));
+  const area=(a:number,b:number,c:number)=>way*twice(drawn,a,b,c);
+  const fold=(a:number,b:number,c:number)=>Math.max(0,-area(a,b,c));
+  for(let folded=within>0;folded;){
+    folded=false;
+    for(const i of element.keys())for(let j=0;j<3;j++){
+      const [a,b,c]=[0,1,2].map(k=>cut[3*i+(j+k)%3]!) as [number,number,number];
+      if(area(a,b,c)>0)break;
+      const other=owner.get(b+","+a);
+      if(other===undefined)continue;
+      const d=cut.slice(3*other,3*other+3).find(k=>k!==a && k!==b)!;
+      if(fold(a,d,c)+fold(d,b,c)>fold(a,b,c)+fold(b,a,d)-step)continue;
+      cut.splice(3*i,3,a,d,c);
+      cut.splice(3*other,3,d,b,c);
+      element[i]=element[other]!;
+      owner.delete(a+","+b);
+      owner.delete(b+","+a);
+      own(i);
+      own(other);
+      folded=true;
+      break;
+    }
+  }
+  return {points:drawn,faces:cut,element,between};
+}
+
 export function meshedPlate(points:T.Vector3[],faces:number[],thickness:(node:number)=>number,
   {round=.0005,steps=4,texture=(x:number,depth:number,z:number):[number,number]=>[x+.4*depth,z+.4*depth]}={}) {
   const n=points.length, position:number[]=[], uv:number[]=[], index:number[]=[];

@@ -15,7 +15,7 @@ import { alongGrain, plateVelocity, type PlateModes, type Air } from "./celloAco
 import { radiation, fieldMap, modalSkin, bridgePixels, bridgeVectors } from "./celloRadiation";
 import { bowModel, bridgeMap, plate, varnishes } from "./luthier";
 import { hallStage, roomStage, type Hall, type Room } from "./hallStage";
-import { meshedPlate } from "./meshedPlate";
+import { fairPlate, meshedPlate } from "./meshedPlate";
 import { forcePlate, forceRibbon, type ForceSample } from "./forcePlate";
 export type Inspection = {
   gesture?:Gesture;
@@ -351,17 +351,34 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
   parent.add(front);
   const components = parts();
   const bridge = components.find(p => p.name === "bridge")!;
+  // The bridge stands on the top along these nodes of its mesh.
+  const rows=shell.split("\n");
+  const soles=rows.flatMap((row,i)=>row.startsWith("tie\t") && row.split("\t")[2]==="bridge"
+    ? [rows[i+2]!.split(/\s+/).slice(1).map(Number)] : []);
+  // Each string bears on the node nearest to its measured notch.
+  const seats=assembly.split("\n").filter(row => row.startsWith("bridge ")).map(row => {
+    const [,x,y] = row.split(/\s+/).map(Number);
+    const d = (k:number) => (bridge.vertices[k]!.x-x!)**2 + (bridge.vertices[k]!.z+y!)**2;
+    return bridge.vertices.reduce((best,_,k) => d(k) < d(best) ? k : best, 0);
+  });
+  // The recital's bridge was traced as a curve. The older one was read off
+  // a raster, and its outline climbs in steps of .75 mm that nobody carved.
+  // The soles and the notches stay: forces are read along the strings there.
+  const {points:cutout,faces:facets,element,between}=fairPlate(bridge.vertices,bridge.faces,
+    bridge.taper ? {within:0,spacing:Infinity} : {within:.00055,spacing:.001,held:new Set([...soles.flat(),...seats])});
+  const drawnBridge:Part={...bridge,vertices:cutout,faces:facets,
+    taper:bridge.taper && between.map(([a,b,t])=>(1-t)*bridge.taper![a]!+t*bridge.taper![b]!)};
   const nodeIds:number[]=[];
-  const bridgeMesh=mesh(parent,surface(bridge,nodeIds),maple);
+  const bridgeMesh=mesh(parent,surface(drawnBridge,nodeIds),maple);
   const positions=bridgeMesh.geometry.getAttribute("position") as T.BufferAttribute;
   positions.setUsage(T.DynamicDrawUsage);
   const flex=document.getElementById("flex")!;
   const vectors=document.getElementById("motion-vectors")!;
-  const movement=bridgeVectors(bridgeMesh,bridge.vertices,thicknessAt(bridge));
+  const movement=bridgeVectors(bridgeMesh,cutout.slice(0,bridge.vertices.length),thicknessAt(bridge));
   const tailAssembly=new T.Group();
   parent.add(tailAssembly);
   const deflection=document.getElementById("deflection")!;
-  const count=bridge.faces.length/3;
+  const count=bridge.faces.length/3, skin=facets.length/3;
   const width=stroke.ribbon ? 8 : 4;
   const basis=new Float32Array(width*count);
   const displacement=new Float64Array(bridge.vertices.length*2);
@@ -372,7 +389,7 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
   const thumbnail=document.querySelector<HTMLCanvasElement>("#bridge-preview canvas");
   const ctx=thumbnail?.getContext("2d");
   const section=thumbnail && ctx?.createImageData(thumbnail.width,thumbnail.height);
-  const sampleSection=thumbnail && bridgePixels(bridge.vertices,bridge.faces,thumbnail.width,thumbnail.height);
+  const sampleSection=thumbnail && bridgePixels(cutout,facets,thumbnail.width,thumbnail.height);
   const miniature=document.getElementById("bridge-reading")!;
   const heat=new T.MeshBasicMaterial({side:T.DoubleSide,map:signed,toneMapped:false});
   const uv=bridgeMesh.geometry.getAttribute("uv") as T.BufferAttribute;
@@ -390,6 +407,9 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
   const triangle=document.getElementById("triangle")!;
   const localStress=document.getElementById("local-stress")!;
   const probeKind=document.getElementById("probe-kind")!;
+  // Where each node is drawn on the front skin. The back winds the other way.
+  const seat=new Int32Array(cutout.length);
+  facets.forEach((node,i)=>{seat[node]=i;});
   let pinned:number|undefined,peakIndex=0;
   function pick(camera:T.PerspectiveCamera,point:T.Vector2){
     // The two skins have opposite winding but the same element order.
@@ -397,15 +417,16 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
     const ray=new T.Raycaster();
     ray.setFromCamera(point,camera);
     const face=ray.intersectObject(bridgeMesh,false)[0]?.faceIndex;
-    const next=face!=null && face<2*count ? face%count : undefined;
+    const next=face!=null && face<2*skin ? element[face%skin] : undefined;
     pinned=next===pinned ? undefined : next;
   }
   function mark(camera:T.PerspectiveCamera,canvas:HTMLCanvasElement){
     const i=pinned ?? peakIndex;
-    const side=camera.position.y<bridge.vertices[0]!.y ? count : 0;
+    const back=camera.position.y<bridge.vertices[0]!.y;
     const corners=[];
     for(let k=0;k<3;k++){
-      const p=new T.Vector3().fromBufferAttribute(positions,3*(i+side)+k).project(camera);
+      const j=seat[bridge.faces[3*i+k]!]!;
+      const p=new T.Vector3().fromBufferAttribute(positions,back ? 3*skin+j+2-2*(j%3) : j).project(camera);
       corners.push([(1+p.x)*canvas.clientWidth/2,(1-p.y)*canvas.clientHeight/2].join(","));
     }
     triangle.setAttribute("points",corners.join(" "));
@@ -435,9 +456,9 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
       ? Math.min(4000,Math.floor(.005/maximum)) : 0;
     movement(active && vectors.getAttribute("aria-pressed")==="true",displacement,scale,maximum);
     for(let i=0;i<nodeIds.length;i++){
-      const node=nodeIds[i]!,rest=bridge.vertices[node]!;
-      positions.setX(i,rest.x+scale*displacement[2*node]!);
-      positions.setZ(i,rest.z-scale*displacement[2*node+1]!);
+      const node=nodeIds[i]!,rest=cutout[node]!,[a,b,t]=between[node]!;
+      positions.setX(i,rest.x+scale*((1-t)*displacement[2*a]!+t*displacement[2*b]!));
+      positions.setZ(i,rest.z-scale*((1-t)*displacement[2*a+1]!+t*displacement[2*b+1]!));
     }
     positions.needsUpdate=true;
     bridgeMesh.geometry.computeBoundingSphere();
@@ -458,14 +479,15 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
     // Area-weighted recovery for the contour view only. Peak and raw
     // elements always come from the original element stresses. The back
     // triangle has opposite winding. No stresses are solved on the walls.
-    for(let i=0;i<count;i++)for(let j=0;j<3;j++){
-      const node=bridge.faces[3*i+j]!;
-      const pa=raw ? stressPa[i]! : nodal[node]!/weights[node]!;
+    for(let i=0;i<nodal.length;i++)nodal[i]!/=weights[i]!;
+    for(let i=0;i<skin;i++)for(let j=0;j<3;j++){
+      const [a,b,t]=between[facets[3*i+j]!]!;
+      const pa=raw ? stressPa[element[i]!]! : (1-t)*nodal[a]!+t*nodal[b]!;
       const u=rms ? pa/1e6 : .5+pa/2e6;
       uv.setXY(i*3+j,u,.5);
-      uv.setXY((i+count)*3+2-j,u,.5);
+      uv.setXY((i+skin)*3+2-j,u,.5);
     }
-    for(let i=6*count;i<uv.count;i++)uv.setXY(i,rms?0:.5,.5);
+    for(let i=6*skin;i<uv.count;i++)uv.setXY(i,rms?0:.5,.5);
     uv.needsUpdate=true;
     value.textContent="Peak "+(peak/1000).toFixed(1)+" kPa";
     if(preview && ctx && section && sampleSection){
@@ -535,23 +557,13 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
       }
     }
   }
-  const rows=shell.split("\n");
-  const feet:T.Vector3[]=[];
-  for (let i=0;i<rows.length;i++) {
-    if (!rows[i]!.startsWith("tie\t") || rows[i]!.split("\t")[2]!=="bridge") continue;
-    const nodes=rows[i+2]!.split(/\s+/).slice(1).map(Number);
-    feet.push(nodes.reduce((p,k)=>p.add(bridge.vertices[k]!),v(0,0,0)).divideScalar(nodes.length));
-  }
-  feet.sort((a,b)=>a.x-b.x);
-  const notches = assembly.split("\n").filter(row => row.startsWith("bridge ")).map(row => {
-    const [,x,y] = row.split(/\s+/).map(Number);
-    const d = (pt: T.Vector3) => (pt.x-x!)**2 + (pt.z+y!)**2;
-    return bridge.vertices.reduce((best, pt) => d(pt) < d(best) ? pt : best);
-  });
+  const feet=soles.map(nodes=>nodes.reduce((p,k)=>p.add(bridge.vertices[k]!),v(0,0,0))
+    .divideScalar(nodes.length)).sort((a,b)=>a.x-b.x);
+  const notches=seats.map(k=>cutout[k]!);
 
-  // The maple is the solved mesh, with its own thickness at every node
+  // The maple is drawn from the solved mesh, with its thickness at every node
   // and a softened edge. The stress map colours the same triangles.
-  const carving=mesh(parent,meshedPlate(bridge.vertices,bridge.faces,thicknessAt(bridge),
+  const carving=mesh(parent,meshedPlate(cutout,facets,thicknessAt(drawnBridge),
     {round:.0004,texture:(x,depth,z)=>[.5+(x+.48*depth)/.112,(z+.52*depth)/.13]}),
     new T.MeshStandardMaterial({map:bridgeMap(),roughness:.62}));
   bridgeMesh.visible=false;
