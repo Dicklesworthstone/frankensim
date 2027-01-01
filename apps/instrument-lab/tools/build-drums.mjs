@@ -2,6 +2,7 @@
 // KIT_ENGINE holds engine.js and engine_bg.wasm from one build of crates/fs-surface-live, or is "-" for a page of
 // performances without live playing. TAKES holds one folder per performance, as tools/pack_drums.py writes them.
 // A performance without a folder is left off the page. Set TAKES to "-" for just the live instruments.
+import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {constants,copyFileSync,existsSync,mkdirSync,readdirSync,readFileSync,writeFileSync} from "node:fs";
 import {dirname,join,resolve} from "node:path";
@@ -51,8 +52,10 @@ function place(file,put){
   mkdirSync(dirname(dest),{recursive:true});put(dest);
 }
 const emit=(file,data)=>place(file,dest=>writeFileSync(dest,data,{flag:"wx"}));
-// The takes are 100 MB. On a disk that can share blocks between files, a build adds nothing for them.
-const share=(file,from)=>place(file,dest=>copyFileSync(from,dest,constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE));
+// The takes are 100 MB. On a disk that can share blocks between files, a build adds nothing for them. Node 26 cannot
+// ask macOS for that (COPYFILE_FICLONE_FORCE: ENOSYS) and writes a full copy; `cp -c` can.
+const share=(file,from)=>place(file,dest=>process.platform==="darwin"?execFileSync("/bin/cp",["-c",from,dest]):
+  copyFileSync(from,dest,constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE));
 emit(".assetsignore","**/._*\n**/.DS_Store\n._*\n.DS_Store\n/cards.json\n");
 const version=playable?key(live):"none",solved="takes/"+key(packed)+"/";
 for(const [file,bytes] of live)emit(`drums/live/${version}/${file}`,bytes);
