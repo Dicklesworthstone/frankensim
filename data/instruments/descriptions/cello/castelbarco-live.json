@@ -20,9 +20,9 @@
     "station_m": 0.059
   },
   "pluck": {
-    "assumption": "A bent index finger that pulls the string back toward the palm while the other fingers keep the bow. Its links, from the knuckle, slope down by 20, 54 and 74 degrees, and it lies 35 degrees from the string's direction. Its bones are those of the drawn hand, its pad, friction and tissue those of the shared hand in data/anatomy/human/hand.json. The place is 150 mm from the bridge, near the end of the fingerboard. All of these are player choices. The string leaves the pad by itself.",
+    "assumption": "A bent index finger that pulls the string back toward the palm while the other fingers keep the bow. Its links, from the knuckle, slope down by 20, 54 and 74 degrees, and it lies 35 degrees from the string's direction. Its bones are those of the drawn hand, its pad, friction and tissue those of the shared hand in data/anatomy/human/hand.json. The place is 120 mm from the bridge, a little inside the end of the fingerboard. All of these are player choices. The string leaves the pad by itself.",
     "check": "The same finger let go of all four strings, open and stopped, at seven angles, from square across the string on either side to straight along it, and at four strengths. The string was pulled aside by 0.34 to 4.8 mm with 0.5 to 5.7 N.",
-    "place_m": 0.150, "links_rad": [-0.35, -0.95, -1.3], "azimuth_rad": -0.606, "tone": 1.2
+    "place_m": 0.120, "links_rad": [-0.35, -0.95, -1.3], "azimuth_rad": -0.606, "tone": 1.2
   },
   "midi": {
     "calibration": "All mappings below are uncalibrated player requests. No controller modifies receiver samples.",
@@ -42,7 +42,7 @@
     "combination": "One bow averages simultaneous draw, station and vibrato requests. Each string retains its own relative load, bounded between 0.5 and 1.5."
   },
   "return": {
-    "assumption": "The fundamental of an open string of the wooden cello loses what it was measured to lose, in all, on three played cellos (Percival 2013, `mounted-string-loss.tsv`, geometric mean), plus the recital finger loss at a stop. Partials above it lose what the string card's two loss factors take on the way from the bridge to the stop and back. Those factors stand for a string that keeps the losses of its material and whose two ends rub as they rock in their notches: one friction per string, fitted to the same measurements, and the pair of factors nearest to that curve up to 7.5 kHz. The two ends of the piece behind the bridge rub alike, so it gives back .91 (C), .98 (G), .97 (D) and .99 (A) of a wave where a piece without that would give back .99 and more. Nobody has measured strings on a gold body, so the gold cello keeps the bench values, one cycle of tension loss per return, which hold the air's share already.",
+    "assumption": "The fundamental of an open string of the wooden cello loses what a microphone heard it lose, in all, on two played cellos (Iowa 1997 and 2012, `open-string-decay-iowa.tsv`, geometric mean), plus the recital finger loss at a stop. Partials above it lose what the string card's two loss factors take on the way from the bridge to the stop and back. Those factors stand for a string that keeps the losses of its material and whose two ends rub as they rock in their notches: one friction per string, fitted to partials 1 to 20 of three more (Percival 2013), and the pair of factors nearest to that curve up to 7.5 kHz. The two ends of the piece behind the bridge rub alike, so it gives back .91 (C), .98 (G), .97 (D) and .99 (A) of a wave where a piece without that would give back .99 and more. Nobody has measured strings on a gold body, so the gold cello keeps the bench values, one cycle of tension loss per return, which hold the air's share already.",
     "spreading": 0.0,
     "torsion": "Assume the given twist Q holds across frequencies. Resolve loss per cycle on the long path to the nut or finger. The short leg uses the open torsional fundamental. The wooden cello's strings retain their clamped supports.",
     "gold_guide": {

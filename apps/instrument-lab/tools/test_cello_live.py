@@ -29,12 +29,11 @@ class StringReturns(unittest.TestCase):
             self.assertLess(row[14], np.exp(-np.pi*wire[4]))
 
     def test_an_open_string_dies_as_on_played_cellos(self):
-        # Percival's three cellos one by one: the card's fundamental lies among them, and a finger only takes more.
-        measured = d.read(p.DATA/"instruments/descriptions/cello/open-string-decay-percival-2013.tsv")
+        # Two cellos before a microphone, one by one: the card's fundamental lies among them, and a finger only takes more.
+        measured = d.read(p.DATA/"instruments/descriptions/cello/open-string-decay-iowa.tsv")
         for midi, row, cellos in zip(p.OPEN, rows()[1], measured.values(), strict=True):
             rate = -np.log(row[15])*440*2**((midi-69)/12)
-            first = [low[0] for _, _, *low in cellos]
-            self.assertTrue(min(first)-1e-3 <= rate <= max(first)+1e-3, (midi, rate, first))
+            self.assertTrue(np.min(cellos) < rate < np.max(cellos), (midi, rate, cellos))
             self.assertLess(row[16], row[15])
 
     def test_gold_keeps_the_bench(self):

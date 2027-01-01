@@ -28,7 +28,9 @@ class MountedString(unittest.TestCase):
     def test_the_card(self):
         card = np.loadtxt(HERE/"mounted-string-loss.tsv", skiprows=3)
         rows = d.read(HERE/"open-string-decay-percival-2013.tsv")
+        heard = d.read(HERE/"open-string-decay-iowa.tsv")
         self.assertEqual([len(r) for r in rows.values()], [3]*4)
+        self.assertEqual([np.shape(r) for r in heard.values()], [(2, 2)]*4)
         for line, (name, measured) in zip(card, rows.items(), strict=True):
             midi, *string = d.STRINGS[name]
             self.assertEqual(line[0], midi)
@@ -39,9 +41,10 @@ class MountedString(unittest.TestCase):
             miss = lambda c: np.sqrt(np.mean((np.log(d.rocking_rate(c, d.PARTIALS, string, d.CARDS[name]))-each.mean(axis=0))**2))
             self.assertLess(miss(line[3]), miss(0.))
             self.assertLess(line[4], .4)
-            # The fundamental's own number lies among the three cellos' and holds more than air.
-            first = [low[0] for _, _, *low in measured]
-            self.assertTrue(min(first)-1e-3 <= line[5] <= max(first)+1e-3)
+            # The fundamental's own number lies between the two cellos before the microphone and holds more than air.
+            each = [np.exp(np.mean(np.log(r))) for r in heard[name]]
+            self.assertTrue(min(each) < line[5] < max(each), (name, each))
+            self.assertAlmostEqual(line[5], np.prod(each)**.5, delta=1e-3)
             self.assertGreater(line[5], 2*d.air(string[0], *string[3:]))
 
     def test_an_end_that_rocks(self):

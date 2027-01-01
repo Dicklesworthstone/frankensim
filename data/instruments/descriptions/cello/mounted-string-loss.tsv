@@ -1,7 +1,7 @@
 # Own loss of open strings mounted on a cello, for a solver that knows friction and bending alone. The string keeps the losses of its material (the cards); each end rubs as it rocks in its notch, a moment c times the rate of the slope, with c fitted to open-string-decay-percival-2013.tsv (partials 1 to 20).
-# friction and bending: the pair nearest to that curve up to 7.5 kHz; off: its rms distance from the curve (ln). No air or bridge in it. first: all that the fundamental loses, measured, 1/s.
+# friction and bending: the pair nearest to that curve up to 7.5 kHz; off: its rms distance from the curve (ln). No air or bridge in it. first: all that the fundamental loses before a microphone, two cellos (open-string-decay-iowa.tsv), 1/s.
 midi	friction	bending	rocking_n_m_s	off	first
-36	4.149e-03	0.0482	3.85e-05	0.35	0.400
-43	2.345e-03	0.0158	4.53e-06	0.25	0.448
-50	1.549e-03	0.2041	6.37e-06	0.26	1.232
-57	3.823e-04	0.1552	9.13e-07	0.07	1.895
+36	4.149e-03	0.0482	3.85e-05	0.35	2.679
+43	2.345e-03	0.0158	4.53e-06	0.25	1.514
+50	1.549e-03	0.2041	6.37e-06	0.26	2.271
+57	3.823e-04	0.1552	9.13e-07	0.07	2.500

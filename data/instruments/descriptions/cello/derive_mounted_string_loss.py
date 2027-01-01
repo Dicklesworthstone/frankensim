@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What an open string loses by itself once it is mounted on a cello or a violin, from the decay of plucked strings on three played cellos and five violins.
 
-    python3 derive_mounted_string_loss.py open-string-decay-percival-2013.tsv mounted-string-loss.tsv
+    python3 derive_mounted_string_loss.py open-string-decay-percival-2013.tsv mounted-string-loss.tsv open-string-decay-iowa.tsv
     python3 derive_mounted_string_loss.py ../violin/open-string-decay-percival-2013.tsv ../violin/mounted-string-loss.tsv
 
 A string alone on a granite bench (Mansour, Woodhouse and Scavone 2016) loses three to four times less than the same string of a played cello:
@@ -19,8 +19,10 @@ of the speaking length rocks in its notch and rubs, a moment c times the rate of
 of the three cellos' r1 to r5, r10 and the source's own fit at partials 14, 17 and 20. An end cannot take more than arrives, so this law stays
 bounded where a cubic in the partial's number, fitted to the same nine partials, grows far beyond the last one measured (1.3 kHz on the C).
 The solver knows friction and bending alone: the card holds the pair nearest to that curve up to 7.5 kHz, and how far off it is.
-A plucked string's fundamental rings on alone at the end, so the card also gives what it loses in all: the geometric mean of r1 as measured,
-with the air and whatever part of those cellos took it.
+A plucked string's fundamental rings on alone at the end, so the card also gives what it loses in all. Percival's magnet stood beside the
+string and saw its motion in one direction, where the lowest partial hardly moves the bridge. A microphone hears what both directions lose
+through the instrument, and there the C and G die three to seven times sooner. The card takes the geometric mean of two cellos before a
+microphone, each plucked at medium and at loud strength.
 
 On a violin friction and bending cannot be told apart string by string (a steel E bends too little, and the scatter of one reading is as
 large), so one pair is fitted to the same string of all five violins at once; the factors then say how far it moves when one is left out.
@@ -103,8 +105,8 @@ def rocking_loss(rows, string, card, highest=7500.):
 
 
 def first_decay(rows):
-    """What the fundamental loses in all, in 1/s: the geometric mean of the measured r1."""
-    return float(np.exp(np.mean([np.log(row[2]) for row in rows])))
+    """What the fundamental loses in all, in 1/s: the geometric mean over the cellos and strengths that a microphone heard."""
+    return float(np.exp(np.mean(np.log(rows))))
 
 
 def fitted(rows, string):
@@ -128,9 +130,10 @@ def shared_loss(rows, string):
 
 if __name__ == "__main__":
     lines = ["# Own loss of open strings mounted on a cello, for a solver that knows friction and bending alone. The string keeps the losses of its material (the cards); each end rubs as it rocks in its notch, a moment c times the rate of the slope, with c fitted to open-string-decay-percival-2013.tsv (partials 1 to 20).",
-             "# friction and bending: the pair nearest to that curve up to 7.5 kHz; off: its rms distance from the curve (ln). No air or bridge in it. first: all that the fundamental loses, measured, 1/s.",
+             "# friction and bending: the pair nearest to that curve up to 7.5 kHz; off: its rms distance from the curve (ln). No air or bridge in it. first: all that the fundamental loses before a microphone, two cellos (open-string-decay-iowa.tsv), 1/s.",
              "midi\tfriction\tbending\trocking_n_m_s\toff\tfirst"]
     violins = "string\tviolin\t" in Path(sys.argv[1]).read_text()
+    heard = {} if violins else read(sys.argv[3])
     if violins:
         lines[:] = ["# Own loss of open strings mounted on a violin, by ../cello/derive_mounted_string_loss.py from open-string-decay-percival-2013.tsv: FITTED, one pair",
                      "# to the same string of five played violins at once, and the factor by which it is uncertain (jackknife, one violin left out; 99: these measurements do not give it). No air, no bridge.",
@@ -143,6 +146,6 @@ if __name__ == "__main__":
             continue
         midi, *string = STRINGS[name]
         friction, bending, rocking, off = rocking_loss(rows, string, CARDS[name])
-        lines.append(f"{midi}\t{friction:.3e}\t{bending:.4f}\t{rocking:.2e}\t{off:.2f}\t{first_decay(rows):.3f}")
+        lines.append(f"{midi}\t{friction:.3e}\t{bending:.4f}\t{rocking:.2e}\t{off:.2f}\t{first_decay(heard[name]):.3f}")
     Path(sys.argv[2]).write_text("\n".join(lines)+"\n")
     print("\n".join(line for line in lines if line[0] != "#"))
