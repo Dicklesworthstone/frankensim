@@ -2168,3 +2168,29 @@ fn ledger_039_controlled_operation_discovery_is_bounded_and_replayable() {
         "controlled visible-op pagination freezes a high-water cohort and controlled field reads verify only after complete bounded delivery",
     );
 }
+
+/// People copy and mail the ledger file, not the files beside it.
+#[test]
+fn ledger_040_a_copy_of_the_file_alone_holds_what_was_written() {
+    let (db, copy) = (temp_db("alone"), temp_db("alone-copy"));
+    let first = Ledger::open(&db).unwrap();
+    let second = Ledger::open(&db).unwrap();
+    let a = first.put_artifact("note", b"first", None).unwrap().hash;
+    drop(first);
+    let b = second.put_artifact("note", b"second", None).unwrap().hash;
+    drop(second);
+
+    std::fs::copy(&db, &copy).unwrap();
+    let alone = Ledger::open(&copy).unwrap();
+    assert_eq!(
+        alone.get_artifact(&a).unwrap().as_deref(),
+        Some(&b"first"[..])
+    );
+    assert_eq!(
+        alone.get_artifact(&b).unwrap().as_deref(),
+        Some(&b"second"[..])
+    );
+    drop(alone);
+    cleanup_db(&db);
+    cleanup_db(&copy);
+}

@@ -231,6 +231,18 @@ impl Connection {
     }
 }
 
+/// To its owner a ledger is one file, to be copied and mailed. The engine's own
+/// drop only asks the worker to stop, so a program that ends right after leaves
+/// its commits in the `-wal` file beside it. This drop waits for the close,
+/// which moves them into the ledger file. While another connection is reading
+/// they may have to stay in the `-wal` file, where every open finds them, so a
+/// close that fails loses nothing.
+impl Drop for Connection {
+    fn drop(&mut self) {
+        let _ = self.inner.close_sync();
+    }
+}
+
 /// Synchronous prepared SQL descriptor borrowed from [`Connection`].
 struct PreparedStatement<'conn> {
     connection: &'conn Connection,

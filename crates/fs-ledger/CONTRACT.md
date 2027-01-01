@@ -686,7 +686,10 @@ refusal, or verifier panic).
    used as-is, with atomicity delegated to that outer transaction.
    Busy-timeout posture: the connection's `PRAGMA busy_timeout=5000` covers
    short writer waits; contention that outlives it surfaces as typed
-   `Busy`, which is safe to retry at the call site. WAL behavior: writers
+   `Busy`, which is safe to retry at the call site. Dropping a `Ledger` waits
+   for its connection to close, which moves the commits from the `-wal` file
+   into the ledger file: a copy of that one file then holds everything, unless
+   another connection was still open. WAL behavior: writers
    serialize on the writer token, and this lane never relies on a cached
    cross-statement read snapshot for a guard decision.
    A caller that groups several writes chooses how it meets another writer.
