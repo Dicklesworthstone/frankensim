@@ -531,13 +531,15 @@ from [another](../descriptions/drums/session-kit.gold-14k.tsv). The slider
 "Pull on each wire" changes the pull on the snare's strands from 3 to 8 N.
 
 A coarse grid slows short bending waves down, by 9 % where six points share a
-wavelength. The bending energy of the hi-hat, the splash and the fuller ride
-has one more term of its series, which leaves 1.5 %. The hi-hat of the
+wavelength. The bending energy of the hi-hat, the splash and the ride has one
+more term of its series, which leaves 1.5 %. The hi-hat of the
 performance has it too.
 
-The ride comes in two models. The lighter one plays at once. The fuller one is
-built beside it, and takes over between two strokes if the device solves it at
-least twice as fast as it sounds. On a slower device the lighter one stays.
+The ride comes in two models on the same 88 points. The lighter one holds the
+plate's waves up to 9 kHz and plays at once. The fuller one holds them up to
+19 kHz. It is built beside the other, and takes over between two strokes if the
+device solves it at least twice as fast as it sounds. On a slower device the
+lighter one stays.
 
 The playable splash is the model that the notes of the recorded kit name, an
 8-inch Paiste PST 5. A test [weighed one](https://www.bonedo.de/artikel/einzelansicht/paiste-pst5-medium-becken-2014er-version-test.html)
@@ -561,9 +563,8 @@ in the performance. A drum struck with the mouse or a finger is struck exactly
 where it is touched.
 
 One stroke on each piece, half a second, measured with that panel on 26
-December 2026, the two rides on 28 December, the bongos, struck at the edge, on
-30 December, the floor tom and the crash on 31 December. The level is the finer
-solution's against the live one, at the place where the live drums are heard:
+December 2026, the bongos, struck at the edge, on 30 December, the floor tom,
+the crash and the two rides on 31 December. The level is the finer solution's against the live one, at the place where the live drums are heard:
 
 | Piece | Live: points, clock | Finer: points, clock | All of it | Grid alone | Time step alone | More air shapes alone |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -573,8 +574,8 @@ solution's against the live one, at the place where the live drums are heard:
 | Floor tom | 261, 12 kHz | 2617, 48 kHz | +0.7 dB | +0.8 dB | 0.0 dB | −0.1 dB |
 | Hi-hat | 136, 24 kHz | 828, 144 kHz | +5.5 dB | +2.4 dB | +2.1 dB | |
 | Crash | 68, 48 kHz | 1136, 96 kHz | | +0.8 dB | | |
-| Ride | 176, 48 kHz | 1312, 96 kHz | | 0.0 dB | | |
-| Lighter ride | 260, 24 kHz | 1312, 96 kHz | +3.0 dB | +1.0 dB | 0.0 dB | |
+| Ride | 88, 48 kHz | 1312, 96 kHz | | 0.0 dB | | |
+| Lighter ride | 88, 48 kHz | 1312, 96 kHz | | +1.5 dB | | |
 | Splash | 220, 48 kHz | 400, 96 kHz | −0.2 dB | −1.2 dB | +1.0 dB | |
 | Left kettle | 697, 12 kHz | 1933, 48 kHz | −0.2 dB | −0.2 dB | 0.0 dB | +0.2 dB |
 | Right kettle | 697, 12 kHz | 1933, 48 kHz | −0.3 dB | 0.0 dB | 0.0 dB | −0.2 dB |
@@ -603,10 +604,14 @@ shows what a coarse grid does:
   grid carries only what they do to one another. It has 68 points since 31
   December and had 128 before. Over 36 strokes no octave changed by more than
   0.1 dB on average, or 0.5 dB with the kit in gold, and it takes three quarters
-  of the work. The lighter ride does up to 4 kHz and is 6.5 dB too weak at 8 kHz: at
-  its 24,000 steps a second no wave of the live plate can swing faster than
-  6.6 kHz, so above that it has the held modes alone. Both rides were measured
-  over the first tenth of a second of a stroke, the other pieces over 0.4 s.
+  of the work. The ride's own grid carries as little. It has 88 points since 31
+  December, and no octave changed by more than 0.1 dB on average; before, the
+  fuller model had 176 and the lighter one 260. That paid for a faster clock in
+  the lighter ride. At 24,000 steps a second no wave of its plate could swing
+  faster than 6.6 kHz, and it was 6.5 dB too weak at 8 kHz. At 48,000 steps it
+  lies within 2.1 dB of the finer solution in every octave from 125 Hz to
+  8 kHz, for less work than before. Both rides were measured over the first
+  tenth of a second of a stroke, the other pieces over 0.4 s.
 - The splash runs at 48,000 steps a second. Shapes of its plate that would need
   a faster clock are slowed to one that this rate can follow. It lies within
   3.5 dB of the finer solution in every octave up to 4 kHz and is 4.5 dB too

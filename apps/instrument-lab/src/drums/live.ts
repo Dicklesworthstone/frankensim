@@ -442,7 +442,6 @@ export class LiveSet{
    * plates, pedal load, material, time step and common pressure gain. */
   spacing(piece:Voice,light=this.isLight(piece)){
     if(this.coarse&&piece==="hihat")return 6.5;
-    if(this.coarse&&piece==="ride")return 4.875;
     return this.row(piece,light).scale;
   }
   private rebuild(pieces:Voice[]){

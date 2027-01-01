@@ -915,7 +915,7 @@ function timing(l:LiveSet){
   box.append(title);
   if(l.station==="kit"){
     const advice=document.createElement("p"),rates=document.createElement("div");
-    advice.textContent="The snare starts at 16 kHz and the hi-hat at 24 kHz. Raise either minimum and strike again to compare on the same grid. Only those pieces restart. The ride’s fuller model always takes the 48 kHz its shortest waves need. Its lighter one follows the hi-hat. Turn it off if you hear gaps.";
+    advice.textContent="The snare starts at 16 kHz and the hi-hat at 24 kHz. Raise either minimum and strike again to compare on the same grid. Only those pieces restart. The ride always takes the 48 kHz its short waves need. Turn either off if you hear gaps.";
     rates.className="bodyTools";
     for(const [group,name,piece] of [["snare","Snare","snare"],["cymbals","Hi-hat","hihat"]] as const){
       const b=document.createElement("button");

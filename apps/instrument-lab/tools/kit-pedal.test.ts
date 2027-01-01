@@ -296,11 +296,11 @@ test("a finer cymbal holds its own short waves, and the finer hi-hat keeps the l
   };
   assert.deepEqual(await run("crash", "grid", "short-waves"), { finer: [2, undefined], live: [8, "2,9000"] });
   // The ride's reach further than its finer grid does, so both grids hold them beside.
-  assert.deepEqual(await run("ride", "grid", "short-waves"), { finer: [2, "1.3,19000"], live: [5.5, "1.3,19000"] });
+  assert.deepEqual(await run("ride", "grid", "short-waves"), { finer: [2, "1.3,19000"], live: [8, "1.3,19000"] });
   assert.equal(set.trials("ride").some(o => o.mode === "full" || o.mode === "clock"), false);
   set.fastCymbals = true;
-  assert.deepEqual(await run("ride", "grid", "short-waves"), { finer: [2, undefined], live: [4.875, "2,9000"] });
-  assert.deepEqual(await run("ride", "full", "short-waves"), { finer: [2, undefined], live: [4.875, "2,9000"] });
+  assert.deepEqual(await run("ride", "grid", "short-waves"), { finer: [2, undefined], live: [8, "2,9000"] });
+  assert.equal(set.trials("ride").some(o => o.mode === "full" || o.mode === "clock"), false, "both rides run at 48 kHz");
   set.fastCymbals = false;
   // The live splash is held at one clock; a comparison of grids alone lets both step alike.
   assert.deepEqual(await run("splash", "full", "clock-held"), { finer: [2, undefined], live: [2.7, "48000"] });
