@@ -4,6 +4,7 @@ import {LivePianoClient,midiVelocityToMS,type PianoSnapshot,type PianoArticulati
 import type {PianoInput} from "./steinwayMidi";
 import {output} from "./steinwayAudio";
 import concertScale from "../engine-piano/data/model-d-concert.csv?raw";
+import concertPads from "../../../data/instruments/descriptions/piano/concert-dampers.txt?raw";
 import {bars,byId,metrics,strokePlot,write} from "./steinwayPlots";
 import {chooseDigit,touchPosture} from "./steinwayContacts";
 import {black,clamp,course,keyName,RATE,type Frame,type Model} from "./steinwayTrace";
@@ -403,6 +404,9 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
     // two points and includes the direct path once.
     ...(concert?{receiversM:[1.82,.17,.53,1.82,.75,.53] as const,
       publishedFelt:true,scaleCsv:concertScale,allowEmbeddedFallback:!extended,
+      // The recital's own damper pads. With the pedal up every resting
+      // string lies under its pad and takes energy from the bridge.
+      damperSpecification:concertPads,
       // Allow a pedalled four-note chord to ring under both hands.
       courseModeBudget:96,reserveVoices:extended?14:10}:{}),
     targetMs:ahead*quantum,...options,...changed
