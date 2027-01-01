@@ -506,21 +506,27 @@ function bronchialTree(tree:Part,right:boolean){
   const point=(x:number,y:number,z:number):XYZ=>[x,y,z*side];
   const tube=(points:XYZ[],r0:number,r1:number,colour:number,rings=0)=>{
     const path=new T.CatmullRomCurve3(points.map(p=>new V(...p)));
-    const steps=Math.max(7,Math.ceil(path.getLength()/3));
-    const g=new T.TubeGeometry(path,steps,1,10,false);
+    // Six steps draw a cartilage ring as a wave, two would draw it as teeth.
+    const steps=Math.max(7,Math.ceil(path.getLength()/3),6*rings),sides=r0>3?16:10;
+    const g=new T.TubeGeometry(path,steps,1,sides,false);
     const p=g.attributes.position!,v=new V();
     for(let j=0;j<=steps;j++){
       const t=j/steps,c=path.getPointAt(t),r=r0+(r1-r0)*t;
       const band=rings ? .055*cos(2*PI*rings*t) : 0;
-      for(let i=0;i<=10;i++){
-        const k=j*11+i;
+      for(let i=0;i<=sides;i++){
+        const k=j*(sides+1)+i;
         v.fromBufferAttribute(p,k).sub(c).multiplyScalar(r*(1+band)).add(c);
         p.setXYZ(k,v.x,v.y,v.z);
       }
     }
-    g.computeVertexNormals();
-    tree.add(g,colour);
-    tree.oval(...points.at(-1)!,r1,r1,r1,colour);
+    const tip=new T.SphereGeometry(r1,sides,sides/2).translate(...points.at(-1)!);
+    for(const q of [g,tip]){
+      // The last column of points lies on the first. The faces take the first, or the shading would break there.
+      const index=q.index!;
+      for(let i=0;i<index.count;i++)if(index.getX(i)%(sides+1)===sides)index.setX(i,index.getX(i)-sides);
+      q.computeVertexNormals();
+      tree.add(q,colour);
+    }
   };
   // The right main bronchus is shorter, broader and more vertical.
   // On the left, the lingula belongs to the superior lobe.
@@ -678,11 +684,12 @@ function chest(cage=false,larynx=true){
   root.rotation.z=lean;
   root.position.set(-80,-62,0);
   // The superior thyroid cartilage, cricoid, C-shaped hyaline rings,
-  // and membranous posterior wall follow one continuous centreline.
-  wall.cord([[0,3,0],[0,-40,0],[-1,-81,0],[0,-105,0]],8.7,0xb96955);
+  // and membranous posterior wall follow one continuous centreline. Both
+  // ends of the tube stay inside the cartilage, and no ring cuts into it.
+  wall.cord([[0,larynx?0:3,0],[0,-40,0],[-1,-81,0],[1.5,-105,0]],8.7,0xb96955);
   if(larynx)wall.oval(-.4,-4,0,11,11,13,cartilage);
   wall.oval(2,-102,0,10,10,12,cartilage);
-  for(let j=0;j<17;j++){
+  for(let j=0;j<16;j++){
     const y=-12-j*5.35;
     wall.cord(Array.from({length:12},(_,i)=>[9.2*cos((i/11-.5)*5.21),y,
       9.3*sin((i/11-.5)*5.21)] as XYZ),1.81,0xe2cdb1,22);
