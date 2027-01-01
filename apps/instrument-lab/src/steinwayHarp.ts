@@ -44,11 +44,26 @@ export function layout(model:Model):Course[] {
 // Sweep the ribs, bridges and cut-off bar along their actual FE edges.
 // A shared mitre at a bend keeps the two faces closed. Every corner of
 // a section follows the same displacement as its foot on the panel.
-function bracing(parent:T.Group,m:Finishes,model:Model,gold:boolean,skin:(i:number)=>number){
+function bracing(parent:T.Group,m:Finishes,model:Model,gold:boolean,skin:(i:number)=>number,edge:Iterable<[number,number]>){
   const b=model.beams,points=model.nodes;
   const [treblePlane,bassPlane]=model.meta.planes??reconstructed;
   const beams=group(parent),move:((y:Float32Array)=>void)[]=[];
   const node=(i:number)=>near(points[i*2]!,points[i*2+1]!,0);
+  // The panel's edge leaves each of its nodes in two directions.
+  const edges=new Map<number,T.Vector3[]>();
+  for(const [i,j] of edge)for(const [p,q] of [[i,j],[j,i]] as const)
+    edges.set(p,[...edges.get(p)??[],node(q).sub(node(p)).normalize()]);
+  // A rib that ends on the edge is cut along it. A square end would
+  // leave one corner standing out beyond the panel, and where a rib
+  // leaves the edge at a shallow angle the next section would as well.
+  function cut(end:number,i:number,corner:T.Vector3,into:T.Vector3){
+    const a=node(end),half=corner.clone().sub(node(i)).setY(0);
+    const along=edges.get(end)?.find(e=>e.dot(half)>.5*half.length());
+    if(!along)return;
+    const inward=into.clone().addScaledVector(along,-into.dot(along)).normalize();
+    const beyond=a.sub(corner).dot(inward)/into.dot(inward)+.002;
+    if(i===end||beyond>0)corner.addScaledVector(into,beyond);
+  }
   // Both bridge paths run outwards from a shared foot on this panel.
   // The mitre must bisect the two outgoing tangents there as well.
   const forks=new Map<number,number[]>();
@@ -97,6 +112,8 @@ function bracing(parent:T.Group,m:Finishes,model:Model,gold:boolean,skin:(i:numb
         const bottom=BOARD_Y+(kind===1?skin(i):mean(4)-.5*mean(3));
         const top=BOARD_Y+(kind===1?level:-skin(i));
         const left=a.clone().sub(side),right=a.add(side);
+        if(kind!==1)for(const [end,into] of [[ids[0]!,axes[0]!],[ids.at(-1)!,axes.at(-1)!.clone().negate()]] as const)
+          if(node(end).distanceTo(node(i))<mean(2)){cut(end,i,left,into);cut(end,i,right,into);}
         const row=[left.clone().setY(bottom),right.clone().setY(bottom),right.setY(top),left.setY(top)];
         if(k)for(let h=0;h<4;h++)face(ids[k-1]!,prev[h]!,prev[(h+1)%4]!,i,row[(h+1)%4]!,row[h]!);
         else if(other===undefined)face(i,row[3]!,row[2]!,i,row[1]!,row[0]!);
@@ -171,7 +188,7 @@ function soundboard(parent:T.Group,m:Finishes,model:Model,gold:boolean) {
     new T.LineBasicMaterial({color:0xd1faf5,transparent:true,opacity:.18,depthWrite:false}));
   grid.position.y=.00042;grid.visible=false;
   parent.add(grid);
-  const {beams,bend}=bracing(parent,m,model,gold,skin);
+  const {beams,bend}=bracing(parent,m,model,gold,skin,edge.values());
   // Adjacent transverse samples retain their sign. Use a square-root
   // colour scale and a separate, linear visual deflection multiplier.
   const neutral=new T.Color(0x202e39),negative=new T.Color(0x39bdf6),positive=new T.Color(0xff994f);

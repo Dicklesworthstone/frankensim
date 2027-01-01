@@ -27,13 +27,14 @@ export function casePath(offset=0) {
 
 // A band that starts elsewhere than the rim keeps its end out of the
 // rim's own end face, where two finishes in one plane would flicker.
-function band(g:T.Object3D,m:T.Material,y:number,h:number,outer:number,inner:number,front?:number) {
+function band(g:T.Object3D,m:T.Material,y:number,h:number,outer:number,inner:number,front?:number,
+              edge=Math.min(.001,h*.14,Math.abs(inner-outer)*.18)) {
   const path=(offset:number)=>{
     const all=casePath(offset);if(front===undefined)return all;
     const kept=all.filter(p=>p[1]!<front-.002);
     return [[kept[0]![0]!,front],...kept,[kept.at(-1)![0]!,front]];
   };
-  return section(g,m,[...path(outer),...path(inner).reverse()],y,h,Math.min(.001,h*.14,Math.abs(inner-outer)*.18));
+  return section(g,m,[...path(outer),...path(inner).reverse()],y,h,edge);
 }
 function plaque(g:T.Group) {
   const name=drawing(1536,256,p=>{
@@ -135,8 +136,10 @@ export function cabinet(parent:T.Group,m:Finishes){
   const shell=assemble(parent,g=>{
     band(g,m.lacquer,-.153,.319,0,-.082);
     band(g,m.walnut,-.114,.277,-.0825,-.087,-.27);
-    band(g,m.lacquer,.163,.009,.001,-.089);
-    band(g,m.brass,.1722,.0012,-.066,-.0682);
+    // The cap and its line keep square edges. A rounding catches the lamps
+    // in a strip thinner than a pixel, which breaks into white dashes.
+    band(g,m.lacquer,.163,.009,.002,-.09,undefined,0);
+    band(g,m.brass,.1722,.0012,-.066,-.0682,undefined,0);
     band(g,m.ebony,-.154,.023,.003,-.083,-.1725);
     // Underbracing behind the action, keybed and front cornice.
     for(const [x,z,x1,z1] of [
