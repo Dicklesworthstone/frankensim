@@ -82,11 +82,10 @@ rch exec -- cargo test -p fs-couple --lib air_path::cylinder::frame::modal
 rch exec -- cargo test -p fs-couple --lib frame_vibration::material::thermal::thermoelastic::fluid
 ```
 
-Two coordinate-map and five coupled regressions are authored: source E/alpha
-feedback, independent internal-energy and nodal-work checks, retained fluid
-history, dry-owner parity, late failure/retry and original electrical heating.
-Native Rust compilation, test execution and formatting remain UNEXECUTED in the
-editing environment (Rust/Cargo/RCH/DSR unavailable).
+They check source E/alpha feedback, independent internal energy and nodal work,
+retained fluid history, dry-owner parity, late failure/retry and original
+electrical heating. On 1 January 2027 both selections passed on an Apple Silicon
+Mac, with fs-couple as in commit `d3f24b8593` (51 and 9 tests).
 
 Independent NumPy/SciPy equations passed eight coordinate cases and eight
 wet/dry thermoelastic cases. Maximum coordinate state discrepancy was 2.78e-17;
@@ -165,7 +164,7 @@ this is not a native runtime speed or allocation-free-step qualification.
 Four focused Rust regression groups cover standalone/parts parity, heat-driven
 reciprocal motion of two bodies with independent SI internal-energy accounting,
 changed/omitted fluid ports or memory, and late two-body thermal refusal/retry.
-They are authored but UNEXECUTED; compilation and rustfmt remain unavailable.
+They are among the nine tests named above, which passed on 1 January 2027.
 Independent NumPy/SciPy equations ran six 32-step material/fluid/connector cases
 and four time resolutions. All finite-cell and complete-energy checks passed;
 maximum cumulative discrepancy was 1.28e-13 J. A disconnected receiver stays

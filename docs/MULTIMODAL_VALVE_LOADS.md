@@ -70,6 +70,8 @@ cargo test -p fs-couple --lib brass_sequence::tests
 Its geometry, lip and resistive terminal laws are analytic/manufactured fixtures,
 not measured instrument or exterior-radiation data. Five new Rust tests compare
 manual voice control with multiple callback partitions, validate schedule and
-callback refusals, exercise poisoning, and reuse the original decimator. They
-remain natively unexecuted here. An independent Python schedule-arithmetic
-check passed 2004 partitions; that does not execute or qualify Rust acoustics.
+callback refusals, exercise poisoning, and reuse the original decimator. On
+1 January 2027 they passed on an Apple Silicon Mac, with fs-couple as in commit
+`d3f24b8593` (`cargo test -p fs-couple --lib brass_sequence::tests`). The example
+was not run then. An independent Python schedule-arithmetic check passed 2004
+partitions; that does not qualify the acoustics.

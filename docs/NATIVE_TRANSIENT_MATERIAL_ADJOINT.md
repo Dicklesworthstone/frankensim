@@ -104,10 +104,10 @@ They compare fresh immutable conductivity/contact-card perturbations with the
 reported derivatives, include nonlinear conductivity with two-segment air,
 natural convection and radiation, preserve the old report's gradients and
 transpose work, distinguish shared-card regions, and check initial peaks and
-ambiguous report refusal. These new Rust tests and the example have not been
-executed in the implementation environment, which lacks the Rust toolchain.
-An independent eight-node P1 equation reference agreed with fresh trajectory
-perturbations within 2.55e-9; this is not execution of the repository solver.
+ambiguous report refusal. They passed on an Apple Silicon Mac on 1 January 2027
+(4 tests with fs-cli as in commit `8e587353f9`, 1 test as in `21d0934bbc`), and
+the three commands of the example ran there. An independent eight-node P1
+equation reference agreed with fresh trajectory perturbations within 2.55e-9.
 
 These are local Estimated fixed-grid model sensitivities, not material-card
 mutations, absolute tensor-entry derivatives, uncertainty propagation or

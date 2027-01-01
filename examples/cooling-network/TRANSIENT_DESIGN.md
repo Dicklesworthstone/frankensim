@@ -125,8 +125,11 @@ Different candidates may use different adaptive sample times, so a narrow fan
 bracket is not a physical compliance margin or a timestep-convergence proof.
 Results remain nominal discrete estimates, with quasi-steady air, frozen fluid
 properties, fixed geometry/contact resistance, no fan-off natural convection,
-and no native `.fsim`/ledger integration. Rust compilation and tests were not
-executed in the authoring environment.
+and no native `.fsim`/ledger integration. On 1 January 2027 the ten tests of
+`cargo test -p fs-cli --lib network_command::transient::sizing` passed on an
+Apple Silicon Mac, with fs-cli as in commit `21d0934bbc`, and the four
+`size-transient-*.json` requests ran; the two without an adjoint gave the numbers
+printed on this page.
 
 ## Size workload power while keeping the cooling schedule fixed
 

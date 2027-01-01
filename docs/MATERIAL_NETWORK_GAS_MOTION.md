@@ -118,12 +118,15 @@ Focused native regressions (already included by the piston test selection):
 cargo test -p fs-couple --lib cavity_phs::piston::thermal::boundary:: -- --test-threads=1
 ```
 
-Seven authored Rust tests cover exact isolation parity, original source records,
-heating/cooling motion, data-only changes through two bodies and finite supply,
-external-source separation, all-owner energy, late cancellation, work exhaustion,
-clock mismatch and surface admission. Local native execution was unavailable
-during authoring; independent Python simultaneous-equation checks are not a
-Rust test pass or measured-material qualification.
+They cover exact isolation parity, original source records, heating/cooling
+motion, data-only changes through two bodies and finite supply, external-source
+separation, all-owner energy, late cancellation, work exhaustion, clock mismatch
+and surface admission. On 1 January 2027, 43 of the 44 tests under this filter
+passed on an Apple Silicon Mac, with fs-couple as in commit `d3f24b8593`. The 44th,
+`network_piston_observed_order_is_one`, met its limit (observed order 1 within
+0.1) after 36 minutes and then stopped: it asks Git for the commit, and the
+tested copy of the sources was not a Git checkout. The independent Python
+simultaneous-equation checks are not a measured-material qualification.
 
 ## Open flow through the same finite network
 
@@ -174,6 +177,7 @@ port history exactly.
 The regression sources exercise both flow directions, one withdrawal across
 many nonlinear trials, conductivity-only electrical data, material and incoming
 mixture changes through actual heat/motion, an independent all-store trajectory
-balance, shut-path parity and complete rollback. Native Rust tests could not
-run in the authoring environment; their presence is not a native pass.
+balance, shut-path parity and complete rollback. On 1 January 2027 these four
+tests passed on an Apple Silicon Mac, with fs-couple as in commit `d3f24b8593`:
+`cargo test -p fs-couple --lib cavity_phs::piston::exchange::network`.
 
