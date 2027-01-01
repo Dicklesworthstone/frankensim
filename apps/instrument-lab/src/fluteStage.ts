@@ -7,7 +7,7 @@ import { pressureRelief, platePair, magnification, plateMode, type Covers } from
 import type { Radiation } from './flutePlots';
 import { defocus, recitalStage } from './luthier';
 import { diaphragmEdge } from './windAnatomy';
-import { film as resolveFilm, recitalRenderer } from './recitalRenderer';
+import { film as resolveFilm, punchyAgx, recitalRenderer } from './recitalRenderer';
 import type { Exposure, FluteGeometry } from './fluteTrace';
 
 // Match the WebGPU softbox rig on WebGL with a linear HDR panorama.
@@ -808,6 +808,7 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   }
   if(gl){
     shadows(gl);
+    punchyAgx();
     gl.toneMapping=T.AgXToneMapping;
     gl.toneMappingExposure=.76;
     canvas.addEventListener('webglcontextlost',e=>{

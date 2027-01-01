@@ -49,7 +49,7 @@ try{
         window.playback=this.context;
         tap.port.onmessage=({data:[l,r]})=>{
           for(let i=0;i<l.length;i++){
-            if(samples.length||l[i]||r[i])samples.push(l[i],r[i]);
+            if(samples.length||Math.max(Math.abs(l[i]),Math.abs(r[i]))>=2**-126)samples.push(l[i],r[i]);
           }
         };
       }
@@ -83,15 +83,19 @@ try{
   const card=JSON.parse(execFileSync('python3',[fileURLToPath(new URL('../tools/flute_live.py',import.meta.url))]));
   const p=new Flutist(new WebAssembly.Module(await (await wasm).body()),card);
   p.gesture(69,1,.5);
+  // The audio thread flushes subnormal pressures to zero, so the first
+  // frames of an onset are silence there. Count from the first normal one.
+  const flush=x=>Math.abs(x)<2**-126?0:x;
   const expected=[];
   while(expected.length<captured.length){
     p.render(128,false);
     for(let i=0;i<p.audio.length;i+=2){
-      if(expected.length||p.audio[i]||p.audio[i+1])expected.push(p.audio[i],p.audio[i+1]);
+      const l=flush(p.audio[i]),r=flush(p.audio[i+1]);
+      if(expected.length||l||r)expected.push(l,r);
     }
     assert.ok(p.time<96000,'silent engine');
   }
-  const mismatch=captured.findIndex((x,i)=>x!==expected[i]);
+  const mismatch=captured.findIndex((x,i)=>flush(x)!==expected[i]);
   assert.equal(mismatch,-1,'first differing interleaved sample '+mismatch);
   await page.evaluate(()=>document.querySelector('#player').open=true);
   await page.waitForFunction(()=>parseFloat(document.querySelector('#left-loads b').textContent)>0&&
