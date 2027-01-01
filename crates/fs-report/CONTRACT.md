@@ -243,8 +243,8 @@ render determinism, and caller-order row rendering.
 
 - `DefaultAppliedItem { field, value, rationale }` and
   `EngineeringReport::with_default_applied`: renders HTML Section
-  `2d. Defaults Applied (No-Silent-Defaults Receipt)` (stating explicit zero
-  defaults for strict validation-grade runs, or a fully escaped receipt table
-  when lenient defaults were applied) and emits `"defaults_applied": [...]` in
+  `2d. Defaults Applied (No-Silent-Defaults Receipt)` (saying that none
+  was recorded, without vouching for where the stated values come from, or a
+  fully escaped receipt table when lenient defaults were applied) and emits `"defaults_applied": [...]` in
   the JSON twin.
 - Conformance test: `tests/engineering_report.rs::g0_defaults_applied_section_renders_empty_and_escaped_receipts`.

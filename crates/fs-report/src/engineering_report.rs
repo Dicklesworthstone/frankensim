@@ -415,8 +415,9 @@ pub struct NextActionItem {
 /// One receipted default surfaced in the report's "Defaults Applied" section
 /// (bead `frankensim-extreal-program-f85xj.17.7`).
 ///
-/// An empty `defaults_applied` vector is the goal state for strict
-/// validation-grade runs.
+/// An empty `defaults_applied` vector means that no default was recorded. Runs
+/// of an assembly record none, and a project file written from a short
+/// description states that description's assumptions as values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefaultAppliedItem {
     /// Dotted path of the defaulted field.
@@ -909,11 +910,7 @@ impl EngineeringReport {
         // 2d. Defaults Applied (No-Silent-Defaults Receipt)
         html.push_str("<h3>2d. Defaults Applied (No-Silent-Defaults Receipt)</h3>\n");
         if self.defaults_applied.is_empty() {
-            html.push_str(if self.answers.is_empty() {
-                "<p class=\"muted\">None — zero defaults applied (strict validation-grade declaration).</p>\n"
-            } else {
-                "<p class=\"muted\">No defaults applied (strict validation-grade declaration).</p>\n"
-            });
+            html.push_str("<p class=\"muted\">No filled-in default was recorded for this run. This section does not check whether the stated values were measured or assumed.</p>\n");
         } else {
             html.push_str("<table>\n<tr><th>Field</th><th>Applied Value</th><th>Rationale</th></tr>\n");
             for d in &self.defaults_applied {
@@ -1377,7 +1374,7 @@ impl EngineeringReport {
             json.push_str("\n  ],\n");
         }
 
-        // Receipted defaults applied during decode (always present; empty = strict validation-grade)
+        // Receipted defaults applied during decode (always present; empty = none was recorded)
         json.push_str("  \"defaults_applied\": [");
         if !self.defaults_applied.is_empty() {
             json.push('\n');
