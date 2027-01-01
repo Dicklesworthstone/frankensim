@@ -181,6 +181,8 @@ with zero external runtime crates and zero dependencies on `fs-couple` or
    strain `eps_dot_freeze = (dm_ice/dt) * (1/rho_ice - 1/rho_w) / V_i` (+9.06%
    water-to-ice expansion) is included in `dV_i/dt`, preserving strictly positive
    gas saturation `S_g > 0` and porosity `phi in [0.02, 0.96]` across freezing.
+   With `freezing_expansion_enabled == false` the mesh keeps its volume and ice
+   takes the volume of the water it came from.
 4. **Isobaric `[S]` enthalpy-gauge work bound:** `PorousSolver1d` explicitly
    declares `EnthalpyGaugeContract::IsobaricEnthalpyS` and reports on every step
    the audited non-isobaric work bound
@@ -218,6 +220,14 @@ fixed-order cell loops, deterministic tridiagonal Thomas solves, and zero hash-m
 iteration order dependence.
 
 ## Cancellation behavior
+
+The implicit heat step is a Newton iteration that takes a full step only if the
+residual falls, and halves it otherwise, so that a cell cannot jump back and
+forth over a narrow melting range. With `constant_thermal_override` the energy
+balance is solved without the formation enthalpies, whose size hid its last five
+digits. `PorousBody1d` then offers the exact `PortTangent` (`jvp`/`vjp`) if the
+body is rigid and inert and has no liquid stream
+(`supports_exact_thermal_tangent`).
 
 `PorousSolver1d::advance_step`, `integrate_kinetics_subcycled`, and
 `PorousBody1d::propose` poll `cx.checkpoint()` at step entry, inside every

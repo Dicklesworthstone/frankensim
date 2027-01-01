@@ -30,8 +30,8 @@ use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 use fs_ports::StableId;
 use fs_ports::component::{
-    Class, Component, ElementalMatrix, MolarMass, PortLayout, PortRole, PortSpec, Proposal,
-    Receipt, STREAM_CARRIED, STREAM_ENTHALPY_RATE, STREAM_MASS_RATE, STREAM_PRESSURE,
+    Class, Component, ElementalMatrix, MolarMass, PortLayout, PortRole, PortSpec, PortTangent,
+    Proposal, Receipt, STREAM_CARRIED, STREAM_ENTHALPY_RATE, STREAM_MASS_RATE, STREAM_PRESSURE,
     STREAM_SPECIFIC_ENTHALPY, SpeciesId, StreamQuantity, kitchen_gas_v1, kitchen_liquid_v1,
 };
 use fs_qty::chemistry::ElementId;
@@ -301,6 +301,13 @@ impl PorousBody1d {
     #[must_use]
     pub const fn probes_port_index(&self) -> usize {
         self.indices.probes
+    }
+
+    /// Whether this body supports the exact analytical thermal `PortTangent`
+    /// (`jvp`/`vjp`) for rigid inert constant-thermal-override conduction.
+    #[must_use]
+    pub fn supports_exact_thermal_tangent(&self) -> bool {
+        self.solver.supports_exact_thermal_tangent() && self.indices.liquid_stream.is_none()
     }
 
     fn write_port_outputs(
@@ -589,6 +596,21 @@ impl Component for PorousBody1d {
             false,
             cx,
         );
+        if step_res.is_ok()
+            && self.supports_exact_thermal_tangent()
+            && is_zero_gas_mass_flow(gas_in)
+        {
+            self.solver.record_thermal_tangent_cache(
+                &old.inner.cells,
+                old.aux_gas_kg,
+                dt_s,
+                inputs,
+                q_inner,
+                q_outer,
+                &new.inner.cells,
+                &mut scratch,
+            );
+        }
         *self
             .scratch
             .lock()
@@ -805,6 +827,313 @@ impl Component for PorousBody1d {
     }
 }
 
+impl PorousBody1d {
+    fn ensure_tangent_cache_ready(
+        &self,
+        old: &PorousBodyState,
+        dt_s: f64,
+        inputs: &[f64],
+        scratch: &mut PorousScratch1d,
+        cx: &Cx<'_>,
+    ) -> Result<(), PorousError> {
+        cx.checkpoint()?;
+        if !self.supports_exact_thermal_tangent() {
+            return Err(PorousError::InvalidConfig {
+                parameter: "PortTangent",
+                reason: "exact thermal tangent requires rigid inert constant-thermal-override body without liquid stream",
+            });
+        }
+        old.validate(self.solver.n_cells())?;
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(PorousError::InvalidScalar {
+                quantity: "dt_s",
+                value: dt_s,
+                reason: "step must be finite and strictly positive",
+            });
+        }
+        if inputs.len() != self.layout.input_len() {
+            return Err(PorousError::InvalidConfig {
+                parameter: "inputs",
+                reason: "inputs length does not match PortLayout",
+            });
+        }
+        if !inputs.iter().all(|v| v.is_finite()) {
+            return Err(PorousError::InvalidConfig {
+                parameter: "inputs",
+                reason: "all port input coefficients must be finite",
+            });
+        }
+        let gas_in = &inputs[self.layout.input_range(self.indices.gas_stream)];
+        if !is_zero_gas_mass_flow(gas_in) {
+            return Err(PorousError::InvalidConfig {
+                parameter: "surface_gas_stream",
+                reason: "exact thermal tangent requires zero gas mass flow",
+            });
+        }
+
+        if !scratch
+            .tangent_cache
+            .matches(&old.inner.cells, old.aux_gas_kg, dt_s, inputs)
+        {
+            let q_inner = self
+                .indices
+                .inner_heat
+                .map_or(0.0, |p| inputs[self.layout.input_range(p)][0]);
+            let q_outer = inputs[self.layout.input_range(self.indices.outer_heat)][0];
+            let (streams, _) = parse_gas_stream_in(gas_in, old.aux_gas_kg, dt_s)?;
+            let q_vol = self
+                .indices
+                .volumetric_heat
+                .map(|p| &inputs[self.layout.input_range(p)]);
+            let bc = BoundaryCondition1d {
+                inner: if self.indices.inner_heat.is_some() {
+                    FaceFluxMode::PrescribedHeat { q_in_w: q_inner }
+                } else {
+                    FaceFluxMode::Insulated
+                },
+                outer: FaceFluxMode::PrescribedHeat { q_in_w: q_outer },
+            };
+            let mut tmp = scratch.tangent_tmp_state.take().unwrap_or_else(|| {
+                PorousState1d {
+                    time_s: 0.0,
+                    initial_mass_kg: old.inner.initial_mass_kg,
+                    initial_volume_m3: old.inner.initial_volume_m3,
+                    cells: Vec::with_capacity(self.solver.n_cells()),
+                }
+            });
+            let step_res = self.solver.advance_step_with_streams_into(
+                &old.inner,
+                dt_s,
+                bc,
+                streams,
+                q_vol,
+                &mut tmp,
+                scratch,
+                false,
+                cx,
+            );
+            if step_res.is_ok() {
+                self.solver.record_thermal_tangent_cache(
+                    &old.inner.cells,
+                    old.aux_gas_kg,
+                    dt_s,
+                    inputs,
+                    q_inner,
+                    q_outer,
+                    &tmp.cells,
+                    scratch,
+                );
+            }
+            scratch.tangent_tmp_state = Some(tmp);
+            step_res?;
+        }
+
+        self.solver
+            .prepare_thermal_tangent_jacobian(self.indices.inner_heat.is_some(), scratch)
+    }
+}
+
+impl PortTangent for PorousBody1d {
+    fn jvp(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        if d_inputs.len() != self.layout.input_len() || d_outputs.len() != self.layout.output_len()
+        {
+            return Err(PorousError::InvalidConfig {
+                parameter: "port_vectors",
+                reason: "d_inputs or d_outputs length does not match PortLayout",
+            });
+        }
+        if !d_inputs.iter().all(|v| v.is_finite()) {
+            return Err(PorousError::InvalidConfig {
+                parameter: "d_inputs",
+                reason: "all tangent input directions must be finite",
+            });
+        }
+        let d_gas = &d_inputs[self.layout.input_range(self.indices.gas_stream)];
+        if !is_zero_gas_mass_flow(d_gas) {
+            return Err(PorousError::InvalidConfig {
+                parameter: "surface_gas_stream",
+                reason: "exact thermal tangent requires zero gas mass flow perturbation",
+            });
+        }
+
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .unwrap_or_default();
+        let res = (|| -> Result<(), PorousError> {
+            self.ensure_tangent_cache_ready(old, dt_s, inputs, &mut scratch, cx)?;
+            let n = self.solver.n_cells();
+            scratch.rhs.resize(n, 0.0);
+            scratch.rhs.fill(0.0);
+
+            let d_q_inner = self
+                .indices
+                .inner_heat
+                .map_or(0.0, |p| d_inputs[self.layout.input_range(p)][0]);
+            let d_q_outer = d_inputs[self.layout.input_range(self.indices.outer_heat)][0];
+            let d_gas_hdot = d_gas[STREAM_ENTHALPY_RATE];
+            if self.indices.inner_heat.is_some() {
+                scratch.rhs[0] += dt_s * d_q_inner;
+            }
+            scratch.rhs[n - 1] += dt_s * (d_q_outer + d_gas_hdot);
+            if let Some(p_vol) = self.indices.volumetric_heat {
+                let d_q_vol = &d_inputs[self.layout.input_range(p_vol)];
+                for i in 0..n {
+                    scratch.rhs[i] += dt_s * d_q_vol[i];
+                }
+            }
+
+            PorousSolver1d::solve_cached_thermal_jacobian(&mut scratch)?;
+            let dt_vec = &scratch.tri_x;
+            let cache = &scratch.tangent_cache;
+
+            d_outputs.fill(0.0);
+            if let Some(p_in) = self.indices.inner_heat {
+                d_outputs[self.layout.output_range(p_in)][0] =
+                    cache.c_in_t * dt_vec[0] + cache.c_in_q * d_q_inner;
+            }
+            let d_outer_surf = cache.c_out_t * dt_vec[n - 1] + cache.c_out_q * d_q_outer;
+            d_outputs[self.layout.output_range(self.indices.outer_heat)][0] = d_outer_surf;
+
+            let gas_out = &mut d_outputs[self.layout.output_range(self.indices.gas_stream)];
+            gas_out[STREAM_PRESSURE] = cache.outer_dpg_dt * dt_vec[n - 1];
+            gas_out[STREAM_SPECIFIC_ENTHALPY] = cache.outer_dhg_dt * dt_vec[n - 1];
+
+            if let Some(p_vol) = self.indices.volumetric_heat {
+                let vol_out = &mut d_outputs[self.layout.output_range(p_vol)];
+                for i in 0..n {
+                    vol_out[i] = 0.5 * dt_vec[i];
+                }
+            }
+
+            let probes = &mut d_outputs[self.layout.output_range(self.indices.probes)];
+            probes[0] = dt_vec[0];
+            probes[1] = d_outer_surf;
+            probes[2] = cache.outer_daw_dt * dt_vec[n - 1];
+            probes[10] = cache.outer_dcrisp_dt * dt_vec[n - 1];
+            Ok(())
+        })();
+        *self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scratch);
+        res
+    }
+
+    fn vjp(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        bar_outputs: &[f64],
+        bar_inputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        if bar_outputs.len() != self.layout.output_len()
+            || bar_inputs.len() != self.layout.input_len()
+        {
+            return Err(PorousError::InvalidConfig {
+                parameter: "port_vectors",
+                reason: "bar_outputs or bar_inputs length does not match PortLayout",
+            });
+        }
+        if !bar_outputs.iter().all(|v| v.is_finite()) {
+            return Err(PorousError::InvalidConfig {
+                parameter: "bar_outputs",
+                reason: "all adjoint output weights must be finite",
+            });
+        }
+
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .unwrap_or_default();
+        let res = (|| -> Result<(), PorousError> {
+            self.ensure_tangent_cache_ready(old, dt_s, inputs, &mut scratch, cx)?;
+            let n = self.solver.n_cells();
+            scratch.rhs.resize(n, 0.0);
+            scratch.rhs.fill(0.0);
+
+            let (c_in_t, c_in_q, c_out_t, c_out_q, dpg_dt, dhg_dt, daw_dt, dcrisp_dt) = {
+                let c = &scratch.tangent_cache;
+                (
+                    c.c_in_t,
+                    c.c_in_q,
+                    c.c_out_t,
+                    c.c_out_q,
+                    c.outer_dpg_dt,
+                    c.outer_dhg_dt,
+                    c.outer_daw_dt,
+                    c.outer_dcrisp_dt,
+                )
+            };
+
+            let bar_inner = self
+                .indices
+                .inner_heat
+                .map_or(0.0, |p| bar_outputs[self.layout.output_range(p)][0]);
+            let bar_probes = &bar_outputs[self.layout.output_range(self.indices.probes)];
+            let bar_outer_surf =
+                bar_outputs[self.layout.output_range(self.indices.outer_heat)][0] + bar_probes[1];
+            let bar_gas = &bar_outputs[self.layout.output_range(self.indices.gas_stream)];
+
+            scratch.rhs[0] += c_in_t * bar_inner + bar_probes[0];
+            scratch.rhs[n - 1] += c_out_t * bar_outer_surf
+                + dpg_dt * bar_gas[STREAM_PRESSURE]
+                + dhg_dt * bar_gas[STREAM_SPECIFIC_ENTHALPY]
+                + daw_dt * bar_probes[2]
+                + dcrisp_dt * bar_probes[10];
+            if let Some(p_vol) = self.indices.volumetric_heat {
+                let bar_vol = &bar_outputs[self.layout.output_range(p_vol)];
+                for i in 0..n {
+                    scratch.rhs[i] += 0.5 * bar_vol[i];
+                }
+            }
+
+            PorousSolver1d::solve_cached_thermal_jacobian_transpose(&mut scratch)?;
+            let lambda = &scratch.tri_x;
+
+            bar_inputs.fill(0.0);
+            if let Some(p_in) = self.indices.inner_heat {
+                bar_inputs[self.layout.input_range(p_in)][0] =
+                    c_in_q * bar_inner + dt_s * lambda[0];
+            }
+            bar_inputs[self.layout.input_range(self.indices.outer_heat)][0] =
+                c_out_q * bar_outer_surf + dt_s * lambda[n - 1];
+            bar_inputs[self.layout.input_range(self.indices.gas_stream)][STREAM_ENTHALPY_RATE] =
+                dt_s * lambda[n - 1];
+            if let Some(p_vol) = self.indices.volumetric_heat {
+                let bar_vol_in = &mut bar_inputs[self.layout.input_range(p_vol)];
+                for i in 0..n {
+                    bar_vol_in[i] = dt_s * lambda[i];
+                }
+            }
+            Ok(())
+        })();
+        *self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scratch);
+        res
+    }
+}
+
+fn is_zero_gas_mass_flow(gas_in: &[f64]) -> bool {
+    gas_in[STREAM_MASS_RATE] == 0.0 && gas_in[STREAM_CARRIED..].iter().all(|&v| v == 0.0)
+}
+
 fn build_ports(config: &PorousBody1dConfig) -> Result<(Vec<PortSpec>, PortIndices), PorousError> {
     let mut ports = Vec::new();
     let inner_heat = if config.include_inner_heat_port {
@@ -1014,4 +1343,179 @@ fn parse_liquid_stream_in(
         next_aux[k] = val.max(0.0);
     }
     Ok(next_aux)
+}
+
+#[cfg(test)]
+mod tangent_tests {
+    use super::*;
+    use crate::solver1d::ConstantThermalOverride;
+    use fs_alloc::{ArenaConfig, ArenaPool};
+    use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+    use fs_ports::component::PortTangent;
+
+    fn with_cx(f: impl FnOnce(&Cx<'_>)) {
+        let gate = CancelGate::new_clock_free();
+        let pool = ArenaPool::new(ArenaConfig::default());
+        pool.scope(|arena| {
+            f(&Cx::new(
+                &gate,
+                arena,
+                StreamKey {
+                    seed: 1101,
+                    kernel_id: 1,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::INFINITE,
+                ExecMode::Deterministic,
+            ))
+        });
+    }
+
+    fn stefan_test_body(include_vol: bool) -> PorousBody1d {
+        let mut mat = PorousMaterialSpec::stefan_water_slab(273.15).expect("stefan preset");
+        mat.constant_thermal_override = Some(ConstantThermalOverride {
+            cp_liquid_j_kg_k: 4_182.0,
+            cp_ice_j_kg_k: 2_108.0,
+            cp_solid_j_kg_k: 4_182.0,
+            k_liquid_w_m_k: 0.56,
+            k_ice_w_m_k: 2.22,
+            latent_fusion_j_kg: 333_550.0,
+            t_freeze_k: 273.15,
+            mushy_delta_t_k: 0.25,
+        });
+        PorousBody1d::new(PorousBody1dConfig {
+            geometry: Geometry1d::Slab {
+                thickness_m: 0.02,
+                area_m2: 0.01,
+            },
+            n_cells: 16,
+            material: mat,
+            step_config: StepConfig1d {
+                theta: 0.5,
+                max_newton_iters: 64,
+                thermal_rel_tol: 1.0e-14,
+            },
+            include_inner_heat_port: true,
+            include_liquid_stream: false,
+            include_volumetric_heat: include_vol,
+        })
+        .expect("build stefan body")
+    }
+
+    #[test]
+    fn exact_thermal_tangent_matches_finite_diff_and_vjp_in_mushy_zone() {
+        with_cx(|cx| {
+        let body = stefan_test_body(true);
+        assert!(body.supports_exact_thermal_tangent());
+        // Start with cell 0 right inside the mushy zone and outer cell near freezing
+        // so both df_ice/dT and dk/dT are large and non-trivial.
+        let mut old = body.initial_uniform_state(273.10, 0.0).expect("init");
+        old.inner.cells[0].temperature_k = 273.05;
+        let n = old.inner.cells.len();
+        old.inner.cells[n - 1].temperature_k = 273.20;
+        for c in &mut old.inner.cells {
+            let (mw, mice) = body.solver().split_water_ice(
+                c.m_w + c.m_ice,
+                c.total_dry_solid_kg(),
+                c.temperature_k,
+            );
+            c.m_w = mw;
+            c.m_ice = mice;
+            c.total_enthalpy_j = body.solver().cell_enthalpy_j(c, c.temperature_k);
+        }
+
+        let n_in = body.layout().input_len();
+        let n_out = body.layout().output_len();
+        let mut inputs = vec![0.0; n_in];
+        inputs[body.layout().input_range(body.inner_heat_port_index().unwrap())][0] = -120.0;
+        inputs[body.layout().input_range(body.outer_heat_port_index())][0] = 35.0;
+        inputs[body.layout().input_range(body.gas_stream_port_index())][STREAM_ENTHALPY_RATE] =
+            12.0;
+        let vol_idx = body.volumetric_heat_port_index().unwrap();
+        for (i, slot) in inputs[body.layout().input_range(vol_idx)]
+            .iter_mut()
+            .enumerate()
+        {
+            *slot = if i % 2 == 0 { 1.5 } else { -0.7 };
+        }
+
+        let dt_s = 1.0;
+        let mut d_in = vec![0.0; n_in];
+        d_in[body.layout().input_range(body.inner_heat_port_index().unwrap())][0] = 0.73;
+        d_in[body.layout().input_range(body.outer_heat_port_index())][0] = -0.41;
+        d_in[body.layout().input_range(body.gas_stream_port_index())][STREAM_ENTHALPY_RATE] = 0.29;
+        for (i, slot) in d_in[body.layout().input_range(vol_idx)]
+            .iter_mut()
+            .enumerate()
+        {
+            *slot = 0.1 * ((i as f64) - 7.5);
+        }
+
+        // Cold cache-miss JVP first.
+        let mut jvp_cold = vec![0.0; n_out];
+        body.jvp(&old, dt_s, &inputs, &d_in, &mut jvp_cold, cx)
+            .expect("cold jvp");
+
+        // Warm cache-hit JVP right after propose must match bit-for-bit.
+        let mut cand = old.clone();
+        let mut out_base = vec![0.0; n_out];
+        body.propose(&old, dt_s, &inputs, &mut cand, &mut out_base, cx)
+            .expect("propose");
+        let mut jvp_warm = vec![0.0; n_out];
+        body.jvp(&old, dt_s, &inputs, &d_in, &mut jvp_warm, cx)
+            .expect("warm jvp");
+        assert_eq!(jvp_cold, jvp_warm, "cold and warm jvp must be identical");
+
+        // Central finite difference check against propose.
+        // Account for float64 ULP quantization from large baselines (P_g ~ 1e5 Pa,
+        // JANAF cell enthalpy ~ -1.46e5 J when gas_enthalpy_rate_w is perturbed).
+        let eps = 1.0e-2;
+        let plus: Vec<f64> = inputs
+            .iter()
+            .zip(&d_in)
+            .map(|(x, d)| x + eps * d)
+            .collect();
+        let minus: Vec<f64> = inputs
+            .iter()
+            .zip(&d_in)
+            .map(|(x, d)| x - eps * d)
+            .collect();
+        let mut out_p = vec![0.0; n_out];
+        let mut out_m = vec![0.0; n_out];
+        body.propose(&old, dt_s, &plus, &mut cand, &mut out_p, cx)
+            .expect("propose +");
+        body.propose(&old, dt_s, &minus, &mut cand, &mut out_m, cx)
+            .expect("propose -");
+
+        for k in 0..n_out {
+            let fd = (out_p[k] - out_m[k]) / (2.0 * eps);
+            let err = (fd - jvp_warm[k]).abs();
+            let scale = fd.abs().max(jvp_warm[k].abs()).max(1.0e-9);
+            let fd_cancellation_floor = 1.0e-12 * out_base[k].abs() / eps;
+            assert!(
+                err <= 1.0e-6 * scale + fd_cancellation_floor,
+                "output {k}: fd={fd:.12e} jvp={:.12e} err={err:.3e}",
+                jvp_warm[k]
+            );
+        }
+
+        // Exact adjoint dot-product identity: <bar, J d> == <J^T bar, d>.
+        let bar: Vec<f64> = (0..n_out)
+            .map(|i| ((i as f64) * 0.37 - 1.1).sin())
+            .collect();
+        let mut vjp_out = vec![0.0; n_in];
+        body.vjp(&old, dt_s, &inputs, &bar, &mut vjp_out, cx)
+            .expect("vjp");
+        let lhs: f64 = bar.iter().zip(&jvp_warm).map(|(a, b)| a * b).sum();
+        let rhs: f64 = vjp_out.iter().zip(&d_in).map(|(a, b)| a * b).sum();
+        let mag: f64 = bar.iter().zip(&jvp_warm).map(|(a, b)| (a * b).abs()).sum::<f64>()
+            + vjp_out.iter().zip(&d_in).map(|(a, b)| (a * b).abs()).sum::<f64>();
+        assert!(
+            (lhs - rhs).abs() <= 64.0 * f64::EPSILON * mag + 1.0e-15,
+            "vjp transpose mismatch: lhs={lhs:.16e} rhs={rhs:.16e} diff={:.3e}",
+            (lhs - rhs).abs()
+        );
+        });
+    }
 }

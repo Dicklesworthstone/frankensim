@@ -3461,6 +3461,304 @@ fn neumann_stefan_melting_front_order2_and_lowering() {
     );
 }
 
+#[test]
+#[allow(clippy::too_many_lines)]
+fn neumann_stefan_melting_front_halved_step() {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use fs_matdb::NormalizedMaterialCardPack;
+    use fs_math::det::{erf, erfc, exp, sqrt};
+    use fs_porous::component::PorousBodyState;
+    use fs_qty::{Dims, QtyAny};
+    use fs_scenario::assembly::draft::{
+        DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource,
+        DraftInitialState, DraftPartDecl, DraftPartKind, FidelityErrorBudget, FidelityPolicy,
+        FidelityRung, PhysicsDomain, PrimitiveShape, SourceDecl, SourceTarget, StepPolicy,
+        TimeHistory, TimePlan, TimeScheme,
+    };
+    use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
+    use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, Scenario};
+    use fs_system::lowering::CardStore;
+
+    fn solve_neumann_lambda(ste_s: f64, ste_l: f64, nu: f64) -> f64 {
+        let f = |lam: f64| -> f64 {
+            let t1 = ste_s / (exp(lam * lam) * erf(lam));
+            let t2 = ste_l / (nu * exp(nu * nu * lam * lam) * erfc(nu * lam));
+            t1 - t2 - lam * sqrt(PI)
+        };
+        let (mut lo, mut hi) = (1.0e-5, 2.0);
+        for _ in 0..100 {
+            let mid = 0.5 * (lo + hi);
+            if f(mid) > 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+
+    let water_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/assemblies/packs/water-liquid-iapws-sr6-08.fsmcdpk");
+    let water_pack = NormalizedMaterialCardPack::from_bytes(
+        &std::fs::read(&water_path).expect("read IAPWS water pack"),
+    )
+    .expect("decode IAPWS water pack");
+    let water_hash = water_pack.card().content_hash();
+
+    let mut cards = CardStore::new();
+    cards.insert_material(water_pack.card().clone());
+    let mut reg = LoweringRegistry::with_kernel_defaults();
+    try_register_owner_defaults(&mut reg).expect("register owner defaults");
+
+    let len_dims = Dims([1, 0, 0, 0, 0, 0]);
+    let temp_dims = Dims([0, 0, 0, 1, 0, 0]);
+    let press_dims = Dims([-1, 1, -2, 0, 0, 0]);
+    let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
+    let ang_vel_dims = Dims([0, 0, -1, 0, 0, 0]);
+    let spec_e_dims = Dims([2, 0, -2, 0, 0, 0]);
+    let spec_cp_dims = Dims([2, 0, -2, -1, 0, 0]);
+    let k_dims = Dims([1, 1, -3, -1, 0, 0]);
+    let htc_dims = Dims([0, 1, -3, -1, 0, 0]);
+
+    let l_m = 0.06;
+    let n_cells = 64_u32;
+    let t_init = 283.15;
+    let t_cold = 253.15;
+    let t_m = 273.15;
+    let cp_ice = 2_100.0;
+    let k_ice = 2.20;
+    let l_f = 333_600.0;
+    let t_final = 180.0;
+
+    let run_at_dt = |dt_s: f64| -> (f64, f64, f64, f64, f64) {
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("neumann_stefan_melting_front"))
+            .unwrap();
+        let slab_id = catalog
+            .declare(EntityDeclaration::part(root, "slab"))
+            .unwrap();
+        let mut env = DraftEnvironment::earth_lab_air();
+        env.base.ambient_temperature = QtyAny::new(t_init, temp_dims);
+        env.base.ambient_pressure = QtyAny::new(100_000.0, press_dims);
+        let scenario = Scenario::new("neumann_stefan_melting_front", 0x57EF, env.base.clone());
+
+        let draft = DraftAssembly::admit(
+            DraftAssemblyInput {
+                name: "neumann_stefan_melting_front".into(),
+                root,
+                catalog,
+                reference_state: Some(ReferenceState::Assembled),
+                environment: env,
+                time_plan: TimePlan {
+                    horizon: QtyAny::new(t_final, Dims([0, 0, 1, 0, 0, 0])),
+                    step_policy: StepPolicy::Fixed {
+                        dt: QtyAny::new(dt_s, Dims([0, 0, 1, 0, 0, 0])),
+                    },
+                    default_sample_rate: QtyAny::new(1.0, Dims([0, 0, -1, 0, 0, 0])),
+                    scheme: TimeScheme::Sdirk2,
+                },
+                parts: vec![DraftPartDecl {
+                    entity: slab_id,
+                    name: "slab".into(),
+                    kind: DraftPartKind::Solid,
+                    geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                        lx: QtyAny::new(l_m, len_dims),
+                        ly: QtyAny::new(0.10, len_dims),
+                        lz: QtyAny::new(0.10, len_dims),
+                    }),
+                    materials: vec![MaterialRef {
+                        card: water_hash,
+                        query_point: vec![
+                            (
+                                ParameterKey::new("temperature", temp_dims),
+                                QtyAny::new(t_init, temp_dims),
+                            ),
+                            (
+                                ParameterKey::new("pressure", press_dims),
+                                QtyAny::new(100_000.0, press_dims),
+                            ),
+                            (
+                                ParameterKey::new("phase-liquid", Dims::NONE),
+                                QtyAny::dimensionless(1.0),
+                            ),
+                        ],
+                        frame: FrameId(0),
+                        layer: None,
+                        unknown: vec![],
+                    }],
+                    physics: BTreeSet::from([PhysicsDomain::Thermal, PhysicsDomain::Fluid]),
+                    fidelity: FidelityPolicy {
+                        rungs: vec![FidelityRung::OneDField { cells: n_cells }],
+                        error_budget: FidelityErrorBudget {
+                            relative_tol: 1.0e-6,
+                            absolute_tol: QtyAny::dimensionless(1.0e-12),
+                            max_work_units: Some(128),
+                        },
+                    },
+                    uncertainty: vec![],
+                    initial: Some(DraftInitialState {
+                        position: [QtyAny::new(0.0, len_dims); 3],
+                        orientation: [1.0, 0.0, 0.0, 0.0],
+                        linear_velocity: [QtyAny::new(0.0, vel_dims); 3],
+                        angular_velocity: [QtyAny::new(0.0, ang_vel_dims); 3],
+                        temperature: Some(QtyAny::new(t_init, temp_dims)),
+                        fission_power: None,
+                    }),
+                    nuclear_data: None,
+                    gravcomp: None,
+                }],
+                joints: Vec::new(),
+                gear_meshes: Vec::new(),
+                interfaces: Vec::new(),
+                sources: vec![
+                    SourceDecl {
+                        name: "latent_fusion".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "latent-fusion".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(l_f, spec_e_dims)),
+                    },
+                    SourceDecl {
+                        name: "melting_temp".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "melting-temp".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(t_m, temp_dims)),
+                    },
+                    SourceDecl {
+                        name: "mushy_width".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "mushy-delta-t".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(0.25, temp_dims)),
+                    },
+                    SourceDecl {
+                        name: "ice_cp".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "solid-specific-heat".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(cp_ice, spec_cp_dims)),
+                    },
+                    SourceDecl {
+                        name: "ice_k".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "solid-conductivity".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(k_ice, k_dims)),
+                    },
+                    SourceDecl {
+                        name: "cold_wall_temp".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "x_min-temp".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(t_cold, temp_dims)),
+                    },
+                    SourceDecl {
+                        name: "cold_wall_htc".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "x_min-htc".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(50_000.0, htc_dims)),
+                    },
+                    SourceDecl {
+                        name: "warm_wall_temp".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "x_max-temp".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(t_init, temp_dims)),
+                    },
+                    SourceDecl {
+                        name: "warm_wall_htc".into(),
+                        target: SourceTarget::Port {
+                            entity: slab_id,
+                            port: "x_max-htc".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(50_000.0, htc_dims)),
+                    },
+                ],
+                probes: Vec::new(),
+                controllers: Vec::new(),
+            },
+            &scenario,
+        )
+        .expect("admit Stefan draft");
+
+        let mut lowered = reg.lower(&draft, &cards).expect("lower Stefan draft");
+        let p_node = lowered.node_map["slab.porous"];
+        let st0 = lowered.system.state::<PorousBodyState>(p_node).unwrap();
+        let m0 = st0.total_mass_kg();
+        let h0 = st0.inner.total_enthalpy_j();
+        let rho_eff = m0 / (l_m * 0.01);
+        let n_steps = (t_final / dt_s).round() as usize;
+        with_cx(1402, |cx| {
+            for k in 0..n_steps {
+                lowered
+                    .system
+                    .step(dt_s, cx)
+                    .unwrap_or_else(|e| panic!("Stefan step failed at dt={dt_s} step={k}: {e}"));
+            }
+        });
+        let st_end = lowered.system.state::<PorousBodyState>(p_node).unwrap();
+        let dx = l_m / f64::from(n_cells);
+        let mut s_num = 0.0;
+        for i in 0..(n_cells as usize - 1) {
+            let t0_c = st_end.inner.cells[i].temperature_k;
+            let t1_c = st_end.inner.cells[i + 1].temperature_k;
+            if t0_c <= t_m && t1_c >= t_m {
+                let frac = (t_m - t0_c) / (t1_c - t0_c).max(1.0e-12);
+                s_num = ((i as f64) + 0.5 + frac) * dx;
+                break;
+            }
+        }
+        let mass_err = (st_end.total_mass_kg() - m0).abs();
+        let e_res = lowered.system.ledger().energy_residual_j().abs();
+        (s_num, rho_eff, h0, mass_err, e_res)
+    };
+
+    let (s_half, rho_eff, h0_half, mass_err_half, e_res_half) = run_at_dt(0.5);
+    let (s_full, _, h0_full, mass_err_full, e_res_full) = run_at_dt(1.0);
+
+    let cp_liq = 4_195.142_262_509_76;
+    let k_liq = 0.578_787_260_736_538;
+    let alpha_ice = k_ice / (rho_eff * cp_ice);
+    let alpha_liq = k_liq / (rho_eff * cp_liq);
+    let ste_ice = cp_ice * (t_m - t_cold) / (0.99 * l_f);
+    let ste_liq = cp_liq * (t_init - t_m) / (0.99 * l_f);
+    let nu = sqrt(alpha_ice / alpha_liq);
+    let lam = solve_neumann_lambda(ste_ice, ste_liq, nu);
+    let s_exact = 2.0 * lam * sqrt(alpha_ice * t_final);
+
+    let rel_half = (s_half - s_exact).abs() / s_exact;
+    let rel_full = (s_full - s_exact).abs() / s_exact;
+    assert!(
+        rel_full < 0.06,
+        "dt=1.0s Stefan front mismatch: s_full={s_full:.5} m vs s_exact={s_exact:.5} m (rel={rel_full:.4})"
+    );
+    assert!(
+        rel_half < 0.06,
+        "dt=0.5s Stefan front mismatch: s_half={s_half:.5} m vs s_exact={s_exact:.5} m (rel={rel_half:.4})"
+    );
+    assert!(
+        (s_half - s_full).abs() / s_exact < 0.01,
+        "halved and nominal Stefan fronts must agree within 1%: s_half={s_half:.5} vs s_full={s_full:.5}"
+    );
+    assert!(mass_err_half <= 1.0e-11, "halved mass drift {mass_err_half}");
+    assert!(mass_err_full <= 1.0e-11, "nominal mass drift {mass_err_full}");
+    assert!(e_res_half <= 1.0e-11 * h0_half.abs().max(1.0), "halved energy residual {e_res_half}");
+    assert!(e_res_full <= 1.0e-11 * h0_full.abs().max(1.0), "nominal energy residual {e_res_full}");
+}
+
 // ============================================================================
 // 15. fs_material::visco::slab_ted::component::ZenerThermoelasticBeam
 // ============================================================================

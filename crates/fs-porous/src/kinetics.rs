@@ -1009,6 +1009,26 @@ impl KineticsPack {
         }
     }
 
+    /// Whether every chemical/denaturation/fermentation reaction in this pack is disabled.
+    #[must_use]
+    pub(crate) const fn is_chemically_inert(&self) -> bool {
+        !self.maillard.reaction.enabled
+            && !self.degradation.caramelization.enabled
+            && !self.degradation.pyrolysis.enabled
+            && !self.protein.myosin.enabled
+            && !self.protein.actin.enabled
+            && !self.protein.collagen.enabled
+            && !self.egg.ovotransferrin.enabled
+            && !self.egg.ovalbumin.enabled
+            && !self.egg.yolk.enabled
+            && !self.starch.gelatinization.enabled
+            && !self.starch.retrogradation_enabled
+            && !self.pectin.softening.enabled
+            && !self.fermentation.yeast_enabled
+            && !self.fermentation.lab_enabled
+            && !self.fermentation.yeast_inactivation.enabled
+    }
+
     /// Beef/braise preset (Maillard + degradation + myosin/actin/collagen + USDA beef safety).
     #[must_use]
     pub const fn beef_steak() -> Self {

@@ -782,7 +782,11 @@ fn lower_luikov_porous_body(
         detail: format!("PorousBody1d initial state refused: {err}"),
     })?;
 
-    let node = graph.add(&node_name, Some(ctx.part.entity), body, state)?;
+    let node = if body.supports_exact_thermal_tangent() {
+        graph.add_with_tangent(&node_name, Some(ctx.part.entity), body, state)?
+    } else {
+        graph.add(&node_name, Some(ctx.part.entity), body, state)?
+    };
     let outer_heat = graph.port(node, "surface_heat_outer")?;
     let gas_stream = graph.port(node, "surface_gas_stream")?;
     let mut created_nodes = vec![node_name];

@@ -27,9 +27,10 @@
 
 use crate::PorousError;
 use crate::kinetics::{
-    KineticsPack, KineticsState, MOLAR_MASS_AIR_KG_MOL, MOLAR_MASS_CO2_KG_MOL,
-    MOLAR_MASS_ETOH_KG_MOL, MOLAR_MASS_GLUCOSE_KG_MOL, MOLAR_MASS_H2O_KG_MOL,
-    UNIVERSAL_GAS_CONSTANT_J_MOL_K, crust_crispness_margin_k, integrate_kinetics_subcycled_at,
+    FDA_DANGER_ZONE_HIGH_K, FDA_DANGER_ZONE_LOW_K, KineticsPack, KineticsState,
+    MOLAR_MASS_AIR_KG_MOL, MOLAR_MASS_CO2_KG_MOL, MOLAR_MASS_ETOH_KG_MOL,
+    MOLAR_MASS_GLUCOSE_KG_MOL, MOLAR_MASS_H2O_KG_MOL, UNIVERSAL_GAS_CONSTANT_J_MOL_K,
+    crust_crispness_margin_k, integrate_kinetics_subcycled_at, pasteurization_step_s,
 };
 use core::f64::consts::PI;
 use fs_exec::Cx;
@@ -2166,13 +2167,81 @@ impl PorousSolver1d {
             + cell.m_etoh_v * h_etoh_v
     }
 
+    fn cell_constant_enthalpy_datum_j(&self, cell: &PorousCellState) -> f64 {
+        let h_rxn = self
+            .material
+            .kinetics
+            .reaction_enthalpy_j_per_kg_solid(&cell.kinetics);
+        cell.m_s * h_rxn
+            + cell.m_sugar * self.material.sugar_formation_enthalpy_298k_j_kg()
+            + (cell.m_w + cell.m_ice) * H2O_LIQUID_FORMATION_ENTHALPY_298K_J_KG
+            + cell.m_v * H2O_VAPOR_FORMATION_ENTHALPY_298K_J_KG
+            + cell.m_o * OIL_FORMATION_ENTHALPY_298K_J_KG
+            + cell.m_co2 * CO2_GAS_FORMATION_ENTHALPY_298K_J_KG
+            + cell.m_etoh_l * ETOH_LIQUID_FORMATION_ENTHALPY_298K_J_KG
+            + cell.m_etoh_v * ETOH_VAPOR_FORMATION_ENTHALPY_298K_J_KG
+    }
+
+    fn cell_enthalpy_above_datum_j(
+        &self,
+        cell: &PorousCellState,
+        temperature_k: f64,
+        ov: ConstantThermalOverride,
+    ) -> f64 {
+        let m_h2o_cond = cell.m_w + cell.m_ice;
+        let (m_w_eq, m_ice_eq) =
+            self.split_water_ice(m_h2o_cond, cell.total_dry_solid_kg(), temperature_k);
+        let dt_ref = temperature_k - JANAF_REFERENCE_TEMPERATURE_K;
+        let h_w_sens = ov.cp_liquid_j_kg_k * dt_ref;
+        let h_ice_sens = ov.cp_liquid_j_kg_k * (ov.t_freeze_k - JANAF_REFERENCE_TEMPERATURE_K)
+            - ov.latent_fusion_j_kg
+            + ov.cp_ice_j_kg_k * (temperature_k - ov.t_freeze_k);
+        cell.m_s * (ov.cp_solid_j_kg_k * dt_ref)
+            + cell.m_sugar * (CP_SUGAR_J_KG_K * dt_ref)
+            + m_w_eq * h_w_sens
+            + m_ice_eq * h_ice_sens
+            + cell.m_v * (CP_VAPOR_J_KG_K * dt_ref)
+            + cell.m_a * (CP_DRY_AIR_J_KG_K * dt_ref)
+            + cell.m_o * (CP_OIL_J_KG_K * dt_ref)
+            + cell.m_co2 * (CP_CO2_J_KG_K * dt_ref)
+            + cell.m_etoh_l * (CP_ETOH_LIQ_J_KG_K * dt_ref)
+            + cell.m_etoh_v * (CP_ETOH_VAP_J_KG_K * dt_ref)
+    }
+
     /// Apparent cell heat capacity `C_{app,i} = dH_i / dT` [J/K] (strictly positive).
     #[must_use]
     pub fn cell_heat_capacity_j_k(&self, cell: &PorousCellState, temperature_k: f64) -> f64 {
+        if let Some(ov) = self.material.constant_thermal_override {
+            let m_h2o = cell.m_w + cell.m_ice;
+            let (f_ice, df_ice_dt) = if m_h2o > 0.0 {
+                smooth_step_down_and_deriv(temperature_k, ov.t_freeze_k, ov.mushy_delta_t_k)
+            } else {
+                (0.0, 0.0)
+            };
+            let m_ice = m_h2o * f_ice;
+            let m_w = (m_h2o - m_ice).max(0.0);
+            let latent_term = m_h2o
+                * df_ice_dt
+                * ((ov.cp_ice_j_kg_k - ov.cp_liquid_j_kg_k) * (temperature_k - ov.t_freeze_k)
+                    - ov.latent_fusion_j_kg);
+            let cap = cell.m_s * ov.cp_solid_j_kg_k
+                + cell.m_sugar * CP_SUGAR_J_KG_K
+                + m_w * ov.cp_liquid_j_kg_k
+                + m_ice * ov.cp_ice_j_kg_k
+                + latent_term
+                + cell.m_v * CP_VAPOR_J_KG_K
+                + cell.m_a * CP_DRY_AIR_J_KG_K
+                + cell.m_o * CP_OIL_J_KG_K
+                + cell.m_co2 * CP_CO2_J_KG_K
+                + cell.m_etoh_l * CP_ETOH_LIQ_J_KG_K
+                + cell.m_etoh_v * CP_ETOH_VAP_J_KG_K;
+            return cap.max(1.0e-6);
+        }
         let eps = 1.0e-4;
+        let t_minus = (temperature_k - eps).max(1.0);
+        let denom = (temperature_k + eps) - t_minus;
         let h_plus = self.cell_enthalpy_j(cell, temperature_k + eps);
-        let h_minus = self.cell_enthalpy_j(cell, (temperature_k - eps).max(1.0));
-        let denom = (temperature_k + eps) - (temperature_k - eps).max(1.0);
+        let h_minus = self.cell_enthalpy_j(cell, t_minus);
         ((h_plus - h_minus) / denom).max(1.0e-6)
     }
 
@@ -2262,6 +2331,104 @@ impl PorousSolver1d {
             residual: final_r,
             tolerance: tol,
         })
+    }
+
+    fn invert_enthalpy_above_datum_to_temperature(
+        &self,
+        cell: &PorousCellState,
+        target_h_rel_j: f64,
+        guess_t_k: f64,
+        ov: ConstantThermalOverride,
+    ) -> Result<(f64, f64, f64), PorousError> {
+        check_finite("target_h_rel_j", target_h_rel_j)?;
+        let mut t = guess_t_k.clamp(120.0, 2_000.0);
+        let cap_scale = self.cell_heat_capacity_j_k(cell, t) * t.max(1.0);
+        let scale = target_h_rel_j.abs().max(cap_scale).max(1.0);
+        let tol = 1.0e-13 * scale;
+        let mut lo = 100.0_f64;
+        let mut hi = 2_000.0_f64;
+
+        for _ in 0..48 {
+            let h = self.cell_enthalpy_above_datum_j(cell, t, ov);
+            let r = h - target_h_rel_j;
+            if r.abs() <= tol {
+                let (m_w, m_ice) =
+                    self.split_water_ice(cell.m_w + cell.m_ice, cell.total_dry_solid_kg(), t);
+                return Ok((t, m_w, m_ice));
+            }
+            if r < 0.0 {
+                lo = lo.max(t);
+            } else {
+                hi = hi.min(t);
+            }
+            let c_app = self.cell_heat_capacity_j_k(cell, t);
+            let newton_step = -r / c_app;
+            if newton_step.is_finite() && newton_step.abs() <= 4.0 * f64::EPSILON * t.max(1.0) {
+                t = (t + newton_step).clamp(lo, hi);
+                let (m_w, m_ice) =
+                    self.split_water_ice(cell.m_w + cell.m_ice, cell.total_dry_solid_kg(), t);
+                return Ok((t, m_w, m_ice));
+            }
+            let mut t_next = t + newton_step;
+            if !t_next.is_finite() || t_next <= lo || t_next >= hi {
+                t_next = 0.5 * (lo + hi);
+            }
+            if (t_next - t).abs() <= 1.0e-14 * t.max(1.0) {
+                t = t_next;
+                let (m_w, m_ice) =
+                    self.split_water_ice(cell.m_w + cell.m_ice, cell.total_dry_solid_kg(), t);
+                return Ok((t, m_w, m_ice));
+            }
+            t = t_next;
+        }
+        let final_r = (self.cell_enthalpy_above_datum_j(cell, t, ov) - target_h_rel_j).abs();
+        if final_r <= 1.0e-10 * scale {
+            let (m_w, m_ice) =
+                self.split_water_ice(cell.m_w + cell.m_ice, cell.total_dry_solid_kg(), t);
+            return Ok((t, m_w, m_ice));
+        }
+        Err(PorousError::SolverConvergence {
+            stage: "enthalpy-temperature-inversion",
+            residual: final_r,
+            tolerance: tol,
+        })
+    }
+
+    /// Whether this solver configuration is pure rigid inert thermal conduction
+    /// (plus constant-property enthalpy-method phase change) with an exact
+    /// analytical tridiagonal tangent.
+    #[must_use]
+    pub fn supports_exact_thermal_tangent(&self) -> bool {
+        let mat = &self.material;
+        let cap = &mat.capillary;
+        mat.constant_thermal_override.is_some()
+            && cap.intrinsic_permeability_m2 == 0.0
+            && cap.bound_water_diffusivity_m2_s == 0.0
+            && cap.evaporation_rate_coeff_per_s == 0.0
+            && cap.ethanol_evap_rate_coeff_per_s == 0.0
+            && !mat.luikov.enabled
+            && mat.kinetics.is_chemically_inert()
+            && !mat.ale.shrinkage_enabled
+            && !mat.ale.dough_expansion_enabled
+            && !mat.ale.freezing_expansion_enabled
+    }
+
+    /// Effective cell thermal conductivity `k` [W/(m K)] and its temperature
+    /// derivative `dk/dT` [W/(m K^2)] for constant-property phase-change overrides.
+    #[must_use]
+    pub(crate) fn cell_conductivity_and_deriv(
+        &self,
+        cell: &PorousCellState,
+        temperature_k: f64,
+    ) -> (f64, f64) {
+        if let Some(ov) = self.material.constant_thermal_override {
+            let (f_ice, df_ice_dt) =
+                smooth_step_down_and_deriv(temperature_k, ov.t_freeze_k, ov.mushy_delta_t_k);
+            let k = (1.0 - f_ice) * ov.k_liquid_w_m_k + f_ice * ov.k_ice_w_m_k;
+            let dk_dt = df_ice_dt * (ov.k_ice_w_m_k - ov.k_liquid_w_m_k);
+            return (k, dk_dt);
+        }
+        (self.cell_thermal_conductivity_w_m_k(cell, temperature_k), 0.0)
     }
 
     /// Share of its first water that a cell has lost, in [0, 1].
@@ -2610,6 +2777,28 @@ impl PorousSolver1d {
         let n = cells.len();
         shrink_strains.clear();
         shrink_strains.reserve(n);
+        if self.material.kinetics.is_chemically_inert() {
+            if dt_s > 0.0 {
+                let safety = &self.material.kinetics.safety;
+                for cell in cells.iter_mut() {
+                    cell.kinetics.pasteurization_s += pasteurization_step_s(
+                        safety,
+                        cell.temperature_k,
+                        cell.temperature_k,
+                        dt_s,
+                    )?;
+                    if cell.temperature_k > FDA_DANGER_ZONE_LOW_K
+                        && cell.temperature_k < FDA_DANGER_ZONE_HIGH_K
+                    {
+                        cell.kinetics.fda_danger_zone_s += dt_s;
+                    }
+                    shrink_strains.push(0.0);
+                }
+            } else {
+                shrink_strains.resize(n, 0.0);
+            }
+            return Ok((0.0, 0.0, 0.0));
+        }
         for (idx, cell) in cells.iter_mut().enumerate() {
             let aw = self.cell_water_activity(cell);
             let x_w = cell.dry_basis_water();
@@ -2757,11 +2946,16 @@ impl PorousSolver1d {
             if ale.shrinkage_enabled && v_shrink_target < v_candidate {
                 v_candidate = v_shrink_target;
             }
+            let rho_ice_eff = if ale.freezing_expansion_enabled {
+                RHO_ICE_KG_M3
+            } else {
+                RHO_WATER_KG_M3
+            };
             let v_solid = cell.total_dry_solid_kg() / rho_s;
             let v_cond = v_solid
                 + cell.m_w / RHO_WATER_KG_M3
                 + cell.m_etoh_l / RHO_ETOH_LIQ_KG_M3
-                + cell.m_ice / RHO_ICE_KG_M3
+                + cell.m_ice / rho_ice_eff
                 + cell.m_o / RHO_OIL_KG_M3;
             let min_gas_frac = if ale.shrinkage_enabled {
                 self.material
@@ -2894,18 +3088,46 @@ impl PorousSolver1d {
         bdry_enthalpy_in += stream_h;
 
         // 5. Local implicit non-equilibrium ethanol (and fallback water) evaporation (H_i constant).
+        let k_evap_local = if !do_implicit_vapor {
+            self.material.capillary.evaporation_rate_coeff_per_s
+        } else {
+            0.0
+        };
+        let has_local_evap =
+            k_evap_local > 0.0 || self.material.capillary.ethanol_evap_rate_coeff_per_s > 0.0;
         self.step_local_evaporation(cells, dt_s, !do_implicit_vapor);
 
         // 6. Refresh cell temperatures to match post-mass enthalpies before conduction.
-        for cell in cells.iter_mut() {
-            let (t_new, m_w_new, m_ice_new) = self.invert_enthalpy_to_temperature(
-                cell,
-                cell.total_enthalpy_j,
-                cell.temperature_k,
-            )?;
-            cell.temperature_k = t_new;
-            cell.m_w = m_w_new;
-            cell.m_ice = m_ice_new;
+        // Skip the per-cell inversion when steps 1-5 performed no transport or phase transfer.
+        let has_direct_stream = direct_streams.gas_dm_v_kg_s != 0.0
+            || direct_streams.gas_dm_etoh_v_kg_s != 0.0
+            || direct_streams.gas_dm_co2_kg_s != 0.0
+            || direct_streams.gas_dm_a_kg_s != 0.0
+            || direct_streams.gas_enthalpy_rate_w != 0.0
+            || direct_streams.liq_dm_w_kg_s != 0.0
+            || direct_streams.liq_dm_etoh_l_kg_s != 0.0
+            || direct_streams.liq_dm_o_kg_s != 0.0
+            || direct_streams.liq_dm_sugar_kg_s != 0.0
+            || direct_streams.liq_enthalpy_rate_w != 0.0;
+        let mass_or_enthalpy_changed = self.material.luikov.enabled
+            || self.material.capillary.intrinsic_permeability_m2 > 0.0
+            || self.material.capillary.bound_water_diffusivity_m2_s > 0.0
+            || do_implicit_vapor
+            || conv_m != 0.0
+            || conv_h != 0.0
+            || has_direct_stream
+            || has_local_evap;
+        if mass_or_enthalpy_changed {
+            for cell in cells.iter_mut() {
+                let (t_new, m_w_new, m_ice_new) = self.invert_enthalpy_to_temperature(
+                    cell,
+                    cell.total_enthalpy_j,
+                    cell.temperature_k,
+                )?;
+                cell.temperature_k = t_new;
+                cell.m_w = m_w_new;
+                cell.m_ice = m_ice_new;
+            }
         }
 
         // 7. Boiling regime: the pore gas pressure field solved implicitly, heat above each wet
@@ -4894,11 +5116,18 @@ impl PorousSolver1d {
         let n = cells.len();
         scratch.vols.clear();
         scratch.h_base.clear();
+        scratch.h_base_rel.clear();
         scratch.k_old.clear();
         scratch.t_cur.clear();
+        let use_rel_datum = self.material.constant_thermal_override.is_some();
         for (i, c) in cells.iter().enumerate() {
             scratch.vols.push(c.volume_m3);
             scratch.h_base.push(c.total_enthalpy_j);
+            if use_rel_datum {
+                scratch
+                    .h_base_rel
+                    .push(c.total_enthalpy_j - self.cell_constant_enthalpy_datum_j(c));
+            }
             scratch
                 .k_old
                 .push(self.cell_thermal_conductivity_w_m_k(c, scratch.old_temps[i]));
@@ -4940,15 +5169,30 @@ impl PorousSolver1d {
             &mut scratch.q_explicit,
         );
 
-        let mut residual_norm = f64::INFINITY;
         let mut iters = 0_usize;
-        let h_scale = scratch
-            .h_base
-            .iter()
-            .map(|v| v.abs())
-            .fold(1.0_f64, f64::max)
-            .max(1.0);
+        let h_scale = if use_rel_datum {
+            scratch
+                .h_base_rel
+                .iter()
+                .map(|v| v.abs())
+                .fold(1.0_f64, f64::max)
+                .max(1.0)
+        } else {
+            scratch
+                .h_base
+                .iter()
+                .map(|v| v.abs())
+                .fold(1.0_f64, f64::max)
+                .max(1.0)
+        };
         let tol = self.step_config.thermal_rel_tol * h_scale;
+        let roundoff_floor = 256.0 * f64::EPSILON * h_scale;
+        let initial_tol = if use_rel_datum {
+            tol.min(16.0 * f64::EPSILON * h_scale)
+        } else {
+            tol
+        };
+        let step_tol = if use_rel_datum { 1.0e-13 } else { 1.0e-12 };
 
         scratch.a.resize(n, 0.0);
         scratch.a.fill(0.0);
@@ -4958,24 +5202,46 @@ impl PorousSolver1d {
         scratch.c.fill(0.0);
         scratch.rhs.resize(n, 0.0);
         scratch.rhs.fill(0.0);
+        scratch.t_trial.resize(n, 0.0);
 
-        for iter in 0..self.step_config.max_newton_iters {
-            cx.checkpoint()?;
-            iters = iter + 1;
-            let (res_norm, max_delta) =
-                self.conduction_newton_iteration(cells, bc, dt_s, tol, scratch)?;
-            residual_norm = res_norm;
-            if residual_norm <= tol || max_delta <= 1.0e-12 {
-                break;
+        let (mut b_lo, mut b_hi, mut residual_norm, mut res_l2) =
+            self.evaluate_conduction_residual(cells, bc, dt_s, false, true, scratch);
+
+        if residual_norm > initial_tol {
+            for iter in 0..self.step_config.max_newton_iters {
+                cx.checkpoint()?;
+                iters = iter + 1;
+                let (next_b_lo, next_b_hi, next_linf, next_l2, max_delta, backtracked) = self
+                    .conduction_newton_iteration(
+                        cells,
+                        bc,
+                        dt_s,
+                        tol,
+                        roundoff_floor,
+                        b_lo,
+                        b_hi,
+                        res_l2,
+                        scratch,
+                    )?;
+                b_lo = next_b_lo;
+                b_hi = next_b_hi;
+                residual_norm = next_linf;
+                res_l2 = next_l2;
+                if residual_norm <= tol || (!backtracked && max_delta <= step_tol) {
+                    break;
+                }
             }
         }
 
         // Final exact conservative enthalpy projection so internal conductive fluxes
-        // telescope identically to < 1e-13!
+        // telescope identically to < 1e-13! `scratch.k_cur`, `scratch.g_int_cur`,
+        // `scratch.q_cur`, `b_lo`, and `b_hi` are already evaluated at the final `scratch.t_cur`.
         self.project_conduction_solution(
             cells,
             b_lo_old,
             b_hi_old,
+            b_lo,
+            b_hi,
             bc,
             dt_s,
             residual_norm,
@@ -4984,21 +5250,27 @@ impl PorousSolver1d {
         )
     }
 
-    fn conduction_newton_iteration(
+    fn evaluate_conduction_residual(
         &self,
         cells: &[PorousCellState],
         bc: BoundaryCondition1d,
         dt_s: f64,
-        tol: f64,
+        use_trial: bool,
+        write_rhs: bool,
         scratch: &mut PorousScratch1d,
-    ) -> Result<(f64, f64), PorousError> {
+    ) -> (LinearThermalFaceBc, LinearThermalFaceBc, f64, f64) {
         let n = cells.len();
         let theta = self.step_config.theta;
         scratch.k_cur.clear();
         for i in 0..n {
+            let t_i = if use_trial {
+                scratch.t_trial[i]
+            } else {
+                scratch.t_cur[i]
+            };
             scratch
                 .k_cur
-                .push(self.cell_thermal_conductivity_w_m_k(&cells[i], scratch.t_cur[i]));
+                .push(self.cell_thermal_conductivity_w_m_k(&cells[i], t_i));
         }
         self.interior_conductances_into(
             &scratch.faces,
@@ -5019,45 +5291,158 @@ impl PorousSolver1d {
             scratch.k_cur[n - 1],
         );
         assemble_conduction_power_into(
-            &scratch.t_cur,
+            if use_trial {
+                &scratch.t_trial
+            } else {
+                &scratch.t_cur
+            },
             &scratch.g_int_cur,
             b_lo,
             b_hi,
             &mut scratch.q_cur,
         );
 
-        let mut residual_norm = 0.0_f64;
+        let mut linf = 0.0_f64;
+        let mut l2_sq = 0.0_f64;
         for i in 0..n {
-            let h_i = self.cell_enthalpy_j(&cells[i], scratch.t_cur[i]);
+            let t_i = if use_trial {
+                scratch.t_trial[i]
+            } else {
+                scratch.t_cur[i]
+            };
+            let dh_i = if let Some(ov) = self.material.constant_thermal_override {
+                self.cell_enthalpy_above_datum_j(&cells[i], t_i, ov) - scratch.h_base_rel[i]
+            } else {
+                self.cell_enthalpy_j(&cells[i], t_i) - scratch.h_base[i]
+            };
             let net_power =
                 theta * scratch.q_cur[i] + (1.0 - theta) * scratch.q_explicit[i] + scratch.q_vol[i];
-            let res_i = h_i - scratch.h_base[i] - dt_s * net_power;
-            residual_norm = residual_norm.max(res_i.abs());
-
-            let cap_i = self.cell_heat_capacity_j_k(&cells[i], scratch.t_cur[i]);
-            let mut diag = cap_i;
-            if i > 0 {
-                scratch.a[i] = -dt_s * theta * scratch.g_int_cur[i - 1];
-                diag += dt_s * theta * scratch.g_int_cur[i - 1];
-            } else {
-                scratch.a[i] = 0.0;
-                diag += dt_s * theta * b_lo.conductance_w_k;
+            let res_i = dh_i - dt_s * net_power;
+            if write_rhs {
+                scratch.rhs[i] = -res_i;
             }
-            if i + 1 < n {
-                scratch.c[i] = -dt_s * theta * scratch.g_int_cur[i];
-                diag += dt_s * theta * scratch.g_int_cur[i];
-            } else {
-                scratch.c[i] = 0.0;
-                diag += dt_s * theta * b_hi.conductance_w_k;
-            }
-            scratch.b[i] = diag;
-            scratch.rhs[i] = -res_i;
+            linf = linf.max(res_i.abs());
+            l2_sq += res_i * res_i;
         }
-        if residual_norm <= tol {
-            return Ok((residual_norm, 0.0));
+        (b_lo, b_hi, linf, l2_sq.sqrt())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assemble_conduction_jacobian_into(
+        &self,
+        cells: &[PorousCellState],
+        temps: &[f64],
+        faces: &[f64],
+        centers: &[f64],
+        k_cur: &[f64],
+        g_int_cur: &[f64],
+        b_lo: LinearThermalFaceBc,
+        b_hi: LinearThermalFaceBc,
+        dt_s: f64,
+        include_dk_dt: bool,
+        a: &mut [f64],
+        b: &mut [f64],
+        c: &mut [f64],
+    ) {
+        let n = cells.len();
+        let theta = self.step_config.theta;
+        for i in 0..n {
+            a[i] = 0.0;
+            b[i] = self.cell_heat_capacity_j_k(&cells[i], temps[i]);
+            c[i] = 0.0;
+        }
+        b[0] += dt_s * theta * b_lo.conductance_w_k;
+        b[n - 1] += dt_s * theta * b_hi.conductance_w_k;
+
+        let use_dk = include_dk_dt && self.material.constant_thermal_override.is_some();
+        for i in 0..n.saturating_sub(1) {
+            let g_i = g_int_cur[i];
+            let mut dq_dti = -g_i;
+            let mut dq_dtj = g_i;
+            if use_dk {
+                let d_l = (faces[i + 1] - centers[i]).max(1.0e-12);
+                let d_r = (centers[i + 1] - faces[i + 1]).max(1.0e-12);
+                let k_l = k_cur[i];
+                let k_r = k_cur[i + 1];
+                let r_th = (d_l / k_l + d_r / k_r).max(1.0e-18);
+                let (_, dk_l) = self.cell_conductivity_and_deriv(&cells[i], temps[i]);
+                let (_, dk_r) = self.cell_conductivity_and_deriv(&cells[i + 1], temps[i + 1]);
+                let delta_t = temps[i + 1] - temps[i];
+                let factor = g_i / r_th;
+                if dk_l != 0.0 {
+                    let dg_di = factor * (d_l / (k_l * k_l)) * dk_l;
+                    dq_dti += dg_di * delta_t;
+                }
+                if dk_r != 0.0 {
+                    let dg_dj = factor * (d_r / (k_r * k_r)) * dk_r;
+                    dq_dtj += dg_dj * delta_t;
+                }
+            }
+            let scale = dt_s * theta;
+            b[i] -= scale * dq_dti;
+            c[i] -= scale * dq_dtj;
+            a[i + 1] += scale * dq_dti;
+            b[i + 1] += scale * dq_dtj;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn conduction_newton_iteration(
+        &self,
+        cells: &[PorousCellState],
+        bc: BoundaryCondition1d,
+        dt_s: f64,
+        tol: f64,
+        roundoff_floor: f64,
+        b_lo: LinearThermalFaceBc,
+        b_hi: LinearThermalFaceBc,
+        res_l2: f64,
+        scratch: &mut PorousScratch1d,
+    ) -> Result<(LinearThermalFaceBc, LinearThermalFaceBc, f64, f64, f64, bool), PorousError> {
+        let n = cells.len();
+        let use_dk = self.material.constant_thermal_override.is_some();
+
+        self.assemble_conduction_jacobian_into(
+            cells,
+            &scratch.t_cur,
+            &scratch.faces,
+            &scratch.centers,
+            &scratch.k_cur,
+            &scratch.g_int_cur,
+            b_lo,
+            b_hi,
+            dt_s,
+            use_dk,
+            &mut scratch.a,
+            &mut scratch.b,
+            &mut scratch.c,
+        );
+
+        let mut used_dk = use_dk;
+        if used_dk {
+            let strictly_diag_dom = (0..n)
+                .all(|i| scratch.b[i] > scratch.a[i].abs() + scratch.c[i].abs());
+            if !strictly_diag_dom {
+                used_dk = false;
+                self.assemble_conduction_jacobian_into(
+                    cells,
+                    &scratch.t_cur,
+                    &scratch.faces,
+                    &scratch.centers,
+                    &scratch.k_cur,
+                    &scratch.g_int_cur,
+                    b_lo,
+                    b_hi,
+                    dt_s,
+                    false,
+                    &mut scratch.a,
+                    &mut scratch.b,
+                    &mut scratch.c,
+                );
+            }
         }
 
-        solve_tridiagonal_into(
+        let solved = solve_tridiagonal_into(
             &scratch.a,
             &scratch.b,
             &scratch.c,
@@ -5065,21 +5450,126 @@ impl PorousSolver1d {
             &mut scratch.tri_c,
             &mut scratch.tri_d,
             &mut scratch.tri_x,
-        )?;
+        );
+        if solved.is_err() && used_dk {
+            used_dk = false;
+            self.assemble_conduction_jacobian_into(
+                cells,
+                &scratch.t_cur,
+                &scratch.faces,
+                &scratch.centers,
+                &scratch.k_cur,
+                &scratch.g_int_cur,
+                b_lo,
+                b_hi,
+                dt_s,
+                false,
+                &mut scratch.a,
+                &mut scratch.b,
+                &mut scratch.c,
+            );
+            solve_tridiagonal_into(
+                &scratch.a,
+                &scratch.b,
+                &scratch.c,
+                &scratch.rhs,
+                &mut scratch.tri_c,
+                &mut scratch.tri_d,
+                &mut scratch.tri_x,
+            )?;
+        } else {
+            solved?;
+        }
         let max_delta = scratch
             .tri_x
             .iter()
             .map(|v| v.abs())
             .fold(0.0_f64, f64::max);
-        let alpha = if max_delta > 80.0 {
+        let alpha_full = if max_delta > 80.0 {
             80.0 / max_delta
         } else {
             1.0
         };
+
+        // Evaluate the full Newton step first and carry its residual straight
+        // into the next iteration (one residual evaluation per normal step).
+        // Only backtrack when a step genuinely overshoots above roundoff
+        // (e.g. jumping across a narrow phase-change mushy zone).
         for i in 0..n {
-            scratch.t_cur[i] = (scratch.t_cur[i] + alpha * scratch.tri_x[i]).clamp(120.0, 2_000.0);
+            scratch.t_trial[i] =
+                (scratch.t_cur[i] + alpha_full * scratch.tri_x[i]).clamp(120.0, 2_000.0);
         }
-        Ok((residual_norm, max_delta))
+        let (t_b_lo, t_b_hi, trial_linf, trial_l2) =
+            self.evaluate_conduction_residual(cells, bc, dt_s, true, true, scratch);
+        if trial_l2 < res_l2 || trial_linf <= tol || res_l2 <= roundoff_floor {
+            scratch.t_cur.copy_from_slice(&scratch.t_trial);
+            return Ok((t_b_lo, t_b_hi, trial_linf, trial_l2, max_delta, false));
+        }
+
+        let mut alpha = 0.5 * alpha_full;
+        for _ in 0..24 {
+            for i in 0..n {
+                scratch.t_trial[i] =
+                    (scratch.t_cur[i] + alpha * scratch.tri_x[i]).clamp(120.0, 2_000.0);
+            }
+            let (c_b_lo, c_b_hi, cand_linf, cand_l2) =
+                self.evaluate_conduction_residual(cells, bc, dt_s, true, true, scratch);
+            if cand_l2 < res_l2 || cand_linf <= tol {
+                scratch.t_cur.copy_from_slice(&scratch.t_trial);
+                return Ok((c_b_lo, c_b_hi, cand_linf, cand_l2, max_delta, true));
+            }
+            alpha *= 0.5;
+        }
+
+        // All 24 halvings stayed above `res_l2`: trapped in a non-zero local
+        // minimum of `||R||_2` caused by a sharp conductivity jump `k_ice/k_liq`
+        // (e.g. low-latent-heat ablation). Re-evaluate the residual at `t_cur`
+        // and take one bounded fixed-`k` Picard step to cross the hump cleanly.
+        let (base_b_lo, base_b_hi, _, _) =
+            self.evaluate_conduction_residual(cells, bc, dt_s, false, true, scratch);
+        if used_dk {
+            self.assemble_conduction_jacobian_into(
+                cells,
+                &scratch.t_cur,
+                &scratch.faces,
+                &scratch.centers,
+                &scratch.k_cur,
+                &scratch.g_int_cur,
+                base_b_lo,
+                base_b_hi,
+                dt_s,
+                false,
+                &mut scratch.a,
+                &mut scratch.b,
+                &mut scratch.c,
+            );
+            solve_tridiagonal_into(
+                &scratch.a,
+                &scratch.b,
+                &scratch.c,
+                &scratch.rhs,
+                &mut scratch.tri_c,
+                &mut scratch.tri_d,
+                &mut scratch.tri_x,
+            )?;
+        }
+        let picard_max = scratch
+            .tri_x
+            .iter()
+            .map(|v| v.abs())
+            .fold(0.0_f64, f64::max);
+        let escape_alpha = if picard_max > 40.0 {
+            40.0 / picard_max
+        } else {
+            1.0
+        };
+        for i in 0..n {
+            scratch.t_cur[i] =
+                (scratch.t_cur[i] + escape_alpha * scratch.tri_x[i]).clamp(120.0, 2_000.0);
+        }
+        let (f_b_lo, f_b_hi, f_linf, f_l2) =
+            self.evaluate_conduction_residual(cells, bc, dt_s, false, true, scratch);
+        Ok((f_b_lo, f_b_hi, f_linf, f_l2, picard_max, true))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5088,6 +5578,8 @@ impl PorousSolver1d {
         cells: &mut [PorousCellState],
         b_lo_old: LinearThermalFaceBc,
         b_hi_old: LinearThermalFaceBc,
+        b_lo_fin: LinearThermalFaceBc,
+        b_hi_fin: LinearThermalFaceBc,
         bc: BoundaryCondition1d,
         dt_s: f64,
         residual: f64,
@@ -5096,37 +5588,6 @@ impl PorousSolver1d {
     ) -> Result<ThermalSolveOut, PorousError> {
         let n = cells.len();
         let theta = self.step_config.theta;
-        scratch.k_cur.clear();
-        for i in 0..n {
-            scratch
-                .k_cur
-                .push(self.cell_thermal_conductivity_w_m_k(&cells[i], scratch.t_cur[i]));
-        }
-        self.interior_conductances_into(
-            &scratch.faces,
-            &scratch.centers,
-            &scratch.k_cur,
-            &mut scratch.g_int_cur,
-        );
-        let b_lo_fin = thermal_face_bc(
-            bc.inner,
-            self.geometry.face_area_m2(scratch.faces[0]),
-            (scratch.centers[0] - scratch.faces[0]).max(1.0e-12),
-            scratch.k_cur[0],
-        );
-        let b_hi_fin = thermal_face_bc(
-            bc.outer,
-            self.geometry.face_area_m2(scratch.faces[n]),
-            (scratch.faces[n] - scratch.centers[n - 1]).max(1.0e-12),
-            scratch.k_cur[n - 1],
-        );
-        assemble_conduction_power_into(
-            &scratch.t_cur,
-            &scratch.g_int_cur,
-            b_lo_fin,
-            b_hi_fin,
-            &mut scratch.q_cur,
-        );
 
         for i in 0..n {
             let net_p =
@@ -5134,7 +5595,17 @@ impl PorousSolver1d {
             let h_exact = scratch.h_base[i] + dt_s * net_p;
             cells[i].total_enthalpy_j = h_exact;
             let (t_pol, m_w_pol, m_ice_pol) =
-                self.invert_enthalpy_to_temperature(&cells[i], h_exact, scratch.t_cur[i])?;
+                if let Some(ov) = self.material.constant_thermal_override {
+                    let h_exact_rel = scratch.h_base_rel[i] + dt_s * net_p;
+                    self.invert_enthalpy_above_datum_to_temperature(
+                        &cells[i],
+                        h_exact_rel,
+                        scratch.t_cur[i],
+                        ov,
+                    )?
+                } else {
+                    self.invert_enthalpy_to_temperature(&cells[i], h_exact, scratch.t_cur[i])?
+                };
             cells[i].temperature_k = t_pol;
             cells[i].m_w = m_w_pol;
             cells[i].m_ice = m_ice_pol;
@@ -5337,6 +5808,343 @@ impl PorousSolver1d {
             outer.temperature_k,
         )
     }
+    /// Record the converged pure-thermal step state inside `scratch.tangent_cache`
+    /// so subsequent `PortTangent::jvp` / `vjp` calls at the same `(old, dt_s, inputs)`
+    /// reuse the solved temperature profile with zero extra nonlinear solves.
+    pub(crate) fn record_thermal_tangent_cache(
+        &self,
+        old_cells: &[PorousCellState],
+        old_aux_gas: [f64; 6],
+        dt_s: f64,
+        inputs: &[f64],
+        q_inner: f64,
+        q_outer: f64,
+        new_cells: &[PorousCellState],
+        scratch: &mut PorousScratch1d,
+    ) {
+        let cache = &mut scratch.tangent_cache;
+        cache.valid = true;
+        cache.jac_ready = false;
+        cache.dt_s_bits = dt_s.to_bits();
+        cache.old_aux_gas_bits = old_aux_gas.map(f64::to_bits);
+        cache.inputs_bits.clear();
+        cache.inputs_bits.extend(inputs.iter().map(|v| v.to_bits()));
+        cache.old_cells.clone_from_slice_or_resize(old_cells);
+        cache.q_inner = q_inner;
+        cache.q_outer = q_outer;
+        cache.faces.clone_from(&scratch.faces);
+        cache.centers.clone_from(&scratch.centers);
+        cache.k_old.clone_from(&scratch.k_old);
+        cache.t_old.clone_from(&scratch.old_temps);
+        cache.t_cur.clone_from(&scratch.t_cur);
+        cache.k_cur.clone_from(&scratch.k_cur);
+        cache.g_int_cur.clone_from(&scratch.g_int_cur);
+        cache.new_cells.clone_from_slice_or_resize(new_cells);
+    }
+
+    /// Ensure `scratch.tangent_cache` holds the exact tridiagonal Jacobian and
+    /// linearized output sensitivities for the cached converged thermal state.
+    pub(crate) fn prepare_thermal_tangent_jacobian(
+        &self,
+        include_inner_heat: bool,
+        scratch: &mut PorousScratch1d,
+    ) -> Result<(), PorousError> {
+        let cache = &mut scratch.tangent_cache;
+        if cache.jac_ready {
+            return Ok(());
+        }
+        let Some(ov) = self.material.constant_thermal_override else {
+            return Err(PorousError::InvalidConfig {
+                parameter: "PortTangent",
+                reason: "exact thermal tangent requires constant_thermal_override",
+            });
+        };
+        let n = cache.new_cells.len();
+        let dt_s = f64::from_bits(cache.dt_s_bits);
+        let theta = self.step_config.theta;
+        cache.jac_a.resize(n, 0.0);
+        cache.jac_b.resize(n, 0.0);
+        cache.jac_c.resize(n, 0.0);
+        let zero_bc = LinearThermalFaceBc {
+            conductance_w_k: 0.0,
+            t_ref_k: 300.0,
+            fixed_power_w: 0.0,
+        };
+        self.assemble_conduction_jacobian_into(
+            &cache.new_cells,
+            &cache.t_cur,
+            &cache.faces,
+            &cache.centers,
+            &cache.k_cur,
+            &cache.g_int_cur,
+            zero_bc,
+            zero_bc,
+            dt_s,
+            true,
+            &mut cache.jac_a,
+            &mut cache.jac_b,
+            &mut cache.jac_c,
+        );
+
+        let area_lo = self.geometry.face_area_m2(cache.faces[0]);
+        let dx_lo = cache.centers[0] - cache.faces[0];
+        let (k_lo, dk_lo) = self.cell_conductivity_and_deriv(&cache.new_cells[0], cache.t_cur[0]);
+        let (c_in_t, c_in_q) = if include_inner_heat {
+            prescribed_heat_face_temp_derivs(
+                theta,
+                cache.t_cur[0],
+                cache.t_old[0],
+                cache.q_inner,
+                area_lo,
+                dx_lo,
+                k_lo,
+                dk_lo,
+                cache.k_old[0],
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        let area_hi = self.geometry.face_area_m2(cache.faces[n]);
+        let dx_hi = cache.faces[n] - cache.centers[n - 1];
+        let (k_hi, dk_hi) =
+            self.cell_conductivity_and_deriv(&cache.new_cells[n - 1], cache.t_cur[n - 1]);
+        let (c_out_t, c_out_q) = prescribed_heat_face_temp_derivs(
+            theta,
+            cache.t_cur[n - 1],
+            cache.t_old[n - 1],
+            cache.q_outer,
+            area_hi,
+            dx_hi,
+            k_hi,
+            dk_hi,
+            cache.k_old[n - 1],
+        );
+
+        let outer = &cache.new_cells[n - 1];
+        let rho_s = self.material.solid_density_kg_m3;
+        let (p_g, _, _, _) = outer.gas_pressures_pa(rho_s);
+        let phi = outer.porosity(rho_s);
+        let v_pore = (phi * outer.volume_m3).max(1.0e-18);
+        let v_cond = outer.m_w / RHO_WATER_KG_M3
+            + outer.m_etoh_l / RHO_ETOH_LIQ_KG_M3
+            + outer.m_ice / RHO_ICE_KG_M3
+            + outer.m_o / RHO_OIL_KG_M3;
+        let s_cond = v_cond / v_pore;
+        let max_cond = 1.0 - GAS_SATURATION_FLOOR;
+        let (_, _, _, s_g) = outer.saturations(rho_s);
+        let v_gas_raw = phi * s_g * outer.volume_m3;
+        let m_h2o_out = outer.m_w + outer.m_ice;
+        let (_, df_ice_out) =
+            smooth_step_down_and_deriv(outer.temperature_k, ov.t_freeze_k, ov.mushy_delta_t_k);
+        let outer_dpg_dt = if s_cond < max_cond && v_gas_raw > 1.0e-18 {
+            let dv_gas_dt =
+                -m_h2o_out * df_ice_out * (1.0 / RHO_ICE_KG_M3 - 1.0 / RHO_WATER_KG_M3);
+            p_g / outer.temperature_k - (p_g / v_gas_raw) * dv_gas_dt
+        } else {
+            p_g / outer.temperature_k
+        };
+        let m_gas_tot = (outer.m_v + outer.m_etoh_v + outer.m_co2 + outer.m_a).max(1.0e-18);
+        let outer_dhg_dt = (outer.m_v / m_gas_tot) * CP_VAPOR_J_KG_K
+            + (outer.m_etoh_v / m_gas_tot) * 1_420.0
+            + (outer.m_co2 / m_gas_tot) * 846.0
+            + (outer.m_a / m_gas_tot) * 1_006.0;
+
+        let eps = 1.0e-5_f64.min(0.01 * ov.mushy_delta_t_k.max(1.0e-4));
+        let mut cell_plus = outer.clone();
+        cell_plus.temperature_k = outer.temperature_k + eps;
+        let (mw_p, mice_p) = self.split_water_ice(
+            m_h2o_out,
+            outer.total_dry_solid_kg(),
+            cell_plus.temperature_k,
+        );
+        cell_plus.m_w = mw_p;
+        cell_plus.m_ice = mice_p;
+        let mut cell_minus = outer.clone();
+        cell_minus.temperature_k = (outer.temperature_k - eps).max(1.0);
+        let (mw_m, mice_m) = self.split_water_ice(
+            m_h2o_out,
+            outer.total_dry_solid_kg(),
+            cell_minus.temperature_k,
+        );
+        cell_minus.m_w = mw_m;
+        cell_minus.m_ice = mice_m;
+        let span = cell_plus.temperature_k - cell_minus.temperature_k;
+        let outer_daw_dt =
+            (self.cell_water_activity(&cell_plus) - self.cell_water_activity(&cell_minus)) / span;
+        let outer_dcrisp_dt = if df_ice_out == 0.0 || outer.total_dry_solid_kg() <= 1.0e-18 {
+            -1.0
+        } else {
+            let gt = &self.material.kinetics.gordon_taylor;
+            let x_w = outer.dry_basis_water();
+            let denom = 1.0 + gt.k_gt * x_w;
+            let dtg_dxw = gt.k_gt * (gt.tg_water_k - gt.tg_solid_k) / (denom * denom);
+            let dxw_dt = -(m_h2o_out / outer.total_dry_solid_kg()) * df_ice_out;
+            dtg_dxw * dxw_dt - 1.0
+        };
+
+        cache.c_in_t = c_in_t;
+        cache.c_in_q = c_in_q;
+        cache.c_out_t = c_out_t;
+        cache.c_out_q = c_out_q;
+        cache.outer_dpg_dt = outer_dpg_dt;
+        cache.outer_dhg_dt = outer_dhg_dt;
+        cache.outer_daw_dt = outer_daw_dt;
+        cache.outer_dcrisp_dt = outer_dcrisp_dt;
+        cache.jac_ready = true;
+        Ok(())
+    }
+
+    /// Solve `J * dT = rhs` using the cached exact tridiagonal conduction Jacobian
+    /// with partial pivoting (handles indefinite `dk/dT` entries cleanly).
+    pub(crate) fn solve_cached_thermal_jacobian(
+        scratch: &mut PorousScratch1d,
+    ) -> Result<(), PorousError> {
+        let cache = &scratch.tangent_cache;
+        solve_tridiagonal_pivoted_into(
+            &cache.jac_a,
+            &cache.jac_b,
+            &cache.jac_c,
+            &scratch.rhs,
+            &mut scratch.a,
+            &mut scratch.b,
+            &mut scratch.c,
+            &mut scratch.tri_c,
+            &mut scratch.tri_x,
+        )
+    }
+
+    /// Solve `J^T * lambda = rhs` using the transpose of the cached tridiagonal Jacobian
+    /// with partial pivoting.
+    pub(crate) fn solve_cached_thermal_jacobian_transpose(
+        scratch: &mut PorousScratch1d,
+    ) -> Result<(), PorousError> {
+        let cache = &scratch.tangent_cache;
+        let n = cache.jac_b.len();
+        scratch.tri_d.resize(n, 0.0);
+        scratch.t_trial.resize(n, 0.0);
+        if n > 0 {
+            scratch.tri_d[0] = 0.0;
+            scratch.t_trial[n - 1] = 0.0;
+        }
+        for i in 1..n {
+            scratch.tri_d[i] = cache.jac_c[i - 1];
+        }
+        for i in 0..n.saturating_sub(1) {
+            scratch.t_trial[i] = cache.jac_a[i + 1];
+        }
+        solve_tridiagonal_pivoted_into(
+            &scratch.tri_d,
+            &cache.jac_b,
+            &scratch.t_trial,
+            &scratch.rhs,
+            &mut scratch.a,
+            &mut scratch.b,
+            &mut scratch.c,
+            &mut scratch.tri_c,
+            &mut scratch.tri_x,
+        )
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ThermalTangentCache {
+    pub(crate) valid: bool,
+    pub(crate) jac_ready: bool,
+    dt_s_bits: u64,
+    old_aux_gas_bits: [u64; 6],
+    inputs_bits: Vec<u64>,
+    old_cells: Vec<PorousCellState>,
+    q_inner: f64,
+    q_outer: f64,
+    faces: Vec<f64>,
+    centers: Vec<f64>,
+    k_old: Vec<f64>,
+    t_old: Vec<f64>,
+    t_cur: Vec<f64>,
+    k_cur: Vec<f64>,
+    g_int_cur: Vec<f64>,
+    new_cells: Vec<PorousCellState>,
+    jac_a: Vec<f64>,
+    jac_b: Vec<f64>,
+    jac_c: Vec<f64>,
+    pub(crate) c_in_t: f64,
+    pub(crate) c_in_q: f64,
+    pub(crate) c_out_t: f64,
+    pub(crate) c_out_q: f64,
+    pub(crate) outer_dpg_dt: f64,
+    pub(crate) outer_dhg_dt: f64,
+    pub(crate) outer_daw_dt: f64,
+    pub(crate) outer_dcrisp_dt: f64,
+}
+
+impl ThermalTangentCache {
+    pub(crate) fn matches(
+        &self,
+        old_cells: &[PorousCellState],
+        old_aux_gas: [f64; 6],
+        dt_s: f64,
+        inputs: &[f64],
+    ) -> bool {
+        self.valid
+            && self.dt_s_bits == dt_s.to_bits()
+            && self.old_aux_gas_bits == old_aux_gas.map(f64::to_bits)
+            && self.inputs_bits.len() == inputs.len()
+            && self
+                .inputs_bits
+                .iter()
+                .zip(inputs)
+                .all(|(&a, &b)| a == b.to_bits())
+            && self.old_cells.as_slice() == old_cells
+    }
+}
+
+trait CloneSliceReuse<T> {
+    fn clone_from_slice_or_resize(&mut self, src: &[T]);
+}
+
+impl<T: Clone> CloneSliceReuse<T> for Vec<T> {
+    fn clone_from_slice_or_resize(&mut self, src: &[T]) {
+        self.clear();
+        self.extend_from_slice(src);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prescribed_heat_face_temp_derivs(
+    theta: f64,
+    t_cur: f64,
+    t_old: f64,
+    q_in_w: f64,
+    area_m2: f64,
+    dx_m: f64,
+    k_cur: f64,
+    dk_cur_dt: f64,
+    k_old: f64,
+) -> (f64, f64) {
+    let (cur_t, cur_q) = if area_m2 <= 0.0 || k_cur <= 0.0 {
+        (1.0, 0.0)
+    } else {
+        let raw = t_cur + (q_in_w / area_m2) * dx_m / k_cur;
+        if raw <= 1.0 {
+            (0.0, 0.0)
+        } else {
+            (
+                1.0 - (q_in_w / area_m2) * dx_m * dk_cur_dt / (k_cur * k_cur),
+                dx_m / (area_m2 * k_cur),
+            )
+        }
+    };
+    let old_q = if area_m2 <= 0.0 || k_old <= 0.0 {
+        0.0
+    } else {
+        let raw = t_old + (q_in_w / area_m2) * dx_m / k_old;
+        if raw <= 1.0 {
+            0.0
+        } else {
+            dx_m / (area_m2 * k_old)
+        }
+    };
+    (theta * cur_t, theta * cur_q + (1.0 - theta) * old_q)
 }
 
 #[derive(Debug, Default)]
@@ -5359,10 +6167,10 @@ pub(crate) struct PorousScratch1d {
     a: Vec<f64>,
     b: Vec<f64>,
     c: Vec<f64>,
-    rhs: Vec<f64>,
+    pub(crate) rhs: Vec<f64>,
     tri_c: Vec<f64>,
     tri_d: Vec<f64>,
-    tri_x: Vec<f64>,
+    pub(crate) tri_x: Vec<f64>,
     dm_total: Vec<f64>,
     dh_total: Vec<f64>,
     snaps: Vec<CellTransportSnapshot>,
@@ -5383,10 +6191,12 @@ pub(crate) struct PorousScratch1d {
     limit_out: Vec<f64>,
     limit_scale: Vec<f64>,
     h_base: Vec<f64>,
+    h_base_rel: Vec<f64>,
     k_old: Vec<f64>,
     g_int_old: Vec<f64>,
     q_explicit: Vec<f64>,
     t_cur: Vec<f64>,
+    t_trial: Vec<f64>,
     k_cur: Vec<f64>,
     g_int_cur: Vec<f64>,
     q_cur: Vec<f64>,
@@ -5402,6 +6212,8 @@ pub(crate) struct PorousScratch1d {
     f_trial_boil: Vec<f64>,
     flow_boil: Vec<f64>,
     order_boil: Vec<usize>,
+    pub(crate) tangent_cache: ThermalTangentCache,
+    pub(crate) tangent_tmp_state: Option<PorousState1d>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -5716,15 +6528,24 @@ fn limit_face_transfers_into(
 /// Smooth `C^2` monotone quintic Hermite step from `1.0` (`T <= T_m - dT`) down to
 /// `0.0` (`T >= T_m + dT`).
 fn smooth_step_down(t_k: f64, t_m: f64, delta_t: f64) -> f64 {
+    smooth_step_down_and_deriv(t_k, t_m, delta_t).0
+}
+
+/// Value and exact temperature derivative `d(f_ice)/dT` [1/K] of [`smooth_step_down`].
+fn smooth_step_down_and_deriv(t_k: f64, t_m: f64, delta_t: f64) -> (f64, f64) {
     let lo = t_m - delta_t;
     let hi = t_m + delta_t;
     if t_k <= lo {
-        1.0
+        (1.0, 0.0)
     } else if t_k >= hi {
-        0.0
+        (0.0, 0.0)
     } else {
-        let s = (t_k - lo) / (2.0 * delta_t);
-        1.0 - s * s * s * (10.0 - 15.0 * s + 6.0 * s * s)
+        let width = 2.0 * delta_t;
+        let s = (t_k - lo) / width;
+        let one_minus_s = 1.0 - s;
+        let val = 1.0 - s * s * s * (10.0 - 15.0 * s + 6.0 * s * s);
+        let deriv = -(30.0 * s * s * one_minus_s * one_minus_s) / width;
+        (val, deriv)
     }
 }
 
@@ -5776,6 +6597,96 @@ fn solve_tridiagonal_into(
     if !x.iter().all(|v| v.is_finite()) {
         return Err(PorousError::SolverConvergence {
             stage: "tridiagonal",
+            residual: f64::INFINITY,
+            tolerance: 1.0e-12,
+        });
+    }
+    Ok(())
+}
+
+/// Deterministic `O(N)` partial-pivoted tridiagonal solver (LAPACK `dgtsv` recurrence)
+/// for general nonsingular (including indefinite) tridiagonal linear systems.
+#[allow(clippy::too_many_arguments)]
+fn solve_tridiagonal_pivoted_into(
+    a: &[f64],
+    b: &[f64],
+    c: &[f64],
+    rhs: &[f64],
+    dl: &mut Vec<f64>,
+    dd: &mut Vec<f64>,
+    du: &mut Vec<f64>,
+    du2: &mut Vec<f64>,
+    x: &mut Vec<f64>,
+) -> Result<(), PorousError> {
+    let n = b.len();
+    if n == 0 || a.len() != n || c.len() != n || rhs.len() != n {
+        return Err(PorousError::InvalidConfig {
+            parameter: "tridiagonal",
+            reason: "mismatched or empty tridiagonal buffers",
+        });
+    }
+    dl.clear();
+    dl.extend_from_slice(a);
+    dd.clear();
+    dd.extend_from_slice(b);
+    du.clear();
+    du.extend_from_slice(c);
+    du2.resize(n, 0.0);
+    du2.fill(0.0);
+    x.clear();
+    x.extend_from_slice(rhs);
+
+    for i in 0..n.saturating_sub(1) {
+        if dd[i].abs() >= dl[i + 1].abs() {
+            if !dd[i].is_finite() || dd[i].abs() <= 1.0e-30 {
+                return Err(PorousError::SolverConvergence {
+                    stage: "tridiagonal-pivoted",
+                    residual: f64::INFINITY,
+                    tolerance: 1.0e-12,
+                });
+            }
+            let mult = dl[i + 1] / dd[i];
+            dd[i + 1] -= mult * du[i];
+            x[i + 1] -= mult * x[i];
+        } else {
+            if !dl[i + 1].is_finite() || dl[i + 1].abs() <= 1.0e-30 {
+                return Err(PorousError::SolverConvergence {
+                    stage: "tridiagonal-pivoted",
+                    residual: f64::INFINITY,
+                    tolerance: 1.0e-12,
+                });
+            }
+            let mult = dd[i] / dl[i + 1];
+            dd[i] = dl[i + 1];
+            let old_du_i = du[i];
+            du[i] = dd[i + 1];
+            dd[i + 1] = old_du_i - mult * dd[i + 1];
+            if i + 2 < n {
+                du2[i] = du[i + 1];
+                du[i + 1] = -mult * du[i + 1];
+            }
+            let old_x_i = x[i];
+            x[i] = x[i + 1];
+            x[i + 1] = old_x_i - mult * x[i + 1];
+        }
+    }
+    if !dd[n - 1].is_finite() || dd[n - 1].abs() <= 1.0e-30 {
+        return Err(PorousError::SolverConvergence {
+            stage: "tridiagonal-pivoted",
+            residual: f64::INFINITY,
+            tolerance: 1.0e-12,
+        });
+    }
+    x[n - 1] /= dd[n - 1];
+    if n >= 2 {
+        x[n - 2] = (x[n - 2] - du[n - 2] * x[n - 1]) / dd[n - 2];
+    }
+    for i in (0..n.saturating_sub(2)).rev() {
+        x[i] = (x[i] - du[i] * x[i + 1] - du2[i] * x[i + 2]) / dd[i];
+    }
+    if !x.iter().all(|v| v.is_finite()) {
+        return Err(PorousError::SolverConvergence {
+            stage: "tridiagonal-pivoted",
             residual: f64::INFINITY,
             tolerance: 1.0e-12,
         });
