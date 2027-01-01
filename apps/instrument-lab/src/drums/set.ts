@@ -740,7 +740,9 @@ export function buildSet(parent:T.Object3D,mirrored?:()=>T.Texture,strength?:num
     bar(h,m.steel,v(at.x,.024,at.z+.292),v(at.x,.024,at.z+.362),.080,.020,.003);
     bar(h,m.rubber,v(at.x,.037,at.z+.292),v(at.x,.037,at.z+.360),.078,.006,.002);
     peg(h,m.chrome,v(at.x-.043,.027,at.z+.288),v(at.x+.043,.027,at.z+.288),.0048,.0048,14);
-    for(const q of [-1,1])peg(h,m.chrome,v(at.x+q*.037,.012,at.z+.30),v(at.x+q*.020,.112,at.z+.004),.0036,.0036,8);
+    // Two rods hold the heel plate to the foot of the post. They run under the footboard, clear of it at full travel.
+    for(const q of [-1,1])peg(h,m.chrome,v(at.x+q*.037,.012,at.z+.30),v(at.x+q*.014,.048,at.z+.004),.0036,.0036,8);
+    peg(h,m.chrome,v(at.x,.038,at.z),v(at.x,.058,at.z),.017,.017,24);
     // Tom arm, spurs and the snare's basket.
     const kick=places.kick.at,R=geometry.drums.kick.radius,tom=places["tom-12"];
     const foot=v(kick.x-.02,kick.y+R-.004,kick.z-.17),knee=v(kick.x-.02,.66,kick.z-.17);
@@ -829,7 +831,7 @@ export function buildSet(parent:T.Object3D,mirrored?:()=>T.Texture,strength?:num
     // The drummer sits on the front half of the seat.
     const offset=controller.posture.kitSeatOffsetMm;
     const x=geometry.players.kit[0]!-.03+.001*offset[0]!,z=geometry.players.kit[2]!+.09+.001*offset[2]!;
-    lathe(h,m.rubber,[[.004,.466],[.14,.466],[.156,.470],[.165,.479],[.170,.492],[.1705,.506],[.168,.520],[.162,.533],[.152,.543],[.138,.550],[.118,.554],[.09,.555],[.05,.553],[.004,.552]],96).position.set(x,0,z);
+    lathe(h,m.rubber,[[.004,.466],[.14,.466],[.156,.470],[.165,.479],[.170,.492],[.1705,.506],[.168,.520],[.162,.533],[.152,.543],[.138,.550],[.118,.554],[.09,.555],[.05,.553],[.004,.552]],96).position.set(x,.001*offset[1]!,z);
     tripod(h,m,x,z,.8,.25,.24);peg(h,m.chrome,v(x,.28,z),v(x,.47,z),.0127,.0127,20);
   });
   const faces:Record<Piece,Surface>={kick:drums.kick.batter,snare:drums.snare.batter,"tom-12":drums["tom-12"].batter,"tom-14":drums["tom-14"].batter,

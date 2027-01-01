@@ -710,6 +710,14 @@ shows what a coarse grid does:
   under it above.
 - The player is drawn after the fact. The arms, legs and head follow the
   score and the solved strokes, and no force of theirs enters the solution.
+  The seat, the lean and the spread of the knees are choices. They were set
+  on 1 January 2027 so that legs, hands and sticks pass beside the drums. Until
+  then the left thigh ran through the snare drum.
+- The solution lays a rimshot's shaft over the hoop along the radius through
+  the tip. So close to the centre that radius can point straight at the player.
+  The stick is drawn at least 40 degrees out to its own hand's side. Six of the
+  shuffle's ten rimshots are turned that way, and the shaft then meets the hoop
+  up to 9 mm farther from the tip than it was solved.
 - The grid used for the page's performances is stated with each take. A
   coarser grid lowers the pitch. The drum in A falls 14 cents when the
   spacing goes from 24 to 36 mm.

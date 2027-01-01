@@ -1,12 +1,15 @@
 import {test} from "bun:test";
 import assert from "node:assert/strict";
-import {Color,Group,MeshBasicMaterial,Quaternion,Vector3 as V} from "three";
+import {Color,Group,InstancedMesh,Mesh,MeshBasicMaterial,PerspectiveCamera,Quaternion,Vector3 as V} from "three";
 import {PadPlane,balance,layFingers,leanFor,playingArm} from "../src/anatomy/strikingHand";
 import adult from "../../../data/anatomy/human/arm.json";
 import {Motion,patternPeak,patterns,RATE,type Meta,type Stroke,type Take} from "../src/drums/trace";
 import {RINGS,SPOKES,buildSet,type DrumSet} from "../src/drums/set";
 import {Lingering,airTones,skinTones,tonesOver} from "../src/drums/air";
 import {Sticks,rehearsal} from "../src/drums/sticks";
+import {Player} from "../src/drums/player";
+import controller from "../../../data/instruments/descriptions/drums/controller.json";
+import geometry from "../src/drums/geometry.json";
 import {compareLoads,matchedBands,mismatch,toneOf} from "../src/drums/tone";
 import {between,brightness,peaks,transform} from "../src/drums/plots";
 import {LiveSet,padPlace,pads,type Hit} from "../src/drums/live";
@@ -385,16 +388,17 @@ test("Both landing pads and an opposed thumb meet the moving surface",()=>{
   assert.equal(line.down.y,0);
 });
 
-/** The set without a browser: its prints are painted on a canvas that keeps nothing. */
-function bareSet(){
+/** What the page builds, without a browser: prints are painted on a canvas that keeps nothing. */
+function bare<Made>(make:()=>Made){
   const pixels=(w:number,h:number)=>({width:w,height:h,data:new Uint8ClampedArray(4*w*h)});
   const brush=new Proxy({} as Record<string|symbol,unknown>,{get:(own,name)=>name in own?own[name]
     :name==="getImageData"?(_x:number,_y:number,w:number,h:number)=>pixels(w,h):name==="createImageData"?pixels
     :()=>({addColorStop(){},width:1})});
   const world=globalThis as {document?:unknown},usual=world.document;
   world.document={createElement:()=>({width:1,height:1,getContext:()=>brush})};
-  try{return buildSet(new Group());}finally{world.document=usual;}
+  try{return make();}finally{world.document=usual;}
 }
+const bareSet=()=>bare(()=>buildSet(new Group()));
 
 test("an enlarged film stays on its shell at the edge, and a free cymbal's rim still moves",()=>{
   const set=bareSet(),lifted=(f:typeof set.faces.snare)=>{
@@ -484,4 +488,63 @@ test("fingertips that land in turn are one sweep of the hand, also for whoever a
   assert.equal(swept.kind,"triple");
   assert.ok(Math.abs(swept.end.speed-2.34)<.01,`${swept.end.speed} m/s`);
   assert.equal(rehearsal({first,second,third}),swept);
+});
+
+/** Points of the seated player that lie inside a drum's shell and hoops, for each drum round the legs. */
+function pointsInside(set:DrumSet,root:Group){
+  const found:Record<string,number>={snare:0,kick:0,"tom-12":0,"tom-14":0},p=new V();
+  const drums=(Object.keys(found) as ("snare"|"kick"|"tom-12"|"tom-14")[]).map(name=>{
+    const mesh=set.faces[name].mesh;
+    mesh.updateWorldMatrix(true,false);
+    return{name,down:mesh.matrixWorld.clone().invert(),radius:set.faces[name].radius,depth:geometry.drums[name].depth};
+  });
+  root.updateMatrixWorld(true);
+  root.traverse(o=>{
+    for(let g:typeof o|null=o;g;g=g.parent)if(!g.visible)return;
+    if(!(o instanceof Mesh)||o instanceof InstancedMesh)return;
+    const at=o.geometry.getAttribute("position"),used=new Set<number>(),{start,count}=o.geometry.drawRange;
+    for(let i=start;i<Math.min(start+count,o.geometry.index?.count??at.count);i++)used.add(o.geometry.index?o.geometry.index.getX(i):i);
+    for(const i of used){
+      const world=p.fromBufferAttribute(at,i).applyMatrix4(o.matrixWorld).clone();
+      for(const d of drums){
+        p.copy(world).applyMatrix4(d.down);
+        if(Math.hypot(p.x,p.z)<d.radius&&p.y<-.002&&p.y>-d.depth)found[d.name]!++;
+      }
+    }
+  });
+  return found;
+}
+
+test("the seated drummer's legs pass beside every drum",()=>{
+  const camera=new PerspectiveCamera(),{posture}=controller,now={...posture};
+  camera.position.set(3,2,-4);camera.updateMatrixWorld();
+  const seat=()=>bare(()=>{
+    const scene=new Group(),set=buildSet(scene),sticks=new Sticks(set);
+    new Player().show(set,sticks,0,camera,{detail:"figure",layer:"skin"});
+    return pointsInside(set,scene.getObjectByName("Player") as Group);
+  });
+  assert.deepEqual(seat(),{snare:0,kick:0,"tom-12":0,"tom-14":0});
+  // The seat of the page until 1 January 2027: the left thigh ran through the snare drum.
+  try{
+    Object.assign(posture,{trunkLeanDeg:{...now.trunkLeanDeg,kit:8},kitSeatOffsetMm:[60,0,-110],kneeOutDeg:[14,14]});
+    assert.ok(seat().snare>50);
+  }finally{Object.assign(posture,now);}
+});
+
+test("a rimshot's shaft lies on the hoop, out to the side of the hand that holds it",()=>{
+  const set=bareSet(),sticks=new Sticks(set),face=set.faces.snare;
+  type Shaft={way:V;rise:number};
+  const across=(now:object)=>(sticks as unknown as {across(now:object,next:object,share:number):Shaft}).across(now,now,0);
+  face.mesh.updateWorldMatrix(true,false);
+  const level=new Quaternion().setFromRotationMatrix(face.mesh.matrixWorld).invert();
+  // Tips as a player lands them: a few centimetres from the centre on any side, also right on it.
+  for(const [x,y] of [[-.047,-.051],[.0046,-.0188],[.0054,-.0287],[-.001,-.0203],[-.0384,-.0006],[.03,.02],[0,0]] as const)for(const limb of ["left","right"] as const){
+    const hand=limb==="left"?-1:1,{way,rise}=across({piece:"snare",x:-hand*x,y,limb,rim:0});
+    const flat=way.clone().applyQuaternion(level);
+    assert.ok(Math.abs(flat.y)<1e-9);
+    assert.ok(Math.atan2(hand*flat.x,flat.z)>controller.posture.rimTurnDeg*Math.PI/180-1e-9,`${limb} ${x} ${y}`);
+    // Where the shaft's axis has climbed to the hoop's lip plus its own radius, it is over the lip.
+    const run=(.0146+.0071-.0039)/Math.tan(Math.asin(rise));
+    assert.ok(Math.abs(Math.hypot(-hand*x+run*flat.x,-y+run*flat.z)-face.radius-.0066)<1e-6,`${limb} ${x} ${y}`);
+  }
 });

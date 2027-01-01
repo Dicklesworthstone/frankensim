@@ -212,13 +212,16 @@ export class Sticks{
     tool.position.copy(tip);tool.quaternion.setFromUnitVectors(v(0,0,1),back);tool.visible=true;
     this.hands[side]={tool:kind,tip:tool.position,back,load,damper};
   }
-  /** How a stick lies when tip and hoop are struck in one blow: along the radius through its tip, as it was solved. */
+  /** How a stick lies when tip and hoop are struck in one blow. The solve puts the shaft on the hoop along the radius
+   *  through its tip. So near the centre that radius may point anywhere, at the player's body too: the shaft then lies
+   *  out to its own hand's side, from the same tip over the same hoop. */
   private across(now:Blow,next:Blow,share:number):Laid|undefined{
     const s=now.rim===undefined?next:now;
     if(s.rim===undefined)return;
-    const face=this.set.faces[s.piece],r=Math.hypot(s.x,s.y);
-    const way=v(s.x,0,-s.y).transformDirection(face.mesh.matrixWorld);
-    const run=face.radius+LIP.out-r,rise=Math.atan2(LIP.up+LIP.shaft-HEAD.stick[1],run);
+    const face=this.set.faces[s.piece],hoop=face.radius+LIP.out,hand=s.limb==="left"?-1:1;
+    const turn=Math.max(Math.atan2(hand*s.x,-s.y),T.MathUtils.degToRad(posture.rimTurnDeg)),x=hand*Math.sin(turn),y=-Math.cos(turn);
+    const way=v(x,0,-y).transformDirection(face.mesh.matrixWorld),inward=s.x*x+s.y*y;
+    const run=Math.sqrt(inward*inward+hoop*hoop-s.x*s.x-s.y*s.y)-inward,rise=Math.atan2(LIP.up+LIP.shaft-HEAD.stick[1],run);
     return{way,rise:Math.sin(rise),share:(now.rim===undefined?0:1-share)+(next.rim===undefined?0:share)};
   }
   private pad(p:Pick<Tip,"piece"|"x"|"y">):Pad{

@@ -241,13 +241,15 @@ function body(parent:T.Object3D,station:Station,set:DrumSet){
   if(seated)step();
   else for(const k of [0,1] as const)tread(k,v(home.x+(k?.12:-.12),.0006,home.z-.02+(k?.04:-.03)),0);
 
-  // Two links from the hip to the ankle; the knee bends forwards and a little out.
+  // Two links from the hip to the ankle; the knee bends forwards and a little out. At the kit the thighs open
+  // about the line from hip to ankle until they pass the snare on both sides.
   const knees:V[]=[],shins:V[]=[];
   for(const k of [0,1] as const){
     const hip=hips.clone().add(v(k?.075:-.075,0,0)),ankle=v(0,.072-sole,-.006).applyQuaternion(shoes[k].quaternion).add(shoes[k].position);
     const line=ankle.clone().sub(hip),d=Math.min(line.length(),THIGH+SHANK-.002);line.normalize();
-    const along=(THIGH*THIGH+d*d-SHANK*SHANK)/(2*d),guide=v(k?.25:-.25,.15,-1);
+    const along=(THIGH*THIGH+d*d-SHANK*SHANK)/(2*d),guide=seated?v(0,0,-1):v(k?.25:-.25,.15,-1);
     guide.addScaledVector(line,-guide.dot(line)).normalize();
+    if(seated)guide.applyAxisAngle(line,(k?1:-1)*T.MathUtils.degToRad(posture.kneeOutDeg[k]!));
     const knee=hip.clone().addScaledVector(line,along).addScaledVector(guide,sqrt(Math.max(0,THIGH*THIGH-along*along)));
     knees.push(knee.clone().sub(hip));shins.push(ankle.sub(knee));
   }
