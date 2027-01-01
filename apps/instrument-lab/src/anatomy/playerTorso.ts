@@ -153,6 +153,32 @@ function portrait(parent:T.Group,{jaw,crown,look,throat=-29,collar,hairline,clos
       point.applyMatrix4(frame).toArray(p,3*i);
     }
   }
+  if(collar)settle();
+  // Drawn down so far, some of the long triangles of the neck turn over and leave a crease. Even the skin out between its
+  // neighbours. After the first eight passes every second one goes back, or the neck would lose girth (Taubin, SIGGRAPH 1995).
+  function settle(){
+    const next=new Map<number,Set<number>>(),edge=new Map<number,Set<number>>(),share=new Map<number,number>(),work=[...rim];
+    const reach=Float64Array.from({length:end-start},(_,i)=>1-step(Number(data(start+i)[2])*.0001,.13,.15));
+    for(let k=0;k<faces.length;k+=3)if(reach[faces[k]!]!>0||reach[faces[k+1]!]!>0||reach[faces[k+2]!]!>0)for(let s=0;s<3;s++){
+      const i=faces[k+s]!,near=next.get(i)??new Set<number>();
+      next.set(i,near.add(faces[k+(s+1)%3]!).add(faces[k+(s+2)%3]!));
+    }
+    // The cut edge stays at its height and evens out along itself.
+    for(const i of rim){share.set(i,1);edge.set(i,new Set())}
+    for(const [e,n] of sides)if(n===1){const [i,j]=e.split(",").map(Number) as [number,number];edge.get(i)!.add(j);edge.get(j)!.add(i)}
+    while(work.length)for(const j of next.get(work.pop()!)!)if(!share.has(j)&&reach[j]!>0){share.set(j,reach[j]!);work.push(j)}
+    const moving=[...share].map(([i,w])=>({i,w,near:[...edge.get(i)??next.get(i)!]})),to=new Float64Array(3*moving.length);
+    for(let pass=0;pass<60;pass++){
+      moving.forEach(({i,w,near},m)=>{
+        for(let k=0;k<3;k++){
+          let sum=0;
+          for(const j of near)sum+=p[3*j+k]!;
+          to[3*m+k]=p[3*i+k]!+w*(pass>7&&pass%2?-.53:.5)*(sum/near.length-p[3*i+k]!);
+        }
+      });
+      moving.forEach(({i},m)=>{for(let k=0;k<3;k++)p[3*i+k]=to[3*m+k]!});
+    }
+  }
   let normals:number[]|undefined,short:ReturnType<typeof shortHairs>|undefined;
   if(hairline){
     const ears:number[]=[],above:number[]=[];
@@ -379,11 +405,16 @@ function tailor(root:T.Group,seat:Seat,origin:Vec,right:Vec,front:Vec,up:Vec){
     [-64,187,104],[-31,195,103],[19,209,102],[49,206,100],[67,186,97],
     [79,149,90],[97,99,82],[128,76,72]
   ];
+  // A smooth curve through the sections that stays between each pair of them, so that the outline has no corners.
+  const slopes=[1,2].map(k=>{
+    const rise=cuts.slice(1).map((b,i)=>(b[k]!-cuts[i]![k]!)/(b[0]!-cuts[i]![0]!));
+    return cuts.map((_,i)=>{const a=rise[i-1]??rise[0]!,b=rise[i]??a;return a*b>0?2*a*b/(a+b):0;});
+  });
   function at(z:number,k:number){
     const i=cuts.findIndex(r=>r[0]!>=z);
     if(i<=0)return cuts[i===0?0:cuts.length-1]![k]!;
-    const a=cuts[i-1]!,b=cuts[i]!;
-    return lerp(a[k]!,b[k]!, (z-a[0]!)/(b[0]!-a[0]!));
+    const a=cuts[i-1]!,b=cuts[i]!,d=b[0]!-a[0]!,t=(z-a[0]!)/d,s=1-t,m=slopes[k-1]!;
+    return s*s*((1+2*t)*a[k]!+t*d*m[i-1]!)+t*t*((1+2*s)*b[k]!-s*d*m[i]!);
   }
   function fold(x:number,z:number){
     const t=z+x*.33;

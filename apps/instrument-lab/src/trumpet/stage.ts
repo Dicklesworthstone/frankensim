@@ -310,6 +310,7 @@ export async function stage(canvas:HTMLCanvasElement,still:HTMLCanvasElement,sta
       engine.setDrawingBufferSize(w,h,min(max(density,1.5),2,Math.sqrt(2900000/(w*h))));camera.aspect=w/h;
     }
     aim();
+    if(whole==="body")who!.fine(2*tan(camera.fov*PI/360)*camera.position.distanceTo(mouth())/engine.domElement.height);
     if(gpu){
       const device=gpu;
       pending=device.renderAsync(scene,camera).then(()=>{if(device===gpu){present(true);rest(!!f.still);}}).catch(e=>{if(device===gpu)fallback(e);}).finally(()=>{pending=undefined;});

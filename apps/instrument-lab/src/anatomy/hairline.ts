@@ -20,14 +20,25 @@ type Fits=(i:number)=>boolean;
 /** The nearest of the listed points within a radius, and its distance. With `some` the first that is found will do.
  *  `guess` is a listed point that may be near: a good one saves most of the search. */
 export function finder(p:number[],list:Iterable<number>,cell:number){
-  // Cells that share a place in the table do no harm: the distance to every point is taken.
-  const ids=Int32Array.from(list),size=2**Math.ceil(Math.log2(2*ids.length+2));
-  const first=new Int32Array(size).fill(-1),next=new Int32Array(ids.length);
-  const part=(x:number)=>Math.floor(x/cell);
-  const key=(i:number,j:number,k:number)=>(Math.imul(i,73856093)^Math.imul(j,19349663)^Math.imul(k,83492791))&(size-1);
-  for(let m=ids.length-1;m>=0;m--){
-    const i=ids[m]!,k=key(part(p[3*i]!),part(p[3*i+1]!),part(p[3*i+2]!));
-    next[m]=first[k]!;first[k]=m;
+  // The cells fill a box around the points. The points lie in one array, cell after cell, in the order of the list;
+  // those of cell q from first[q] up to first[q+1].
+  const listed=Int32Array.from(list),part=(x:number)=>Math.floor(x/cell);
+  const low=[Infinity,Infinity,Infinity],high=[-Infinity,-Infinity,-Infinity];
+  for(const i of listed)for(let k=0;k<3;k++){
+    const q=part(p[3*i+k]!);
+    if(q<low[k]!)low[k]=q;
+    if(q>high[k]!)high[k]=q;
+  }
+  const [lx,ly,lz]=low as [number,number,number],[nx,ny,nz]=high.map((q,k)=>Math.max(0,q-low[k]!+1)) as [number,number,number];
+  const key=(i:number)=>((part(p[3*i]!)-lx)*ny+part(p[3*i+1]!)-ly)*nz+part(p[3*i+2]!)-lz;
+  const first=new Int32Array(nx*ny*nz+1),ids=new Int32Array(listed.length),spot=new Float64Array(3*ids.length);
+  for(const i of listed)first[key(i)+1]!++;
+  for(let k=1;k<first.length;k++)first[k]!+=first[k-1]!;
+  const room=first.slice();
+  for(const i of listed){
+    const m=room[key(i)]!++;
+    ids[m]=i;
+    for(let k=0;k<3;k++)spot[3*m+k]=p[3*i+k]!;
   }
   /** Square of how far a coordinate in cell `own` is from the cell `off` farther on, a nanometre less for rounding. */
   const gap=(x:number,own:number,off:number)=>{
@@ -44,16 +55,22 @@ export function finder(p:number[],list:Iterable<number>,cell:number){
     const n=Math.ceil(radius/cell),a=part(x),b=part(y),c=part(z);
     // Ring by ring from the point's own cell. What lies farther out is at least so many cells away.
     for(let ring=0;ring<=n&&((ring-1)*cell)**2*Math.sign(ring-1)<least;ring++){
-      for(let i=-ring;i<=ring;i++)for(let j=-ring;j<=ring;j++){
-        const wall=Math.abs(i)===ring||Math.abs(j)===ring,aside=gap(x,a,i)+gap(y,b,j);
-        if(aside>=least)continue;
-        for(let k=-ring;k<=ring;k+=wall||!ring?1:2*ring){
-          if(aside+gap(z,c,k)>=least)continue;
-          for(let m=first[key(a+i,b+j,c+k)]!;m>=0;m=next[m]!){
-            const q=ids[m]!,d=(p[3*q]!-x)**2+(p[3*q+1]!-y)**2+(p[3*q+2]!-z)**2;
-            if(d>=least||fits&&!fits(q))continue;
-            if(some)return [q,Math.sqrt(d)];
-            least=d;best=q;
+      for(let i=Math.max(-ring,lx-a),to=Math.min(ring,lx+nx-1-a);i<=to;i++){
+        const over=gap(x,a,i);
+        if(over>=least)continue;
+        for(let j=Math.max(-ring,ly-b),on=Math.min(ring,ly+ny-1-b);j<=on;j++){
+          const wall=i===-ring||i===ring||j===-ring||j===ring,aside=over+gap(y,b,j);
+          if(aside>=least)continue;
+          for(let k=-ring;k<=ring;k+=wall||!ring?1:2*ring){
+            if(c+k<lz||c+k>=lz+nz)continue;
+            const own=((a+i-lx)*ny+b+j-ly)*nz+c+k-lz,end=first[own+1]!;
+            if(first[own]===end||aside+gap(z,c,k)>=least)continue;
+            for(let m=first[own]!;m<end;m++){
+              const d=(spot[3*m]!-x)**2+(spot[3*m+1]!-y)**2+(spot[3*m+2]!-z)**2;
+              if(d>=least||fits&&!fits(ids[m]!))continue;
+              if(some)return [ids[m]!,Math.sqrt(d)];
+              least=d;best=ids[m]!;
+            }
           }
         }
       }
@@ -86,17 +103,17 @@ export function thinHair(p:number[],c:number[],wash:number[],faces:number[],ears
   const [hair,skin]=light(m)<light(n)?[m,n]:[n,m];
   const flesh=new Set(skin),shell=finder(p,hair,.006);
   const at=(i:number,a=p)=>[a[3*i]!,a[3*i+1]!,a[3*i+2]!];
-  /** Height of point q over the skin at vertex i. */
-  const height=(q:number,i:number)=>[0,1,2].reduce((s,k)=>s+(p[3*q+k]!-p[3*i+k]!)*normals[3*i+k]!,0);
 
   // Skin with hair standing over it is covered. Bare skin hangs together with the
   // foot of the neck, so a gap between two vertices of the hair is not taken for a clearing.
   function bareSkin(){
     const open=new Set<number>();
     for(const i of flesh){
+      // `h` is the height of point q over the skin at this vertex.
       const over=(q:number)=>{
-        const h=height(q,i);
-        return h>-.001&&(p[3*q]!-p[3*i]!)**2+(p[3*q+1]!-p[3*i+1]!)**2+(p[3*q+2]!-p[3*i+2]!)**2-h*h<UNDER**2;
+        const x=p[3*q]!-p[3*i]!,y=p[3*q+1]!-p[3*i+1]!,z=p[3*q+2]!-p[3*i+2]!;
+        const h=x*normals[3*i]!+y*normals[3*i+1]!+z*normals[3*i+2]!;
+        return h>-.001&&x**2+y**2+z**2-h*h<UNDER**2;
       };
       if(ears[i]!>.5||shell(at(i),.017,true,over)[0]<0)open.add(i);
     }
@@ -104,31 +121,39 @@ export function thinHair(p:number[],c:number[],wash:number[],faces:number[],ears
   }
   /** The largest piece of a set of vertices that hangs together by the sides of the triangles. */
   function largest(open:Set<number>){
-    const next=new Map<number,number[]>();
+    // The neighbours of all vertices lie in one list, those of vertex i from first[i] on.
+    const count=p.length/3,listed=new Uint8Array(count),first=new Int32Array(count+1),sides:number[]=[];
+    for(const i of open)listed[i]=1;
     for(let k=0;k<faces.length;k+=3)for(let j=0;j<3;j++){
-      const a=faces[k+j]!,b=faces[k+(j+1)%3]!;
-      if(!open.has(a)||!open.has(b))continue;
-      for(const [s,t] of [[a,b],[b,a]] as const){const q=next.get(s);if(q)q.push(t);else next.set(s,[t])}
+      const a=faces[k+j]!,b=faces[j<2?k+j+1:k]!;
+      if(!listed[a]||!listed[b])continue;
+      sides.push(a,b);first[a+1]!++;first[b+1]!++;
     }
-    let most:Set<number>=new Set();
-    const seen=new Set<number>();
+    for(let i=0;i<count;i++)first[i+1]!+=first[i]!;
+    const room=first.slice(),next=new Int32Array(sides.length);
+    for(let k=0;k<sides.length;k+=2){const a=sides[k]!,b=sides[k+1]!;next[room[a]!++]=b;next[room[b]!++]=a}
+    let most:number[]=[];
     for(const i of open){
-      if(seen.has(i))continue;
-      const group=new Set([i]),work=[i];
-      seen.add(i);
-      while(work.length)for(const j of next.get(work.pop()!)??[])if(!seen.has(j)){seen.add(j);group.add(j);work.push(j)}
-      if(group.size>most.size)most=group;
+      if(!listed[i])continue;
+      const group=[i],work=[i];
+      listed[i]=0;
+      while(work.length){
+        const q=work.pop()!;
+        for(let m=first[q]!;m<first[q+1]!;m++){const j=next[m]!;if(listed[j]){listed[j]=0;group.push(j);work.push(j)}}
+      }
+      if(group.length>most.length)most=group;
     }
-    return most;
+    return new Set(most);
   }
 
   const first=finder(p,bareSkin(),.01),rim=finder(p,hair.filter(i=>first(at(i),.02,true)[0]>=0),.5*BAND);
   // Halve every long side near the rim, for both triangles that share it.
   for(let round=0;round<3;round++){
-    const middle=new Map<number,number>(),old=faces.splice(0);
+    // The sides met so far, in a chain for each vertex that is the lower one of a side, with the vertex in the middle or -1.
+    const chain=new Int32Array(p.length/3).fill(-1),next:number[]=[],upper:number[]=[],middle:number[]=[],old=faces.splice(0);
     const half=(i:number,j:number)=>{
-      const key=Math.min(i,j)*1048576+Math.max(i,j),known=middle.get(key);
-      if(known!==undefined)return known;
+      const low=Math.min(i,j),high=Math.max(i,j);
+      for(let m=chain[low]!;m>=0;m=next[m]!)if(upper[m]===high)return middle[m]!;
       const x=p[3*i]!,y=p[3*i+1]!,z=p[3*i+2]!,u=p[3*j]!,v=p[3*j+1]!,w=p[3*j+2]!;
       let to=-1;
       if((x-u)**2+(y-v)**2+(z-w)**2>FINE**2&&rim([.5*(x+u),.5*(y+v),.5*(z+w)],BAND,true)[0]>=0){
@@ -142,7 +167,8 @@ export function thinHair(p:number[],c:number[],wash:number[],faces:number[],ears
         above.push(.5*(above[i]!+above[j]!));
         flesh.add(to);
       }
-      middle.set(key,to);
+      next.push(chain[low]!);upper.push(high);
+      chain[low]=middle.push(to)-1;
       return to;
     };
     for(let k=0;k<old.length;k+=3){

@@ -6,6 +6,7 @@ import * as T from "three";
 import adult from "../../../../data/anatomy/human/arm.json" with {type:"json"};
 import {closeOn,graspingHand,mirrored,opposing,pads,reachFor,reaching,shirtCuff,workingHand,type Solid} from "../anatomy/graspingArm";
 import {seatedPlayer} from "../anatomy/seated";
+import {keepWhole} from "../anatomy/shortHairs";
 import {wornSleeve} from "../anatomy/wornSleeve";
 import type {Ray} from "../anatomy/handEnvelope";
 import {COLUMN} from "../anatomy/openHead";
@@ -46,6 +47,8 @@ export type Player={root:T.Group;
   open():T.Group|undefined;
   /** Bring the opened body to the player's body `b` of the solved take (`BODY` in take.ts). True if the picture changed. */
   breathe(b:Float32Array):boolean;
+  /** Draw no single hair thinner than half a pixel, which is `pixel` wide at the face [mm]. */
+  fine(pixel:number):void;
   /** The places of the opened body that carry a name, once it has been opened. */
   readonly names:readonly[string,V,number,number][];
   /** Both hands at a travel of the three buttons, as joints in the trumpet's frame: left first. */
@@ -96,7 +99,10 @@ export function player(horn:Trumpet):Player{
     // From the lips to the frame of the sculpted head: the neck's column ends under the opened head's own vertebrae.
     column:[-138.5-COLUMN[0],189.5+COLUMN[1]],
     knees:[knee.clone().add(v(.02,0,-.02)),knee.clone().add(v(0,0,.02))],shins:[shin,shin.clone()],
-    bearing:{point:metres(joint).add(v(0,0,2)),normal:v(1,0,0)},hem:-690,worn:true});
+    bearing:{point:metres(joint).add(v(0,0,2)),normal:v(1,0,0)},hem:-690,worn:true,collar:{lean:0,drop:22},hairline:true,closeUp:true});
+  const strands=person.getObjectByName("Short hairs") as Parameters<typeof keepWhole>[0],hairs=keepWhole(strands);
+  // Any glossier, and single hairs that lie along the line of sight glint white in the lamp behind the player.
+  strands.material.roughness=.85;
   const shape={left:{shoulder:metres(armL.shoulder),elbow:metres(armL.elbow)},right:{shoulder:metres(armR.shoulder),elbow:metres(armR.elbow)}};
   body(shape);
   // The rim presses the lips back; inside the cup they bulge a little, and outside the skin folds round the brass.
@@ -105,14 +111,17 @@ export function player(horn:Trumpet):Player{
     if(o.name==="Jaw and head contour")bust=o;
     if(o.name!=="Portrait"||!(o instanceof T.Mesh))return;
     portrait=o;
-    const p=o.geometry.getAttribute("position") as T.BufferAttribute;
+    const p=o.geometry.getAttribute("position") as T.BufferAttribute,n=o.geometry.getAttribute("normal") as T.BufferAttribute,given=n.clone();
+    const away=(i:number)=>hypot(1000*p.getY(i)-m.y,1000*p.getZ(i)-m.z);
     for(let i=0;i<p.count;i++){
-      const x=1000*p.getX(i)-m.x,far=hypot(1000*p.getY(i)-m.y,1000*p.getZ(i)-m.z);
+      const x=1000*p.getX(i)-m.x,far=away(i);
       if(far>30||x<-30)continue;
       const most=far<RIM.inside?2.4-2.6*(far/RIM.inside)**4:far<RIM.outside?-.2:-.2+.75*(far-RIM.outside);
       if(x>most)p.setX(i,.001*(m.x+most));
     }
     p.needsUpdate=true;o.geometry.computeVertexNormals();
+    // Away from the mouth nothing has moved, and the hair keeps the shading it came with.
+    for(let i=0;i<p.count;i++)if(away(i)>36||1000*p.getX(i)<m.x-36)n.setXYZ(i,given.getX(i),given.getY(i),given.getZ(i));
   });
   const out=(s:Seat,r:Ray):Ray=>{
     const turn=(d:V)=>d.clone().applyQuaternion(s.turn);
@@ -140,6 +149,7 @@ export function player(horn:Trumpet):Player{
       if(within)within.root.visible=inside;
     },
     breathe(b){const made=!!open();return within!.pose(b)||made;},
+    fine(pixel){hairs(.0005*pixel);},
     get names(){return within?.names??[];},
     limbs(travel){
       const rays=[rest[0]!,...[0,1,2].map(i=>button(i,travel[i]!)),rest[4]!];

@@ -73,23 +73,25 @@ export function shortHairs(p:number[],c:number[],normals:number[],faces:number[]
 
   /** Hairs from the edge of the scalp along the grooves of the sculpted hair, back into the knot. */
   function comb(){
-    const locks=hair.filter(i=>growth[i]!>0),near=new Set(locks);
+    const locks=hair.filter(i=>growth[i]!>0),near=new Uint8Array(p.length/3);
+    for(const i of locks)near[i]=1;
     // The locks ahead of a hair give its direction too: take in the neighbours a few triangles on.
     for(let round=0;round<3;round++){
       const more:number[]=[];
       for(let k=0;k<faces.length;k+=3){
-        const t=[faces[k]!,faces[k+1]!,faces[k+2]!];
-        if(t.some(i=>near.has(i)))more.push(...t);
+        const a=faces[k]!,b=faces[k+1]!,e=faces[k+2]!;
+        if(near[a]||near[b]||near[e])more.push(a,b,e);
       }
-      for(const i of more)if(!near.has(i)){near.add(i);locks.push(i)}
+      for(const i of more)if(!near[i]){near[i]=1;locks.push(i)}
     }
     // Along a groove the sculpted surface and its colour change least. Sum the changes over the sides of the
     // triangles, share the sums with the neighbours, and take the direction of least change in the surface.
-    const order=new Map(locks.map((i,k)=>[i,k])),sides:number[]=[];
+    const order=new Int32Array(p.length/3).fill(-1),sides:number[]=[];
+    locks.forEach((i,k)=>{order[i]=k});
     let change:Float64Array=new Float64Array(6*locks.length);
     for(let k=0;k<faces.length;k+=3)for(let j=0;j<3;j++){
-      const a=faces[k+j]!,b=faces[k+(j+1)%3]!,s=order.get(a),t=order.get(b);
-      if(s===undefined||t===undefined)continue;
+      const a=faces[k+j]!,b=faces[k+(j+1)%3]!,s=order[a]!,t=order[b]!;
+      if(s<0||t<0)continue;
       sides.push(s,t);
       const [d,e,f]=[0,1,2].map(q=>from[3*b+q]!-from[3*a+q]!) as [number,number,number];
       let turn=0;
@@ -138,7 +140,7 @@ export function shortHairs(p:number[],c:number[],normals:number[],faces:number[]
     for(const i of locks)put(here.fromArray(p,3*i),n.fromArray(normals,3*i),n,i);
     for(let k=0;k<faces.length;k+=3){
       const t=[faces[k]!,faces[k+1]!,faces[k+2]!] as const;
-      if(!t.every(i=>order.has(i)))continue;
+      if(t.some(i=>order[i]!<0))continue;
       a.fromArray(p,3*t[0]);b.fromArray(p,3*t[1]).sub(a);e.fromArray(p,3*t[2]).sub(a);
       const cuts=Math.ceil(Math.max(b.length(),e.length(),x.copy(e).sub(b).length())/.003);
       if(cuts<2)continue;
@@ -195,7 +197,7 @@ export function shortHairs(p:number[],c:number[],normals:number[],faces:number[]
           if(j&&Math.abs(high)>.003)break;
           here.addScaledVector(n,high+(j?.0003+.0004*Math.sin(Math.PI*s):-.0001));
           const dark=spot.at[last]!;
-          x.fromArray(way,3*order.get(dark)!);
+          x.fromArray(way,3*order[dark]!);
           x.addScaledVector(n,-x.dot(n)).normalize();
           x.addScaledVector(side.crossVectors(n,x),bend*(1-s));
           if(j)along.addScaledVector(n,-along.dot(n)).normalize().lerp(x,.4).normalize();else along.copy(x).normalize();
