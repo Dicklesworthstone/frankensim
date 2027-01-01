@@ -730,7 +730,8 @@ def voicing(responses, wires, body, radii, tuning=OPEN, stops=32, *, place=BOW, 
     for i, (length, tension, density) in enumerate(wires[:, :3]):
         for k in range(stops):
             open_hz = 440*2**((tuning[i]-69)/12)*2**(k/12)
-            tones = open_hz*np.arange(1, int(6000/open_hz))
+            # High on an E string only the fundamental lies below 6 kHz.
+            tones = open_hz*np.arange(1, max(2, int(6000/open_hz)))
             force = np.sqrt(tension*density)/(place/length*2**(k/12))/(tones/open_hz)
             # No finger lands on the same hundredth of a semitone twice, and it rocks. An open string stays where it is.
             bends = np.linspace(.99, 1.01, 9) if k else np.ones(1)

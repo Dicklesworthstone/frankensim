@@ -212,6 +212,8 @@ def solve(out, binary, wires, fluid, body, bars, pressure, metal=None, concert=F
         # The solver keeps the instrument as every start found it, and goes
         # back to it until the string speaks. Another run plays the weights
         # it leaves in rehearsed.f64.
+        if answer is not None:
+            np.save(out/"answer.npy", answer)
         write(out/"plan.bin")
         rehearse(binary, out, out/"plan.bin", settings, *rehearsal(controls, notes, wires), ARM)
         return
@@ -232,6 +234,8 @@ def solve(out, binary, wires, fluid, body, bars, pressure, metal=None, concert=F
         motion["trial"] = trial
     if weights is not None:
         motion["weights"] = digest(weights)
+    if answer is not None:
+        motion["answer"] = answer
     np.savez(out/"hands.npz", position=position, controls=controls, bars=clock, notes=notes,
              **motion, **({"sleeve": sleeve} if sleeve else {}), **({"incline": True} if incline else {}))
     subprocess.run([binary, out/"drive.bin", out/"ports.bin", *settings,
@@ -413,8 +417,13 @@ def main():
     if args.solver:
         args.out.mkdir()
         # The player knows how loud this violin answers at every stop, as the main pair hears it.
-        answer = voicing(main_pair(model), wires, model[0], [r for _, r in sections], OPEN,
-                         place=wires[0, 6], rate=RATE) if args.performer else None
+        answer = None
+        if args.weights:
+            # The practice before this take found that out.
+            answer = np.load(args.weights.with_name("answer.npy"))
+        elif args.performer:
+            answer = voicing(main_pair(model), wires, model[0], [r for _, r in sections], OPEN,
+                             place=wires[0, 6], rate=RATE)
         solve(args.out, args.solver, wires, fluid, model[0], args.bars, args.pressure, metal, args.concert,
               performer=args.performer, rehearse_grip=args.rehearse_grip, grip=args.grip,
               incline=args.incline, seated=args.seated, practise=args.practise, weights=args.weights,

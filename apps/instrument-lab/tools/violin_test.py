@@ -8,6 +8,7 @@ from scipy.io import wavfile
 
 from bounded_travel import travel
 from modal_response import crossed_pair
+from cello_prelude import voicing
 from violin import (BRIDGE, FACING, MESH, RATE, G, SOURCE, PressureBank, bow, cardioid,
                     instrument, pair_offsets, recital_card, shell, hands as plan, AFTERLENGTH, wolf_weight)
 from cello_alloy import yellow_gold
@@ -192,6 +193,18 @@ class Chaconne(unittest.TestCase):
             for j in pairs:
                 self.assertEqual(notes[j+1, 2:4].tolist(), [1, middle])
                 self.assertNotEqual(stops[j].finger, stops[j+1].finger)
+
+    def test_loudness_of_every_stop(self):
+        """G0. A body of one stiff mode answers at every stop, up to where only the fundamental is heard."""
+        wires, _, sections = instrument(steel=True, concert=True)
+        body = np.r_[2*np.pi*9000., .02, np.full(8, .1)][None]
+        ears = [np.full((8, 1), 1.), np.full((8, 1), .5)]
+        level = voicing(ears, wires, body, [r for _, r in sections], place=wires[0, 6], rate=RATE)
+        self.assertEqual(level.shape, (4, 32))
+        self.assertTrue(np.isfinite(level).all())
+        # Half the pressure in both ears is 6 dB less at every stop.
+        half = voicing([e/2 for e in ears], wires, body, [r for _, r in sections], place=wires[0, 6], rate=RATE)
+        np.testing.assert_allclose(level-half, 20*np.log10(2), atol=1e-9)
 
     def test_graduated_shell(self):
         """G1/G3. Integrate the back mass and check both skins at the glued seams."""

@@ -253,7 +253,14 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False, *, reco
     if performer:
         dest.mkdir()
     x, gestures, clock, events = plan(wires, len(hands["bars"])-1, 1., metal, concert,
-                                      performer=performer, folder=dest, trial=hands.get("trial"))
+                                      performer=performer, folder=dest, trial=hands.get("trial"),
+                                      answer=hands.get("answer"))
+    if "weights" in hands:
+        # The weights come from a practice on this instrument, not from the plan.
+        practised = control[:, :, 3].astype("<f8")
+        if not hmac.compare_digest(hashlib.sha256(practised.tobytes()).hexdigest(), str(hands["weights"])):
+            raise ValueError("The weights in this take are not the practised ones")
+        gestures[:, :, 3] = practised
     for actual, expected in zip((position, control, hands["bars"], hands["notes"]),
                                 (x, gestures, clock, events), strict=True):
         np.testing.assert_array_equal(actual, expected)
