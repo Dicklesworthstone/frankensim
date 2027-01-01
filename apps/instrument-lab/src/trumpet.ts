@@ -698,7 +698,15 @@ function wire(){
   };
   audio.ontimeupdate=turnBack;
   audio.onended=()=>{if(loop&&!playsLive){seekTo(PHRASES[phrase]!.at*RATE);start();}else seekTo(0,true);};
-  box("seek").oninput=()=>{loop=false;press(btn("loop"),false);seekTo(box("seek").valueAsNumber);giveBack();plain();};
+  const line=box("seek");let byPointer=false;
+  line.oninput=()=>{loop=false;press(btn("loop"),false);seekTo(line.valueAsNumber);giveBack();plain();};
+  // Reached with the Tab key, the line of time takes the arrows, and the music goes on. After a click on it they still step by a sample.
+  line.onpointerdown=()=>{byPointer=true;};line.onblur=()=>{byPointer=false;};
+  line.onkeydown=e=>{
+    if(byPointer||playsLive||e.ctrlKey||e.altKey||e.metaKey)return;
+    const s={ArrowRight:5,ArrowUp:5,ArrowLeft:-5,ArrowDown:-5,PageUp:30,PageDown:-30}[e.key];if(!s)return;
+    e.preventDefault();e.stopPropagation();line.valueAsNumber=cursor+(e.shiftKey?Math.sign(s):s)*RATE;line.dispatchEvent(new Event("input"));
+  };
   for(const [i,q] of PHRASES.entries())pick("cue").add(new Option(`${clock(q.at)}  ${q.name}`,String(i)));
   pick("cue").onchange=()=>{phrase=pick("cue").selectedIndex;plain();seekTo(PHRASES[phrase]!.at*RATE);giveBack();};
   for(const [i,m] of MOMENTS.entries())pick("guide").add(new Option(m.name,String(i)));
