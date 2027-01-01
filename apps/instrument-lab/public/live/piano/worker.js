@@ -6,8 +6,12 @@
 // the pressure [Pa] at the declared Rayleigh receiver divided by the declared
 // fixed full-scale pressure. No gain riding, no limiter, no fade.
 //
+// The same file runs inside an audio worklet (host.js, audio-thread.js): there it takes over the
+// engine that a Worker has assembled, and the messages below come and go through the node's port.
+//
 // Main thread -> worker
-//   {type:'init', sampleRate, port, options?, wasmUrl?}
+//   {type:'init', sampleRate, port, options?, wasmUrl?, handOver?}
+//       handOver  assemble the engine, post it as {type:'adopt', ...} and keep nothing
 //       port     MessagePort adopted by the sink ({type:'connect', port} on the node's port)
 //       options  {boardCoordinates?, courseModeBudget?, maxDynamicModes?, fullScalePa?,
 //                 targetMs?, snapshotHz?}   (0/undefined = engine default; targetMs default 18)
@@ -19,6 +23,7 @@
 //                reported as `limit`; past it the engine ends the quietest note that is dying away
 //                (stats.forcedRetirements).
 //                substeps: omitted/1 = original clock, 2/4 = explicit mechanical oversampling.
+//   {type:'adopt', ...}         the engine another thread assembled (see handOver below)
 //   {type:'cmd', name, args?, id?}
 //       noteOn(midi, speedMS)   post-escapement hammer velocity in m/s, (0, 8]
 //       pressKey(midi, digit, effort)   independent finger, controller effort (0, 4.5]
@@ -47,11 +52,12 @@
 //    contactFailures, refusedNoteOns, stretchOutOfDomain, rebuilds, renderedFrames, playedFrames, quality}
 //   {type:'reply', id, name, value} | {type:'bench', id, results}
 //   {type:'error', code:'refused'|'engine'|'worker_error', message, id?, command?}
-import init, { PianoEngine } from './engine.js';
+import init, { PianoEngine, initSync } from './engine.js';
 import { KEYBOARD_BOARD, fetchBoard, liveLimit } from './boards.js';
 import { createPianoEngine, effortForHammer, suppliedBoard } from './engine-factory.js';
 
 const CHUNK = 128;
+const inWorklet = typeof registerProcessor === 'function';
 
 let engine = null;
 let touch;
@@ -393,6 +399,7 @@ function command(message) {
       return;
     }
     case 'bench': {
+      if (inWorklet) { fail('the speed test needs an engine in a Worker', { id, command: name, code: 'refused' }); return; }
       try { post({ type: 'bench', id, results: bench(args[0] || {}) }); } catch (error) { fail(error, { id, command: name }); }
       return;
     }
@@ -403,7 +410,7 @@ function command(message) {
       engine = null;
       if (sinkPort) sinkPort.onmessage = null;
       post({ type: 'reply', id, name, value: true });
-      self.close();
+      if (!inWorklet) self.close();
       return;
     }
     default:
@@ -414,8 +421,41 @@ function command(message) {
   pump();
 }
 
+// Everything an engine owns lies in its module's linear memory, and between two calls the stack
+// pointer stands where it started. So a finished engine moves to another thread as the bytes of
+// that memory and its address in them, and goes on there sample for sample.
+function handOver(port, module, memory, startedAt) {
+  const bytes = memory.buffer.slice(0), { maxDynamicModes, reserveVoices } = engineOptions;
+  post({ type: 'adopt', module, bytes, address: engine.__wbg_ptr, port, startedAt, sampleRate, targetFrames,
+    snapshotIntervalMs, info, quality, options: { maxDynamicModes, reserveVoices } }, [bytes, port]);
+}
+
+function adopt(message) {
+  const { memory } = initSync({ module: message.module });
+  const missing = message.bytes.byteLength - memory.buffer.byteLength;
+  if (missing > 0) memory.grow(missing / 65536);
+  new Uint8Array(memory.buffer).set(new Uint8Array(message.bytes));
+  engine = Object.assign(Object.create(PianoEngine.prototype), { __wbg_ptr: message.address });
+  ({ sampleRate, targetFrames, snapshotIntervalMs, info, quality, options: engineOptions } = message);
+  begin(message.port, message.startedAt);
+}
+
+// A worklet has only the clock of whole milliseconds: 43 ms of sound a group, the median of five.
+function coarseLoad(probe) {
+  const render = info.outputChannels === 2 ? (n) => probe.renderPair(n) : (n) => probe.render(n);
+  render(512);
+  const groups = Array.from({ length: 5 }, () => {
+    const t0 = performance.now();
+    for (let i = 0; i < 16; i++) render(CHUNK);
+    return performance.now() - t0;
+  });
+  const error = probe.lastError();
+  if (error) throw new Error(error);
+  return groups.sort((a, b) => a - b)[2] / ((16 * CHUNK * 1000) / sampleRate);
+}
+
 async function start(message) {
-  const t0 = performance.now();
+  const startedAt = Date.now();
   sampleRate = Number(message.sampleRate) || 48000;
   engineOptions = message.options || {};
   if (engineOptions.receiversM && engineOptions.allowEmbeddedFallback === true &&
@@ -426,7 +466,9 @@ async function start(message) {
   if (engineOptions.targetMs >= 5) targetFrames = Math.round((engineOptions.targetMs * sampleRate) / 1000);
   else targetFrames = Math.round(0.018 * sampleRate);
   if (engineOptions.snapshotHz !== undefined) snapshotIntervalMs = engineOptions.snapshotHz > 0 ? 1000 / engineOptions.snapshotHz : 0;
-  await init(message.wasmUrl ? { module_or_path: message.wasmUrl } : undefined);
+  const module = message.handOver
+    ? await WebAssembly.compileStreaming(fetch(message.wasmUrl ?? new URL('engine_bg.wasm', import.meta.url))) : undefined;
+  const source = module ?? message.wasmUrl, { memory } = await init(source ? { module_or_path: source } : undefined);
   boardBytes = suppliedBoard(engineOptions);
   if (engineOptions.fieldBytes !== undefined) {
     // A sign flip of a mode leaves its frequency unchanged but would
@@ -456,6 +498,12 @@ async function start(message) {
   info.touchProbe = info.fingerAction && typeof engine.fingerAttack === 'function'
     && typeof engine.fingerContact === 'function';
   quality = { courseModeBudget: info.courseModeBudget, partialBandHz: info.partialBandHz, maxDynamicModes: info.maxDynamicModes };
+  if (module) handOver(message.port, module, memory, startedAt);
+  else begin(message.port, startedAt);
+}
+
+// The engine is ready in the thread that will render: measure what this thread holds, report, play.
+function begin(port, startedAt) {
   let limit;
   if (!engineOptions.maxDynamicModes && typeof engine.copy === 'function') {
     // Reserve the requested simultaneous strikes at the declared detail
@@ -465,8 +513,9 @@ async function start(message) {
     if (reserve !== undefined && (!Number.isInteger(reserve) || reserve < 1 || reserve > info.maxSoundingKeys
         || reserve * quality.courseModeBudget > quality.maxDynamicModes))
       throw new RangeError('reserveVoices must fit both the sounding key and mode budgets');
-    limit = liveLimit(engine, sampleRate, reserve === undefined ? undefined : {
-      least: reserve * quality.courseModeBudget, share: 0.68,
+    limit = liveLimit(engine, sampleRate, {
+      ...(reserve === undefined ? {} : { least: reserve * quality.courseModeBudget, share: 0.68 }),
+      ...(inWorklet ? { measure: coarseLoad } : {}),
     });
     if (!engine.setQuality(quality.courseModeBudget, quality.partialBandHz, limit.modes)) throw new Error('the note limit was refused');
     quality.maxDynamicModes = limit.modes;
@@ -476,12 +525,12 @@ async function start(message) {
   const shapes = engine.boardSurfaceShapes();
   const modeHz = engine.boardModeHz();
   const keyGeometry = engine.keyGeometry();
-  sinkPort = message.port || null;
+  sinkPort = port || null;
   if (sinkPort) {
     sinkPort.onmessage = onSinkMessage;
     if (sinkPort.start) sinkPort.start();
   }
-  post({ type: 'ready', info, board: { xy, shapes, modeHz }, keyGeometry, initMs: performance.now() - t0, limit },
+  post({ type: 'ready', info, board: { xy, shapes, modeHz }, keyGeometry, initMs: Date.now() - startedAt, limit },
     [xy.buffer, shapes.buffer, modeHz.buffer, keyGeometry.buffer]);
   // Prime the FIFO with one buffer of the whole target (silence computed by
   // the engine itself), so playback never starts on an empty queue.
@@ -494,7 +543,8 @@ async function start(message) {
   }
   // The sink's level reports drive the pump; this slow timer only covers a
   // suspended or not-yet-started audio clock. No busy spin.
-  timer = setInterval(pump, 8);
+  // In a worklet every quantum of the silent context does the same.
+  if (!inWorklet) timer = setInterval(pump, 8);
   pump();
 }
 
@@ -504,6 +554,8 @@ self.onmessage = (event) => {
   try {
     if (message.type === 'init') {
       start(message).catch((error) => fail(error, { command: 'init' }));
+    } else if (message.type === 'adopt') {
+      adopt(message);
     } else if (message.type === 'cmd') {
       command(message);
     }
@@ -511,3 +563,5 @@ self.onmessage = (event) => {
     fail(error, { id: message.id, command: message.name });
   }
 };
+
+export { pump };

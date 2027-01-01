@@ -408,6 +408,18 @@ export interface LivePianoOptions extends PianoEngineOptions {
   targetMs?: number;
   /** Snapshot cadence [Hz] (default 30; 0 disables). */
   snapshotHz?: number;
+  /** Run the engine in the audio thread of a context that plays to no speaker,
+   * where the browser offers one (public/live/piano/host.js). The samples are
+   * the same; a busy computer serves that thread in time. */
+  audioThread?: boolean;
+}
+
+/** What the client asks of the Worker, and of host.js in its place. */
+interface EngineThread {
+  onmessage: ((event: MessageEvent) => void) | null;
+  onerror: ((event: ErrorEvent) => void) | null;
+  postMessage(message: unknown, transfer?: Transferable[]): void;
+  terminate(): void;
 }
 
 interface ReadyMessage {
@@ -488,7 +500,7 @@ export class LivePianoClient {
   /** Measured at start; absent when `maxDynamicModes` was given. */
   readonly limit: PianoLimit | undefined;
 
-  private readonly worker: Worker;
+  private readonly worker: EngineThread;
   private readonly sink: LiveSink;
   private readonly pending = new Map<number, Pending>();
   private readonly snapshotListeners = new Set<(snapshot: PianoSnapshot) => void>();
@@ -498,7 +510,7 @@ export class LivePianoClient {
   private lastStats: PianoStats | null = null;
   private disposed = false;
 
-  private constructor(worker: Worker, sink: LiveSink, ready: ReadyMessage) {
+  private constructor(worker: EngineThread, sink: LiveSink, ready: ReadyMessage) {
     this.worker = worker;
     this.sink = sink;
     this.info = ready.info;
@@ -516,9 +528,29 @@ export class LivePianoClient {
    * `audioContext` must run at 48 kHz (see `createLiveAudioContext`).
    */
   static async create(audioContext: AudioContext, options: LivePianoOptions = {}): Promise<LivePianoClient> {
+    if (options.audioThread) {
+      try {
+        return await LivePianoClient.open(audioContext, options);
+      } catch {
+        // A Worker alone asks less of the browser. A fault of the engine itself comes again there.
+      }
+    }
+    return LivePianoClient.open(audioContext, { ...options, audioThread: false });
+  }
+
+  private static async open(audioContext: AudioContext, options: LivePianoOptions): Promise<LivePianoClient> {
     const baseUrl = options.baseUrl ?? LIVE_BASE_URL;
     const sink = await createLiveSink(audioContext, options.destination ? { baseUrl, destination: options.destination } : { baseUrl });
-    const worker = new Worker(`${baseUrl}/piano/worker.js`, { type: 'module', name: 'fs-impact-strings' });
+    let worker: EngineThread;
+    try {
+      worker = options.audioThread
+        ? await (await import(/* @vite-ignore */ `${baseUrl}/piano/host.js`) as { openEngine(base: string, rate: number): Promise<EngineThread> })
+          .openEngine(baseUrl, audioContext.sampleRate)
+        : new Worker(`${baseUrl}/piano/worker.js`, { type: 'module', name: 'fs-impact-strings' }) as EngineThread;
+    } catch (error) {
+      sink.dispose();
+      throw error;
+    }
     const port = sink.createProducerPort();
     let rejectStartup!: (error: LiveRefusal) => void;
     const failed = new Promise<never>((_resolve, reject) => { rejectStartup = reject; });
@@ -535,7 +567,7 @@ export class LivePianoClient {
         rejectStartup(new LiveRefusal('worker_error', event.message || 'the piano worker failed to load'));
       };
     });
-    const { baseUrl: _baseUrl, destination: _destination, ...engineOptions } = options;
+    const { baseUrl: _baseUrl, destination: _destination, audioThread: _audioThread, ...engineOptions } = options;
     worker.postMessage({ type: 'init', sampleRate: audioContext.sampleRate, port, options: engineOptions }, [port]);
     let ready: ReadyMessage;
     try {

@@ -404,6 +404,8 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
     if(signal.aborted)return;
     const start=(changed:Partial<typeof options>={})=>LivePianoClient.create(ctx,{
     destination:gain,baseUrl:new URL(liveBase,location.href).href,fullScalePa:32,snapshotHz:20,
+    // On a busy computer a Worker is left waiting longer than the sound in hand.
+    audioThread:true,
     // Two points at the rim, without a room. A hall field brings its own
     // two points and includes the direct path once.
     ...(concert?{receiversM:[1.82,.17,.53,1.82,.75,.53] as const,
@@ -442,7 +444,7 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
       let target=ahead;
       if(missing>0){
         // Catch the next burst without accumulating seconds of lag on
-        // a slow device. The shared governor handles persistent load.
+        // a slow device. Nothing else answers a load that stays too high.
         target=Math.min(maximum,ahead+clamp(1+Math.ceil(missing/128),2,5));
         clean=0;
       }else if(s.voices>=6&&s.load>.60){

@@ -39,11 +39,14 @@ async function exercise(){
       for(const data of packets)port.dispatchEvent(Object.assign(new Event("midimessage"),{data:Uint8Array.from(data)}));
     };
     window.commands=[];
-    const post=Worker.prototype.postMessage;
-    Worker.prototype.postMessage=function(message,...args){
-      if(message.type==="cmd")window.commands.push([message.name,...message.args]);
-      return post.call(this,message,...args);
-    };
+    // The engine runs in a Worker or behind an audio worklet's port (live/piano/host.js).
+    for(const thread of [Worker,MessagePort]){
+      const post=thread.prototype.postMessage;
+      thread.prototype.postMessage=function(message,...args){
+        if(message.type==="cmd")window.commands.push([message.name,...message.args]);
+        return post.call(this,message,...args);
+      };
+    }
   },permission);
   const send=(id,...packets)=>page.evaluate(([id,p])=>window.send(id,p),[id,packets]);
   const last=()=>page.evaluate(()=>window.commands.findLast(([name])=>name!=="setTargetMs"));
@@ -162,7 +165,7 @@ async function exercise(){
     await camera("Follow key");
     await wait("plotValue","peak");
     assert.deepEqual(await down(),[60]);
-    // The worker sees two more strikes on top of a held note. Look for
+    // The engine sees two more strikes on top of a held note. Look for
     // simultaneous solver contacts, then two lifts under the pedals.
     await send("Keys",[0x92,64,90],[0x93,67,91]);
     await wait("legend","3 of 3 contacts");

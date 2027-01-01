@@ -86,6 +86,7 @@ if(concertBoard&&(!lightBoard||!field!==!lightField))
   throw Error("The concert voice needs its light board, and a field for both or neither");
 const liveFiles=["sink-worklet.js","gas-sources.js","piano/worker.js","piano/engine.js",
   "piano/engine_bg.wasm","piano/boards.js","piano/engine-factory.js",
+  "piano/host.js","piano/audio-thread.js","piano/worklet-scope.js",
   ...[48,64,96,128].map(n=>"piano/boards/model-d-board-2400-r"+n+".bin")];
 const live=liveFiles.map(path=>{
   const from=engine&&(path==="piano/engine.js"||path==="piano/engine_bg.wasm")
