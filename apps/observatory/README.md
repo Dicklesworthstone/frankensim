@@ -770,7 +770,7 @@ describe which moisture and bedding conditions the authors reported.
 
 For **Asphalt · binder and compacted hot mix**, run and pin the stationary
 solution. In `hot_mix` change the first box dimension from `0.05m` to
-`0.1m`. Its heat rate falls from 3.544 to 1.772 W. The independent
+`0.1m`. Its heat rate falls from 3.5525 to 1.77625 W. The independent
 bitumen sample still carries 0.336 W. To see how the mix was compacted,
 open **Materials**, search for `Doruk` and choose **Check conditions**.
 The [pavement notes](../../docs/MATERIAL_DATA_INVENTORY.md#heat-through-bitumen-and-compacted-asphalt)

@@ -167,7 +167,7 @@ export const ASSEMBLY_GALLERY = Object.freeze([
   item('pavement_heat', 'Asphalt · binder and compacted hot mix', {
     materials: [PACKS.bitumen, PACKS.hotMix],
     analyses: ['stationary'],
-    summary: 'Compare pure bitumen and a hot mix with 6% binder and 4.44% air voids. Each sample is 50 mm thick with a 10 K drop. Double the hot mix thickness and check the two heat rates. Each uses a separate 30 °C reference.',
+    summary: 'Compare pure bitumen and a hot mix with 6% binder and 4.44% air voids. Each sample is 50 mm thick with a 10 K drop. Double the hot mix thickness and check the two heat rates. Each averages its own conductivity from 25 to 35 °C.',
   }),
   item('metal_heat', 'Metals · heat flow through five cubes', {
     materials: [PACKS.ti64, PACKS.az31b, PACKS.tungsten, PACKS.silver, PACKS.gold],

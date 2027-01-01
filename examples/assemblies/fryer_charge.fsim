@@ -12,7 +12,8 @@
   (environment :ambient-temp 295.65K :ambient-pressure 99560Pa)
   (time-plan :horizon 400s :dt 2s :sample-rate 0.5Hz)
 
-  ;; Shell S2 is a heat-transfer oil surrogate. Fix properties at 350 K.
+  ;; Shell S2 is a heat-transfer oil surrogate. Density at 350 K. Its heat
+  ;; capacity follows the card as the oil warms.
   ;; Depth = 22.6796185 kg / (826.0475 kg/m³ * 0.3556 m * 0.4572 m).
   (part "oil_vat" :kind solid :geometry (box 0.3556m 0.4572m 0.16887398420561425m)
     :material "shell-heat-transfer-oil-s2-2011"
@@ -23,7 +24,7 @@
               :temperature 295.65K))
 
   ;; Unfold the floor and four 0.1905 m sides to one 0.47225712 m² sheet.
-  ;; Assumed 2 mm generic 316 sheet, with properties fixed at 300 K.
+  ;; Assumed 2 mm generic 316 sheet, density at 300 K, heat capacity by its card.
   (part "frypot_shell" :kind solid :geometry (box 0.3556m 1.3280571428571426m 0.002m)
     :material "Type 316 stainless steel, generic"
     :query-at (temperature 300K source-generic-316-identity 1

@@ -751,7 +751,7 @@ test('insulation exposures change only the three conditioned panels', {
   const unpaired = exposed.replace('freeze-thaw-cycles 300', 'freeze-thaw-cycles 0');
   const refused = await app.runAssembly({id, analysis, source:unpaired});
   assert.equal(refused.status, 400);
-  assert.match((await refused.json()).error, /matdb refusal for part:xps/);
+  assert.match((await refused.json()).error, /part `xps`: its card gives no /);
   for (const [model, pur, xps, cellulose] of [[source, .0203, .033, .0398], [exposed, .0259, .041, .0374]]) {
     const response = await app.runAssembly({id, analysis, source:model});
     assert.equal(response.status, 200, await response.clone().text());
@@ -799,7 +799,7 @@ test('masonry panels distinguish paste, mortar, fired bricks and both CFAST wall
   const wet = source.replace('oven-dried-to-constant-mass 1', 'oven-dried-to-constant-mass 0');
   const denied = await app.runAssembly({id, analysis, source:wet});
   assert.equal(denied.status, 400);
-  assert.match((await denied.json()).error, /matdb refusal for part:paste_a0/);
+  assert.match((await denied.json()).error, /part `paste_a0`: its card gives no /);
   for (const length of [.1, .2]) {
     const model = source.replace('box 0.1m', `box ${length}m`);
     const response = await app.runAssembly({id, analysis, source:model});
@@ -828,7 +828,7 @@ test('silicon cantilevers resolve two P4.1 crystal cuts and reject unmatched sta
   ]) {
     const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
     assert.equal(denied.status, 400);
-    assert.match((await denied.json()).error, /matdb refusal for part:along_010/);
+    assert.match((await denied.json()).error, /part `along_010`: its card gives no /);
   }
   const response = await app.runAssembly({id,analysis});
   assert.equal(response.status, 200, await response.clone().text());
@@ -874,7 +874,7 @@ test('A500 round tubes keep measured wall pairs and resolve bending, stress and 
   for (const [from,to] of [['wall-thickness 0.0089m','wall-thickness 0.0093m'],['source-specimens-matched 0','source-specimens-matched 1']]) {
     const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
     assert.equal(denied.status,400);
-    assert.match((await denied.json()).error,/matdb refusal for part:branch/);
+    assert.match((await denied.json()).error,/part `branch`: its card gives no /);
   }
   const response = await app.runAssembly({id,analysis,source});
   const {report,error} = await response.json();
@@ -927,7 +927,7 @@ test('CLT strips retain their layups and follow the directional bending stiffnes
   ]) {
     const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
     assert.equal(denied.status, 400);
-    assert.match((await denied.json()).error, /matdb refusal for part:l3s_along/);
+    assert.match((await denied.json()).error, /part `l3s_along`: its card gives no /);
   }
   const response = await app.runAssembly({id,analysis});
   assert.equal(response.status, 200, await response.clone().text());
@@ -963,7 +963,7 @@ test('red pine bending resolves matching controls, pressure groups and reference
   ]) {
     const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
     assert.equal(denied.status, 400);
-    assert.ok((await denied.json()).error.includes('matdb refusal for part:'+part));
+    assert.ok((await denied.json()).error.includes('part `'+part+'`: its card gives no '));
   }
   const response = await app.runAssembly({id,analysis});
   assert.equal(response.status, 200, await response.clone().text());
@@ -992,7 +992,7 @@ test('oak heat compares three unfinished populations and refuses finish and rete
   ]) {
     const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
     assert.equal(denied.status, 400);
-    assert.ok((await denied.json()).error.includes('matdb refusal for part:'+part));
+    assert.ok((await denied.json()).error.includes('part `'+part+'`: its card gives no '));
   }
   const response = await app.runAssembly({id,analysis});
   assert.equal(response.status, 200, await response.clone().text());
@@ -1019,7 +1019,7 @@ test('adhesive layers resolve separate cure histories and conduct through their 
   ]) {
     const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
     assert.equal(denied.status, 400);
-    assert.ok((await denied.json()).error.includes('matdb refusal for part:'+part));
+    assert.ok((await denied.json()).error.includes('part `'+part+'`: its card gives no '));
   }
   const response = await app.runAssembly({id,analysis});
   assert.equal(response.status, 200, await response.clone().text());
@@ -1040,14 +1040,20 @@ test('five metals conduct through equal faces and only the longer path loses hal
   const outside = source.replace('temperature 300K', 'temperature 270K');
   const denied = await app.runAssembly({id,analysis,source:outside});
   assert.equal(denied.status,400);
-  assert.match((await denied.json()).error,/matdb refusal for part:titanium/);
+  assert.match((await denied.json()).error,/part `titanium`: its card gives no /);
   for (const length of [.01,.02]) {
     const edited = source.replace('box 0.01m', 'box '+length+'m');
     const response = await app.runAssembly({id,analysis,source:edited});
     assert.equal(response.status,200,await response.clone().text());
     const {probes} = readAnalysisReport((await response.json()).report,id).analysis;
-    // MIL-HDBK-5J, Figures 5.4.1.0 and 4.2.1.0, and Ho et al. at 300 K.
-    for (const [part,k] of Object.entries({titanium:7.3,magnesium:76,tungsten:174,silver:429,gold:317})) {
+    // MIL-HDBK-5J, Figures 5.4.1.0 and 4.2.1.0, and Ho et al.: the card's point at 300 K and its two neighbours.
+    for (const [part,[below,k300,above]] of Object.entries({
+      titanium:[[280,7.12],7.3,[325,7.43]], magnesium:[[275,72.4],76,[325,79.6]], tungsten:[[250,180],174,[350,167]],
+      silver:[[250,429],429,[350,427]], gold:[[250,321],317,[350,314]],
+    })) {
+      // The mean of k(T) between the faces at 299.5 and 300.5 K, two straight lines that meet at 300 K.
+      const slope = ([T,k]) => (k-k300)/(T-300);
+      const k = k300 + (slope(above)-slope(below))/8;
       const rate = probes.find(p=>p.name===part+'_heat_rate');
       assert.equal(rate.unit,'W');
       const watts = k*.01*.01/(part==='titanium' ? length : .01);
@@ -1075,7 +1081,7 @@ test('limestone uses vertical conductivity at the measured core depths and poros
     ['vertical-heat-flow 1','vertical-heat-flow 0'],['saturation-known 0','saturation-known 1']]) {
     const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
     assert.equal(denied.status,400);
-    assert.match((await denied.json()).error,/matdb refusal for part:core_704_0/);
+    assert.match((await denied.json()).error,/part `core_704_0`: its card gives no /);
   }
 });
 
@@ -1106,7 +1112,7 @@ test('soil heat rates use each preparation and reject unsupported soil condition
   ]) {
     const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
     assert.equal(denied.status,400);
-    assert.ok((await denied.json()).error.includes('matdb refusal for part:'+part),part);
+    assert.ok((await denied.json()).error.includes('part `'+part+'`: its card gives no '),part);
   }
 });
 
@@ -1120,14 +1126,15 @@ test('pavement distinguishes compacted hot mix from its pure bitumen comparison'
     ['pavement-mixture-with-aggregate 1','pavement-mixture-with-aggregate 0']]) {
     const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
     assert.equal(denied.status,400);
-    assert.match((await denied.json()).error,/matdb refusal for part:hot_mix/);
+    assert.match((await denied.json()).error,/part `hot_mix`: its card gives no /);
   }
   const result = await app.runAssembly({id,analysis});
   assert.equal(result.status,200,await result.clone().text());
   const {probes} = readAnalysisReport((await result.json()).report,id).analysis;
-  // Jacob bitumen is linear between 20 and 80 °C. The mix reports 30 °C directly.
+  // Each k is the mean of the card's k(T) between the faces at 25 and 35 °C. Jacob's bitumen is linear between
+  // 20 and 80 °C. The mix reports 25, 30 and 35 °C.
   const binder = .167320 + (.171921-.167320)/6;
-  for (const [name,k] of [['binder_heat_rate',binder],['mixture_heat_rate',1.772]]) {
+  for (const [name,k] of [['binder_heat_rate',binder],['mixture_heat_rate',(1.789+2*1.772+1.772)/4]]) {
     const probe = probes.find(p=>p.name===name);
     assert.equal(probe.unit,'W');
     assert.ok(Math.abs(probe.final-k*.01*10/.05)<1e-12,name);
@@ -1143,7 +1150,7 @@ test('A572 gauge sections drive the slider at the frequency set by each measured
   for (const edit of [source.replace('a572-grade 50','a572-grade 60'), source.replace('873.15K','823.15K')]) {
     const denied = await app.runAssembly({id,analysis,source:edit});
     assert.equal(denied.status,400);
-    assert.match((await denied.json()).error,/matdb refusal for part:(room|hot)_coupon/);
+    assert.match((await denied.json()).error,/part(?: `|:)(room|hot)_coupon/);
   }
   const response = await app.runAssembly({id,analysis,source});
   assert.equal(response.status,200,await response.clone().text());
@@ -1171,7 +1178,7 @@ test('A615 bar areas and measured slopes determine extension without changing th
     source.replace('bar-number 3','bar-number 4')]) {
     const denied = await app.runAssembly({id,analysis,source:edit});
     assert.equal(denied.status,400);
-    assert.match((await denied.json()).error,/matdb refusal for part:bar_3/);
+    assert.match((await denied.json()).error,/part(?: `|:)bar_3/);
   }
   const response = await app.runAssembly({id,analysis,source});
   assert.equal(response.status,200,await response.clone().text());
@@ -1198,7 +1205,7 @@ test('tungsten beam oscillates at the cantilever frequency and converts bending 
   for (const edit of [source.replaceAll('300K','400K'),source.replace('density-fraction 1','density-fraction 0.95')]) {
     const denied = await app.runAssembly({id,analysis,source:edit});
     assert.equal(denied.status,400);
-    assert.match((await denied.json()).error,/matdb refusal for part:beam/);
+    assert.match((await denied.json()).error,/part `beam`: its card gives no /);
   }
   for (const [temp,rho,e,cp] of [[300,19248,399.54e9,133],[500,19193,394.66e9,139]]) {
     const response = await app.runAssembly({id,analysis,source:source.replaceAll('300K',temp+'K')});
@@ -1235,7 +1242,7 @@ test('wood panels use the declared layups, stock thicknesses and two distinct NI
   ]) {
     const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
     assert.equal(denied.status, 400);
-    assert.ok((await denied.json()).error.includes('matdb refusal for part:'+part));
+    assert.ok((await denied.json()).error.includes('part `'+part+'`: its card gives no '));
   }
   const response = await app.runAssembly({id,analysis});
   assert.equal(response.status, 200, await response.clone().text());
@@ -1323,7 +1330,7 @@ test('dry concrete panels solve k A ΔT/L and refuse wet conductivity', {
   const wet = source.replace('source-moisture-protocol 0', 'source-moisture-protocol 1');
   const rejected = await app.runAssembly({id, analysis, source:wet});
   assert.equal(rejected.status, 400);
-  assert.match((await rejected.json()).error, /matdb refusal for part:nac/);
+  assert.match((await rejected.json()).error, /part `nac`: its card gives no /);
   const response = await app.runAssembly({id, analysis});
   assert.equal(response.status, 200, await response.clone().text());
   const {report} = await response.json();

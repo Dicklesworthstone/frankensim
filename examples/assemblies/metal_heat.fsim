@@ -7,7 +7,7 @@
   (environment :ambient-temp 300K :ambient-pressure 101325Pa)
   (time-plan :horizon 1s :dt 0.01s :sample-rate 100Hz)
   ;; Five independent 10 mm cubes. Hold the end faces 1 K apart.
-  ;; Evaluate each reference conductivity at the midpoint, with no contact loss.
+  ;; Each reference conductivity is averaged between the faces. No contact loss.
   (part "titanium" :kind solid :geometry (box 0.01m 0.01m 0.01m)
     :material "titanium-ti6al4v-mil-hdbk-5j" :query-at (temperature 300K)
     :physics (thermal) :fidelity (one-d-field 1))

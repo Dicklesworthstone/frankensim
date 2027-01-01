@@ -457,8 +457,9 @@ declared reference model, not measured temperature coverage or product qualifica
 
 [Five cubes](../examples/assemblies/metal_heat.fsim) have 10 mm sides,
 insulated edges and end faces fixed at 300.5 and 299.5 K. The stationary
-calculation holds each conductivity at its 300 K value. The independent
-check is `k A ΔT / L`. Doubling the first box dimension in just the
+calculation averages each conductivity curve between the two faces. The
+independent check is `A / L` times the integral of `k(T)`, which stays
+within 0.01% of `k A ΔT / L` at 300 K. Doubling the first box dimension in just the
 titanium part changes its heat rate to 0.0365 W.
 
 | Source condition | k at 300 K, W/(m·K) | Heat rate, W |
@@ -1398,14 +1399,14 @@ The plate estimate supplies no post-heating or fracture law.
 ### Heat through bitumen and compacted asphalt
 
 The [pavement example](../examples/assemblies/pavement_heat.fsim)
-compares two independent 100 mm square samples. Hold conductivity at
-30 °C and impose 35 °C and 25 °C on faces 50 mm apart. Fourier's law
-gives `Q = k A ΔT / L = 2 k` in watts for these dimensions.
+compares two independent 100 mm square samples with faces at 35 °C and
+25 °C, 50 mm apart. Fourier's law gives `Q = k A ΔT / L = 2 k` in watts
+for these dimensions, with `k` the mean of the card's curve from 25 to 35 °C.
 
-| Material and lookup | Conductivity (W/m/K) | Heat rate (W) |
+| Material and lookup | Mean conductivity (W/m/K) | Heat rate (W) |
 | --- | ---: | ---: |
 | [Pure bitumen](../examples/material-discovery/asphalt-binder-petroleum-nbs-mp97-thermal.json) | 0.168087 | 0.336174 |
-| [Compacted hot mix](../examples/material-discovery/asphalt-mixture-hma-neat-doruk2026.json) | 1.772 | 3.544 |
+| [Compacted hot mix](../examples/material-discovery/asphalt-mixture-hma-neat-doruk2026.json) | 1.77625 | 3.5525 |
 
 The bitumen value interpolates Jacob's 20 and 80 °C measurements in
 [Cragoe, NBS MP 97](https://doi.org/10.6028/NBS.MP.97). The binder in

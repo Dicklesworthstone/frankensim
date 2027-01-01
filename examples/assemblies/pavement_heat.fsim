@@ -1,5 +1,5 @@
 ;; Independent 100 mm square coupons. Compare a pure bitumen reference
-;; with a compacted hot mix. Hold k at the mid-plane reference, 30 C.
+;; with a compacted hot mix. Each k is averaged from 25 to 35 C.
 ;; They have different binder sources. Neither describes a complete road.
 (assembly "pavement_heat"
   (version 1) (units "SI") (seed 0x0b12)
