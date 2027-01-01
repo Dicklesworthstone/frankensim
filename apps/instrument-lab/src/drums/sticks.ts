@@ -81,6 +81,8 @@ function aim(side:Side,station:Station,tip:T.Vector3,normal:T.Vector3,arc:number
   const angle=.35+cross*T.MathUtils.degToRad(posture.crossTurnDeg);
   const back=shoulder.clone().add(v(s*.06,0,.15)).setY(0).normalize().applyAxisAngle(UP,s*angle);
   const toward=shoulder.normalize(),slope=clamp(toward.dot(normal),.18,.60);
+  // Two sticks that meet far out would lie side by side, hand in hand: each butt stays a little to its own side.
+  toward.applyAxisAngle(UP,s*T.MathUtils.degToRad(posture.extendOutDeg));
   back.lerp(toward.projectOnPlane(normal).normalize(),reach);
   if(laid)back.lerp(laid.way,laid.share);
   back.addScaledVector(normal,-back.dot(normal)).normalize();

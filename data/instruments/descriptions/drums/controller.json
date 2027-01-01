@@ -24,7 +24,7 @@
   },
   "nominalFullEffort": {"rod": 10, "covered": 6, "finger": 5, "pair": 5, "triple": 5, "thumb": 4, "pedal": 4.5},
   "posture": {
-    "basis": "Study-player choices for posing. Standing, the hip stays over the feet. At the kit it sits behind the snare, and the thighs open until they pass it. The elbow favours a neutral wrist while retaining an outward guide. A circular handle allows some roll. These choices do not change the impact point or speed.",
+    "basis": "Study-player choices for posing. Standing, the hip stays over the feet. At the kit it sits behind the snare, and the thighs open until they pass it. The elbow favours a neutral wrist while retaining an outward guide. On a far reach the stick follows the arm, its butt turned a little outward so that two hands fit side by side. A circular handle allows some roll. These choices do not change the impact point or speed.",
     "reference": "Ryu et al., Functional ranges of motion of the wrist joint, J Hand Surg Am 1991, PMID 1861019, reports ordinary task ranges. Use them for comparison only. No measurements of these performers.",
     "trunkLeanDeg": {"kit":17,"timpani":23,"bongos":15},
     "extraLeanDeg": {"kit":52,"timpani":37,"bongos":30},
@@ -36,6 +36,7 @@
     "rimTurnDeg": 40,
     "wristApproachMs": 90,
     "extendArmMm": [960,1220],
+    "extendOutDeg": 8,
     "comfortableReachMm": 525,
     "handleRollDeg": 24,
     "neutralWeight": 0.65,

@@ -8,6 +8,8 @@ import {RINGS,SPOKES,buildSet,type DrumSet} from "../src/drums/set";
 import {Lingering,airTones,skinTones,tonesOver} from "../src/drums/air";
 import {Sticks,rehearsal} from "../src/drums/sticks";
 import {Player} from "../src/drums/player";
+import {rehearse} from "../src/anatomy/impactDrive";
+import {driveOf} from "../src/drums/technique";
 import controller from "../../../data/instruments/descriptions/drums/controller.json";
 import geometry from "../src/drums/geometry.json";
 import {compareLoads,matchedBands,mismatch,toneOf} from "../src/drums/tone";
@@ -547,4 +549,29 @@ test("a rimshot's shaft lies on the hoop, out to the side of the hand that holds
     const run=(.0146+.0071-.0039)/Math.tan(Math.asin(rise));
     assert.ok(Math.abs(Math.hypot(-hand*x+run*flat.x,-y+run*flat.z)-face.radius-.0066)<1e-6,`${limb} ${x} ${y}`);
   }
+});
+
+test("two sticks that roll at one far place keep their hands apart",()=>{
+  const set=bareSet(),sticks=new Sticks(set),r=set.faces.ride.radius,{posture}=controller,now=posture.extendOutDeg;
+  const hits=Array.from({length:6},(_,k)=>{
+    const limb=k%2?"left" as const:"right" as const;
+    return {piece:"ride" as const,x:.6*r,y:0,v:2.5,frame:Math.round((.5+.12*k)*RATE),repeat:false,limb,launch:rehearse(driveOf("ride",limb),2.5)};
+  });
+  /** The least distance between the middles of the two hands while both play [m]. */
+  const closest=()=>{
+    let least=Infinity;
+    for(let t=.62;t<1.1;t+=.01){
+      const frame=Math.round(t*RATE);
+      sticks.follow({station:"kit",soundingFrame:frame,hits:hits.filter(h=>h.frame-frame<.05*RATE),handPlaces:{},handAt:()=>0,loadOn:()=>0} as unknown as LiveSet);
+      least=Math.min(least,sticks.centre("left").distanceTo(sticks.centre("right")));
+    }
+    return least;
+  };
+  try{
+    const apart=closest();
+    posture.extendOutDeg=0;
+    const before=closest();
+    // A closed hand is about 95 mm broad.
+    assert.ok(apart>.14&&before<.095,`${apart} ${before}`);
+  }finally{posture.extendOutDeg=now;}
 });
