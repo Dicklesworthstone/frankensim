@@ -377,7 +377,9 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
   const resonance=byId<HTMLSelectElement>("resonance").value;
   const concert=byId<HTMLSelectElement>("voicing").value==="concert";
   const extended=concert&&typeof __STEINWAY_BOARD__==="boolean"&&__STEINWAY_BOARD__;
-  async function board(){
+  // The concert voice has two sets of files: a board of 76 coordinates, struck
+  // with the recital's own felt, and one of 48, struck with RT-0425's.
+  async function board(light=resonance==="full"){
     if(extended){
       const load=async(file:string)=>{
         const data=await fetch(liveBase+"/piano/boards/"+file+".bin",{signal});
@@ -385,20 +387,22 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
         return data.arrayBuffer();
       };
       const field=typeof __STEINWAY_FIELD__==="boolean"&&__STEINWAY_FIELD__;
-      const [boardBytes,fieldBytes]=await Promise.all([load("concert"),field?load("hall"):undefined]);
+      const end=light?"-light":"";
+      const [boardBytes,fieldBytes]=await Promise.all([load("concert"+end),field?load("hall"+end):undefined]);
       // The seat in the hall is 4.3 m away. Ten notes at the fastest blow the
       // engine takes, repeated with the pedal down, reach 13.8 Pa there: 16 Pa
       // is full scale. The other voices are heard from nearer by.
       if(fieldBytes)gain.gain.value=2;
       // The engine accepts a hall only at the two points it was solved for.
       return {boardBytes,...(fieldBytes?{fieldBytes,receiversM:Array.from(new Float64Array(fieldBytes,72,6)) as
-        unknown as readonly [number,number,number,number,number,number]}:{}),silentBankHz:resonance==="bass"?80:600};
+        unknown as readonly [number,number,number,number,number,number]}:{}),
+        voicedFelt:!light,publishedFelt:light,silentBankHz:resonance==="full"?600:80};
     }
     return resonance==="full"?{boardCoordinates:"auto" as const}:{boardCoordinates:0,silentBankHz:80};
   }
   void Promise.all([ctx.resume(),board()]).then(async([,options])=>{
     if(signal.aborted)return;
-    const start=(changed:{silentBankHz?:number}={})=>LivePianoClient.create(ctx,{
+    const start=(changed:Partial<typeof options>={})=>LivePianoClient.create(ctx,{
     destination:gain,baseUrl:new URL(liveBase,location.href).href,fullScalePa:32,snapshotHz:20,
     // Two points at the rim, without a room. A hall field brings its own
     // two points and includes the direct path once.
@@ -412,12 +416,14 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
     targetMs:ahead*quantum,...options,...changed
     });
     const c=await start();
-    // Full resonance takes 1.4 to 1.6 times the time. Keep it only where
-    // the engine's own speed test still holds a pedalled passage: 24 keys
-    // of 96 modes. Eight held-chord passages of Op. 58 rang 2278 at most.
-    if(resonance!=="auto"||!extended||signal.aborted||(c.limit?.modes??0)>=24*96)return c;
+    // Keep the board of 76 only where the engine's own speed test still holds
+    // a pedalled passage on it: 24 keys of 96 modes. Eight held-chord passages
+    // of Op. 58 rang 2278 at most. Chosen by hand, it stays unless the device
+    // falls below the engine's own floor.
+    const holds=resonance==="auto"?(c.limit?.modes??0)>=24*96:!c.limit?.short;
+    if(resonance==="full"||!extended||signal.aborted||holds)return c;
     c.dispose();
-    return start({silentBankHz:80});
+    return start(await board(true));
   }).then(c=>{
     if(!c)return;
     if(signal.aborted){c.dispose();return;}

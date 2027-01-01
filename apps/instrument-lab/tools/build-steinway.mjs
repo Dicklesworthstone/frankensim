@@ -79,7 +79,11 @@ for(const [i,dir] of sources.entries()){
 const engine=process.env.FSIM_LIVE_PIANO_ENGINE;
 const concertBoard=process.env.FSIM_LIVE_PIANO_BOARD;
 const field=process.env.FSIM_LIVE_PIANO_FIELD;
+const lightBoard=process.env.FSIM_LIVE_PIANO_LIGHT_BOARD;
+const lightField=process.env.FSIM_LIVE_PIANO_LIGHT_FIELD;
 if(field&&!concertBoard)throw Error("A live field requires its matching soundboard");
+if(concertBoard&&(!lightBoard||!field!==!lightField))
+  throw Error("The concert voice needs its light board, and a field for both or neither");
 const liveFiles=["sink-worklet.js","gas-sources.js","piano/worker.js","piano/engine.js",
   "piano/engine_bg.wasm","piano/boards.js","piano/engine-factory.js",
   ...[48,64,96,128].map(n=>"piano/boards/model-d-board-2400-r"+n+".bin")];
@@ -88,30 +92,32 @@ const live=liveFiles.map(path=>{
     ? join(engine,path.slice(6)):join(root,"public/live",path);
   return [path,readFileSync(from)];
 });
-if(concertBoard){
-  const board=readFileSync(concertBoard);
-  if(board.toString("ascii",0,8)!=="FSLPBRD1"||board.readUInt32LE(8)!==48||
+// Two sets: the board the page opens with, and a light one for slower computers.
+if(concertBoard)for(const [boardFile,fieldFile,size,end,felt] of
+  [[concertBoard,field,76,"",{voicedFelt:true}],[lightBoard,lightField,48,"-light",{publishedFelt:true}]]){
+  const board=readFileSync(boardFile);
+  if(board.toString("ascii",0,8)!=="FSLPBRD1"||board.readUInt32LE(8)!==size||
      board.readUInt32LE(12)!==88||!engine)
-    throw Error("Concert keyboard needs the 48-coordinate normal board and its live engine");
-  live.push(["piano/boards/concert.bin",board]);
+    throw Error("Concert keyboard needs a "+size+"-coordinate normal board and its live engine");
+  live.push(["piano/boards/concert"+end+".bin",board]);
   // The engine leaves the published string losses, without a word, when the
   // scale describes other wires than its own.
   const {createPianoEngine}=await import(pathToFileURL(join(root,"public/live/piano/engine-factory.js")).href);
   const {initSync,PianoEngine}=await import(pathToFileURL(join(engine,"engine.js")).href);
   initSync({module:readFileSync(join(engine,"engine_bg.wasm"))});
-  const probe=createPianoEngine(PianoEngine,48000,{boardBytes:board,publishedFelt:true,receiversM:[1.82,.17,.53,1.82,.75,.53],
+  const probe=createPianoEngine(PianoEngine,48000,{boardBytes:board,...felt,receiversM:[1.82,.17,.53,1.82,.75,.53],
     scaleCsv:readFileSync(join(root,"engine-piano/data/model-d-concert.csv"),"utf8")});
   const {stringDamping}=JSON.parse(probe.info());
   probe.free();
   if(stringDamping!=="rt0425")throw Error("The live engine plays this scale with the string loss "+stringDamping);
-  if(field){
-    const data=readFileSync(field);
+  if(fieldFile){
+    const data=readFileSync(fieldFile);
     const r=board.readUInt32LE(8);
     if(data.toString("ascii",0,8)!=="FSFIELD1"||data.readUInt32LE(8)!==r||
        !createHash("sha256").update(board).digest().equals(data.subarray(16,48))||
        data.length!==48+8*(9+r+r*data.readUInt32LE(12))||data.readDoubleLE(48)!==48000)
       throw Error("The keyboard field must match the signed board modes and clock");
-    live.push(["piano/boards/hall.bin",data]);
+    live.push(["piano/boards/hall"+end+".bin",data]);
   }
 }
 const address="assets/live-"+hash(Buffer.from(JSON.stringify(live.map(([path,bytes])=>[path,hash(bytes)]))));

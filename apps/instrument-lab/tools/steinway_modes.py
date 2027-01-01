@@ -2,13 +2,14 @@
 
 The input is the recital's board (FSLPBRD3, 512 coordinates to 11.6 kHz with
 its damping matrix) and the tables steinway_room.py solved for it, one per
-seat. The keyboard has time for 48 coordinates. The board's own modes stay up
-to 200 Hz. Above, dense_support.condense keeps each key's mean conductance and
+seat. The keyboard has time for 76 coordinates. The board's own modes stay up
+to 400 Hz. Slower computers get 48, its own up to 200 Hz (--rank 48
+--exact-hz 200). Above, dense_support.condense keeps each key's mean conductance and
 the mean pressure at the seats, band by band. It never reads a performance.
 
 The output admits only vertical string forces. Feed it to steinway_room.py
 --live-board for its hall table and to build-steinway.mjs through
-FSIM_LIVE_PIANO_BOARD.
+FSIM_LIVE_PIANO_BOARD and FSIM_LIVE_PIANO_LIGHT_BOARD.
 """
 import argparse
 from math import tau
@@ -22,7 +23,7 @@ from dense_support import condense
 
 HEADER = Struct("<8s5I2dI")
 HZ, SPAN = 48000, 1 << 17       # the tables' clock; a transform longer than any of them
-RANK, EXACT_HZ, PER_OCTAVE = 48, 200., 6.
+PER_OCTAVE = 6.
 
 
 def surface_dtype(rank):
@@ -68,10 +69,10 @@ def apertures(surface, u, cell_m):
     return out
 
 
-def prepare(source, dest, tables, cell_m=.010):
+def prepare(source, dest, tables, cell_m=.010, rank=76, exact_hz=400.):
     with source.open("rb") as src:
         magic, n, k, count, _, dense, mass, area, size = HEADER.unpack(src.read(HEADER.size))
-        if magic != b"FSLPBRD3" or k != 88 or not RANK < n <= 1024 or not dense or not 0 < count <= 120000:
+        if magic != b"FSLPBRD3" or k != 88 or not rank < n <= 1024 or not dense or not 0 < count <= 120000:
             raise ValueError("expected the recital's board with its damping matrix")
         about = src.read(size)
         freq, _, volume = np.fromfile(src, "<f8", 3*n).reshape(n, 3).T
@@ -81,14 +82,14 @@ def prepare(source, dest, tables, cell_m=.010):
         if len(surface) != count:
             raise ValueError("wrong surface record size")
     at, hear = seats(tables, n)
-    f, basis, rows, c, gain = condense(freq, load, drag, hear, at, rank=RANK, exact_hz=EXACT_HZ,
+    f, basis, rows, c, gain = condense(freq, load, drag, hear, at, rank=rank, exact_hz=exact_hz,
                                        per_octave=PER_OCTAVE)
     if np.any(np.diff(f) < 0):
         raise ValueError("coordinates out of order")
     u = basis*gain
     samples = apertures(surface, u, cell_m)
-    low = int(np.count_nonzero(freq < EXACT_HZ))
-    about += (f"; {len(f)} coordinates for the keyboard: the board's own to {EXACT_HZ:g} Hz, then "
+    low = int(np.count_nonzero(freq < exact_hz))
+    about += (f"; {len(f)} coordinates for the keyboard: the board's own to {exact_hz:g} Hz, then "
               f"{PER_OCTAVE:g} bands an octave to {freq[-1]:.0f} Hz with its mean conductance at every key "
               f"and mean pressure at {len(hear)} microphones; quadrature cells {cell_m} m").encode()
     with dest.open("xb") as file:
@@ -107,5 +108,7 @@ if __name__ == "__main__":
     cli.add_argument("output", type=Path)
     cli.add_argument("--hall", type=Path, nargs="+", required=True, help="tables from steinway_room.py, one per seat")
     cli.add_argument("--full-surface", action="store_true")
+    cli.add_argument("--rank", type=int, default=76)
+    cli.add_argument("--exact-hz", type=float, default=400.)
     args = cli.parse_args()
-    prepare(args.source, args.output, args.hall, 0 if args.full_surface else .010)
+    prepare(args.source, args.output, args.hall, 0 if args.full_surface else .010, args.rank, args.exact_hz)
