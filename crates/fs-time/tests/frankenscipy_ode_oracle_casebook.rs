@@ -28,9 +28,9 @@ use fs_time::{AdaptiveState, PiController, VERSION as FS_TIME_VERSION, rk45_adap
 use fsci_integrate::{SolveIvpOptions, SolveIvpResult, SolverKind, ToleranceValue, solve_ivp};
 
 const SUITE: &str = "bedrock/fs-time-frankenscipy-rk45-oracle-v1";
-const ORACLE_VERSION: &str = "fsci-integrate/0.4.0";
-const ORACLE_LOCK_VERSION: &str = "0.4.0";
-const ORACLE_PIN: &str = "44c93c16bd84d52537acf47c56c698d46f344635";
+const ORACLE_VERSION: &str = "fsci-integrate/0.5.2";
+const ORACLE_LOCK_VERSION: &str = "0.5.2";
+const ORACLE_PIN: &str = "fda9a55b3381848738ed2a5e9591355e9bc66273";
 const CONSTELLATION_LOCK: &str = include_str!("../../../constellation.lock");
 const PRODUCTION_API: &str = "fs_time::rk45_adaptive:Dormand-Prince-5(4)+PI:max-norm:v1";
 const ORACLE_API: &str = "fsci_integrate::solve_ivp:SolverKind::Rk45:t-eval-endpoints:RMS-error:v1";
@@ -53,13 +53,13 @@ const CORRUPTION_SEED: u64 = 0xF5A5_0022_0000_0101;
 // Filled from the framing code and independently reconstructed without
 // executing either numerical implementation.
 const STATIONARY_FRAME_LEN: usize = 2_183;
-const STATIONARY_FRAME_FNV1A64: u64 = 0x62fa_39d4_7bf8_9f4e;
+const STATIONARY_FRAME_FNV1A64: u64 = 0x8be9_6d4e_f895_faec;
 const DECAY_FRAME_LEN: usize = 2_182;
-const DECAY_FRAME_FNV1A64: u64 = 0x7ed0_e2ee_b60c_e98d;
+const DECAY_FRAME_FNV1A64: u64 = 0x9e40_82ab_9703_805b;
 const OSCILLATOR_FRAME_LEN: usize = 2_234;
-const OSCILLATOR_FRAME_FNV1A64: u64 = 0xf76e_04e0_bfa7_4fda;
+const OSCILLATOR_FRAME_FNV1A64: u64 = 0xddfa_93ee_4abf_3c60;
 const CORRUPTION_FRAME_LEN: usize = 4_392;
-const CORRUPTION_FRAME_FNV1A64: u64 = 0x8ada_b2da_3e6f_2aa5;
+const CORRUPTION_FRAME_FNV1A64: u64 = 0x7830_05dd_74cb_6340;
 
 const STATIONARY_Y0: [f64; 2] = [1.5, -0.25];
 const DECAY_Y0: [f64; 1] = [2.0];
@@ -806,7 +806,7 @@ fn capture_measurement(fixture: FixtureSpec, stage: &str) -> Result<Measurement,
 
 fn fixture_outcome(fixture: FixtureSpec) -> CaseOutcome {
     if let Err(error) = admit_oracle_declaration() {
-        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.4.0");
+        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.5.2");
     }
     let inputs = fixture_inputs(fixture);
     let first = match capture_measurement(fixture, "first-measurement") {
@@ -839,7 +839,7 @@ fn fixture_outcome(fixture: FixtureSpec) -> CaseOutcome {
             hex_bytes(&replay_receipt),
         ))
         .with_evidence("crates/fs-time/CONTRACT.md#determinism-class")
-        .with_evidence("constellation.lock:frankenscipy-0.4.0");
+        .with_evidence("constellation.lock:frankenscipy-0.5.2");
     }
 
     CaseOutcome::pass(format!(
@@ -857,7 +857,7 @@ fn fixture_outcome(fixture: FixtureSpec) -> CaseOutcome {
         hex_bytes(&first_receipt),
     ))
     .with_evidence("crates/fs-time/CONTRACT.md#conformance-tests")
-    .with_evidence("constellation.lock:frankenscipy-0.4.0")
+    .with_evidence("constellation.lock:frankenscipy-0.5.2")
 }
 
 fn corruption_frame(component: usize, bit: u32, canonical: u64, corrupted: u64) -> Vec<u8> {
@@ -900,7 +900,7 @@ fn reconstruct_corruption() -> Corruption {
 
 fn corruption_outcome(corruption: Corruption) -> CaseOutcome {
     if let Err(error) = admit_oracle_declaration() {
-        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.4.0");
+        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.5.2");
     }
     let measurement = match capture_measurement(STATIONARY, "red-baseline-measurement") {
         Ok(measurement) => measurement,

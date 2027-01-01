@@ -1216,3 +1216,141 @@ fn train_2026_09_02_exact_heads_are_admitted_after_golden_disposition() {
         "the 2026-09-02 train is admissible only with every surface executed green and the golden implication declared"
     );
 }
+
+/// Train 5: the pins catch up with the sources that `Cargo.lock` has named since
+/// 2026-12-20. Measured on Linux at FrankenSim 0200f5d0be; each count is the
+/// registered selector's own result.
+#[test]
+fn train_2026_12_29_exact_heads_are_admitted_after_golden_disposition() {
+    let old = [
+        (
+            "asupersync",
+            "0.7.0",
+            "d6364ac476b51b5dea9abeb10d7897d96ac8fba3",
+        ),
+        (
+            "franken_networkx",
+            "0.2.0",
+            "ab73033517f47250ac9477148fc055f148e838b0",
+        ),
+        (
+            "franken_numpy",
+            "0.2.0",
+            "9b6b5828317dbeda36a6a9e53c8fa754527f0d0c",
+        ),
+        (
+            "frankenpandas",
+            "0.2.0",
+            "38a4b26fe652d7a7783d7f8f5a0961cf19c9c1a0",
+        ),
+        (
+            "frankenscipy",
+            "0.4.0",
+            "44c93c16bd84d52537acf47c56c698d46f344635",
+        ),
+        (
+            "frankensqlite",
+            "unversioned-workspace",
+            "d5c68ea3ab4a938e4d6b38fdfbba86872c65e82f",
+        ),
+        (
+            "frankentorch",
+            "0.1.0",
+            "74df606bd5f1440d109deea115a0ab1bdf4cfd1b",
+        ),
+    ]
+    .map(|(lib, version, head)| PinRow::new(lib, version, head));
+    let new = [
+        (
+            "asupersync",
+            "0.7.0",
+            "08e299202edeef4cbe4b8baf70116d265b4b0825",
+        ),
+        (
+            "franken_networkx",
+            "0.4.1",
+            "d44946cc88fe76cfac18e0d1a1f48d0dc7a1b127",
+        ),
+        (
+            "franken_numpy",
+            "0.6.0",
+            "aadb4b00984c444bb80f932011a463ba447fe553",
+        ),
+        (
+            "frankenpandas",
+            "0.2.0",
+            "38a4b26fe652d7a7783d7f8f5a0961cf19c9c1a0",
+        ),
+        (
+            "frankenscipy",
+            "0.5.2",
+            "fda9a55b3381848738ed2a5e9591355e9bc66273",
+        ),
+        (
+            "frankensqlite",
+            "unversioned-workspace",
+            "cc14415eca53e100e6b66348020397706d486112",
+        ),
+        (
+            "frankentorch",
+            "0.1.0",
+            "f8004dcebec920bce73c5e99342d7f1ba87cb30f",
+        ),
+    ]
+    .map(|(lib, version, head)| PinRow::new(lib, version, head));
+    let deltas = pin_delta(&old, &new);
+    let movers = moved(&deltas);
+    assert_eq!(
+        movers.len(),
+        6,
+        "every sibling but frankenpandas moves: {movers:?}"
+    );
+
+    let measured = [
+        ("asupersync", 6),
+        ("franken_networkx", 4),
+        ("franken_numpy", 2),
+        ("frankenscipy", 3),
+        ("frankensqlite", 5),
+        ("frankentorch", 4),
+    ];
+    let results: Vec<SuiteResult> = measured
+        .iter()
+        .map(|&(lib, passed)| SuiteResult::new(lib, SuiteOutcome::Executed { passed, failed: 0 }))
+        .collect();
+    let couplings = include_str!("../../../golden-couplings.json");
+    let ids: Vec<&str> = couplings
+        .split('"')
+        .filter(|word| word.contains(':'))
+        .collect();
+    let mut coupled: Vec<String> = measured
+        .iter()
+        .flat_map(|(lib, _)| coupled_golden_surfaces(lib, &ids))
+        .map(str::to_string)
+        .collect();
+    coupled.sort_unstable();
+    coupled.dedup();
+    assert_eq!(coupled.len(), 24, "{coupled:?}");
+
+    let attempt = |results: Vec<SuiteResult>| BumpAttempt {
+        kind: BumpKind::ReleaseTrain,
+        deltas: deltas.clone(),
+        results,
+        golden: GoldenDisposition::Unaffected {
+            justification: "all tests of fs-exec, fs-ledger, fs-plan and fs-vskeleton, which own \
+                            the 24 coupled identities, pass at these heads; no golden is re-frozen"
+                .to_string(),
+        },
+        coupled_goldens: coupled.clone(),
+    };
+    assert!(evaluate_bump(&attempt(results.clone())).admitted());
+    // Without the result of any one mover the same change is refused.
+    for (missing, (lib, _)) in measured.iter().enumerate() {
+        let mut fewer = results.clone();
+        fewer.remove(missing);
+        assert!(
+            !evaluate_bump(&attempt(fewer)).admitted(),
+            "admitted without {lib}"
+        );
+    }
+}

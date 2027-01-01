@@ -2,15 +2,15 @@
   "schema": "frankensim-constellation-lock-v2",
   "identity_domain": "org.frankensim.xtask.constellation-lock.v1",
   "identity_version": 1,
-  "lock_hash": "783eb8408619522c",
+  "lock_hash": "efb8960497f8b121",
   "note": "lock_hash covers (lib, version, git_head) only — paths are per-machine; remote is transport for bootstrap-constellation (content identity is the git head)",
   "libraries": [
-    {"lib": "asupersync", "version": "0.7.0", "git_head": "d6364ac476b51b5dea9abeb10d7897d96ac8fba3", "remote": "https://github.com/Dicklesworthstone/asupersync.git", "path": "/Users/jemanuel/projects/asupersync"},
-    {"lib": "franken_networkx", "version": "0.2.0", "git_head": "ab73033517f47250ac9477148fc055f148e838b0", "remote": "https://github.com/Dicklesworthstone/franken_networkx.git", "path": "/Users/jemanuel/projects/franken_networkx"},
-    {"lib": "franken_numpy", "version": "0.2.0", "git_head": "9b6b5828317dbeda36a6a9e53c8fa754527f0d0c", "remote": "https://github.com/Dicklesworthstone/franken_numpy.git", "path": "/Users/jemanuel/projects/franken_numpy"},
+    {"lib": "asupersync", "version": "0.7.0", "git_head": "08e299202edeef4cbe4b8baf70116d265b4b0825", "remote": "https://github.com/Dicklesworthstone/asupersync.git", "path": "/Users/jemanuel/projects/asupersync"},
+    {"lib": "franken_networkx", "version": "0.4.1", "git_head": "d44946cc88fe76cfac18e0d1a1f48d0dc7a1b127", "remote": "https://github.com/Dicklesworthstone/franken_networkx.git", "path": "/Users/jemanuel/projects/franken_networkx"},
+    {"lib": "franken_numpy", "version": "0.6.0", "git_head": "aadb4b00984c444bb80f932011a463ba447fe553", "remote": "https://github.com/Dicklesworthstone/franken_numpy.git", "path": "/Users/jemanuel/projects/franken_numpy"},
     {"lib": "frankenpandas", "version": "0.2.0", "git_head": "38a4b26fe652d7a7783d7f8f5a0961cf19c9c1a0", "remote": "https://github.com/Dicklesworthstone/frankenpandas.git", "path": "/Users/jemanuel/projects/frankenpandas"},
-    {"lib": "frankenscipy", "version": "0.4.0", "git_head": "44c93c16bd84d52537acf47c56c698d46f344635", "remote": "https://github.com/Dicklesworthstone/frankenscipy.git", "path": "/Users/jemanuel/projects/frankenscipy"},
-    {"lib": "frankensqlite", "version": "unversioned-workspace", "git_head": "d5c68ea3ab4a938e4d6b38fdfbba86872c65e82f", "remote": "https://github.com/Dicklesworthstone/frankensqlite.git", "path": "/Users/jemanuel/projects/frankensqlite"},
-    {"lib": "frankentorch", "version": "0.1.0", "git_head": "74df606bd5f1440d109deea115a0ab1bdf4cfd1b", "remote": "https://github.com/Dicklesworthstone/frankentorch.git", "path": "/Users/jemanuel/projects/frankentorch"}
+    {"lib": "frankenscipy", "version": "0.5.2", "git_head": "fda9a55b3381848738ed2a5e9591355e9bc66273", "remote": "https://github.com/Dicklesworthstone/frankenscipy.git", "path": "/Users/jemanuel/projects/frankenscipy"},
+    {"lib": "frankensqlite", "version": "unversioned-workspace", "git_head": "cc14415eca53e100e6b66348020397706d486112", "remote": "https://github.com/Dicklesworthstone/frankensqlite.git", "path": "/Users/jemanuel/projects/frankensqlite"},
+    {"lib": "frankentorch", "version": "0.1.0", "git_head": "f8004dcebec920bce73c5e99342d7f1ba87cb30f", "remote": "https://github.com/Dicklesworthstone/frankentorch.git", "path": "/Users/jemanuel/projects/frankentorch"}
   ]
 }

@@ -199,7 +199,7 @@ or a critical sibling becoming unavailable. Convenience, new upstream features,
 and version freshness are not merely discouraged — they are unrepresentable in
 the type, so they cannot be argued into an emergency.
 
-### Current state: four trains run; all seven pins are current
+### Current state: five trains run
 
 The protocol has now been exercised end to end against live pins three times, and the fourth train settled the sibling the third had to hold. Neither
 was a synthetic drill, and both transcripts are pinned as executable tests so
@@ -343,6 +343,44 @@ alone reporting `policy OK` does not establish that every sibling is
 on-pin — a shallow or grafted clone reports `no-data` for a genuinely
 off-pin sibling. Equality is `check-constellation`'s job, and it does fire:
 measured exit 1 against exactly this case before the re-lock.
+
+**Train 5 (2026-12-29): the pins catch up with `Cargo.lock`.** Commit
+`5f9e9f2533` (2026-12-20) recorded newer sibling versions in the root
+`Cargo.lock` without moving the pins. Before it every sibling package of the lock
+matched its pinned source; after it 42 of 44 did not, and 37 still did not at
+`0ee4eb261c`. `--locked` refuses a build from such pins, and test runs used newer
+siblings than this repository declared.
+`asupersync` moves 0.7.0 `d6364ac4` to `08e29920`; the others are in the table.
+Every head is a fast-forward and is on its published `main`. The lock's hash
+goes from `783eb8408619522c` to `efb8960497f8b121`.
+
+| sibling | candidate head | registered rows |
+|---|---|---|
+| asupersync | 08e29920 (0.7.0) | 6/6 |
+| franken_networkx | d44946cc (0.2.0 → 0.4.1) | 4/4 |
+| franken_numpy | aadb4b00 (0.2.0 → 0.6.0) | 2/2 |
+| frankenscipy | fda9a55b (0.4.0 → 0.5.2) | 3/3 |
+| frankensqlite | cc14415e | 5/5 |
+| frankentorch | f8004dce | 4/4 |
+| frankenpandas | not moved | no claim, no runtime consumer |
+
+The runs were on Linux at FrankenSim `0200f5d0be`. Two of them used a
+neighbouring commit of the sibling: `7f47c8d8` of frankenscipy, whose seven crates
+in the lock are the same files, and `b6cffb29` of frankensqlite, which differs in
+one file that is not source. The 24 coupled golden surfaces are declared
+`Unaffected`: all tests of fs-exec (292), fs-ledger (336), fs-plan (56) and
+fs-vskeleton (22) pass. fs-fft also owns goldens and uses asupersync, but the
+registry's `runtime_consumers` does not name it; its 264 tests pass with the new asupersync too.
+
+Two oracle casebooks name the frankenscipy version and revision and refuse a lock
+that declares another: `frankenscipy_optimizer_oracle_casebook` (fs-ascent) and
+`frankenscipy_ode_oracle_casebook` (fs-time). The registry and the coupling list
+do not name them. They move with this pin. Both names are part of their input
+frames, so seven frame checksums change; no tolerance and no expected result does.
+
+What this train does not do: it sets no cadence and no owner for the next one
+(frankensim-i4hh6), and `asupersync`, `frankensqlite` and `frankenpandas` have
+moved on since.
 
 ## Archival, escrow, and retention
 

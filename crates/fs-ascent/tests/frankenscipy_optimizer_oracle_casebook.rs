@@ -31,9 +31,9 @@ use fsci_opt::{
 };
 
 const SUITE: &str = "bedrock/fs-ascent-frankenscipy-optimizer-oracle-v1";
-const ORACLE_VERSION: &str = "fsci-opt/0.4.0";
-const ORACLE_LOCK_VERSION: &str = "0.4.0";
-const ORACLE_PIN: &str = "44c93c16bd84d52537acf47c56c698d46f344635";
+const ORACLE_VERSION: &str = "fsci-opt/0.5.2";
+const ORACLE_LOCK_VERSION: &str = "0.5.2";
+const ORACLE_PIN: &str = "fda9a55b3381848738ed2a5e9591355e9bc66273";
 const CONSTELLATION_SCHEMA: &str = "frankensim-constellation-lock-v2";
 const CONSTELLATION_LOCK: &str = include_str!("../../../constellation.lock");
 const PRODUCTION_API: &str = "fs_ascent::LbfgsState:new+run;strong-wolfe;infinity-gradient-stop:v1";
@@ -78,11 +78,11 @@ const CORRUPTION_SEED: u64 = 0xF5A5_0024_0000_0101;
 // Filled after independent reconstruction of the framing functions without
 // executing either numerical implementation.
 const KAT_FRAME_LEN: usize = 1_953;
-const KAT_FRAME_FNV1A64: u64 = 0x511e_1f88_7ebf_a23e;
+const KAT_FRAME_FNV1A64: u64 = 0x11b1_445e_e747_b5e8;
 const ORACLE_FRAME_LEN: usize = 4_101;
-const ORACLE_FRAME_FNV1A64: u64 = 0xb615_27bb_9f1d_4578;
+const ORACLE_FRAME_FNV1A64: u64 = 0x3870_9465_c72f_6762;
 const CORRUPTION_FRAME_LEN: usize = 3_424;
-const CORRUPTION_FRAME_FNV1A64: u64 = 0x879b_bbf5_ccb2_9f7a;
+const CORRUPTION_FRAME_FNV1A64: u64 = 0x23f9_c0a6_f6d7_e5aa;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ProductionBits {
@@ -1252,7 +1252,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
 
 fn kat_outcome() -> CaseOutcome {
     if let Err(error) = admit_oracle_declaration() {
-        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.4.0");
+        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.5.2");
     }
     let inputs = kat_inputs();
     let first = match capture_kat("first-kat-measurement") {
@@ -1289,12 +1289,12 @@ fn kat_outcome() -> CaseOutcome {
         hex_bytes(&first_receipt),
     ))
     .with_evidence("crates/fs-ascent/tests/frankenscipy_optimizer_oracle_casebook.rs#analytic-kat")
-    .with_evidence("constellation.lock:frankenscipy-0.4.0")
+    .with_evidence("constellation.lock:frankenscipy-0.5.2")
 }
 
 fn oracle_outcome() -> CaseOutcome {
     if let Err(error) = admit_oracle_declaration() {
-        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.4.0");
+        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.5.2");
     }
     let inputs = oracle_inputs();
     let first = match capture_oracle("first-oracle-measurement") {
@@ -1346,7 +1346,7 @@ fn oracle_outcome() -> CaseOutcome {
         hex_bytes(&first_receipt),
     ))
     .with_evidence("crates/fs-ascent/tests/frankenscipy_optimizer_oracle_casebook.rs#bounded-oracle")
-    .with_evidence("constellation.lock:frankenscipy-0.4.0")
+    .with_evidence("constellation.lock:frankenscipy-0.5.2")
 }
 
 fn corruption_frame(component: usize, bit: u32, canonical: u64, corrupted: u64) -> Vec<u8> {
@@ -1389,7 +1389,7 @@ fn reconstruct_corruption() -> Corruption {
 
 fn corruption_outcome(corruption: Corruption) -> CaseOutcome {
     if let Err(error) = admit_oracle_declaration() {
-        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.4.0");
+        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.5.2");
     }
     let measurement = match capture_kat("red-baseline-measurement") {
         Ok(measurement) => measurement,
