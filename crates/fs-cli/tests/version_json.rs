@@ -727,7 +727,10 @@ fn structure_run_names_the_feature_that_this_build_lacks() {
     ]);
     assert_eq!(output.exit_code, exit::UNAVAILABLE);
     let printed = format!("{}{}", output.stdout, output.stderr);
-    assert!(printed.contains("cli-structure-not-built"), "{printed}");
+    assert!(
+        printed.contains("cli-structure-feature-disabled"),
+        "{printed}"
+    );
     assert!(printed.contains("--features structure"), "{printed}");
     assert!(!out_dir.exists());
 }
