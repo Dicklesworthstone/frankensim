@@ -172,6 +172,12 @@ are enforced from [`docs/MATURITY_LEVELS.md`](docs/MATURITY_LEVELS.md). As of
 | L4 | Experimentally validated | 1 | `cli.cooling-cht` holds the first L4 receipt, mechanically gated by `xtask check-maturity` against `data/vv-corpus/level-c/receipts-v1.jsonl` and `data/vv-corpus/level-c/cooling-cht-e2e-receipt.json` (`scripts/e2e/level_c_validation.sh`) plus its M5 transitive non-test producer-AST BLAKE3 Merkle root: 3-rung mesh ladder on Pires-Fonseca & Carrasco-Altemani (2024) Model 2 flat-strip aluminum fins (`Re in [820, 2000]`, zero fitted parameters, observed max error `9.81% <= 10.2%-14.5%` combined envelope, grid drift `0.025%`). Two additional executed Level-C receipts (`atkins-1964-al6061t6-vacuum-contact`, `olson-hazell-1977-stiffened-panel`) and nine tracked known-red / diagnostic entries (`data/vv-corpus/level-c/known-red-comparisons.json`) are retained; micro-pin-fin arrays, two-phase boiling, and turbulent transition remain explicitly out of domain |
 | L5 | Supported product | 0 | No written support and migration policy exists |
 
+On 2027-01-01 `check-maturity` refuses the receipts behind the three L3 rows
+and the L4 row. Their runs date from 12 to 19 December 2026, and the source they
+describe has changed since. The source hash in the L4 receipt was added on
+18 December without a new run. Until these lanes run again, L3 and L4 describe
+those runs, not the present source.
+
 <!-- BEGIN GENERATED FRANKENSIM CAPABILITY MATRIX -->
 | Capability | Registry level | Crate scope | Registry boundary |
 |------------|----------------|-------------|-------------------|
