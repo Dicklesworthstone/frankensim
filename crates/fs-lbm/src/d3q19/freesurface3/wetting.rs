@@ -67,19 +67,22 @@ impl FreeSurface3 {
             _ => [0, 1],
         };
         let mut cache = BTreeMap::new();
-        let mut sample = |position: [i64; 3]| -> Option<f64> {
+        // Return `(mean_fill, centroid_offset_t0, centroid_offset_t1)` relative
+        // to `position` over all in-domain physical neighbors in the 3x3
+        // wall-plane neighborhood. Keeping the 3x3 mean for `fill` preserves
+        // mass balance across newly activated corner cells (preventing spurious
+        // contact-line speed blowups on sharp contact rings), while dividing
+        // finite differences by the actual centroid separation restores exact
+        // affine-plane tangent gradients and contact angles at row 1, beside
+        // transverse walls, and in corners (frankensim-ob74b).
+        let mut sample = |position: [i64; 3]| -> Option<(f64, [f64; 2])> {
             if let Some(&value) = cache.get(&position) {
                 return Some(value);
             }
             let center = physical(position)?;
             let mut sum = center;
+            let mut offset = [0.0_f64; 2];
             let mut count = 1.0;
-            // Average all in-domain physical neighbors in the 3x3 wall-plane
-            // neighborhood. Away from transverse walls the 9-point stencil is
-            // symmetric and preserves affine planes exactly; at transverse
-            // walls and corners it retains adjacent diagonal wet cells so
-            // newly activated corner cells do not suffer a vanishing tangent
-            // gradient and spurious contact-line speed blowup.
             for d0 in -1_i64..=1 {
                 for d1 in -1_i64..=1 {
                     if d0 == 0 && d1 == 0 {
@@ -90,11 +93,13 @@ impl FreeSurface3 {
                     neighbor[tangents[1]] += d1;
                     if let Some(v) = physical(neighbor) {
                         sum += v;
+                        offset[0] += d0 as f64;
+                        offset[1] += d1 as f64;
                         count += 1.0;
                     }
                 }
             }
-            let value = sum / count;
+            let value = (sum / count, [offset[0] / count, offset[1] / count]);
             cache.insert(position, value);
             Some(value)
         };
@@ -115,32 +120,71 @@ impl FreeSurface3 {
                         "planar wetting exceeds its wall-cell budget",
                     ));
                 }
-                let fill = sample(p).ok_or(FreeSurfaceError3::Transport(
+                let (fill, center_offset) = sample(p).ok_or(FreeSurfaceError3::Transport(
                     "planar wetting requires physical wall-adjacent fill",
                 ))?;
-                let mut tangent_squared = 0.0;
-                for tangent in 0..3 {
-                    if tangent == axis {
-                        continue;
-                    }
+                // Build exact 2x2 displacement matrix between smoothed stencil
+                // centroids for the two tangent axes. Away from pistons the
+                // matrix is diagonal (2.0 in the interior, 1.5 at row 1, 0.5 at
+                // transverse walls and corners); near a blocking piston the 2x2
+                // solve also cancels cross-axis centroid shift.
+                let mut rows = [[0.0_f64; 2]; 2];
+                let mut rhs = [0.0_f64; 2];
+                for (ti, &tangent) in tangents.iter().enumerate() {
                     let mut plus = p;
                     let mut minus = p;
                     plus[tangent] += 1;
                     minus[tangent] -= 1;
-                    let derivative = match (sample(plus), sample(minus)) {
-                        (Some(a), Some(b)) => (a - b) / 2.0,
-                        (Some(a), None) => a - fill,
-                        (None, Some(b)) => fill - b,
-                        (None, None) => 0.0,
-                    };
-                    tangent_squared += derivative * derivative;
+                    let mut step = [0.0_f64; 2];
+                    step[ti] = 1.0;
+                    match (sample(plus), sample(minus)) {
+                        (Some((a, ca)), Some((b, cb))) => {
+                            rows[ti] = [
+                                2.0 * step[0] + ca[0] - cb[0],
+                                2.0 * step[1] + ca[1] - cb[1],
+                            ];
+                            rhs[ti] = a - b;
+                        }
+                        (Some((a, ca)), None) => {
+                            rows[ti] = [
+                                step[0] + ca[0] - center_offset[0],
+                                step[1] + ca[1] - center_offset[1],
+                            ];
+                            rhs[ti] = a - fill;
+                        }
+                        (None, Some((b, cb))) => {
+                            rows[ti] = [
+                                step[0] + center_offset[0] - cb[0],
+                                step[1] + center_offset[1] - cb[1],
+                            ];
+                            rhs[ti] = fill - b;
+                        }
+                        (None, None) => {}
+                    }
                 }
-                let tangent_gradient = tangent_squared.sqrt();
+                let det = rows[0][0] * rows[1][1] - rows[0][1] * rows[1][0];
+                let grad = if det.abs() > 1e-12 {
+                    [
+                        (rows[1][1] * rhs[0] - rows[0][1] * rhs[1]) / det,
+                        (rows[0][0] * rhs[1] - rows[1][0] * rhs[0]) / det,
+                    ]
+                } else {
+                    [
+                        if rows[0][0].abs() > 1e-12 { rhs[0] / rows[0][0] } else { 0.0 },
+                        if rows[1][1].abs() > 1e-12 { rhs[1] / rows[1][1] } else { 0.0 },
+                    ]
+                };
+                let tangent_gradient = (grad[0] * grad[0] + grad[1] * grad[1]).sqrt();
                 let mut inward = p;
                 inward[axis] += if wall.upper() { -1 } else { 1 };
-                let normal_gradient = sample(inward).ok_or(FreeSurfaceError3::Transport(
-                    "planar wetting requires its inward first-cell stencil",
-                ))? - fill;
+                let (inward_fill, inward_offset) = sample(inward).ok_or(
+                    FreeSurfaceError3::Transport(
+                        "planar wetting requires its inward first-cell stencil",
+                    ),
+                )?;
+                let normal_gradient = (inward_fill - fill)
+                    - grad[0] * (inward_offset[0] - center_offset[0])
+                    - grad[1] * (inward_offset[1] - center_offset[1]);
                 // With n = -grad(phi)/|grad(phi)| and n_w into the domain,
                 // cos(theta) = -d(phi)/d(n_w) / |grad(phi)|. atan2 avoids
                 // division by a vanishing total gradient. A zero tangent has
@@ -387,6 +431,82 @@ mod tests {
                     }
                     assert!((pressure[0] - pressure[1]).abs() > 1e-8,
                         "angle ghosts must still change native pressure while physical history is fixed");
+                }
+            }
+        }
+    }
+
+    /// Regression test for `frankensim-ob74b`: a flat tilted liquid surface
+    /// meeting all four transverse walls and corners must recover the exact
+    /// interior tangent gradient and contact angle at every wall cell (interior,
+    /// row 1, edges, and corners), while keeping `fill` equal to the 3x3 mean.
+    #[test]
+    fn g1_tilted_plane_keeps_its_angle_beside_transverse_walls_and_in_corners() {
+        for wall in [
+            PlanarWall3::XMin,
+            PlanarWall3::XMax,
+            PlanarWall3::YMin,
+            PlanarWall3::YMax,
+            PlanarWall3::ZMin,
+            PlanarWall3::ZMax,
+        ] {
+            let axis = wall.axis();
+            let tangents = match axis {
+                0 => [1, 2],
+                1 => [0, 2],
+                _ => [0, 1],
+            };
+            let g0 = 0.05_f64;
+            let g1 = 0.02_f64;
+            let expected_tg = g0.hypot(g1);
+            for angle in [
+                core::f64::consts::PI / 3.0,
+                2.0 * core::f64::consts::PI / 3.0,
+            ] {
+                let gn = -expected_tg * (angle.cos() / angle.sin());
+                let mut surface = FreeSurface3::new(
+                    8,
+                    8,
+                    8,
+                    0.8,
+                    [0.0; 3],
+                    0.001,
+                    ContactModel3::Neutral,
+                    |_, _, _| true,
+                )
+                .unwrap();
+                for &key in surface.grid.active_keys() {
+                    let values = core::array::from_fn(|lane| {
+                        let (x, y, z) = FreeSurface3::global_of(key, lane);
+                        let p = [x, y, z];
+                        let inward = if wall.upper() { 7 - p[axis] } else { p[axis] };
+                        0.4 + g0 * p[tangents[0]] as f64
+                            + g1 * p[tangents[1]] as f64
+                            + gn * inward as f64
+                    });
+                    surface.fill_smooth.insert(key, values);
+                    let slot = surface.grid.slot_of(key).unwrap();
+                    let tile = surface.tiles.get_mut(&key).unwrap();
+                    for lane in 0..TILE_CELLS {
+                        tile.cells[lane] = Cell3::Interface;
+                        tile.mass[lane] = values[lane]
+                            * surface.grid.populations(slot, lane).iter().sum::<f64>();
+                    }
+                }
+                let gate = CancelGate::new_clock_free();
+                let geometry = surface.planar_wall_fill(wall, 64, &gate).unwrap();
+                assert_eq!(geometry.len(), 64);
+                for (&pos, cell) in &geometry {
+                    assert!(
+                        (cell.tangent_gradient - expected_tg).abs() < 1e-13,
+                        "{wall:?} angle={angle:.4} pos={pos:?}: tangent_gradient={} expected={expected_tg}",
+                        cell.tangent_gradient
+                    );
+                    assert!(
+                        (cell.angle_radians - angle).abs() < 1e-12,
+                        "{wall:?} angle={angle:.4} pos={pos:?}: angle_radians={} expected={angle}",
+                        cell.angle_radians
+                    );
                 }
             }
         }

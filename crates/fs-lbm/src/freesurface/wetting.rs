@@ -303,10 +303,19 @@ mod tests {
                 }
             }
             let original = flow.planar_wall_fill(wall, 10, &gate).unwrap();
-            let mut p = [6; 2];
-            p[axis] = if wall.upper() { 10 } else { 1 };
-            assert!((original[&p].angle_radians - theta).abs() < 2e-14);
-            assert!((original[&p].tangent_gradient - slope).abs() < 2e-15);
+            assert_eq!(original.len(), 10);
+            for (&cell_pos, cell) in &original {
+                assert!(
+                    (cell.angle_radians - theta).abs() < 2e-13,
+                    "{wall:?} pos={cell_pos:?}: angle={} expected={theta}",
+                    cell.angle_radians
+                );
+                assert!(
+                    (cell.tangent_gradient - slope).abs() < 2e-14,
+                    "{wall:?} pos={cell_pos:?}: tg={} expected={slope}",
+                    cell.tangent_gradient
+                );
+            }
             for applied in [PI / 6.0, 5.0 * PI / 6.0] {
                 flow.set_planar_contact_field(wall,
                     original.keys().map(|&p| (p, applied)).collect(), &gate).unwrap();

@@ -46,30 +46,33 @@ impl FreeSurface {
         }
         // Measure physical fill, never the angle-dependent curvature ghosts.
         // Otherwise changing a boundary angle would manufacture a contact-line
-        // speed even with identical populations and mass. Tangential smoothing
-        // preserves affine planes and needs only O(wall cells) work, independent
-        // of the volume occupied by this dense lattice.
+        // speed even with identical populations and mass. Return `(mean_fill,
+        // centroid_offset)` relative to `p` so tangent finite differences
+        // divide by the exact centroid separation beside transverse walls
+        // (frankensim-ob74b) while staying bit-identical in the interior.
         let sample = |p: [usize; 2]| {
             let i = self.grid.idx(p[0], p[1]);
             if self.grid.flags[i] == Cell::Wall {
                 return None;
             }
             let mut sum = self.fill(i);
+            let mut offset = 0.0_f64;
             let mut count = 1.0;
-            for offset in [-1, 1] {
+            for d in [-1, 1] {
                 if let Some(t) =
-                    super::super::offset_coord(p[tangent], offset, dims[tangent], periodic[tangent])
+                    super::super::offset_coord(p[tangent], d, dims[tangent], periodic[tangent])
                 {
                     let mut q = p;
                     q[tangent] = t;
                     let j = self.grid.idx(q[0], q[1]);
                     if self.grid.flags[j] != Cell::Wall {
                         sum += self.fill(j);
+                        offset += f64::from(d);
                         count += 1.0;
                     }
                 }
             }
-            Some(sum / count)
+            Some((sum / count, offset / count))
         };
         let mut result = BTreeMap::new();
         for t in 0..dims[tangent] {
@@ -77,7 +80,7 @@ impl FreeSurface {
             let mut p = [0; 2];
             p[axis] = interior;
             p[tangent] = t;
-            let Some(fill) = sample(p) else { continue };
+            let Some((fill, center_offset)) = sample(p) else { continue };
             let at = |offset| {
                 let mut q = p;
                 q[tangent] =
@@ -85,9 +88,18 @@ impl FreeSurface {
                 sample(q)
             };
             let derivative = match (at(1), at(-1)) {
-                (Some(a), Some(b)) => (a - b) / 2.0,
-                (Some(a), None) => a - fill,
-                (None, Some(b)) => fill - b,
+                (Some((a, ca)), Some((b, cb))) => {
+                    let span = 2.0 + ca - cb;
+                    if span.abs() > 1e-12 { (a - b) / span } else { 0.0 }
+                }
+                (Some((a, ca)), None) => {
+                    let span = 1.0 + ca - center_offset;
+                    if span.abs() > 1e-12 { (a - fill) / span } else { 0.0 }
+                }
+                (None, Some((b, cb))) => {
+                    let span = 1.0 + center_offset - cb;
+                    if span.abs() > 1e-12 { (fill - b) / span } else { 0.0 }
+                }
                 (None, None) => 0.0,
             };
             let tangent_gradient = derivative.abs();
@@ -97,8 +109,10 @@ impl FreeSurface {
             } else {
                 interior + 1
             };
+            let (inward_fill, inward_offset) =
+                sample(inward).ok_or(ContactAngleError2::InvalidPlanarWall)?;
             let normal_gradient =
-                sample(inward).ok_or(ContactAngleError2::InvalidPlanarWall)? - fill;
+                (inward_fill - fill) - derivative * (inward_offset - center_offset);
             let angle_radians = if tangent_gradient == 0.0 {
                 core::f64::consts::FRAC_PI_2
             } else {
