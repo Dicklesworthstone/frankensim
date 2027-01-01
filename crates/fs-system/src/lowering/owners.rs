@@ -155,7 +155,6 @@ pub fn try_register_owners(
     #[cfg(feature = "conduction-slices")]
     for required in [
         "fs_conduction::component::ConductionBody",
-        "fs_conduction::component::enthalpy::EnthalpyBody",
         "fs_system::elements::conductance_matrix::ConductanceMatrix",
     ] {
         registry.oracle_table().require_validated(required)?;

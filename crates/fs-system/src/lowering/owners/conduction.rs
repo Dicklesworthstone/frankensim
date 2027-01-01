@@ -86,17 +86,24 @@ const MAX_CELLS: usize = 4096;
 const FACE_NAMES: [[&str; 2]; 3] = [["x_min", "x_max"], ["y_min", "y_max"], ["z_min", "z_max"]];
 
 /// Register the finite-element thermal conduction group.
+///
+/// `ConductionBody` and `ConductanceMatrix` are required upfront; `EnthalpyBody`
+/// is declared whenever its validated oracle row is present, and is always
+/// enforced by `LoweringGraph` when an authored caloric FE body is lowered
+/// (`frankensim-0j00g`).
 pub(crate) fn register(registry: &mut LoweringRegistry) -> Result<(), LoweringError> {
-    registry.register_group_verified(
-        GROUP,
-        &[
-            "fs_conduction::component::ConductionBody",
-            "fs_conduction::component::enthalpy::EnthalpyBody",
-            "fs_system::elements::conductance_matrix::ConductanceMatrix",
-        ],
-        select,
-        lower,
-    )
+    let mut components = vec![
+        "fs_conduction::component::ConductionBody",
+        "fs_system::elements::conductance_matrix::ConductanceMatrix",
+    ];
+    if registry
+        .oracle_table()
+        .require_validated("fs_conduction::component::enthalpy::EnthalpyBody")
+        .is_ok()
+    {
+        components.insert(1, "fs_conduction::component::enthalpy::EnthalpyBody");
+    }
+    registry.register_group_verified(GROUP, &components, select, lower)
 }
 
 fn is_fe_thermal_solid(part: &DraftPartDecl) -> bool {
