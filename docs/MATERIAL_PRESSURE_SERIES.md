@@ -74,8 +74,9 @@ Seven native regression groups are authored: independent heterogeneous pressure
 and power equations, source-only substitutions, split-section and reverse-flow
 invariance, one original query, extreme inverse scaling, regime/budget refusal,
 and shared pressure/convection data with independent flat-plate arithmetic.
-Compilation, native execution and rustfmt are UNEXECUTED in this editor because
-Rust, Cargo, rustfmt, RCH and DSR are unavailable.
+These tests passed on 1 January 2027 on an Apple Silicon Mac, with fs-airflow as
+in commit `95dfc2d7aa`: `cargo test -p fs-airflow --lib
+graph::thermal::medium::series::hydraulic::pressure` (17 tests).
 
 An independent 100-digit Decimal reference checked 300 scaled inversions,
 with maximum relative discrepancy 3.44e-16. Separate manufactured convection

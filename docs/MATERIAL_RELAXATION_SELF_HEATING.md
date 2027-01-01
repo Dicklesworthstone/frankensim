@@ -116,9 +116,12 @@ Three generic heat and three finite-layer regression groups are authored. They
 cover ordinary/prepared native material-loss parity, analytic constrained loss,
 stale-cache refusal, per-layer self-heating and source-rate updates, continuing
 foreign history, missing/duplicate receivers and late caloric rollback/retry.
-Native Rust compilation, test execution and rustfmt remain UNEXECUTED in the
-editing executor: Rust/Cargo/rustfmt/RCH/DSR are absent and toolchain hosts cannot
-be resolved. Source review and patch checks are not native qualification.
+These tests passed on 1 January 2027 on an Apple Silicon Mac, with fs-couple as
+in commit `95dfc2d7aa`: `cargo test -p fs-couple --lib
+air_path::cylinder::frame::modal::relaxation::temperature::heat` (27 tests) and
+`cargo test -p fs-couple --lib
+render::schedule::force::coupled::coefficients::heat` (7 tests). Source review
+and patch checks are not native qualification.
 
 Independent NumPy/SciPy reference equations ran six source-group cases over 24
 intervals and six layered dry/wet thermal cases at four time resolutions. The
@@ -195,10 +198,8 @@ Three shared-condition and five shared-heat Rust regression groups are added.
 They cover reordered source blocks, native-condition parity, all-body rollback,
 disconnected controls, separate layer caloric balances, interior foreign memory,
 data-only receiver conductivity and aggregate admission. Existing single-body
-regressions exercise the same implementation. Native compilation, execution and
-rustfmt remain UNEXECUTED because this editing executor has no Rust/RCH/DSR;
-its toolchain download host could not be resolved. Exact source/patch checks do
-not replace native qualification.
+regressions exercise the same implementation. They passed in the same run. Exact
+source/patch checks do not replace native qualification.
 
 Independent dimensional equations ran four piecewise-condition cases and six
 shared-heating cases at four timestep resolutions. Maximum state difference

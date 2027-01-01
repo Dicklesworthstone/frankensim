@@ -75,13 +75,15 @@ data-only source swaps, source bands and cancellation/retry.
 rch exec -- cargo test -p fs-couple --lib air_path::cylinder::frame::harmonic
 ```
 
-Rust/Cargo/DSR/RCH are unavailable in the editing environment. Native compilation,
-tests and formatting are UNEXECUTED. Independent NumPy/SciPy manufactured
-Euler-Bernoulli/Stokes equations passed 30 full-versus-reduced cases: maximum
-normalized state difference 1.91e-15, scaled full-equation residual 5.41e-17,
-power discrepancy 1.14e-17 W and mean-energy difference 2.85e-16 J. A four-mode,
-two-region reference factors a 4-by-4 rather than 40-by-40 matrix. This is an
-algebraic dimension comparison, not a native performance benchmark.
+These tests passed on 1 January 2027 on an Apple Silicon Mac, with fs-couple as
+in commit `95dfc2d7aa`: `cargo test -p fs-couple --lib
+air_path::cylinder::frame::harmonic` (12 tests). Independent NumPy/SciPy
+manufactured Euler-Bernoulli/Stokes equations passed 30 full-versus-reduced
+cases: maximum normalized state difference 1.91e-15, scaled full-equation
+residual 5.41e-17, power discrepancy 1.14e-17 W and mean-energy difference
+2.85e-16 J. A four-mode, two-region reference factors a 4-by-4 rather than
+40-by-40 matrix. This is an algebraic dimension comparison, not a native
+performance benchmark.
 
 ## Physical force, moment and member-point ports
 
@@ -127,9 +129,9 @@ allocation-free solve or native speedup is claimed.
 
 Five additional Rust regressions cover complex mobility/reciprocity, coherent
 cancellation/reinforcement, original point geometry and rotation work, signed
-coordinate scaling, source mismatch and cancellation/retry. They are authored
-but UNEXECUTED under the toolchain limitation above. Independent NumPy/SciPy
-physical force/moment tests at 1, 30 and 100 rad/s passed: reciprocity discrepancy
-below 7.11e-15, nodal work mismatch below 4.34e-19 W, exact cancellation for
-opposing duplicate drives, and fourfold power for reinforcing duplicate drives.
-These are synthetic equation checks, not native Rust or experimental evidence.
+coordinate scaling, source mismatch and cancellation/retry. They passed in the
+same run. Independent NumPy/SciPy physical force/moment tests at 1, 30 and 100
+rad/s passed: reciprocity discrepancy below 7.11e-15, nodal work mismatch below
+4.34e-19 W, exact cancellation for opposing duplicate drives, and fourfold power
+for reinforcing duplicate drives. These are synthetic equation checks, not
+native Rust or experimental evidence.

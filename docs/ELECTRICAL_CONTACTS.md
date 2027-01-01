@@ -122,9 +122,10 @@ measurements or outputs from an executed Rust binary.
 
 The insulated transient reference receives 0.6 J over four 0.1-s powered steps
 and retains it during four unpowered redistribution steps; independent maximum
-per-step closure was below 7e-17 J. Rust compilation/tests were **not executed**
-in the implementation environment: Cargo/rustc/rustfmt are unavailable.
-Run the focused tests under the repository's normal execution policy:
+per-step closure was below 7e-17 J. On 1 January 2027 these tests passed on an
+Apple Silicon Mac, with fs-cli as in commit `95dfc2d7aa`: `cargo test -p fs-cli
+--lib electrothermal_command::interface_tests` (5 tests). Not run yet: `cargo
+test -p fs-lbm --lib conjugate::electric::contact::tests`. The commands:
 
 ```sh
 cargo test -p fs-lbm --lib conjugate::electric::contact::tests

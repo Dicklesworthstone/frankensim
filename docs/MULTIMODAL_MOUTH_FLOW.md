@@ -37,8 +37,9 @@ as causal. Mouth flow is not a microphone signal or an exterior radiation model.
 Rust regressions cover analytic resistive cylinders, long evanescent spans,
 scalar-chain degeneration in both junction directions, an independent
 simultaneous all-wave system, flanged input/output power, strict-table/DC
-separation, and zero full-mode flow through a rigid cap after radius changes. Native Rust compilation and test execution remain unverified in the
-implementation environment. An independent Python/SciPy derivation check passed
+separation, and zero full-mode flow through a rigid cap after radius changes.
+These regressions have not been run yet. An independent Python/SciPy derivation
+check passed
 160 simultaneous-system comparisons (1-4 modes, both radius-step directions,
 complex propagation and above/below-cutoff frequencies), with worst relative
 flow error 2.03e-15, plus a long-evanescence case. That checks the equations, not
@@ -94,7 +95,9 @@ no rollback is claimed. Observation never changes the lip/cup/source state.
 Four runtime regression groups plus a scale-invariant convergence test cover
 manual source parity, direct convolution across valve changes, callback
 partitions, DC/zero modes, budget and buffer refusals, and failed continuation.
-They remain natively unexecuted. Independent Python streaming arithmetic matched
+On 1 January 2027 these tests passed on an Apple Silicon Mac, with fs-couple as
+in commit `95dfc2d7aa`: `cargo test -p fs-couple --lib brass_sequence::mouth::`
+(11 tests). Independent Python streaming arithmetic matched
 direct convolution across 503 partitions, three paths and three nonzero modal
 channels (maximum difference 5.56e-16), and checked mode scaling from 1e-200 to
 1e200. Those checks do not execute the Rust acoustic realizer.

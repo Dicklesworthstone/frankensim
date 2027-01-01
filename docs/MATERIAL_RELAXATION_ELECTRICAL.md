@@ -101,10 +101,11 @@ rch exec -- cargo test -p fs-couple --lib air_path::cylinder::frame::modal::rela
 Five electrical regression groups are authored beside the existing single/shared
 heat tests. They cover analytical RC/RLC midpoint charge/flux, current-source
 work, per-layer heat, conductivity-only sources, data-only resistivity changes,
-complete energy, and late refusal/retry without charge or history loss.
-Native Rust compilation, execution and formatting remain UNEXECUTED in the
-editing environment: Rust/Cargo/rustfmt/RCH/DSR are absent and the toolchain
-host cannot be resolved. Source inspection is not native qualification.
+complete energy, and late refusal/retry without charge or history loss. These
+tests passed on 1 January 2027 on an Apple Silicon Mac, with fs-couple as in
+commit `95dfc2d7aa`: `cargo test -p fs-couple --lib
+air_path::cylinder::frame::modal::relaxation::temperature::heat` (27 tests).
+Source inspection is not native qualification.
 
 Independent NumPy/SciPy equations ran seven RC/RLC wet/dry cases at four time
 resolutions against continuous DOP853. Maximum combined-energy discrepancy was
@@ -163,15 +164,14 @@ laws obey the existing globally affine, solid-state model. This is not a
 Maxwell-force, motional-EMF, hysteresis, thermal-expansion or phase-change model;
 the native first-order thermal split and its refinement requirement remain.
 
-Three native regression groups cover independently calculated RC/RL motion,
-U/S and reversible heat, source-only coefficient changes, whole-cell/capacity
-admission, and late rollback/retry. They are authored but UNEXECUTED: this
-executor has no Rust/Cargo/rustfmt/RCH/DSR, and toolchain-host DNS is unavailable.
-Independent NumPy/SciPy calculations passed nine wet/dry, capacitive/inductive
-and complete-heat cases at four time resolutions, with maximum combined-energy
+Three native regression groups cover independently calculated RC/RL motion, U/S
+and reversible heat, source-only coefficient changes, whole-cell/capacity
+admission, and late rollback/retry. They passed in the same run. Independent
+NumPy/SciPy calculations passed nine wet/dry, capacitive/inductive and
+complete-heat cases at four time resolutions, with maximum combined-energy
 discrepancy 4.07e-18 J. Refinement reduced error against continuous DOP853.
-These synthetic equations are not native execution, experimental validation or
-a performance measurement.
+These synthetic equations are not native execution, experimental validation or a
+performance measurement.
 
 
 ## Original electrical interfaces and two-sided heat
@@ -219,9 +219,9 @@ limits still apply; electrical heating does not invent an expansion force.
 Three additional Rust regression groups cover independent RC/contact work,
 separate two-cell caloric balances at fractions 0, 0.35 and 1, interface-only
 source substitution changing motion, initial area mismatch, and late interface-
-domain/cancellation refusal with retry. These native tests remain UNEXECUTED.
-Independent six-case wet/dry reference equations at four time resolutions gave
-a maximum combined-energy discrepancy of 3.81e-18 J. Changing only interface
+domain/cancellation refusal with retry. These tests passed in the same run.
+Independent six-case wet/dry reference equations at four time resolutions gave a
+maximum combined-energy discrepancy of 3.81e-18 J. Changing only interface
 resistance changed continuing displacement by approximately -1.1723e-8 m in the
 synthetic wet case. Refinement reduced trajectory and temperature errors against
 continuous DOP853. These equation checks are not native execution or measured-
@@ -286,9 +286,9 @@ Four additional native regression groups exercise continued powered/unpowered
 motion, independent RC and two-cell transport equations, emissivity-only and
 thermal-interface-only substitutions, integrated affine k(T), authored-source
 classification, empty-path parity, electrical-interface/partition continuity,
-and source-domain/budget/cancellation rollback with retry. They are authored but
-UNEXECUTED here: Cargo, Rust, rustfmt, RCH and DSR are unavailable. Run the focused
-heat test command above in the native workspace before treating this as qualified.
+and source-domain/budget/cancellation rollback with retry. They passed in the
+same run. Run the focused heat test command above in the native workspace before
+treating this as qualified.
 
 An independent NumPy/SciPy reference ran six wet/dry, powered/unpowered and
 integrated-conduction cases at four time resolutions. Its maximum combined

@@ -166,10 +166,11 @@ insulated heating, cooling/time refinement, heterogeneous contact/capacity,
 signed and reference-independent enthalpy, drive switch-off, data-only density
 swaps, variable Cp, source limits, cancellation and unchanged-input replay.
 
-The Rust regressions remain **unexecuted** for the current extension; resource-
-limited dependency builds have not reached the affected tests. Syntax and
-whitespace checks do not establish a passing native test result. Focused
-selectors, under the normal repository execution policy, are:
+On 1 January 2027 these tests passed on an Apple Silicon Mac, with fs-cli as in
+commit `95dfc2d7aa`: `cargo test -p fs-cli --lib electrothermal_command::` (44
+tests). Not run yet: `cargo test -p fs-lbm --lib
+conjugate::energy::material_field::tests` and `cargo test -p fs-material --lib
+heat_capacity_state::tests`. The commands:
 
 ```sh
 cargo test -p fs-lbm --lib conjugate::energy::material_field::tests

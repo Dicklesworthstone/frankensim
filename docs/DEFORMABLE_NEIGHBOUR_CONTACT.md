@@ -66,7 +66,9 @@ Built-in pin/clamp restraints remain bilateral. No-pair updates recover
 independent beam evolution; clone is an in-memory checkpoint, not a codec.
 
 Six mechanics regression functions and two example regressions are registered.
-Native compilation, tests and the example remain unverified here: DSR, its
-absolute-path fallback, RCH and Cargo could not start. Independent numerical
-references passed 150 constrained systems and the synthetic force/thermal
-coupling cases. Those references do not execute Rust or qualify material data.
+On 1 January 2027 these tests passed on an Apple Silicon Mac, with fs-solid as
+in commit `95dfc2d7aa`: `cargo test -p fs-solid bridge::neighbours` (6 tests).
+Not run yet: `cargo test -p fs-couple --example neighbour_contact_cooling`.
+Independent numerical references passed 150 constrained systems and the
+synthetic force/thermal coupling cases. Those references do not execute Rust or
+qualify material data.

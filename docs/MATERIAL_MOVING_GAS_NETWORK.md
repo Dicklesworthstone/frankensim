@@ -114,9 +114,13 @@ acoustic render. Energy acceptance is not an entropy-production or stability pro
 
 Twelve new Rust regressions cover shared flows and actual motion, original-owner
 parity, symmetry, source shutoff, material density changes, source retention,
-first-order refinement, cancellation and failure atomicity. Native compilation
-and tests were not run successfully during authoring: Cargo/rustc are absent.
-Independent NumPy/SciPy equations ran 522 coupled steps; velocity errors versus
-DOP853 decreased 0.00046696 -> 0.00023373 -> 0.00011693 m/s (difference ratio
-1.99674), with maximum history energy discrepancy 4.06e-10 J. Those references
-are not Rust execution, empirical material validation or DSR certification.
+first-order refinement, cancellation and failure atomicity. On 1 January 2027
+these tests passed on an Apple Silicon Mac, with fs-couple as in commit
+`95dfc2d7aa`: `cargo test -p fs-couple --lib
+cavity_phs::piston::exchange::graph::` (6 tests) and `cargo test -p fs-couple
+--lib cavity_phs::piston::material::graph::` (4 tests). Not run yet: `cargo test
+-p fs-couple --example material_moving_gas_network`. Independent NumPy/SciPy
+equations ran 522 coupled steps; velocity errors versus DOP853 decreased
+0.00046696 -> 0.00023373 -> 0.00011693 m/s (difference ratio 1.99674), with
+maximum history energy discrepancy 4.06e-10 J. Those references are not Rust
+execution, empirical material validation or DSR certification.

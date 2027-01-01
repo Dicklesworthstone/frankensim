@@ -96,9 +96,11 @@ contact. It uses staggered endpoint coupling: thermal and coupling timesteps
 need independent refinement, and a remap is not within-step event localization.
 
 Six facing-geometry tests, seven thermal-coverage tests and two example tests
-are authored. Native Rust compilation and test execution remain unverified in
-the authoring environment: DSR, its documented absolute fallback, RCH and Cargo
-are unavailable. Executed Python/SciPy references exercise geometry, incidence
-heat equations and the synthetic coupled limit, not the compiled Rust program.
-No calibrated printer, pressure, healing, friction, impact or whole-print
-prediction follows from this implementation alone.
+are authored. On 1 January 2027 these tests passed on an Apple Silicon Mac, with
+fs-solid and fs-thermal as in commit `95dfc2d7aa`: `cargo test -p fs-solid
+bridge::contact::pair` (6 tests) and `cargo test -p fs-thermal
+enthalpy::coverage` (7 tests). Not run yet: `cargo test -p fs-couple --example
+deformed_contact_cooling`. Executed Python/SciPy references exercise geometry,
+incidence heat equations and the synthetic coupled limit, not the compiled Rust
+program. No calibrated printer, pressure, healing, friction, impact or
+whole-print prediction follows from this implementation alone.

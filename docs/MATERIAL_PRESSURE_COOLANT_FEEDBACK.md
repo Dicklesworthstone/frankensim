@@ -111,10 +111,12 @@ rch exec -- cargo test -p fs-airflow --test relaxation_convection finite::pressu
 
 Five new native regression groups cover prescribed/dynamic parity, actual final
 source payloads, changing rates within thermal trials, local/global pressure,
-convection and RC accounts, hydraulic heat, data-only viscosity changes,
-reverse drive, unpowered histories and complete late-failure/retry behavior.
-These Rust tests, compilation and rustfmt remain UNEXECUTED: Rust/Cargo/rustfmt,
-RCH and DSR are absent from the editing executor and network resolution failed.
+convection and RC accounts, hydraulic heat, data-only viscosity changes, reverse
+drive, unpowered histories and complete late-failure/retry behavior. These tests
+passed on 1 January 2027 on an Apple Silicon Mac, with fs-airflow as in commit
+`95dfc2d7aa`: `cargo test -p fs-airflow --test relaxation_convection
+finite::advection::resolved` (3 tests) and `cargo test -p fs-airflow --test
+relaxation_convection finite::pressure` (8 tests).
 
 Independent NumPy/SciPy manufactured equations ran six scenarios at 256, 512,
 1024 and 2048 Hz against continuous DOP853. All assertions passed. Maximum

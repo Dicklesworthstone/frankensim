@@ -99,9 +99,11 @@ Two source-composition regressions and three concrete convection regression
 groups are authored. They exercise accepted payload/parity, original coolant
 identity and conditions, independent h and RC formulas, separate layer/global
 energy, source-only substitutions, foreign history retention, empty-boundary
-parity and typed late refusal/budget/cancellation with retry. Native Rust
-compilation, runtime tests and formatting remain UNEXECUTED: Rust, Cargo,
-rustfmt, RCH and DSR are absent in the editing executor.
+parity and typed late refusal/budget/cancellation with retry. These tests passed
+on 1 January 2027 on an Apple Silicon Mac, with fs-airflow and fs-couple as in
+commit `95dfc2d7aa`: `cargo test -p fs-airflow --test relaxation_convection` (19
+tests) and `cargo test -p fs-couple --lib
+air_path::cylinder::frame::modal::relaxation::temperature::heat` (27 tests).
 
 Independent NumPy/SciPy reference equations passed six powered/unpowered,
 wet/dry, warming/cooling cases at four timestep resolutions and a stationary

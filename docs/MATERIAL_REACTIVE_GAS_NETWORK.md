@@ -98,11 +98,14 @@ cargo test -p fs-couple --lib cavity_phs::piston::material::graph::
 Ten new integration tests use synthetic balanced isomers and existing material
 loaders. They cover original-owner parity, incoming-reactant activation, product
 transport timing, symmetry/order, fixed reactors, source shutdown, density/rate
-substitutions, refinement and late failures. They are authored but native
-execution was unavailable: the authoring environment has no cargo/rustc.
-Independent constant-cp Python equations over 480 steps show first-order velocity
-refinement against DOP853 and whole-history energy residual below 4.30e-13 J.
-These are reference equations, not Rust execution or measured-gas validation.
+substitutions, refinement and late failures. On 1 January 2027 these tests
+passed on an Apple Silicon Mac, with fs-couple as in commit `95dfc2d7aa`: `cargo
+test -p fs-couple --lib cavity_phs::piston::exchange::graph::` (6 tests) and
+`cargo test -p fs-couple --lib cavity_phs::piston::material::graph::` (4 tests).
+Not run yet: `cargo test -p fs-couple --test reactive_moving_gas`. Independent
+constant-cp Python equations over 480 steps show first-order velocity refinement
+against DOP853 and whole-history energy residual below 4.30e-13 J. These are
+reference equations, not Rust execution or measured-gas validation.
 
 The physical scope remains uniform ideal gases, one declared reaction per
 selected volume, quasi-steady restrictions and independent constant-area rigid

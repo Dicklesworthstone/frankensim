@@ -191,10 +191,11 @@ for data-only constant-material substitutions. With both rho(T) and k(T)
 varying, an independent resistor-network reduction predicts a centre
 303.0302313928287 K and total Joule heat 4.24286287444763 W.
 
-Those independent Python network calculations were executed. The Rust tests
-were authored but **not executed in the implementation environment**, which
-lacks Cargo/rustc/rustfmt. Run the focused selectors under the repository's
-normal execution policy:
+Those independent Python network calculations were executed. On 1 January 2027
+these tests passed on an Apple Silicon Mac, with fs-cli as in commit
+`95dfc2d7aa`: `cargo test -p fs-cli --lib electrothermal_command::tests` (11
+tests). Not run yet: `cargo test -p fs-lbm --lib
+conjugate::energy::material_field::tests`. The commands:
 
 ```sh
 cargo test -p fs-lbm --lib conjugate::energy::material_field::tests

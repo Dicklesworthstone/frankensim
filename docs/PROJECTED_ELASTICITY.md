@@ -85,9 +85,12 @@ cargo test -p fs-topols --lib projected
 cargo test -p fs-marquee --bin fs-marquee-elasticity --test projected
 ```
 
-Native execution of these tests is pending: the implementation session had no
-Cargo, rustc, DSR or RCH. Independent Python exact-cell projection controls and
-lexical/delimiter checks ran, but do not constitute a Rust build or PDE result.
-The material area is numerical cut quadrature, not a guaranteed continuum bound.
-This is not a 3-D solver, an experimental validation, a certified optimum, or a
-completed full-scope Journey B milestone.
+On 1 January 2027 these tests passed on an Apple Silicon Mac, with fs-topols as
+in commit `95dfc2d7aa`: `cargo test -p fs-topols --lib projected` (104 tests)
+and `cargo test -p fs-topols --lib volume` (6 tests). Not run yet: `cargo test
+-p fs-marquee --bin fs-marquee-elasticity --test projected`. Independent Python
+exact-cell projection controls and lexical/delimiter checks ran, but do not
+constitute a Rust build or PDE result. The material area is numerical cut
+quadrature, not a guaranteed continuum bound. This is not a 3-D solver, an
+experimental validation, a certified optimum, or a completed full-scope Journey
+B milestone.

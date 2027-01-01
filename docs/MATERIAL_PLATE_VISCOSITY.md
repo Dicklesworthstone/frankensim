@@ -96,8 +96,10 @@ cargo test -p fs-material --test plane_stress_viscosity
 cargo test -p fs-couple --lib thin_plate::material_loss::ports::tensor_tests -- --test-threads=1
 ```
 
-The latter covers full DKT cross-mode reactions and heat, common force/eigenbasis,
-zero-source parity, viscosity-only source feedback and pressure, scheduler callback
-invariance, retained source identity, cold rebinding and numerical/physical refusal.
-These tests were authored but not executed natively in the editing environment.
-Independent matrix-equation checks are not a substitute for that native run.
+The latter covers full DKT cross-mode reactions and heat, common
+force/eigenbasis, zero-source parity, viscosity-only source feedback and
+pressure, scheduler callback invariance, retained source identity, cold
+rebinding and numerical/physical refusal. On 1 January 2027 these tests passed
+on an Apple Silicon Mac, with fs-couple as in commit `95dfc2d7aa`: `cargo test
+-p fs-couple --lib thin_plate::material_loss::ports::tensor_tests` (8 tests).
+Not run yet: `cargo test -p fs-material --test plane_stress_viscosity`.

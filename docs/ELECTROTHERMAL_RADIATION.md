@@ -90,8 +90,12 @@ experimental accuracy or time/space discretization error.
 Five shared-owner and four command regressions cover signed half-cell exchange,
 storage, source conditions, material-only emissivity swaps, nonlinear emissivity
 with a distinct convective reservoir, surface-versus-bulk source support,
-duplicate/occupied faces, replay and transient cooling. Native Rust compilation
-and tests were not run in the authoring environment (Cargo/rustc unavailable).
+duplicate/occupied faces, replay and transient cooling. On 1 January 2027 these
+tests passed on an Apple Silicon Mac, with fs-cli and fs-conduction as in commit
+`95dfc2d7aa`: `cargo test -p fs-cli --lib
+electrothermal_command::radiation_tests` (4 tests) and `cargo test -p
+fs-conduction --lib radiation::equilibrium::state::condition_tests` (2 tests).
+Not run yet: `cargo test -p fs-lbm --lib conjugate::boundary_exchange::tests`.
 
 Independent NumPy/SciPy equations were executed: at 450 W, unit area and unit
 conductivity, epsilon 0.2 gives Ts=467.53201285 K and Tcell=692.53201285 K;

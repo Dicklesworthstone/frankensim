@@ -83,8 +83,11 @@ cargo test -p fs-topols --lib robust_descent_v2::engine::projected::checkpoint
 cargo test -p fs-marquee --bin fs-marquee-elasticity-robust --test projected_resume --test projected_multiload
 ```
 
-These Rust tests were authored but not executed in the implementation session:
-Cargo, rustc, rustfmt, DSR and RCH were unavailable. Byte-layout reference checks
-and source checks are not compilation or a successful elasticity study. This
-feature makes no new stress/volume certificate, optimality, physical validation,
-or full Journey B completion claim.
+On 1 January 2027 these tests passed on an Apple Silicon Mac, with fs-topols as
+in commit `95dfc2d7aa`: `cargo test -p fs-topols --lib
+robust_descent_v2::engine::projected::checkpoint` (5 tests). Not run yet: `cargo
+test -p fs-marquee --bin fs-marquee-elasticity-robust --test projected_resume
+--test projected_multiload`. Byte-layout reference checks and source checks are
+not compilation or a successful elasticity study. This feature makes no new
+stress/volume certificate, optimality, physical validation, or full Journey B
+completion claim.

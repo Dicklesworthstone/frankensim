@@ -102,10 +102,12 @@ harmonic parity, separate core/coating conditions, retained source identities,
 foreign histories, late-source refusal, cancellation/retry, unchanged-rate
 receipt refresh, and rejection of temperature-dependent storage.
 
-Native Rust compilation, runtime tests, and rustfmt remain UNEXECUTED in the
-editing executor: Rust/Cargo/rustfmt/RCH/DSR are unavailable, and network toolchain
-hosts cannot be resolved. Source/API inspection and independent equations are
-not substitutes for native qualification.
+These tests passed on 1 January 2027 on an Apple Silicon Mac, with fs-couple as
+in commit `95dfc2d7aa`: `cargo test -p fs-couple --lib
+air_path::cylinder::frame::modal::relaxation::temperature` (35 tests) and `cargo
+test -p fs-couple --lib render::schedule::force::coupled::coefficients::rates`
+(3 tests). Source/API inspection and independent equations are not substitutes
+for native qualification.
 
 Independent NumPy/SciPy calculations ran 12 piecewise-rate cases and a constrained
 internal-history case, then 12 two-layer wet/dry temperature cases. For the

@@ -92,13 +92,15 @@ rch exec -- cargo test -p fs-couple --lib air_path::cylinder::frame::modal::rela
 ```
 
 Three new native regression groups cover independent intersection/fixed-drive
-parity, original sources, powered/unpowered continuation, local/global hydraulic,
-RC and caloric balances, data-only substitutions, and refusal/rollback/retry.
-Shared fixture temperature bounds now explicitly match their existing kelvin
-queries; production source admission is unchanged. Native compilation, execution
-and formatting remain UNEXECUTED: Rust/Cargo/rustfmt/RCH/DSR are absent here.
-Correcting the previously reported shared caloric setup failure is not a native
-pass claim for downstream tests.
+parity, original sources, powered/unpowered continuation, local/global
+hydraulic, RC and caloric balances, data-only substitutions, and
+refusal/rollback/retry. Shared fixture temperature bounds now explicitly match
+their existing kelvin queries; production source admission is unchanged. These
+tests passed on 1 January 2027 on an Apple Silicon Mac, with fs-airflow and
+fs-couple as in commit `95dfc2d7aa`: `cargo test -p fs-airflow --test
+relaxation_convection finite::pressure::pump` (3 tests) and `cargo test -p
+fs-couple --lib air_path::cylinder::frame::modal::relaxation::temperature::heat`
+(27 tests).
 
 Independent NumPy/SciPy references checked 18 static intersections and five
 coupled cases at 256, 512, 1024 and 2048 Hz. Maximum relative intersection

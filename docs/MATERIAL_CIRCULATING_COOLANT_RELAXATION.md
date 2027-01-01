@@ -117,12 +117,15 @@ rch exec -- cargo test -p fs-thermal --lib enthalpy::backward_euler::transport
 rch exec -- cargo test -p fs-airflow --test relaxation_convection finite::advection
 ```
 
-Four native thermal and three coupled-circulation regression groups are authored.
-They cover closed/open transport, large common caloric datums, empty-path parity,
-local/global heat, circuit/material feedback, reversed flow orientation,
-retained histories, invalid solid-flow or mass-balance declarations and late
-refusal/cancellation/retry. Native compilation, tests and formatting remain
-UNEXECUTED: Rust, Cargo, rustfmt, RCH and DSR are absent in this executor.
+Four native thermal and three coupled-circulation regression groups are
+authored. They cover closed/open transport, large common caloric datums,
+empty-path parity, local/global heat, circuit/material feedback, reversed flow
+orientation, retained histories, invalid solid-flow or mass-balance declarations
+and late refusal/cancellation/retry. These tests passed on 1 January 2027 on an
+Apple Silicon Mac, with fs-airflow and fs-thermal as in commit `95dfc2d7aa`:
+`cargo test -p fs-airflow --test relaxation_convection finite::advection` (6
+tests) and `cargo test -p fs-thermal --lib enthalpy::backward_euler::transport`
+(4 tests).
 
 Independent NumPy/SciPy references ran directed 2/3/5-cell transport at four
 time resolutions, inlet/outlet datum checks, and six complete mechanical/

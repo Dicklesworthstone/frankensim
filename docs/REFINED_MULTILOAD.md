@@ -67,12 +67,15 @@ keep `refinement.json` for ancestry when subsequently resuming a fine checkpoint
 
 ## Verification boundary
 
-Six core tests and four CLI tests were added for exact-node and bilinear transfer,
-fixed support, refusal/extrema, both aggregates, fine re-solves, stress inheritance,
-actual fine-grid accepted updates, pause/resume and new-versus-old work budgets.
-They were NOT executed in the implementation environment: Cargo, rustc, rustfmt,
-DSR and RCH were unavailable. Independent Python interpolation checks are not
-native Rust or elasticity proof. Focused commands in a configured checkout:
+Six core tests and four CLI tests were added for exact-node and bilinear
+transfer, fixed support, refusal/extrema, both aggregates, fine re-solves,
+stress inheritance, actual fine-grid accepted updates, pause/resume and
+new-versus-old work budgets. On 1 January 2027 these tests passed on an Apple
+Silicon Mac, with fs-topols as in commit `95dfc2d7aa`: `cargo test -p fs-topols
+--lib refinement` (15 tests). Not run yet: `cargo test -p fs-marquee --bin
+fs-marquee-elasticity-robust --test projected_resume`. Independent Python
+interpolation checks are not native Rust or elasticity proof. Focused commands
+in a configured checkout:
 
 ```sh
 cargo test -p fs-topols --lib refinement

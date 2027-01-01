@@ -51,8 +51,9 @@ Seven authored tests use canonical manufactured species/caloric/transport packs:
 pressure/composition sensitivity; reciprocal heat/motion energy; melting latent
 heat; zero-area equivalence; geometry/regime/late-cancellation failure; repeated
 material feedback; and actual direction selection. There is no new dependency.
-Native Rust compilation/tests remain UNVERIFIED: Cargo exited 127, cargo/rustc
-are absent. The working environment reset after the upload block; source was
+These tests passed on 1 January 2027 on an Apple Silicon Mac, with fs-airflow as
+in commit `95dfc2d7aa`: `cargo test -p fs-airflow --test finite_gas_convection`
+(118 tests). The working environment reset after the upload block; source was
 recovered from session records, and the original parent/source hashes matched.
 
 Independent Python equations checked 256 random exchanges, 64 repeated

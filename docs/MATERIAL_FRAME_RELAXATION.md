@@ -91,13 +91,16 @@ rch exec -- cargo test -p fs-solid --lib frame2d::viscosity::strain_tests
 rch exec -- cargo test -p fs-couple --lib air_path::cylinder::frame::modal::relaxation
 ```
 
-Three geometry and five material-coupling regression groups are authored.
-They compare original canonical pHS dynamics/complex response, independent
-integrated curvature, constrained initial histories, source-only substitutions,
-foreign-memory retention, budgets and cancellation. Rust/Cargo/rustfmt/DSR/RCH
-were absent in the editing executor; native compilation and execution are
-UNVERIFIED. Independent Python/SciPy equations ran nine geometric cases, seven
-single-body histories, 28 frequency points and three connected/disconnected
-two-body cases. Maximum normalized state discrepancy was 6.08e-16; maximum
-combined-energy discrepancy was 1.86e-17 J. These are synthetic reference
-equations, not execution of the Rust source or validation of measured alloys.
+Three geometry and five material-coupling regression groups are authored. They
+compare original canonical pHS dynamics/complex response, independent integrated
+curvature, constrained initial histories, source-only substitutions,
+foreign-memory retention, budgets and cancellation. These tests passed on 1
+January 2027 on an Apple Silicon Mac, with fs-couple and fs-solid as in commit
+`95dfc2d7aa`: `cargo test -p fs-couple --lib
+air_path::cylinder::frame::modal::relaxation` (40 tests) and `cargo test -p
+fs-solid --lib frame2d::viscosity::strain_tests` (3 tests). Independent
+Python/SciPy equations ran nine geometric cases, seven single-body histories, 28
+frequency points and three connected/disconnected two-body cases. Maximum
+normalized state discrepancy was 6.08e-16; maximum combined-energy discrepancy
+was 1.86e-17 J. These are synthetic reference equations, not execution of the
+Rust source or validation of measured alloys.

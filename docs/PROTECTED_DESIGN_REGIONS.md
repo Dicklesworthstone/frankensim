@@ -94,10 +94,12 @@ Bilinear geometry is retained; no body-fitted mesh is created.
 Seven core tests, two parser tests and four real-binary integration tests cover
 whole-cell and sub-cell support, conflicting regions, fixed-boundary refusal,
 order independence, cancellation, area infeasibility, actual accepted updates,
-stress-enabled continuation and fine-grid baseline preservation. These are
-AUTHORED, NOT EXECUTED: Rust/Cargo, rustfmt, DSR and RCH were unavailable in the
-implementation environment. Independent geometry-reference and source checks
-are not execution of the Rust implementation or an elasticity study.
+stress-enabled continuation and fine-grid baseline preservation. On 1 January
+2027 these tests passed on an Apple Silicon Mac, with fs-topols as in commit
+`95dfc2d7aa`: `cargo test -p fs-topols --lib design_regions` (7 tests). Not run
+yet: `cargo test -p fs-marquee --bin fs-marquee-elasticity-robust --test
+design_regions`. Independent geometry-reference and source checks are not
+execution of the Rust implementation or an elasticity study.
 
 ```sh
 cargo test -p fs-topols --lib design_regions

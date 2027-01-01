@@ -41,14 +41,16 @@ would not resolve spatial fluid heating. This path makes no such claim.
 Variable density, thermal expansion, phase change, finite boundaries and
 spatially varying fluid temperature require their corresponding physical owners.
 
-Five native Rust regressions cover dense/condensed parity, source-only
-viscosity changes, cold-hot operator comparison, density-source refusal and
-retry after source/cancellation failures. They are authored but UNEXECUTED:
-Rust, Cargo, RCH and DSR are unavailable in this editing environment.
+Five native Rust regressions cover dense/condensed parity, source-only viscosity
+changes, cold-hot operator comparison, density-source refusal and retry after
+source/cancellation failures. These tests passed on 1 January 2027 on an Apple
+Silicon Mac, with fs-couple as in commit `95dfc2d7aa`: `cargo test -p fs-couple
+--lib air_path::cylinder::frame::viscosity` (5 tests) and `cargo test -p
+fs-couple --lib frame_vibration::material::thermal::fluid` (7 tests).
 Independent NumPy/SciPy matrix equations passed ten one-/four-mode cases over
-viscosity ratios 0.01 through 100. Maximum normalized resistance-action
-mismatch was 6.66e-17, dense/Schur state discrepancy 2.78e-17, and work residual
-6.35e-17 J. These reference calculations do not execute or compile Rust.
+viscosity ratios 0.01 through 100. Maximum normalized resistance-action mismatch
+was 6.66e-17, dense/Schur state discrepancy 2.78e-17, and work residual 6.35e-17
+J. These reference calculations do not execute or compile Rust.
 
 ## Joint finite-solid heating with the complete fluid trajectory
 
@@ -113,14 +115,14 @@ rch exec -- cargo test -p fs-couple --lib air_path::cylinder::frame::viscosity
 rch exec -- cargo test -p fs-couple --lib frame_vibration::material::thermal::fluid
 ```
 
-These Rust tests and formatting remain UNEXECUTED in this editing environment.
-Independent physical-coordinate NumPy/SciPy calculations passed six thermal
-cases, a two-layer fresh-heat-partition case and three refinements against a
-continuous ODE reference. Maximum one-step combined energy discrepancy was
-4.77e-13 J. The two-layer core heat share changed from 0.25 to about 0.37445;
-using the cold share would route heat incorrectly. Halving the thermal step
-reduced the observed temperature error by about two, consistent with the stated
-first-order thermal composition. These are equation checks, not execution of
-Rust, empirical accuracy estimates, performance measurements or workspace
-qualification. Variable elastic energy/density, phase transitions, changing
-geometry and spatial exterior heating remain outside this adapter.
+These tests passed in the same run. Independent physical-coordinate NumPy/SciPy
+calculations passed six thermal cases, a two-layer fresh-heat-partition case and
+three refinements against a continuous ODE reference. Maximum one-step combined
+energy discrepancy was 4.77e-13 J. The two-layer core heat share changed from
+0.25 to about 0.37445; using the cold share would route heat incorrectly.
+Halving the thermal step reduced the observed temperature error by about two,
+consistent with the stated first-order thermal composition. These are equation
+checks, not execution of Rust, empirical accuracy estimates, performance
+measurements or workspace qualification. Variable elastic energy/density, phase
+transitions, changing geometry and spatial exterior heating remain outside this
+adapter.

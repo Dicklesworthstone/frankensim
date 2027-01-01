@@ -132,10 +132,11 @@ budget/cancellation refusal, and agreement of the condensed section response
 with the real material-history update. One coupled-example regression checks
 the resulting contact-area and temperature changes, including the support case.
 
-Native Rust compilation/tests have not run in the authoring environment:
-DSR, its documented absolute fallback, RCH and Cargo were unavailable. Independent
-Python/SciPy references test equations, not the Rust compiler or actual runtime.
-A ten-to-one slenderness screen and declared strain/rotation/deflection gates
-bound admission; they are not material calibration or discretization error bounds.
-No finite rotations, fracture, dynamic settling, arbitrary body-to-body contact,
+On 1 January 2027 these tests passed on an Apple Silicon Mac, with fs-solid as
+in commit `95dfc2d7aa`: `cargo test -p fs-solid bridge` (47 tests). Not run yet:
+`cargo test -p fs-couple --example sagging_deposition`. Independent Python/SciPy
+references test equations, not the Rust compiler or actual runtime. A ten-to-one
+slenderness screen and declared strain/rotation/deflection gates bound
+admission; they are not material calibration or discretization error bounds. No
+finite rotations, fracture, dynamic settling, arbitrary body-to-body contact,
 whole-print geometry discovery or qualified printed-part prediction is claimed.

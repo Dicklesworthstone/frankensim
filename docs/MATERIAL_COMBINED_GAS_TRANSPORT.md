@@ -73,9 +73,10 @@ sampling, jointly excessive withdrawal, order independence, atomic refusal and
 continued use by the original heat/work consumers. Four integration regressions
 cover the actual complete assembly, data-only diffusivity changes propagating to
 downstream flow/heat/charge/motion/sound, one chemical stage, and late-failure
-retry/cancellation. Native compilation and tests were not executed in the
-editing environment because Cargo and rustc are absent; authored tests are not
-reported as passes.
+retry/cancellation. On 1 January 2027 these tests passed on an Apple Silicon
+Mac, with fs-couple as in commit `95dfc2d7aa`: `cargo test -p fs-couple
+transport_tests::` (6 tests). Not run yet: `cargo test -p fs-material --lib
+thermochemical_gas::energy::parcel::transfer::species::network::transport::`.
 
 The method is first-order fixed-volume transport followed by the existing
 reaction and coupled heat/motion update. Diffusion keeps its admitted temperature

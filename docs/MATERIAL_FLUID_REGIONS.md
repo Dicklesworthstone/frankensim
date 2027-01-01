@@ -109,15 +109,18 @@ rch exec -- cargo test -p fs-material --test borrowed_fluid_transport
 
 Six public-API regression groups cover whole-span parity, analytic partial-mass
 integrals, heterogeneous cross-mode impedance, partition-invariant native
-motion, prepared/dense agreement and pre-source refusal/cancellation. Four
-plane regressions additionally cover orientation/translation, endpoint and
-coincident cases, cancellation/refusal, and actual prepared motion with original
+motion, prepared/dense agreement and pre-source refusal/cancellation. Four plane
+regressions additionally cover orientation/translation, endpoint and coincident
+cases, cancellation/refusal, and actual prepared motion with original
 resolved-liquid/gas source borrows. Three material tests cover shared numerical
 and thermal delegation/error preservation; one structural test covers original
 endpoint orientation and reference-vs-current geometry. Existing five trace
-tests remain unchanged. Native Rust compilation, formatting and test execution
-are UNVERIFIED in the editing environment: Rust/Cargo/DSR/RCH are absent and
-network installation is unavailable.
+tests remain unchanged. On 1 January 2027 these tests passed on an Apple Silicon
+Mac, with fs-couple and fs-solid as in commit `95dfc2d7aa`: `cargo test -p
+fs-couple --lib air_path::cylinder::frame` (87 tests) and `cargo test -p
+fs-solid --lib transverse_trace_tests` (8 tests). Not run yet: `cargo test -p
+fs-couple --test frame_fluid_regions` and `cargo test -p fs-material --test
+borrowed_fluid_transport`.
 
 Independent NumPy/SciPy reference equations were executed. Six one-/four-mode
 spatial cases agree with analytic polynomial inertia and impedance elimination

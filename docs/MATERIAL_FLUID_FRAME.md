@@ -90,12 +90,14 @@ rch exec -- cargo test -p fs-solid --lib transverse_trace_tests
 rch exec -- cargo test -p fs-couple --lib air_path::cylinder::frame
 ```
 
-Five trace regressions and six coupled-frame regressions are authored. Rust,
-Cargo, DSR and RCH were unavailable in the editing environment, so these native
-tests, compilation and formatting are UNEXECUTED. Independent NumPy/SciPy
-reference equations passed nine rotated/scaled trace cases, partial-immersion
-cross-mass checks, complex impedance elimination, a 100-step work balance and
-three time-refinement levels against a continuous matrix exponential. Synthetic
-data-only solid-density/modulus and fluid-density/viscosity changes altered the
-reference displacement. Those equation checks are not execution of the Rust
+Five trace regressions and six coupled-frame regressions are authored. These
+tests passed on 1 January 2027 on an Apple Silicon Mac, with fs-couple and
+fs-solid as in commit `95dfc2d7aa`: `cargo test -p fs-couple --lib
+air_path::cylinder::frame` (87 tests) and `cargo test -p fs-solid --lib
+transverse_trace_tests` (8 tests). Independent NumPy/SciPy reference equations
+passed nine rotated/scaled trace cases, partial-immersion cross-mass checks,
+complex impedance elimination, a 100-step work balance and three time-refinement
+levels against a continuous matrix exponential. Synthetic data-only
+solid-density/modulus and fluid-density/viscosity changes altered the reference
+displacement. Those equation checks are not execution of the Rust
 implementation, cross-platform qualification or measured-material validation.

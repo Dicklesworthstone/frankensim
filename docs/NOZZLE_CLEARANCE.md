@@ -55,10 +55,12 @@ synthetic. The snapshot is frozen at 5 s throughout the labelled 5–5.02 s path
 Seven focused unit regressions cover flat and penetrated surfaces, clearance
 margins, intervening swept collisions, flank strikes despite a clear tip,
 interior warp, thermal axial motion, reversal, complete-path accounting and
-refusals. The coupled-example regression also checks both clearance outcomes.
-Native Rust tests and the example have NOT run in the authoring environment:
-DSR, its documented fallback, RCH and Cargo were absent. Python/SciPy references
-check independent equations, not Rust execution or physical calibration.
+refusals. The coupled-example regression also checks both clearance outcomes. On
+1 January 2027 these tests passed on an Apple Silicon Mac, with fs-solid as in
+commit `95dfc2d7aa`: `cargo test -p fs-solid bridge::contact::nozzle` (7 tests).
+Not run yet: `cargo test -p fs-couple --example sagging_deposition`.
+Python/SciPy references check independent equations, not Rust execution or
+physical calibration.
 
 This is nominal floating-point TOP-surface geometry, not an interval clearance
 certificate, side-wall/overhang check, scene-wide detector, or impact model.

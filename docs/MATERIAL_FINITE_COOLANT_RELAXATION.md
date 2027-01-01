@@ -110,9 +110,10 @@ refusal, empty-map parity, two walls sharing a finite coolant, powered/unpowered
 and mixed-reservoir trajectories, local/global energy, conductive entropy,
 reversed link orientation, data-only transport/capacity/inventory changes,
 retained foreign material history, and typed late refusal/cancellation/retry.
-Native compilation, execution and formatting are UNEXECUTED in this editor:
-Rust, Cargo, rustfmt, RCH and DSR are unavailable. Source inspection and reference
-arithmetic do not establish native build or test success.
+These tests passed on 1 January 2027 on an Apple Silicon Mac, with fs-airflow
+and fs-couple as in commit `95dfc2d7aa`: `cargo test -p fs-airflow --test
+relaxation_convection` (19 tests) and `cargo test -p fs-couple --lib
+air_path::cylinder::frame::modal::relaxation::temperature::heat` (27 tests).
 
 Independent NumPy/SciPy equations passed seven wet/dry, powered/unpowered,
 warming/cooling and mixed-reservoir cases at four timestep resolutions. Maximum

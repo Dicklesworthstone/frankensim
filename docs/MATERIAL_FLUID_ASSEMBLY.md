@@ -68,9 +68,9 @@ rch exec -- cargo test -p fs-couple --lib air_path::cylinder::frame::modal::comp
 Five new native test groups cover the original complete pHS trajectory and
 independent work/loss (prepared and ordinary native paths), exact source/layout
 preservation at relocated addresses, dry-frame parity, data-only substitutions,
-and failed-step/cancellation/retry preservation. Native Rust compilation,
-execution and rustfmt are UNVERIFIED in this executor: Rust/Cargo/DSR/RCH are
-absent and the toolchain download host cannot be resolved.
+and failed-step/cancellation/retry preservation. These tests passed on 1 January
+2027 on an Apple Silicon Mac, with fs-couple as in commit `95dfc2d7aa`: `cargo
+test -p fs-couple --lib air_path::cylinder::frame::modal::component` (9 tests).
 
 Independent NumPy/SciPy Euler-Bernoulli/Stokes equations passed eight one-/four-
 mode cases with 24 continuing held-force intervals each. Maximum normalized
@@ -132,10 +132,10 @@ This is not cross-body wake interaction or a free-surface fluid solver.
 Three additional native test groups cover physical work with original member
 moments, coherent repeated/signed drives, a full monolithic pHS comparison for
 two reciprocally connected wet bodies, and source/budget/cancellation refusal.
-They remain UNEXECUTED under the toolchain limitation above. Independent
-NumPy/SciPy two-body equations passed four 800-step cases, including disconnected
-control and receiver material/fluid substitutions. Maximum normalized full-state
-difference was 2.38e-16 and cumulative energy residual was 3.73e-19 J. The
-unforced receiver moves only through the declared connector; changing its
-material or surrounding fluid changes the driving body's trajectory too.
-These remain synthetic equation checks, not Rust or experimental qualification.
+They passed in the same run. Independent NumPy/SciPy two-body equations passed
+four 800-step cases, including disconnected control and receiver material/fluid
+substitutions. Maximum normalized full-state difference was 2.38e-16 and
+cumulative energy residual was 3.73e-19 J. The unforced receiver moves only
+through the declared connector; changing its material or surrounding fluid
+changes the driving body's trajectory too. These remain synthetic equation
+checks, not Rust or experimental qualification.
