@@ -5,6 +5,18 @@ import sys
 import numpy as np
 
 
+def line_share(signal, times):
+    """Median share of the 200-5000 Hz power within 15 Hz of the strongest line, 100 ms Hann windows."""
+    shares = []
+    for a, b in zip(times, times[1:]):
+        for t in np.arange(a+.05, b-.1, .1):
+            x = signal[round(t*48000):round(t*48000)+4800]
+            power = abs(np.fft.rfft(x*np.hanning(4800), 48000))[200:5000]**2
+            k = power.argmax()
+            shares.append(power[max(0, k-15):k+16].sum()/power.sum())
+    return float(np.median(shares))
+
+
 def check(folder):
     def read(key):
         return np.memmap(folder/(key+".f32"), dtype="<f4", mode="r")
@@ -184,10 +196,16 @@ def check(folder):
         if len(signal) != 3955200 or not np.max(abs(signal)) < 20 or not np.max(abs(signal[-4800:])) < 1e-5:
             raise ValueError("Invalid length, peak or tail")
         if cut == 1:
-            # Original thickness. The score is deliberately unreachable.
-            assert 0 < np.max(abs(signal)) < .05 and np.std(signal) < .002
-            print(name, "uncut 14K near extinction")
+            # Original thickness. The score is deliberately unreachable and
+            # the player's air is all that is left. The strongest line holds
+            # little of the power, as in no take that sounds (see below).
+            share = line_share(signal, times)
+            assert 0 < np.max(abs(signal)) < .05 and share < .2, (name, share)
+            print(name, "uncut 14K, air without a tone. Strongest line", round(share, 2))
             continue
+        # The same reading must find a tone in every other take, also in the
+        # sealed one with its many partials.
+        assert line_share(signal, times) > .3, name
         if cut == 2:
             # Same fingering, different histories. The thin solid blade
             # starts high and flat, then drops and recovers within the

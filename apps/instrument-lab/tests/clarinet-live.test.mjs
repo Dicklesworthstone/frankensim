@@ -33,10 +33,12 @@ test("G3 · the moving stand preserves the other receivers, source and probe tim
   assert.equal(a.wind_stand(...pose.slice(0,6),NaN,.45),0);
   assert.equal(a.wind_stand(...pose.slice(0,6),0,.65),0);
   const data=128+stride*16,stand=data+34*128;
-  let diff=0,power=0,change=0;
-  for(let k=0;k<60;k++){
+  // Before the reed starts only the breath sounds. Its high frequencies
+  // are where the movable receiver's cubic interpolation is weakest.
+  let breath=0,air=0,diff=0,power=0,change=0;
+  for(let k=0;k<300;k++){
     if(k===0)assert.ok(a.wind_stand(...pose,0));
-    if(k===45)assert.ok(a.wind_stand(0,.45,0,.45,.02,.43,.04,.41));
+    if(k===285)assert.ok(a.wind_stand(0,.45,0,.45,.02,.43,.04,.41));
     const play=api=>new Float32Array(api.memory.buffer,api.wind_block(api.wind_fingering(3),1850,.0004,0),stand+256);
     const x=play(a),y=play(b);
     assert.deepEqual(x.subarray(0,128),y.subarray(0,128));
@@ -46,10 +48,13 @@ test("G3 · the moving stand preserves the other receivers, source and probe tim
       assert.equal(y[stand+j],y[data+j]);
       assert.equal(y[stand+128+j],y[data+256+j]);
       const d=(x[stand+j]-x[data+j])**2;
-      if(k<45){diff+=d;power+=x[data+j]**2;}else change+=d;
+      if(k<45){breath+=d;air+=x[data+j]**2;}
+      else if(k>=285)change+=d;
+      else if(k>=240){diff+=d;power+=x[data+j]**2;}
     }
   }
-  assert.ok(power>0 && diff/power<1e-4 && change>diff);
+  assert.ok(air>0 && breath/air<2e-4,`breath ${breath/air}`);
+  assert.ok(power>0 && diff/power<1e-6 && change>diff,`note ${diff/power}`);
 });
 
 test("G1/G3 · moving pressure and lip are invariant to packet splits, including contact and a knee", () => {

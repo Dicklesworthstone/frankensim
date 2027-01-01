@@ -138,14 +138,15 @@ try {
       await reading(at);
       await tool("Magnify 5 ms");
       assert((await reading("30 ms window")).includes(at));
-      // Six samples later both sources reinforce at the side pin.
-      // Check the two independent pressures before moving the pin.
+      // Five samples later both sources reinforce at the side pin.
+      // Check the two independent pressures before moving the pin. They
+      // are wind_field's for this take's ports.f32 and incident.f32.
       await page.locator("#phase").evaluate(input=>{
-        input.value="58";input.dispatchEvent(new Event("input"));
+        input.value="57";input.dispatchEvent(new Event("input"));
       });
       await view("wave");
       const side=await reading("reinforce");
-      assert.match(side,/Holes \+7\.6 +Bell \+56\.8/);
+      assert.match(side,/Holes \+370\.4 +Bell \+61\.6/);
       await tool("Find cancellation");
       const cancel=await reading("% cancelled");
       const [,holes,bell,sum]=cancel.match(/Holes ([+-]?[\d.]+) +Bell ([+-]?[\d.]+) +Sum ([+-]?[\d.]+)/);
@@ -153,7 +154,7 @@ try {
       assert(Math.abs(Number(holes)+Number(bell)-Number(sum))<.151);
       await tool("Bell");
       await reading("/  "+bell+" mPa");
-      assert.equal(Number(await page.inputValue("#phase")),58);
+      assert.equal(Number(await page.inputValue("#phase")),57);
       console.log(engine,"5 ms picking, full sweep, opposing pressures and bell isolation",sample,holes,bell,sum);
       await view("player");
       await page.selectOption("#moment",{index:1});

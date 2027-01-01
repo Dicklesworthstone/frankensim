@@ -376,12 +376,12 @@ async function publishLocal(warmDir,dryDir,outDir) {
   // The third complete performance has the same controls, with the
   // register vent mechanically sealed for the entire piece.
   const takes=[
-    take(warmDir,warm,false,"8844e41c34a3d2099713a8c07c8babc5da0a59b228a2e83e026836b5e97421e8","aef7657b617ad1b635588d4bf9f3c10448ee53360b439a70033f914b7cdbdfb2"),
-    take(dryDir,ambient,false,"7a623a9f5c2b72484b50add3e64f450bfbced19ca79aa15b25501bd271b8fe3f","4ab164056193a094c809c7c51f8cd14f62315814b7a490aafdf2d92eaffefc3e"),
-    take(resolve(warmDir,"sealed"),warm,true,"7cba9f5b0711916b8d4176f2e21f3f20211bbe6e74795701aebadf66d9d1fa37","d47a8c07f57fbea5f4c43271df660cba9c467ed60b789ee3b3cb5a687215f038"),
-    take(resolve(warmDir,"cell"),gold,false,"b0197a4462c5b570605532011cc7afdb84291068606fbfb74a64f05d804b38ef","0a3393834f8d6960c1ed16e91844c7738a18607a55f10f4597d61ea9de315c2b"),
-    take(resolve(warmDir,"plate"),solid,false,"4a4efad87790848df714e15e111ae9c35138117f143a4096c234fc99cbdde7e0","dfb4c6ba804c9808ce4c39d30c9cf09bb404d3ecc10f97a771ae960db38146c4"),
-    take(resolve(warmDir,"foil"),thin,false,"37e88c6dcaa8de82390edb4a3e531f101b8b339a9fd0977088717933b086efbd","03000a41967bd58a6cee3623b85ed10168c891130496461954841346832f7ae1"),
+    take(warmDir,warm,false,"c9560b4db07c787ec6d17e75a267cfb3af09d4feb28a53c63b41015fc36210c0","60bd6548e0dcd5f95dfce3dcaef50bc6117e80f5da8a98134f7de5b2401c7350"),
+    take(dryDir,ambient,false,"fab2d1db65861bf0575949bff012fde7e2253bb7ef9ca4c3cf48d08d2c7ae780","08f525dab08e36d415168f2c70b3c91bbd19c25119f094f1abbb9cd938c13298"),
+    take(resolve(warmDir,"sealed"),warm,true,"f94dc301b849e084d1977ecfd9907c50a19f7c8682ad192dd293c8d7558e5a64","7cc9443ec65056e65d3021793d829d1f472e64af35dd42bb8776ff9f6bbc4250"),
+    take(resolve(warmDir,"cell"),gold,false,"29f538162eafd1858eb0d53c838d12cbdaf114d6e115bdde224ad2717f8dc423","7ee07b9a4df92fd79a76a0704bd237a46398560b1a9174735ea6f36615969e93"),
+    take(resolve(warmDir,"plate"),solid,false,"e38a4ef69c44546d1f573c18b18ec983ac7a9a1f6a9ca45b4dcb4f4507a81ae4","30c9945835a43ee15f5bf133c832919b2d60718b1a1bd1aebebcf901355d33d0"),
+    take(resolve(warmDir,"foil"),thin,false,"c19b0a778ea5d13e0c4f7e6cedb9497af33c5e3358a149cf897c7ffc703bff78","19815f723461613c13253109e6c6fa6c9632cae368bd82f13452990ed9c594b0"),
   ];
   if(!takes.slice(0,3).every(t=>t.files.layout===takes[0].files.layout)) throw Error("Geometry changed");
   // Use the 6 kHz breath command on its own clock. Walking from a
