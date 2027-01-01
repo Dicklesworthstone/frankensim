@@ -131,11 +131,24 @@ fn oracle(phi: &GridSdf, n: usize, material: (f64, f64)) -> f64 {
         .sum()
 }
 
-/// Observed order (clamped to [0.5, 3]) and Richardson limit of three
-/// successive dyadic refinements.
-fn richardson(v: [f64; 3]) -> (f64, f64) {
-    let order = ((v[1] - v[0]).abs() / (v[2] - v[1]).abs()).log2().clamp(0.5, 3.0);
-    (order, v[2] + (v[2] - v[1]) / (2f64.powf(order) - 1.0))
+/// Observed order and Richardson limit of three successive dyadic refinements.
+/// A sequence that is not monotone, or converges at an order below 0.5, has no
+/// limit to read and fails here. Taking 0.5 for it, as before, widened the band
+/// (frankensim-uk7zo: observed order 0.002).
+fn richardson(v: [f64; 3], label: &str) -> (f64, f64) {
+    let d0 = v[1] - v[0];
+    let d1 = v[2] - v[1];
+    assert!(
+        d0.is_finite() && d1.is_finite() && d0 * d1 > 0.0 && d1.abs() > 0.0,
+        "{label} refinement sequence is not strictly monotone: {v:?}"
+    );
+    let raw_order = (d0.abs() / d1.abs()).log2();
+    assert!(
+        raw_order >= 0.5,
+        "{label} refinement sequence is pre-asymptotic (observed order {raw_order:.3} < 0.5): {v:?}"
+    );
+    let order = raw_order.min(3.0);
+    (raw_order, v[2] + d1 / (2f64.powf(order) - 1.0))
 }
 
 fn cutfem(phi: &GridSdf, factor: usize, base: &OptimizeSettings) -> f64 {
@@ -154,15 +167,16 @@ fn body_fitted_p1_and_cutfem_agree_on_the_optimized_design_within_their_refineme
     optimize_compliance(&mut phi, FIXTURE, base).expect("optimizer runs");
     let material = (base.youngs, base.poisson);
 
-    let cut = [cutfem(&phi, 1, &base), cutfem(&phi, 2, &base), cutfem(&phi, 4, &base)];
+    // Both on grids of 32, 64 and 128 cells. On its own 16 cells the design has
+    // gaps one cell wide, which the cut grid bridges: 16, 32 and 64 cells
+    // converge at order 0.30 only, from which no limit can be read.
+    let cut = [cutfem(&phi, 2, &base), cutfem(&phi, 4, &base), cutfem(&phi, 8, &base)];
     let fit = [oracle(&phi, 2 * n, material), oracle(&phi, 4 * n, material), oracle(&phi, 8 * n, material)];
     assert!(fit.iter().chain(&cut).all(|c| c.is_finite() && *c > 0.0));
-    let (cut_order, cut_limit) = richardson(cut);
-    let (fit_order, fit_limit) = richardson(fit);
+    let (cut_order, cut_limit) = richardson(cut, "CutFEM");
+    let (fit_order, fit_limit) = richardson(fit, "body-fitted P1");
     // Each limit is uncertain by about its own extrapolation correction; the
-    // band is their sum. Measured 2026-09-25: gap 0.0124 against band 0.064
-    // (about 5x headroom). CutFEM converges at observed order ~1.0 here and
-    // the body-fitted P1 solve at ~1.4.
+    // band is their sum. Both sequences must be genuinely asymptotic above.
     let band = (cut_limit - cut[2]).abs() + (fit_limit - fit[2]).abs();
     let gap = (cut_limit - fit_limit).abs();
     println!(
@@ -173,11 +187,14 @@ fn body_fitted_p1_and_cutfem_agree_on_the_optimized_design_within_their_refineme
     // Mutation: erode the design by a quarter lattice cell. Its extrapolated
     // body-fitted compliance must leave the band around the CutFEM limit.
     let eroded = GridSdf::from_fn(n, &|x, y| phi.value_at([x, y]) + 0.25 / n as f64);
-    let (_, mutated) = richardson([
-        oracle(&eroded, 2 * n, material),
-        oracle(&eroded, 4 * n, material),
-        oracle(&eroded, 8 * n, material),
-    ]);
+    let (_, mutated) = richardson(
+        [
+            oracle(&eroded, 2 * n, material),
+            oracle(&eroded, 4 * n, material),
+            oracle(&eroded, 8 * n, material),
+        ],
+        "eroded body-fitted P1",
+    );
     println!("{{\"eroded_limit\":{mutated},\"separation\":{:e}}}", (cut_limit - mutated).abs());
     assert!(
         (cut_limit - mutated).abs() > band,
