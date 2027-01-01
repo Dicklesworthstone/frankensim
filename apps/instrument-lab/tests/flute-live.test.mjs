@@ -774,6 +774,22 @@ test('G2. Wide descents settle in the bass register at the mouth and receiver',(
   }
 });
 
+test('G2. A falling third or fourth in the top octave leaves the old note behind',()=>{
+  for(const [top,low] of [[93,88],[93,89],[93,90],[92,87],[91,87]])
+    for(const [mode,level,hold] of [['auto',1,350],['legato',1.05,150],['tongued',.93,1300]]){
+      const p=voice(),air=new Float32Array(100*48);
+      p.gesture(top,level,0,false,mode);
+      for(let ms=0;ms<hold;ms++)p.render(48,false);
+      p.gesture(low,level,0,true,mode);
+      for(let ms=0;ms<300;ms++){
+        p.render(48,false);
+        if(ms>=200)air.set(p.inlet.subarray(0,48),(ms-200)*48);
+      }
+      const hz=frequency(air),cents=1200*Math.log2(hz/440)-100*(low-69);
+      assert.ok(Math.abs(cents)<60,`${mode} ${top} to ${low}: ${hz} Hz`);
+    }
+});
+
 test('G2. A short D4 tap after D5 has time to sound after the tongue opens',()=>{
   const p=voice();
   p.gesture(74,1,.5);

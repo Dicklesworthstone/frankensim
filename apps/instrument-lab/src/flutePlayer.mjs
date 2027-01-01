@@ -74,6 +74,7 @@ export class Flutist {
     this.strokePhase=0;
     this.strokeBrush=0;
     this.lifted=-Infinity;
+    this.afresh=false;
     this.air=this.airGoal=1;
     this.bend=this.bendGoal=this.roll=this.rollGoal=0;
     this.releaseMs=easeOffMs;
@@ -120,7 +121,13 @@ export class Flutist {
     // A finger can still be on its way back from the previous one.
     this.exchange=key!==this.key&&(sideKey(key)||sideKey(this.key)||
       (this.moving&&this.exchange&&this.age<=this.lead));
-    this.slur=connect&&this.down&&this.next[0]>0&&key!==this.key&&!this.exchange&&
+    // The fingerings of E♭6 to F♯6 still carry the note a third or a fourth
+    // above them. A slur, or a short consonant, leaves that one sounding.
+    // Stop the air, let the pressure go and start the lower note afresh.
+    this.afresh=this.next[0]>0&&key!==this.key&&(this.key===93 ? key>=88&&key<=90 :
+      this.key===91||this.key===92 ? key===87 :
+      this.afresh&&this.age<=this.lead&&key>=87&&key<=90);
+    this.slur=connect&&this.down&&this.next[0]>0&&key!==this.key&&!this.exchange&&!this.afresh&&
       (key>62||(legato&&this.time>=this.upperUntil))&&Math.abs(this.key-key)<=(legato?7:5);
     if(key!==this.key)this.moving=true;
     // The tongue can interrupt a sustained air supply without resetting
@@ -175,6 +182,7 @@ export class Flutist {
     // A third-register oscillation can survive even after the
     // pads have seated. Leave it time to decay under the tongue.
     if(this.deepDrop)this.lead=66;
+    if(this.afresh)this.lead=Math.max(this.lead,52);
     if(!this.breathBreak&&(this.refill||this.turn)){
       if(this.refill){
         this.refill=false;
@@ -189,7 +197,7 @@ export class Flutist {
   knot(){
     // On a low D landing the tongue may still be closed for the
     // first 50 ms. Count the minimum tap from when it opens.
-    if(this.age>=this.releaseAt&&(this.breathBreak||this.age>=tapMs+(this.land||this.exchange?this.lead:0))){
+    if(this.age>=this.releaseAt&&(this.breathBreak||this.age>=tapMs+(this.land||this.exchange||this.afresh?this.lead:0))){
       this.releaseAt=Infinity;
       this.down=false;
       this.breathBreak=0;
@@ -356,6 +364,9 @@ export class Flutist {
     // support the upper mode until the column takes over.
     const attack=this.rise?1+.18*ease(1-a/64):1;
     u[0]=mix(this.from[0],pressure*attack,ease(t/Math.max(14,this.lead)));
+    // Full pressure waiting behind the tongue catches a lower mode of
+    // these short tubes. Let it rise with the tongue, as it does from rest.
+    if(this.afresh)u[0]=a>0?pressure*ease(a/14):this.from[0]*Math.max(.001,1-ease(t/12));
     if(this.risingG){
       // Keep the roll a little farther forward under the tongue.
       // Carry less of the extra support than on the slurred fifth.
