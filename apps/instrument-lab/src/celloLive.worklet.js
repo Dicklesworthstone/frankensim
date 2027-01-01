@@ -35,6 +35,12 @@ class CelloProcessor extends AudioWorkletProcessor {
     this.pull=new Float32Array(8)
     this.packet=new Float32Array(180)
     this.loads=new Float64Array(8)
+    // The C and G strings of the wooden cello lose the largest share of
+    // their wave in each period. Drawn light, fast and close to the bridge
+    // they slip twice in it (Schelleng 1973). The player takes them farther
+    // from the bridge, heavier and slower, in these shares of the draw asked
+    // for. Chosen on the solver alone. The gold strings do not need it.
+    this.low=guides ? [] : [{place:1.35,weight:1.5,speed:.6},{place:1.15,weight:1.25,speed:.8}]
     this.active=[null,null,null,null]
     this.desired=[null,null,null,null]
     this.earliest=new Float64Array(4)
@@ -206,10 +212,11 @@ class CelloProcessor extends AudioWorkletProcessor {
         this.meter=0
       }
       this.active[i]=v
-      this.v.bearing(i,v.load)
-      speed+=v.speed
+      const low=this.stroke===strokes.pizzicato ? undefined : this.low[i]
+      this.v.bearing(i,low ? Math.min(1.5,v.load*low.weight) : v.load)
+      speed+=low ? v.speed*low.speed : v.speed
       vibrato+=v.vibrato
-      station+=v.station
+      station+=low ? Math.min(88,v.station*low.place) : v.station
       rate+=v.rate??9
       n++
     }

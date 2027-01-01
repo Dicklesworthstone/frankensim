@@ -395,6 +395,34 @@ test("G3 détaché reverses at every repeated attack, including near the end of 
   }
 })
 
+test("G3 the C and G strings let go once in each period",page,()=>{
+  // Too light a bow for its speed and place slips twice (Schelleng 1973).
+  // The second fall of the bridge force is a clear fraction of the first.
+  for(const kind of ["wood","gold"]){
+    let twice=0,all=0
+    for(const velocity of [64,112]){
+      const unit=worklet(instrument(kind)),{send}=keyboard().input("keys")
+      for(let note=36;note<50;note++){
+        unit.send({type:"gesture",frame:0,request:send(0x90,note,velocity)})
+        unit.render(300*48)
+        const force=unit.render(620*48)[note<43 ? 0 : 1],per=48000/(440*2**((note-69)/12)),w=19
+        unit.send({type:"gesture",frame:0,request:send(0x80,note,64)})
+        unit.render(280*48)
+        let d=force.slice(w).map((x,i)=>x-force[i])
+        if(d.reduce((sum,x)=>sum+x**3,0)<0)d=d.map(x=>-x)
+        for(let p=0;(p+1)*per<d.length;p++){
+          const c=d.slice(Math.floor(p*per),Math.floor((p+1)*per)),n=c.length
+          let at=0,second=0
+          c.forEach((x,i)=>{if(x>c[at])at=i})
+          c.forEach((x,i)=>{const gap=Math.abs(i-at);if(Math.min(gap,n-gap)>=.13*n)second=Math.max(second,x)})
+          all++;if(second>.45*c[at])twice++
+        }
+      }
+    }
+    assert.ok(twice/all<.08,kind+": "+(100*twice/all).toFixed(1)+" % of the periods have two releases")
+  }
+})
+
 test("G3 lifting a second key from the same stop is no new attack",page,()=>{
   const {v,send,render}=worklet(instrument("wood"))
   const probes=new Float32Array(v.memory.buffer,v.buffer(),8*135), draw=()=>probes[135*2+129]
@@ -538,14 +566,14 @@ test("G3 a finger left behind shortens the ring of the string it has played",pag
           const mean=x.reduce((a,b)=>a+b,0)/x.length
           return Math.sqrt(x.reduce((a,b)=>a+(b-mean)**2,0)/x.length)
         }
-        say({id:1,wire:0,stop:3})
+        say({id:1,wire:0,stop:3,speed:.5})
         force(570)
         say({id:2,wire,stop})
-        force(900)
+        force(400)
         return force(100)
       }
       const resting=left(true),free=left(false)
-      assert.ok(free>.01 && resting<.67*free,kind+" to wire "+wire+": "+resting+" N, "+free+" N without the finger")
+      assert.ok(free>.01 && resting<.6*free,kind+" to wire "+wire+": "+resting+" N, "+free+" N without the finger")
     }
   }
 })
@@ -871,9 +899,10 @@ test("G5 the worklet sends a held note and zero breath directly to the physical 
   assert.ok(v.grasp(304,0))
   v.pad_twist(true)
   v.melody(0,3,false,false)
-  assert.ok(v.station(.059))
-  assert.ok(v.draw(.4*(.2+.8*95/127),.35,1))
-  assert.ok(v.bearing(0,.75+.25*95/127))
+  // On the lowest string farther from the bridge, slower and heavier.
+  assert.ok(v.station(59*1.35/1000))
+  assert.ok(v.draw(.4*(.2+.8*95/127)*.6,.35,1))
+  assert.ok(v.bearing(0,(.75+.25*95/127)*1.5))
   const force=new Float32Array(v.memory.buffer,v.buffer(),8*135)
   for(let t=0;t<24000;){
     if(t===7777)assert.ok(v.draw(0,.35,1))

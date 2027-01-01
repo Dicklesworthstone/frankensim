@@ -16,6 +16,7 @@
     "thumb_from_head_m": 0.645, "young_modulus_pa": 2.2e10, "density_kg_m3": 985, "held_q": 8,
     "spiccato": "Two player choices, how high the hand holds the hair ready and how soon it is back there. The bow should land once and leave. On all four strings, open and a major third up, it does so from 1.5 to 5 mm at 36 ms. From 1.5 mm at 28 ms it lands three or four times.",
     "lift_m": 0.0025, "return_s": 0.036,
+    "low_strings": "Player's choice for the two lowest wooden strings, which lose the largest share of their wave in each period and slip twice in it under a bow that is light, fast and close to the bridge (Schelleng 1973). C is drawn 1.35 times as far from the bridge as asked, 1.5 times as heavy and at 0.6 of the speed, G at 1.15, 1.25 and 0.8. The effort stays within 1.5 and the place within 88 mm. Found on the solver alone by counting releases. The gold strings slip once as asked and are drawn as asked.",
     "station": "Player's choice of where the bow starts, in metres from the bridge. The page's slider moves it. The recital plays at 0.086.",
     "station_m": 0.059
   },
