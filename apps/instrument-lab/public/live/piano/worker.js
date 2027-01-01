@@ -513,8 +513,9 @@ function begin(port, startedAt) {
     if (reserve !== undefined && (!Number.isInteger(reserve) || reserve < 1 || reserve > info.maxSoundingKeys
         || reserve * quality.courseModeBudget > quality.maxDynamicModes))
       throw new RangeError('reserveVoices must fit both the sounding key and mode budgets');
+    // An audio thread is served in time and may fill more of it. A Worker needs the rest for its waits.
     limit = liveLimit(engine, sampleRate, {
-      ...(reserve === undefined ? {} : { least: reserve * quality.courseModeBudget, share: 0.68 }),
+      ...(reserve === undefined ? {} : { least: reserve * quality.courseModeBudget, share: inWorklet ? 0.85 : 0.68 }),
       ...(inWorklet ? { measure: coarseLoad } : {}),
     });
     if (!engine.setQuality(quality.courseModeBudget, quality.partialBandHz, limit.modes)) throw new Error('the note limit was refused');

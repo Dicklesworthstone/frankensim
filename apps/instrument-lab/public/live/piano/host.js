@@ -8,6 +8,11 @@
 // computing per second of sound: 0.64 in a Worker, 0.41 here; with a soundboard of 76 coordinates
 // 0.91 and 0.58 (2027-01-01).
 //
+// Firefox 159 and Safari 27.2 have no such context and keep the Worker. A second ordinary context that
+// puts out zeros is no way round (tried 2027-01-01). In Firefox the context that plays then ran at 0.68 of
+// real time, and the sink counted no gap. In Safari the second thread computed hardly faster than a
+// Worker (0.57 and 0.62) and its blocks came later.
+//
 // An audio thread must not compute for seconds without a pause (macOS then takes its rank away), so a
 // Worker assembles the engine and hands it over (worker.js, `handOver`).
 
