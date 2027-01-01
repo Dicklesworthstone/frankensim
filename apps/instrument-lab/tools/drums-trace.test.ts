@@ -4,7 +4,7 @@ import {Color,Group,MeshBasicMaterial,Quaternion,Vector3 as V} from "three";
 import {PadPlane,balance,layFingers,leanFor,playingArm} from "../src/anatomy/strikingHand";
 import adult from "../../../data/anatomy/human/arm.json";
 import {Motion,patternPeak,patterns,RATE,type Meta,type Stroke,type Take} from "../src/drums/trace";
-import {RINGS,SPOKES,type DrumSet} from "../src/drums/set";
+import {RINGS,SPOKES,buildSet,type DrumSet} from "../src/drums/set";
 import {Lingering,airTones,skinTones,tonesOver} from "../src/drums/air";
 import {Sticks,rehearsal} from "../src/drums/sticks";
 import {compareLoads,matchedBands,mismatch,toneOf} from "../src/drums/tone";
@@ -383,6 +383,31 @@ test("Both landing pads and an opposed thumb meet the moving surface",()=>{
   const line=PadPlane.through(down,a,[b,b.clone()],7);
   assert.ok(Math.abs(line.distance(b))<1e-9);
   assert.equal(line.down.y,0);
+});
+
+/** The set without a browser: its prints are painted on a canvas that keeps nothing. */
+function bareSet(){
+  const pixels=(w:number,h:number)=>({width:w,height:h,data:new Uint8ClampedArray(4*w*h)});
+  const brush=new Proxy({} as Record<string|symbol,unknown>,{get:(own,name)=>name in own?own[name]
+    :name==="getImageData"?(_x:number,_y:number,w:number,h:number)=>pixels(w,h):name==="createImageData"?pixels
+    :()=>({addColorStop(){},width:1})});
+  const world=globalThis as {document?:unknown},usual=world.document;
+  world.document={createElement:()=>({width:1,height:1,getContext:()=>brush})};
+  try{return buildSet(new Group());}finally{world.document=usual;}
+}
+
+test("an enlarged film stays on its shell at the edge, and a free cymbal's rim still moves",()=>{
+  const set=bareSet(),lifted=(f:typeof set.faces.snare)=>{
+    const p=f.mesh.geometry.getAttribute("position"),before=Float32Array.from(p.array);
+    f.move(new Float32Array(p.count).fill(.001),60);
+    const by=(ring:number)=>p.getY(ring*SPOKES+5)-before[3*(ring*SPOKES+5)+1]!;
+    return [by(RINGS-2),by(RINGS-1)];
+  };
+  for(const [piece,face] of Object.entries(set.faces)){
+    const [inside,edge]=lifted(face);
+    assert.ok(Math.abs(inside!-.06)<1e-6,`${piece} moves inside its edge`);
+    assert.ok(Math.abs(edge!-(face.inner?.06:0))<1e-6,`${piece}: its edge moved ${edge} m`);
+  }
 });
 
 test("a kettle damper follows the packed contact on its moving film, falling back for older takes",()=>{

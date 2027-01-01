@@ -65,6 +65,8 @@ function surface(parent:T.Object3D,mat:T.MeshStandardMaterial,radius:number,inne
   g.boundingSphere=new T.Sphere(v(),radius*1.2);
   const m=mesh(parent,g,mat),index=g.getIndex()!,whole=Uint32Array.from(cells);
   const lingering=new Lingering(count);
+  // A film is held at its edge. The solver's last cell reaches across the edge and would lift it, 60 times enlarged.
+  const moving=(field:ArrayLike<number>|null,i:number)=>!field||!inner&&i>=(RINGS-1)*SPOKES&&i<RINGS*SPOKES?0:field[i]??0;
   let still=true,shown:number|null=null;
   return {mesh:m,radius,inner,height:rest,
     lift(x,y){
@@ -95,14 +97,14 @@ function surface(parent:T.Object3D,mat:T.MeshStandardMaterial,radius:number,inne
     move(field,gain){
       if(!field&&still)return;
       still=!field;
-      for(let i=0;i<count;i++)p.setY(i,flat[i]!+(field?gain*(field[i]??0):0));
+      for(let i=0;i<count;i++)p.setY(i,flat[i]!+gain*moving(field,i));
       p.needsUpdate=true;updateNormals();
     },
     colour(field,scale,linger=false){
       lingering.begin(linger);
       const tone=tonesOver((m.material as T.MeshStandardMaterial).color);
       for(let i=0;i<count;i++){
-        const tint=tone(lingering.share(i,field?(field[i]??0)*scale:0));
+        const tint=tone(lingering.share(i,scale*moving(field,i)));
         c.setXYZ(i,tint.r,tint.g,tint.b);
       }
       c.needsUpdate=true;
@@ -318,8 +320,12 @@ function lathe(parent:T.Object3D,mat:T.Material,profile:number[][],n=96,from=0,s
   return mesh(parent,new T.LatheGeometry(profile.map(([r,y])=>new T.Vector2(r!,y!)),n,from,span),mat);
 }
 
-/** Where the film goes on over the edge of its shell. It has the film's own corners, so that the two meet without a gap. */
-function band(parent:T.Object3D,m:Finishes,profile:number[][]){return lathe(parent,m.collar,profile,SPOKES);}
+/** Where the film goes on over the edge of its shell. It has the film's own corners and begins half a millimetre
+ *  under the film: where two meshes only share an edge, single pixels can fall between them. */
+function band(parent:T.Object3D,m:Finishes,profile:number[][]){
+  const [r,y]=profile[0]!,under=.0005*Math.sign(profile[1]![1]!-y!);
+  return lathe(parent,m.collar,[[r!-.0005,y!+under],...profile],SPOKES);
+}
 
 /** A turned outline: the cubic through measured stations [radius, distance from the front] that never swings past one. */
 function outlined(stations:number[][]){

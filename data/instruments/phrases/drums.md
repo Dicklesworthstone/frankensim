@@ -525,6 +525,10 @@ each drawn place. A plate that only tilts is then drawn exactly. Until 31
 December the edge took the value of the nearest points, and a tilting crash
 was drawn up to 14 % of its travel wrong there.
 
+A drumhead is drawn at rest along its edge, because the shell holds it there.
+The outermost cells of the solver's grid reach a little past that edge and do
+move. That motion is part of the solution and is not drawn.
+
 The playable kit is set up from the same file as the performance,
 [session-kit.tsv](../descriptions/drums/session-kit.tsv), and its gold twin
 from [another](../descriptions/drums/session-kit.gold-14k.tsv). The slider
