@@ -62,6 +62,22 @@ facing. V12 combines a measured thickness map and wet cane properties from
 different specimens. Rico uses the published rectangular equivalent. Lip
 preload, tongue load, key travel and player tract are approximations.
 
+The entering jet mixes over a distance and its eddies push on the air there.
+With a resolved chamber (`tapered_chamber`) the fluctuating pressure of the
+duct law ([Oldham & Ukpoho 1990](https://doi.org/10.1016/0022-460X(90)90527-7),
+card `stevens-shadle-1985`) is therefore a momentum source on the air cells
+over which the inflow is spread, and moves no net volume. The entering stream
+also meets the part of that force which it crosses on its way to the cell it
+joins. The power is shared equally among the cells. In bands whose quarter
+wave is shorter than the pocket the cells have independent eddies. In lower
+bands one stream acts at the root mean square distance from the closed end.
+Where the inflow meets a single node, as in the double reeds, the whole
+fluctuation stays in series with the slit, whose impedance lets little of
+it out. The equal shares, the spread inflow (a compact mixing approximation)
+and the use at a reed of a law measured behind duct fittings are assumptions.
+G2 drives the air of a blind duct. G3 compares both placements at one steady
+blow. Neither has been compared with a measured mouthpiece.
+
 The Forestone beam uses Yoshinaga et al. (2024, doi:10.1016/j.compfluid.2024.106452),
 Table 1 and Eqs. 4, 7, 8. Use the text's 34 mm free length and 9–14 mm lip
 interval where the figures differ. It has no torsional mode. It shares
@@ -279,8 +295,33 @@ intake duct's fluctuating outward flow, doubled for radiation into a
 half-space and delayed ten frames to match the other sources. Pass
 `--intake` after the destination in `room_audition` to hear it from the
 mouth through the same room. The mean draw cancels chest expansion in
-the compact limit. No external scattering, changing glottal geometry
-or reversal of the mean pressure across the blades is modelled.
+the compact limit. No external scattering or reversal of the mean
+pressure across the blades is modelled.
+
+A row may end in `mouth AREA SHARE VOLUME`: lips open by AREA (m²), at
+most five times the two 3 mm corners. With negative Pa the breath is
+drawn through that mouth. With zero Pa the chest lets go. It falls back
+at SHARE (0 to 1) of its passive pace (`Thorax::relaxation`) and is held
+again at VOLUME (m³ above residual). The return flow is then negative.
+The end of the fall is as gentle as a sixth of the acceleration of a
+draw, which is assumed. G1/G3 checks that every cubic metre passes the
+lips or the folds, that the fall stops where it is told, and that closed
+lips keep the breath.
+
+A resolved airway makes the noise of a breath itself. `widening` is the
+general law: a stream leaves the wall behind each narrow place of a duct,
+mixes over eight heights of the step (the upper end of what is measured
+behind an abrupt expansion, assumed for every widening) and pushes on the
+air there with independent eddies, under the duct law of `jet`. A stream
+that narrows is quiet. G2 compares the places together with one whole
+jet. G3 covers a ventilation bend, a two-chamber muffler and a closing
+port. The pushes act in `Tract` as pressure steps between two sections.
+G1 checks the static pressure of two fans in a closed duct. Only the
+stream meets an opened throat and open folds (`open_throat_m2`,
+`open_folds_m2` in the airway card). The acoustics of the tract keep the
+shape the player holds: in an independent model of this airway, opening
+it changed a breath by up to 3 dB in a third octave and 0.5 dB overall.
+A player without a resolved airway keeps the noise source behind the neck.
 
 Add `--raise` before `--posture` to carry each of the six plate fingers
 clear of its key while the score gives it nothing to press. The hand
@@ -534,6 +575,9 @@ BINARYEN_CORES=1 wasm-opt --all-features --strip-debug --strip-producers \
   -o ../../apps/instrument-lab/src/clarinet/wind.wasm
 node --test ../../apps/instrument-lab/tests/clarinet-live.test.mjs
 ```
+
+The playable clarinet's `src/clarinet/wind-grip.wasm` is the same library with
+the compiler and `wasm-opt` flags of the live oboe below and without its feature.
 
 Build the live oboe separately. The site builder bundles the module from
 `apps/instrument-lab/src/oboeLive.wasm`. Test each audio path on the built

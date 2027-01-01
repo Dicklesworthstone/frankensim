@@ -532,6 +532,10 @@ pub(crate) struct Tract {
     end_z: f64,
     end_flow: f64,
     areas: Vec<f64>,
+    // Forces on the air of the upper airway: the pressure rise (Pa) toward
+    // the lips over the element before each cell. Empty without any.
+    thrust: Vec<f64>,
+    head: Vec<f64>,
 }
 
 // Fritz & Wolfe (JASA 118, 2005, doi:10.1121/1.2041287), Figs. 10-11.
@@ -718,6 +722,8 @@ impl Tract {
             paths,
             skins,
             areas,
+            thrust: Vec::new(),
+            head: Vec::new(),
             dc_flow: 0.0,
             // Eq. 4: the AC terminal compliance of 500 ml of air.
             lung_gain: if tree { dt / lung_c } else { 0. },
@@ -771,7 +777,35 @@ impl Tract {
         self.paths[i].y
     }
 
+    // Exchange the pressures of the upper airway with `head`.
+    fn exchange(&mut self) {
+        let paired = self.pairs.as_ref().map_or(0, |bank| bank.p.len());
+        for (i, h) in self.head.iter_mut().enumerate() {
+            let j = self.glottis_edge + i;
+            let p = match &mut self.pairs {
+                Some(bank) if j < paired => &mut bank.p[j],
+                _ => &mut self.cells[j].y,
+            };
+            std::mem::swap(p, h);
+        }
+    }
+
     pub fn prepare(&mut self, dt: f64) -> (f64, f64) {
+        // A force on the air acts like a step of pressure between two
+        // cells. Take the sum of the steps so far off each pressure while
+        // the flows advance, and put the pressures back untouched.
+        let driven = !self.thrust.is_empty();
+        if driven {
+            debug_assert_eq!(self.thrust.len(), self.areas.len());
+            let mut total = 0.;
+            self.head.clear();
+            for i in 0..self.thrust.len() {
+                total += self.thrust[i];
+                let p = self.cell_pressure(self.glottis_edge + i);
+                self.head.push(p - total);
+            }
+            self.exchange();
+        }
         let mut upstream = self.lung_pressure;
         // Posterior constriction in the 40-section open MRI profile.
         let seal = self.pocket.as_ref().map_or(cheeks::Seal::OPEN, |c| {
@@ -806,6 +840,9 @@ impl Tract {
             }
             q.advance(delta);
             upstream = p.y;
+        }
+        if driven {
+            self.exchange();
         }
         if self.lung_gain > 0. {
             self.dc_flow -= self.feed_gain * self.lung_pressure;
@@ -878,6 +915,7 @@ impl Tract {
         self.glottis_flow = 0.;
         self.lung_pressure = 0.;
         self.end_flow = 0.;
+        self.thrust.clear();
     }
 }
 
@@ -977,6 +1015,15 @@ impl Airways {
             angle: 0.,
             weights: [1., 0.],
         }
+    }
+
+    /// Forces on the air along the airway in use, as the pressure rise (Pa)
+    /// toward the lips over the element before each cell of `Airway::oral`.
+    /// They act until they are replaced. Empty means none.
+    #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+    pub fn thrust(&mut self) -> Option<&mut Vec<f64>> {
+        let m = self.models[self.current as usize].as_mut()?;
+        Some(&mut m.thrust)
     }
 
     pub fn change(&mut self, target: Voicing) {
@@ -1499,6 +1546,10 @@ pub(crate) struct Column {
     edges: Vec<Storage>,
     drive: Vec<f64>,
     shunt: Vec<f64>,
+    /// Force along the duct on the air of each cell, over its section, Pa.
+    /// Counted from the closed end, as a fan or a mixing jet exerts it.
+    pub thrust: Vec<f64>,
+    still: Vec<f64>,
     #[cfg(not(target_arch = "wasm32"))]
     rings: Vec<sleeve::Ring>,
     memory: f64,
@@ -1594,6 +1645,8 @@ impl Column {
             exterior: setup.interaction.then(|| Exterior::new(&profile.holes, dt)),
             memory,
             shunt: vec![0.; cells + 1],
+            thrust: Vec::new(),
+            still: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             rings: Vec::new(),
             bell,
@@ -1601,6 +1654,34 @@ impl Column {
             bell_flow: 0.0,
             bell_incident: 0.0,
         }
+    }
+
+    /// Cells of the resolved pocket in which an entering jet mixes. Zero
+    /// where the inflow meets a single node.
+    pub fn pocket(&self) -> usize {
+        self.drive.len() - 1
+    }
+
+    /// Let forces act on the air of the first cells, all zero until set.
+    pub fn expose(&mut self, cells: usize) {
+        assert!(cells <= self.edges.len());
+        self.thrust = vec![0.; cells];
+        self.still = vec![0.; cells];
+    }
+
+    /// The part of those forces that the inflow itself meets, Pa. The port
+    /// spreads one entering stream over the pocket. What joins the column
+    /// beyond a cell has crossed that cell's force on its way there.
+    pub fn crossed(&self) -> f64 {
+        let mut beyond = 1.;
+        self.thrust
+            .iter()
+            .zip(&self.drive)
+            .map(|(&push, &joined)| {
+                beyond -= joined;
+                push * beyond
+            })
+            .sum()
     }
 
     #[inline(always)]
@@ -1661,6 +1742,20 @@ impl Column {
             self.shunt[i + 1] += half * t;
         }
         let paired = self.use_paired();
+        // A force on the air of cell i is a pressure step across its
+        // momentum edge. Carry the steps as one potential that is zero
+        // beyond the last of them. The flow equation alone sees it.
+        let mut head = 0.;
+        for i in (0..self.thrust.len()).rev() {
+            head += self.thrust[i];
+            let p = if paired {
+                &mut self.p[i]
+            } else {
+                &mut self.nodes[i].y
+            };
+            self.still[i] = *p;
+            *p += head;
+        }
         if paired {
             lanes::Pair::sweep::<true>(&mut self.paired[0], &mut self.q, &self.p, &self.shunt);
             let e_tail = lanes::W * self.paired[0].len();
@@ -1682,6 +1777,13 @@ impl Column {
                 let delta = (edge.gain * (pair[0].y - pair[1].y - load * edge.y) + edge.loss())
                     / (1.0 + 0.5 * edge.gain * load);
                 edge.advance(delta);
+            }
+        }
+        for (i, &p) in self.still.iter().enumerate() {
+            if paired {
+                self.p[i] = p;
+            } else {
+                self.nodes[i].y = p;
             }
         }
         self.shunt.fill(0.0);
@@ -1899,6 +2001,17 @@ mod fused_diffusive_lane_tests {
 
         let mut seed = 0x1319_8a2e_0370_7344_u64;
         for step in 0..1_000 {
+            // A stretch with forces on the air, new ones at every step.
+            for tract in [&mut fused, &mut scalar] {
+                tract.thrust.clear();
+            }
+            if (300..700).contains(&step) {
+                for _ in 0..fused.areas.len() {
+                    let push = 5.0 * next_rand(&mut seed);
+                    fused.thrust.push(push);
+                    scalar.thrust.push(push);
+                }
+            }
             let (p_f, z_f) = fused.prepare(dt);
             let (p_s, z_s) = scalar.prepare(dt);
             assert_eq!(p_f.to_bits(), p_s.to_bits(), "tract pressure mismatch at step {step}");
@@ -1918,6 +2031,35 @@ mod fused_diffusive_lane_tests {
                     "path flow mismatch at step {step} edge {i}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn g1_fans_in_a_closed_duct_hold_their_static_pressure() {
+        // Two fans in a duct shut at its far end, the second blowing back.
+        // At rest each has raised the pressure beyond it and nowhere else.
+        let dt = 1.0 / (48_000.0 * 6.0);
+        let mut duct = Tract::new(Gas::room(), dt, Voicing::Open, true).expect("mri tract");
+        duct.thrust = vec![0.; duct.areas.len()];
+        duct.thrust[12] = 3.;
+        duct.thrust[30] = -1.;
+        let settle = |duct: &mut Tract| {
+            for _ in 0..144_000 {
+                duct.prepare(dt);
+                duct.accept(0.);
+            }
+        };
+        settle(&mut duct);
+        for i in 0..duct.areas.len() {
+            let expected = [0., 3., 2.][usize::from(i >= 12) + usize::from(i >= 30)];
+            let p = duct.cell_pressure(duct.glottis_edge + i);
+            assert!((p - expected).abs() < 0.003, "cell {i}: {p} Pa");
+        }
+        // Switched off, the air comes to rest again.
+        duct.thrust.clear();
+        settle(&mut duct);
+        for i in 0..duct.cells.len() {
+            assert!(duct.cell_pressure(i).abs() < 0.003);
         }
     }
 }

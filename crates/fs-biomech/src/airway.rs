@@ -24,6 +24,12 @@ pub struct AdultAirway {
     /// Transverse span of the mobile tongue in metres.
     pub tongue_width_m: f64,
     pub corner_width_m: f64,
+    /// Time constant (s) of the chest when the muscles that hold a breath
+    /// let go. Then the narrowest sections (m²) of a throat opened for a
+    /// quick breath and of the vocal folds while air is let out.
+    pub release_s: f64,
+    pub open_throat_m2: f64,
+    pub open_folds_m2: f64,
 }
 
 impl AdultAirway {
@@ -58,6 +64,9 @@ impl AdultAirway {
             tongue_rest_gap_m: scalar("tongue_rest_gap_m")?,
             tongue_width_m: scalar("tongue_width_m")?,
             corner_width_m: scalar("corner_width_m")?,
+            release_s: scalar("release_s")?,
+            open_throat_m2: scalar("open_throat_m2")?,
+            open_folds_m2: scalar("open_folds_m2")?,
         })
     }
 }
@@ -128,6 +137,16 @@ impl Thorax {
         (self.recoil + self.expiratory_effort * support - self.resistance * self.net).max(0.)
     }
 
+    /// How fast (Pa/s) the pressure in the mouth can fall when the muscles
+    /// that breathe out let go of `from_pa`. Fresh abdominal muscles lose
+    /// 7.1 % of their peak pressure in 10 ms at the fastest (SD 0.8, five
+    /// subjects, sharp efforts against a 3 mm orifice; Kyroussis and others,
+    /// Thorax 51, 510, 1996). A share of the peak, not a fixed rate. It does
+    /// not include a brake by the muscles that breathe in.
+    pub fn fastest_fall(from_pa: f64) -> f64 {
+        7.1 * from_pa
+    }
+
     /// Pressure error (Pa) on the next expiratory stroke. The reference
     /// effort is a pressure *in addition* to holding the volume at rest.
     /// The opposing muscle group adapts to elastic and resistive load:
@@ -155,13 +174,32 @@ impl Thorax {
             return 0.;
         }
         let available = ((self.card.capacity - self.left - self.right) / 0.00055).clamp(0., 1.);
-        let s = effort.min(available * 5000.);
+        self.through(effort.min(available * 5000.), area)
+    }
+
+    /// Flow (m³/s) out of a chest that lets go through an opening (m²).
+    /// Above its resting volume it falls back by itself, with the time
+    /// constant `tau` (s) of a passive expiration, in which the muscles
+    /// that held it still give way. A narrow opening lets out only what
+    /// the recoil drives through it. At rest nothing leaves.
+    pub fn relaxation(&self, tau: f64, area: f64) -> f64 {
+        let over = self.left + self.right - self.card.resting;
+        if over <= 0. || area <= 0. {
+            return 0.;
+        }
+        self.through(over / self.card.compliance, area)
+            .min(over / tau)
+    }
+
+    /// Positive root of s = R Q + rho/2 (Q/CdA)^2, for s and area above 0.
+    fn through(&self, s: f64, area: f64) -> f64 {
         let r = self.resistance;
         2. * s / (r + (r * r + 2. * 1.204 * s / (0.65 * area).powi(2)).sqrt())
     }
 
     /// Two compliant compartments with a common pleural pressure, which
     /// cancels in the flow split. Outflow and inspired flow are in m³/s.
+    /// Inspired flow below zero is air let out past the opening of `area`.
     pub fn advance(&mut self, dt: f64, out: f64, incoming: f64, head: f64, area: f64) {
         let a = self.card;
         let [rl, rr] = a.resistance;
@@ -173,7 +211,8 @@ impl Thorax {
         self.right -= dt * (q - ql);
         self.recoil = (l * rr + r * rl) / (rl + rr);
         self.net += dt / 0.010 * (q - self.net);
-        let suction = 0.5 * 1.204 * (incoming / (0.65 * area.max(1e-6))).powi(2);
+        let speed = incoming / (0.65 * area.max(1e-6));
+        let suction = 0.5 * 1.204 * (speed * speed.abs());
         self.muscle = head - suction + self.resistance * self.net - self.recoil;
     }
 }
@@ -663,6 +702,53 @@ mod tests {
         for bad in [0., 1., f64::INFINITY, f64::NAN] {
             assert!(Thorax::from_mep(card, bad).is_none());
         }
+    }
+
+    #[test]
+    fn g2_letting_go_of_a_pressure_gauge() {
+        // A person blows into a gauge and lets go. In the first 10 ms the
+        // needle loses the measured share, 7.1 (0.8) %, however hard they
+        // blew. A fixed 30 kPa/s would lose 2 % of 15 kPa.
+        for peak in [5_000., 10_000., 15_000.] {
+            let lost = 100. * 0.010 * Thorax::fastest_fall(peak) / peak;
+            assert!((lost - 7.1).abs() < 0.8, "{lost} % of {peak} Pa");
+        }
+        assert_eq!(Thorax::fastest_fall(0.), 0.);
+    }
+
+    #[test]
+    fn g1_a_sigh_into_a_spirometer_falls_to_the_resting_volume() {
+        let card = AdultAirway::load().unwrap();
+        let (chest, tau) = (card.chest, card.release_s);
+        let mut lungs = Thorax::new(chest).unwrap();
+        // Through a wide mouthpiece the volume above rest decays with the
+        // measured time constant.
+        let (dt, wide) = (1. / 48_000., 0.001);
+        for _ in 0..(tau / dt) as usize {
+            let out = lungs.relaxation(tau, wide);
+            lungs.advance(dt, 0., -out, 0., wide);
+        }
+        let left = lungs.left + lungs.right - chest.resting;
+        let expected = (chest.initial - chest.resting) * (-1_f64).exp();
+        assert!(
+            (left / expected - 1.).abs() < 2e-5,
+            "{left} m3 of {expected}"
+        );
+        // Breath let out lowers the pressure the muscles still have to hold.
+        assert!(lungs.muscle > -lungs.recoil);
+        // A 3 mm orifice resists more than the muscles. The recoil is then
+        // spent in the two lungs and in the jet, which are counted apart.
+        let narrow = std::f64::consts::PI * 0.0015_f64.powi(2);
+        let out = lungs.relaxation(tau, narrow);
+        assert!(out < 0.2 * lungs.relaxation(tau, wide));
+        let [l, r] = chest.resistance;
+        let spent = out / (1. / l + 1. / r) + 0.602 * (out / (0.65 * narrow)).powi(2);
+        assert!((spent * chest.compliance / left - 1.).abs() < 1e-12);
+        // No breath leaves a closed mouth or a chest at rest.
+        assert_eq!(lungs.relaxation(tau, 0.), 0.);
+        lungs.left = 0.45 * chest.resting;
+        lungs.right = 0.5 * chest.resting;
+        assert_eq!(lungs.relaxation(tau, wide), 0.);
     }
 
     #[test]

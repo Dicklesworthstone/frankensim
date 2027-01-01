@@ -31,11 +31,6 @@ pub(super) struct Neck {
 
 #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
 impl Neck {
-    #[cfg(test)]
-    pub fn excited(&self) -> bool {
-        self.source != 0.
-    }
-
     pub fn open(&self) -> bool {
         self.admittance > 0.
     }
@@ -161,8 +156,11 @@ impl Intake {
 
     // Draw the turbulent pressure once per audio frame, like the main
     // jet. Use the actual substep for the 5 mm neck and its end masses.
+    // The mean flow is positive inward. Outward its jet breaks up in the
+    // open. A `compact` cavity makes the noise right behind the neck. The
+    // sections of a resolved airway make their own (`widening`).
     #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
-    pub fn connect(&mut self, port: &mut Neck, flow: f64, area: f64) {
+    pub fn connect(&mut self, port: &mut Neck, flow: f64, area: f64, compact: bool) {
         let jet = 0.65 * area;
         if area == 0. {
             self.jet.pressure(0., 0.);
@@ -172,8 +170,12 @@ impl Intake {
         let rho = self.air.density;
         let m = rho * (0.005 + 1.7 * (area / (2. * PI)).sqrt()) / area;
         port.inertia = 2. * m / super::DT;
-        port.admittance = 1. / (port.inertia + rho * flow / jet.powi(2));
-        port.source = self.jet.pressure(flow / jet, jet);
+        port.admittance = 1. / (port.inertia + rho * flow.abs() / jet.powi(2));
+        port.source = if compact {
+            self.jet.pressure(flow / jet, jet)
+        } else {
+            0.
+        };
         port.sum = 0.;
     }
 
@@ -239,7 +241,9 @@ mod tests {
         let mut a = Intake::new();
         let mut n = Neck::default();
         let rate = 0.0008;
-        a.connect(&mut n, rate, AREA);
+        a.connect(&mut n, -rate, AREA, true);
+        assert_eq!(n.source, 0.);
+        a.connect(&mut n, rate, AREA, true);
         let r = a.air.density * rate / JET.powi(2);
         let m = n.inertia * crate::DT / 2.;
         let z = 1.2e6;

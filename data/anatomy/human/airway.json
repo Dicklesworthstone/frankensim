@@ -3,7 +3,10 @@
   "sources": {
     "lip": "Initial lower lip modulus 33.7 kPa, 16-subject aspiration study, https://pubmed.ncbi.nlm.nih.gov/25186433/ . Upper lip uses the same proxy.",
     "respiration": "Playing volumes and deliberate pressure changes are motivated by https://www.sciencedirect.com/science/article/pii/S0034568700001110 . These are assumed values for one simulated adult.",
-    "landmarks": "Oral anatomy https://www.ncbi.nlm.nih.gov/books/NBK545271/ and thorax https://www.ncbi.nlm.nih.gov/books/NBK470197/ . Geometry, joint inertia, lever arms, soft tissue thicknesses and activation times are estimates."
+    "landmarks": "Oral anatomy https://www.ncbi.nlm.nih.gov/books/NBK545271/ and thorax https://www.ncbi.nlm.nih.gov/books/NBK470197/ . Geometry, joint inertia, lever arms, soft tissue thicknesses and activation times are estimates.",
+    "release": "Time constant of a passive expiration 0.65 (SD 0.25) s, Ashutosh and Keighley 1978, https://pmc.ncbi.nlm.nih.gov/articles/PMC470972/ (abstract read).",
+    "open_throat": "Airway radius 8.0 mm at the epiglottis during a sharp inspiration, McRobbie and Pritchard 2005, https://doi.org/10.1089/jam.2005.18.325 (abstract read).",
+    "open_folds": "Glottis of men breathing out slowly, 178 (SD 35) mm2, Scheinherr 2015, https://orbi.uliege.be/bitstream/2268/312778/1/Scheinherr2015.pdf ."
   },
   "vital_capacity_m3": 0.005,
   "initial_m3": 0.004,
@@ -18,5 +21,8 @@
   "mandible_lever_m": 0.095,
   "tongue_rest_gap_m": 0.0055,
   "tongue_width_m": 0.020,
-  "corner_width_m": 0.012
+  "corner_width_m": 0.012,
+  "release_s": 0.65,
+  "open_throat_m2": 0.0002,
+  "open_folds_m2": 0.000178
 }

@@ -34,6 +34,8 @@ mod reed;
 mod respiratory;
 mod slot;
 #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+mod widening;
+#[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
 pub use respiratory::Performer;
 #[cfg(all(target_arch = "wasm32", not(feature = "fine-grid")))]
 mod wasm;
@@ -226,6 +228,8 @@ pub struct Voice {
     reed: Reed,
     tract: Airways,
     jet: Option<jet::Jet>,
+    /// Pressure of the jet's turbulence at each place where it acts, Pa.
+    eddies: Vec<f64>,
     receiver: receiver::Spot,
     sources: Option<receiver::Outlets>,
     broadside: Receiver,
@@ -238,6 +242,8 @@ pub struct Voice {
     pads: u32,
     pressure: f64,
     pressure_step: f64,
+    /// Pa, where the fall that is under way began.
+    falls_from: f64,
     target: f64,
     opening: f64,
     target_opening: f64,
@@ -302,7 +308,7 @@ impl Voice {
             geometry.resolve_chamber();
         }
         geometry.set_rise(setup.pads);
-        let column = Column::new(&geometry, CELLS, DT, setup);
+        let mut column = Column::new(&geometry, CELLS, DT, setup);
         let gas = if setup.room_air {
             Gas::room()
         } else {
@@ -310,9 +316,18 @@ impl Voice {
         };
         let reed = Reed::new(&geometry, gas, DT, setup).ok_or(Refusal::Reed)?;
         let tract = Airways::new::<FULL>(gas, DT, setup.voicing, setup.mri_airway);
-        let jet = setup
-            .turbulence
-            .then(|| jet::Jet::new(&geometry, gas.density));
+        // Eddies form where the jet mixes and push on the air there. Where
+        // that pocket is resolved the force belongs to its cells, in equal
+        // independent parts, and the entering stream meets the part it
+        // crosses. Otherwise all of it stands in the slit, whose high
+        // impedance lets little of it out.
+        let pocket = column.pocket();
+        let eddies = vec![0.; pocket.max(1)];
+        let crossing = pocket as f64 * geometry.length / CELLS as f64 / gas.c();
+        let jet = setup.turbulence.then(|| {
+            column.expose(pocket);
+            jet::Jet::new(&geometry, gas.density, eddies.len(), crossing)
+        });
         let receiver = receiver::Spot::at(&geometry, [setup.microphone_m, 0.], setup.directional);
         // MIPCAT reports a stand 45 cm away at bell height. A perpendicular
         // axis is an approximation because the instrument's inclination varies.
@@ -328,11 +343,13 @@ impl Voice {
             stand: None,
             tract,
             jet,
+            eddies,
             pads: 0,
             lifts: [0.0; HOLES],
             pressure: 0.0,
             target: 0.0,
             pressure_step: 0.0,
+            falls_from: 0.0,
             travel: [0.0; HOLES],
             shade: None,
             failed: false,
@@ -397,11 +414,14 @@ impl Voice {
         self.shade = None;
         if self.target != pressure {
             // Interpolate even small breath changes over one audio quantum.
-            // A full 1800 Pa attack takes 20 ms, release takes 60 ms.
+            // A full 1800 Pa attack takes 20 ms, release takes 60 ms (both
+            // assumed). From more than 4.2 kPa the muscles let go faster.
             let rate = if pressure > self.pressure {
+                self.falls_from = 0.0;
                 90_000.0
             } else {
-                30_000.0
+                self.falls_from = self.falls_from.max(self.pressure);
+                fs_biomech::airway::Thorax::fastest_fall(self.falls_from).max(30_000.0)
             };
             self.pressure_step =
                 ((pressure - self.pressure).abs() / (BLOCK * STEPS) as f64).min(rate * DT);
@@ -594,10 +614,18 @@ impl Voice {
         let mut power = [0.; 3];
         let mut mouth = 0.0;
         let (speed, area) = self.reed.jet();
-        let fluctuation = self
-            .jet
-            .as_mut()
-            .map_or(0.0, |jet| jet.pressure(speed, area));
+        if let Some(jet) = &mut self.jet {
+            jet.pressures(speed, area, &mut self.eddies);
+        }
+        let fluctuation = self.eddies.iter().sum::<f64>();
+        for (cell, &push) in self.column.thrust.iter_mut().zip(&self.eddies) {
+            *cell = push;
+        }
+        let in_slit = if self.column.thrust.is_empty() {
+            fluctuation
+        } else {
+            self.column.crossed()
+        };
         for step in 0..STEPS {
             if let Some((drive, frame)) = line {
                 // The measured pressure is already bandwidth limited.
@@ -631,7 +659,7 @@ impl Voice {
                     z + z_up,
                     self.opening,
                     self.tongue,
-                    fluctuation,
+                    in_slit,
                 )?;
                 Some(reed.jet + reed.swept)
             });

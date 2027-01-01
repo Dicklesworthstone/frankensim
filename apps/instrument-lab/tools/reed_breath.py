@@ -29,7 +29,9 @@ much of it as gives the depth that is wanted at that breath. PHRASING says how d
 of a note; where the recording gave no figure it opens through a slur and dies away.
 
 Only the timing and the course of the phrase are read from the recording. Nothing here reads or changes a sound.
-A gesture row is: frames pads pressure_Pa opening_m tongue_N support [hole stroke].
+A gesture row is: frames pads pressure_Pa opening_m tongue_N support [hole stroke] [mouth area_m2 share volume_m3].
+Negative pressure draws breath. `mouth` opens the lips for it. Without pressure the chest then lets go, at that share of its
+passive pace, down to that volume above residual.
 """
 import hashlib
 import json
@@ -128,6 +130,16 @@ LOW_B = 1 << 21  # for C 4 the low B hole stays open; the edition's hand closed 
 EASE, INTO, OUT = 0.5, 0.028, 0.013  # dB, s before the change, s after it
 HAND = 0.0015  # s, spread of a finger's timing
 INHALE = 2200.0  # Pa, a quick full breath: some 4 l/s through both corners of the mouth
+# With SPARE s or more between blowing and blowing, the player gets rid of old air before drawing new. The mouth opens to
+# GAPE (m²). From AFTER s past the note the chest falls back by itself, at the most to STALE of the vital capacity: the upper
+# end of what wind players keep at the end of a phrase (Fuks & Sundberg 1998). It holds for HOLD s, and one half wave of effort
+# fills it again in the time that the score gives a breath. A blind listener liked this better than the quick breath in seven
+# of seven such rests. In shorter ones the quick breath won.
+SPARE, GAPE, AFTER, STALE, HOLD = 1.0, 2.0e-4, 0.08, 0.52, 0.12
+# m³ above residual left at the end of a phrase (3.7 to 3.9 litres before these rests in the take without this rule), and s
+# that the chest loses in setting off and coming to rest.
+REMAINING, SETS = 0.0038, 0.05
+LUNGS = json.loads((Path(__file__).resolve().parents[3] / "data/anatomy/human/airway.json").read_text())
 UNSTEADY = 0.010
 TRILL = 4800.0  # Pa, the least breath through an E–F trill or turn: with less the F does not speak on the lips of the E
 CARRY = 4600.0  # Pa, the least breath under a slur down to A 4 or lower; at 4000 the reed went out, at 5600 low ones came out 1 to 1.5 dB louder
@@ -140,6 +152,26 @@ def bell(sigma, half):
 
 def smooth(x, k):
     return np.convolve(np.pad(x, len(k) // 2, "edge"), k, "valid")
+
+
+def deep_breath(out, into):
+    """A breath with `out` steps to let go in and `into` steps to draw in: the share of the chest's passive pace and the volume
+    (m³) where it holds, so that it gets there in time, then the effort (Pa) and the opening of the mouth (m²) step by step.
+    The effort is what fills the lungs again, by the law of `Thorax::inspiration`."""
+    rest, tau, time = LUNGS["resting_m3"], LUNGS["release_s"], out * HOP / FS - SETS
+    above = REMAINING - rest
+    floor = max(STALE * LUNGS["vital_capacity_m3"], rest + above * np.exp(-time / tau))
+    share = min(tau / time * np.log(above / (floor - rest)), 1.0)
+    wave = np.sin(np.pi * (np.arange(into) + 0.5) / into)
+    mouth = GAPE * np.where(np.arange(into) < into / 2, 1.0, np.minimum(3 * wave, 1.0))
+    left, right = LUNGS["left_resistance_Pa_s_m3"], LUNGS["right_resistance_Pa_s_m3"]
+    r = left * right / (left + right)
+    low, high = 0.0, 5000.0
+    for _ in range(30):
+        p = (low + high) / 2 * wave
+        drawn = (2 * p / (r + np.sqrt(r * r + 2 * 1.204 * p / (0.65 * mouth) ** 2))).sum() * HOP / FS
+        low, high = (low, (low + high) / 2) if drawn > LUNGS["initial_m3"] - floor else ((low + high) / 2, high)
+    return share, floor, high * wave, mouth
 
 
 def recorded_clock(notes, starts):
@@ -790,11 +822,24 @@ def play(study, embouchure, phrasing, out):
         firm[k] = np.clip(firm[k] + firmer, 0, 2.5)
 
     # In: open quickly, pull hard, stop before the tongue seats.
-    draw = np.zeros(steps)
+    draw, mouth = np.zeros(steps), [""] * steps
     e = np.flatnonzero(np.diff(np.r_[0, (written < 0).astype(int), 0]))
     for a, b in zip(e[::2], e[1::2]):
         k = np.arange(b - a)
         draw[a:b] = np.maximum(INHALE * np.clip(np.minimum(k + 1, b - a - k) * HOP / FS / 0.035, 0, 1), 1.0)
+        blown = np.flatnonzero(blow)
+        silent = np.min(blown[blown >= b], initial=steps) - np.max(blown[blown < a], initial=-1) - 1
+        goes = int(np.ceil((on[note[a]] + dur[note[a]] + AFTER * FS) / HOP))
+        out_steps = a - int(HOLD * FS / HOP) - goes
+        if silent * HOP < SPARE * FS or out_steps * HOP < 0.2 * FS:
+            continue
+        # A long rest: old air first, with the lips apart until the new breath is in.
+        share, floor, effort, apart = deep_breath(out_steps, b - a)
+        draw[a:b] = np.maximum(effort, 1.0)
+        for j in range(goes, a):
+            mouth[j] = f" mouth {GAPE * min((j - goes + 1) * HOP / FS / 0.06, 1):.7f} {share:.3f} {floor:.6f}"
+        for j in range(a, b):
+            mouth[j] = f" mouth {apart[j - a]:.7f} 0 0"
 
     # A finger slurring down to E 4 covers its hole whole and then rolls back to the share that keeps the note in tune.
     # Landing on that share, it left the octave on top for 90 ms after F 4.
@@ -829,7 +874,7 @@ def play(study, embouchure, phrasing, out):
         if vent and j >= 0 and int(vent[0]) == hole and t < falls[j] + ROLL[-1] * FS:
             back = np.searchsorted(ROLL, (t - falls[j]) / FS + 1e-9, "right") / len(ROLL)
             vent = (vent[0], f"{1 + (float(vent[1]) - 1) * back:.2f}") if back else ()
-        state = " ".join([pads, f"{p:.0f}", f"{min(max(gap, 1e-4), 6.3e-4):.7f}", force, f"{firm[k]:.3f}", *vent])
+        state = " ".join([pads, f"{p:.0f}", f"{min(max(gap, 1e-4), 6.3e-4):.7f}", force, f"{firm[k]:.3f}", *vent]) + mouth[k]
         if state == last:
             continue
         if last:

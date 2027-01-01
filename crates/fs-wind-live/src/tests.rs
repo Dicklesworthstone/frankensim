@@ -971,6 +971,34 @@ fn cancellation_silence_and_invalid_gestures() {
 }
 
 #[test]
+fn g2_breath_let_go_from_high_pressure_falls_by_its_share() {
+    // The tongue seals the reed, so only the muscles set the pressure.
+    let fall = |from: f64, to: f64, ms: usize| {
+        let mut v = Voice::new(Setup::default()).unwrap();
+        let tongue = v.geometry.tongue_force;
+        v.gesture(0, from, 0.0004, tongue).unwrap();
+        for _ in 0..SAMPLE_RATE / 5 {
+            v.sample().unwrap();
+        }
+        assert_eq!(v.pressure, from);
+        for frame in 0..48 * ms {
+            // The player's plan comes in rows of 5 ms and falls faster.
+            if frame % 240 == 0 {
+                v.gesture(0, to * (1. - 1e-6 * frame as f64), 0.0004, tongue)
+                    .unwrap();
+            }
+            v.sample().unwrap();
+        }
+        (from - v.pressure) / from
+    };
+    // Measured on people: 7.1 (0.8) % of the peak in 10 ms.
+    assert!((fall(4_800., 1_000., 10) - 0.071).abs() < 1e-6);
+    assert!((fall(4_800., 1_000., 40) - 0.284).abs() < 1e-6);
+    // Below 4.2 kPa the older assumption is the faster one, and stands.
+    assert!((fall(1_800., 100., 30) - 0.5).abs() < 1e-6);
+}
+
+#[test]
 fn moving_the_microphone_does_not_change_the_instrument() {
     // G3/G5. No per-distance gain matching. The all-closed bell is the only
     // source, so doubling distance should halve the amplitude.
@@ -1039,4 +1067,137 @@ fn moving_the_microphone_does_not_change_the_instrument() {
         "{high} Hz: {}",
         directivity(high)
     );
+}
+
+// G2. A force on the air of a duct with a blind end, as a fan exerts it,
+// sends out sin(kx) of a wave from the place x, a volume source cos(kx).
+// Whatever the far end opens into cancels between two places. Damped
+// complex frequencies s = sigma + i omega make them sinh and cosh of sx/c.
+// These leave out the wall losses, at most 0.2 % of the wavenumber here.
+#[test]
+fn g2_a_force_on_the_air_of_a_blind_duct() {
+    let mut duct = profile::ORIGINAL.lower(false);
+    let length = duct.length;
+    duct.ports = 0;
+    duct.pieces = vec![profile::Frustum {
+        x0: 0.,
+        x1: length,
+        r0: 0.05,
+        r1: 0.05,
+    }];
+    let setup = Setup {
+        room_air: true,
+        ..Setup::default()
+    };
+    let places = [CELLS / 19, CELLS / 4];
+    let ring = |cell: usize| {
+        let mut air = Column::new(&duct, CELLS, DT, setup);
+        air.expose(cell + 1);
+        air.thrust[cell] = 1.;
+        (0..SAMPLE_RATE * STEPS / 10)
+            .map(|_| {
+                air.step(&[0.; HOLES], |_, _| Some(0.)).unwrap();
+                air.thrust[cell] = 0.;
+                air.bell_flow
+            })
+            .collect::<Vec<_>>()
+    };
+    let heard = places.map(ring);
+    let c = Gas::room().c();
+    let sigma = 300.;
+    for hz in [200., 700., 1500.] {
+        let omega = TAU * hz;
+        let answer = |y: &[f64]| {
+            y.iter().enumerate().fold([0.; 2], |[re, im], (i, v)| {
+                let t = i as f64 * DT;
+                let a = v * (-sigma * t).exp();
+                [re + a * (omega * t).cos(), im - a * (omega * t).sin()]
+            })
+        };
+        let [near, far] = [answer(&heard[0]), answer(&heard[1])];
+        let times = |[a, b]: [f64; 2], [x, y]: [f64; 2]| [a * x - b * y, a * y + b * x];
+        // Relative distance of near / far from f(near) / f(far).
+        let miss = |f: fn(f64, f64) -> [f64; 2]| {
+            let at = places.map(|i| {
+                let t = (i as f64 + 0.5) * length / CELLS as f64 / c;
+                f(sigma * t, omega * t)
+            });
+            let (l, r) = (times(near, at[1]), times(far, at[0]));
+            (l[0] - r[0]).hypot(l[1] - r[1]) / r[0].hypot(r[1])
+        };
+        let force = miss(|a, b| [a.sinh() * b.cos(), a.cosh() * b.sin()]);
+        let volume = miss(|a, b| [a.cosh() * b.cos(), a.sinh() * b.sin()]);
+        assert!(force < 0.01 && volume > 0.5, "{hz} Hz: {force} {volume}");
+    }
+}
+
+// G3/G5. Below the threshold of oscillation only the breath's turbulence
+// sounds. At 6.3 to 7.9 kHz a plane-wave model of the same column, written
+// separately in the frequency domain, puts a force in the pocket 21 to 28 dB
+// above the same fluctuation in the slit, whose impedance hides it there.
+// A slow push drives the stream as well from the pocket as from the slit: the
+// part of the stream that crosses it directly, the 0.44 that has joined
+// before it through the suction left behind. That suction also closes the
+// reed. By the steady flows the free reed passes 0.81 of the change that a
+// fixed opening would at 300 Pa and 0.28 at 900 Pa, so that 0.84 and 0.47 of
+// the power remain. Without the direct part it would be 0.13 and 0.02.
+#[test]
+fn g3_mixing_turbulence_leaves_the_pocket() {
+    let setup = Setup {
+        tapered_chamber: true,
+        ..Setup::default()
+    };
+    let hiss = |breath: f64, in_slit: bool| {
+        let mut voice = Voice::new(setup).unwrap();
+        assert_eq!(voice.column.thrust.len(), voice.eddies.len());
+        assert!(voice.eddies.len() > 1);
+        if in_slit {
+            voice.column.expose(0);
+        }
+        voice
+            .gesture(fingering(20).unwrap(), breath, 4e-4, 0.)
+            .unwrap();
+        (0..SAMPLE_RATE)
+            .map(|_| voice.sample().unwrap().microphone)
+            .skip(SAMPLE_RATE / 2)
+            .collect::<Vec<_>>()
+    };
+    let power = |y: &[f64], lo: usize, hi: usize| {
+        (lo..hi)
+            .step_by(6)
+            .map(|hz| amplitude(y, hz as f64).powi(2))
+            .sum::<f64>()
+    };
+    for (breath, expected) in [(300., 0.7..1.1), (900., 0.4..0.65)] {
+        let [slit, pocket] = [true, false].map(|in_slit| hiss(breath, in_slit));
+        let gain = |lo, hi| power(&pocket, lo, hi) / power(&slit, lo, hi);
+        let (low, high) = (gain(300, 800), gain(6300, 7900));
+        assert!(expected.contains(&low), "{breath} Pa: low {low}");
+        assert!((40.0..4000.0).contains(&high), "{breath} Pa: high {high}");
+    }
+    // Far apart, the places share one law and one strength but not their
+    // eddies, and the first has the stream of a single place. Close together
+    // they are that single place.
+    let mut idle = Voice::new(setup).unwrap();
+    let mut jets = [(1, 0.), (2, 1.), (2, 0.)]
+        .map(|(places, crossing)| jet::Jet::new(&idle.geometry, 1.2, places, crossing));
+    let mut sums = [0.; 3];
+    for _ in 0..SAMPLE_RATE {
+        let (mut whole, mut out, mut near) = ([0.; 1], [0.; 2], [0.; 2]);
+        jets[0].pressures(50., 5e-6, &mut whole);
+        jets[1].pressures(50., 5e-6, &mut out);
+        jets[2].pressures(50., 5e-6, &mut near);
+        assert_eq!(near, [0., whole[0]]);
+        assert!((out[0] * 2f64.sqrt() - whole[0]).abs() < 1e-9);
+        sums[0] += out[0] * out[0];
+        sums[1] += out[1] * out[1];
+        sums[2] += out[0] * out[1];
+    }
+    assert!((sums[0] / sums[1] - 1.).abs() < 0.1, "{sums:?}");
+    assert!(sums[2].abs() < 0.05 * sums[0], "{sums:?}");
+    // No breath, no force.
+    for _ in 0..64 {
+        assert_eq!(idle.sample().unwrap().microphone, 0.);
+    }
+    assert!(idle.column.thrust.iter().all(|&p| p == 0.));
 }

@@ -3,6 +3,8 @@
 //! respiratory resistance trainer or pressure-operated speaking aid can
 //! use the same recoil, contact and swept volume coupling.
 use super::{Drive, Refusal, SAMPLE_RATE, STEPS, Sample, Voice};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{Voicing, widening::Stream};
 use fs_biomech::{
     airway::{AdultAirway, Thorax, buccal},
     pinch::Pinch,
@@ -35,6 +37,12 @@ pub(super) struct Boundary {
     inhalation_area: f64,
     suction: f64,
     corners: f64,
+    /// Share of the chest's own fall that is let go, and the volume (m³)
+    /// at which it is held again.
+    #[cfg(not(target_arch = "wasm32"))]
+    ease: [f64; 2],
+    #[cfg(not(target_arch = "wasm32"))]
+    release_s: f64,
     aperture: f64,
     inward: f64,
     reserve: f64,
@@ -80,6 +88,10 @@ impl Boundary {
             inhalation_area: 2. * adult.corner_width_m * 0.003,
             suction: 800.,
             corners: 1.,
+            #[cfg(not(target_arch = "wasm32"))]
+            ease: [0.; 2],
+            #[cfg(not(target_arch = "wasm32"))]
+            release_s: adult.release_s,
             aperture: 0.,
             inward: 0.,
             touch: 0.,
@@ -167,8 +179,23 @@ impl Boundary {
         #[cfg(not(target_arch = "wasm32"))]
         if self.inlet.is_some() {
             // The signed-effort player can anticipate the end of a draw.
-            // Assume one full air stroke in the 45 ms opening gesture.
-            let rate = l.inspiration(1500., self.inhalation_area) / 0.045;
+            // Assume one full air stroke in the 45 ms opening gesture,
+            // through the corners or through a mouth opened wider.
+            let rate = l.inspiration(1500., area.max(self.inhalation_area)) / 0.045;
+            let [share, floor] = self.ease;
+            if self.suction == 0. && share > 0. {
+                // The chest wall lets go and takes hold again more gently
+                // than it draws, with a sixth of that acceleration (assumed).
+                let q = share * l.relaxation(self.release_s, area);
+                let above = l.left + l.right - floor;
+                let out = fs_biomech::airway::bounded_draw(q, -self.inward, above, rate / 6., dt);
+                return if out > 0. { -out } else { 0. };
+            }
+            // What still flows out is stopped first, as fast as a draw starts.
+            let still = self.inward + rate * dt;
+            if area > 0. && still < 0. {
+                return still;
+            }
             return fs_biomech::airway::bounded_draw(q, self.inward, missing, rate, dt);
         }
         q.min(missing.max(0.) / dt)
@@ -369,6 +396,73 @@ pub struct Performer {
     hands: super::keybank::KeyBank<9>,
     airway: Boundary,
     intake: super::intake::Intake,
+    passage: Option<Passage>,
+}
+
+/// The throat and mouth as a breath passes through them. The folds and the
+/// entrance of the larynx stand open for it, whatever they do while playing.
+/// Only the stream sees that: the air of the tract keeps the shape the
+/// player holds (opening it moves the breath's third octaves by up to 3 dB
+/// and the whole by 0.5 dB, in an independent model of this airway).
+#[cfg(not(target_arch = "wasm32"))]
+struct Passage {
+    shape: Voicing,
+    inward: Stream,
+    outward: Stream,
+    folds: f64,
+    /// The pushes of a stream inward, from the lips on.
+    turned: Vec<f64>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Passage {
+    /// None for a player without a resolved airway.
+    fn new(v: &Voice) -> Option<Self> {
+        let adult = AdultAirway::load()?;
+        let airway = v.airway();
+        let mut areas: Vec<_> = airway.oral().map(|(area, _)| area).collect();
+        let dx = airway.length_m / areas.len() as f64;
+        // The epiglottis and the folds lie in the first 20 mm.
+        for (i, area) in areas.iter_mut().enumerate() {
+            if i as f64 * dx < 0.020 {
+                *area = area.max(adult.open_throat_m2);
+            }
+        }
+        if areas.is_empty() {
+            return None;
+        }
+        // Warm and moist, like the air the player blows.
+        let density = v.geometry.medium(0.).density;
+        let outward = Stream::new(&areas, dx, 0x6f7574, density);
+        areas.reverse();
+        Some(Self {
+            shape: airway.shape,
+            inward: Stream::new(&areas, dx, 0x696e, density),
+            outward,
+            folds: adult.open_folds_m2,
+            turned: areas,
+        })
+    }
+
+    /// Set the push on the air of each section for a mean flow (m³/s,
+    /// inward) through a mouth of this area (m²).
+    fn drive(&mut self, v: &mut Voice, flow: f64, mouth: f64) {
+        let Some(thrust) = v.tract.thrust() else {
+            return;
+        };
+        if flow == 0. {
+            thrust.clear();
+        } else if flow < 0. {
+            thrust.resize(self.turned.len(), 0.);
+            self.outward.pushes(-flow, self.folds, thrust);
+        } else {
+            // The stream meets the sections from the lips on. It leaves
+            // the edge of the lips contracted, as in the neck there.
+            self.inward.pushes(flow, 0.65 * mouth, &mut self.turned);
+            thrust.clear();
+            thrust.extend(self.turned.iter().rev());
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -403,6 +497,7 @@ impl Performer {
             hands: super::keybank::KeyBank::new(v, keys),
             airway: Boundary::new(v, grip)?,
             intake: super::intake::Intake::new(),
+            passage: Passage::new(v),
         })
     }
 
@@ -425,13 +520,32 @@ impl Performer {
         self.hands.raise(clearance_m);
     }
 
-    /// Net inspiratory effort (Pa) and fraction of the available lip
-    /// opening. Neither takes effect until the outward head is zero.
+    /// Let go of the air above `floor_m3` (over the residual volume): the
+    /// chest falls back by itself through the opening that `inhale` sets,
+    /// with a `share` of its passive pace. Zero holds the breath. Acts when
+    /// both the outward head and the inspiratory effort are zero.
+    pub fn release(&mut self, share: f64, floor_m3: f64) -> Result<(), Refusal> {
+        if !(0.0..=1.).contains(&share) || !(0.0..=self.airway.reserve).contains(&floor_m3) {
+            return Err(Refusal::Pressure);
+        }
+        self.airway.ease = [share, floor_m3];
+        Ok(())
+    }
+
+    /// Area (m²) of the two corners of the mouth opened by 3 mm.
+    pub fn corner_area(&self) -> f64 {
+        self.airway.inhalation_area
+    }
+
+    /// Net inspiratory effort (Pa) and opening of the lips, as a multiple of
+    /// the two 3 mm corners of a quick breath. Five of them, 3.6 cm², is
+    /// near the opening of a cough. Neither takes effect until the outward
+    /// head is zero.
     pub fn inhale(&mut self, suction: f64, corners: f64) -> Result<(), Refusal> {
         if !(0.0..=5000.).contains(&suction) {
             return Err(Refusal::Pressure);
         }
-        if !(0.0..=1.).contains(&corners) {
+        if !(0.0..=5.).contains(&corners) {
             return Err(Refusal::Opening);
         }
         self.airway.suction = suction;
@@ -455,8 +569,19 @@ impl Performer {
             b.draw(DT, v.target == 0. && v.pressure == 0.);
         }
         if let Some(port) = &mut b.inlet {
+            let area = b.aperture * b.inhalation_area;
+            if self
+                .passage
+                .as_ref()
+                .is_some_and(|p| p.shape != v.airway().shape)
+            {
+                self.passage = Passage::new(v);
+            }
             self.intake
-                .connect(port, b.inward, b.aperture * b.inhalation_area);
+                .connect(port, b.inward, area, self.passage.is_none());
+            if let Some(passage) = &mut self.passage {
+                passage.drive(v, b.inward, area);
+            }
         }
         let sample = b.couple::<true>(v, None, observe)?;
         // Use the actual air returned to the reservoir, including the
@@ -468,7 +593,8 @@ impl Performer {
         Ok(sample)
     }
 
-    /// Mean inward flow (m³/s) and height of each open corner (m).
+    /// Mean flow through the lips (m³/s, inward) and height of each open
+    /// corner (m).
     pub fn corners(&self) -> [f64; 2] {
         [self.airway.inward, 0.003 * self.airway.aperture]
     }
@@ -607,7 +733,7 @@ fn inspiration_requires_an_open_path_and_a_pressure_drop() {
     for (pressure, lift) in [(0., 1.), (1500., 0.), (1500., 0.5), (0., 0.)] {
         p.inhale(pressure, lift).unwrap();
         assert!(p.inhale(f64::NAN, 1.).is_err());
-        assert!(p.inhale(800., 2.).is_err());
+        assert!(p.inhale(800., 5.5).is_err());
         let mut radiated = false;
         let mut excited = false;
         for _ in 0..480 {
@@ -620,11 +746,11 @@ fn inspiration_requires_an_open_path_and_a_pressure_drop() {
             assert_eq!(flow > 0., pressure * lift > 0.);
             returned += flow * DT;
             radiated |= p.corner_source() != 0.;
-            excited |= p.airway.inlet.as_ref().unwrap().excited();
+            excited |= v.tract.thrust().unwrap().iter().any(|&push| push != 0.);
         }
         // An open port now also transmits the swept flow of the valve
         // settling on its grip, even with zero mean draw. Only positive
-        // suction through an open port supplies turbulent pressure.
+        // suction through an open port drives eddies in the throat.
         assert_eq!(excited, pressure * lift > 0.);
         assert_eq!(radiated, lift > 0.);
     }
@@ -633,6 +759,70 @@ fn inspiration_requires_an_open_path_and_a_pressure_drop() {
     assert_ne!(through_valve, 0.);
     let change = p.airway.lungs.left + p.airway.lungs.right - initial;
     assert!((change + through_valve - returned).abs() < 1e-12);
+}
+
+// G1/G3. A sigh and a deep breath through the same open lips. The chest's
+// recoil alone empties it to the volume asked for, the draw fills it again,
+// and every cubic metre passes the lips or the folds.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn old_air_leaves_before_a_deep_breath() {
+    use super::{Setup, profile};
+    let mut v = Voice::build::<false>(Setup {
+        description: profile::CONSERVATOIRE_SOAKED,
+        voicing: profile::CONSERVATOIRE_TRACT,
+        tapered_reed: false,
+        separated_jet: true,
+        ..Setup::default()
+    })
+    .unwrap();
+    let mut p = Performer::conservatoire(&v).unwrap();
+    assert!(p.posture(0.00095, Some(0.985), Some(0.020)));
+    assert!(p.release(1.1, 0.003).is_err());
+    assert!(p.release(1., 0.0041).is_err());
+    let volume = |p: &Performer| p.airway.lungs.left + p.airway.lungs.right;
+    let full = volume(&p);
+    let floor = full - 0.0003;
+    let mut folds = 0.;
+    let mut lips = 0.;
+    // Held with the lips apart, let go, held again, drawn in. A chest that
+    // is let go against closed lips keeps its air.
+    for (suction, corners, share, frames) in [
+        (0., 2.8, 0., 480),
+        (0., 0., 1., 480),
+        (0., 2.8, 1., 14_400),
+        (1500., 2.8, 1., 9_600),
+    ] {
+        p.release(share, floor).unwrap();
+        p.inhale(suction, corners).unwrap();
+        let way = if suction > 0. { 1. } else { -share * corners };
+        let mut peak = 0_f64;
+        let mut heard = 0_f64;
+        for _ in 0..frames {
+            p.sample(&mut v, |voice, _, _| {
+                folds += super::DT * voice.airway().glottis_flow_m3_s;
+            })
+            .unwrap();
+            let [flow, _] = p.corners();
+            assert!(flow == 0. || flow * way > 0.);
+            lips += DT * flow;
+            peak = peak.max(flow.abs());
+            let thrust = v.tract.thrust().unwrap();
+            assert_eq!(thrust.is_empty(), flow == 0.);
+            if flow != 0. {
+                heard = heard.max(p.corner_source().abs());
+            }
+        }
+        assert_eq!(peak > 0., way != 0.);
+        assert_eq!(heard > 0., way != 0.);
+        // No faster than the passive chest. The end is met, not passed.
+        if way < 0. {
+            assert!(peak < (full - 0.0014) / 0.65);
+            assert!((volume(&p) - floor).abs() < 2e-7);
+        }
+    }
+    assert!((volume(&p) - full).abs() < 2e-7);
+    assert!((volume(&p) - full - lips + folds).abs() < 1e-12);
 }
 
 // G1/G3. A respiratory trainer held on a fixed bite plate. Start with

@@ -193,6 +193,19 @@ as available effort. In both cases recoil and resistive pressure loss
 follow the current volumes and flow. G1 checks the sealed pressure before
 and after a known displacement. This does not predict individual endurance.
 
+`Thorax::fastest_fall` bounds how fast mouth pressure can drop when the
+muscles that breathe out let go: 7.1 % of the pressure it falls from in
+10 ms (SD 0.8, five subjects, Kyroussis and others, Thorax 51, 510, 1996).
+It is the steepest slope of a full release, not the whole curve, and leaves
+out a brake by the muscles that breathe in.
+
+`Thorax::relaxation` is the flow out of a chest that lets go: the volume
+above rest over the measured time constant of a passive expiration, or
+what the recoil drives through the two lungs and the opening if that is
+less. It is zero at rest and behind a closed mouth. G1 follows a sigh into
+a spirometer for one time constant and balances the recoil against a 3 mm
+orifice. `advance` takes a negative inward flow for such a breath.
+
 `Lip` closes against a moving surface. `OralSeal` couples two such masses
 to the jaw and a tongue blade. G0 checks no tensile contact, occlusion
 and release. Use seconds, metres, m³/s and Pa, finite signed effort from

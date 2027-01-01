@@ -4,6 +4,9 @@
 //! is no pitch or note input. Carry every state across gesture boundaries.
 //! With --player --intake only, negative Pa request a breath at the
 //! corners of the mouth. The drive at the valve never runs backwards.
+//! There a row may end in "mouth AREA SHARE VOLUME", for a breath through
+//! lips open by AREA (m²). With 0 Pa the chest then lets go, at SHARE
+//! (0..1) of its passive pace, down to VOLUME (m³ above residual).
 //! Optional --posture sets tongue clearance (mm), cheek effort (0..1 or
 //! fixed) and respiratory response (ms, or distal to spend air at the reed).
 //! With --raise a finger that has nothing to press is carried clear of its
@@ -23,6 +26,16 @@ fn write_row(out: &mut impl Write, row: &[f64]) -> io::Result<()> {
         out.write_all(&v.to_le_bytes())?;
     }
     Ok(())
+}
+
+/// A row without its open mouth, and that: area (m²), share, volume (m³).
+fn open_mouth(row: &str) -> Option<(&str, Option<[f64; 3]>)> {
+    let Some((row, breath)) = row.split_once("mouth") else {
+        return Some((row, None));
+    };
+    let mut at = breath.split_whitespace().map(|v| v.parse::<f64>().ok());
+    let mouth = [at.next()??, at.next()??, at.next()??];
+    at.next().is_none().then_some((row, Some(mouth)))
 }
 
 /// Clearance (m) of each finger in every row, given the frames of the row
@@ -210,7 +223,7 @@ fn main() -> io::Result<()> {
         let rows: Option<Vec<_>> = score
             .iter()
             .map(|line| {
-                let mut at = line.split_whitespace();
+                let mut at = open_mouth(line)?.0.split_whitespace();
                 let (count, pads) = (at.next()?.parse().ok()?, at.next()?.parse().ok()?);
                 let shade = match at.nth(4) {
                     Some(hole) => Some((hole.parse().ok()?, at.next()?.parse().ok()?)),
@@ -224,8 +237,9 @@ fn main() -> io::Result<()> {
         Vec::new()
     };
     for (row, line) in score.iter().enumerate() {
-        let mut values = line.split_whitespace();
         let invalid = || io::Error::other(format!("invalid gesture at frame {frame}"));
+        let (line, mouth) = open_mouth(line).ok_or_else(invalid)?;
+        let mut values = line.split_whitespace();
         let count: usize = values
             .next()
             .and_then(|v| v.parse().ok())
@@ -262,6 +276,7 @@ fn main() -> io::Result<()> {
             || count > SAMPLE_RATE * 10
             || frame + count > SAMPLE_RATE * 900
             || values.next().is_some()
+            || (mouth.is_some() && !(corners && pressure <= 0.))
         {
             return Err(invalid());
         }
@@ -269,9 +284,13 @@ fn main() -> io::Result<()> {
         let pressure = if corners {
             // Part the lips while starting to draw breath. The corners
             // reach their full stroke halfway to the quick breath effort.
+            // A row that states the opening parts the lips that far.
             let suction = if pressure < 0. { -pressure } else { 0. };
             let (body, _) = player.as_mut().unwrap();
-            body.inhale(suction, (suction / 750.).min(1.))
+            let [area, share, volume] =
+                mouth.unwrap_or([body.corner_area() * (suction / 750.).min(1.), 0., 0.]);
+            body.inhale(suction, area / body.corner_area())
+                .and_then(|_| body.release(share, volume))
                 .map_err(|_| invalid())?;
             if pressure < 0. { 0. } else { pressure }
         } else {
