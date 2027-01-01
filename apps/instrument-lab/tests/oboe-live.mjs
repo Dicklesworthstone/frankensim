@@ -722,6 +722,35 @@ try {
     assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (to - 9)) < 60,
       `MIDI ${from + 60} slurred to ${to + 60} at breath ${breath} sounded at ${hz} Hz`);
   }
+  // G3. After these slurs the long tube stood an octave up, or hollow, for 200 to 500 ms. 150 ms in, partials 1 and 3
+  // now stand over the second as they do in the held note.
+  for (const [from, to, breath] of [[19, 5, 0.7], [11, 3, 0.55], [2, 6, 0.7]]) {
+    const play = (...notes) => {
+      const p = instrument(api), sound = new Float32Array(300 * 128);
+      p.play({ breath, vibrato: 0, articulation: "slur" });
+      for (const [key, blocks] of notes) {
+        p.play({ key });
+        for (let i = 0; i < blocks; i++) sound.set(p.next().subarray(0, 128), i * 128);
+      }
+      return sound;
+    };
+    const held = play([to, 300]), hz = frequency(held.subarray(held.length - 4096), { liveMic: true });
+    const odd = (sound, at) => {
+      const [first, second, third] = [1, 2, 3].map((k) => {
+        let a = 0, b = 0;
+        for (let i = 0; i < 2048; i++) {
+          const x = sound[at + i] * (1 - Math.cos(2 * Math.PI * i / 2048)), turn = 2 * Math.PI * k * hz * i / 48000;
+          a += x * Math.cos(turn);
+          b += x * Math.sin(turn);
+        }
+        return a * a + b * b;
+      });
+      return 10 * Math.log10((first + third) / second);
+    };
+    const settled = odd(held, held.length - 2048), early = odd(play([from, 244], [to, 73]), 150 * 48);
+    assert(early > settled - 7, `MIDI ${from + 60} to ${to + 60} at breath ${breath}: partials 1 and 3 stand ${
+      early.toFixed(1)} dB over the second after 150 ms, ${settled.toFixed(1)} dB held`);
+  }
   // G3. A key let go ends the note on the breath: 10 dB down after 80 to 190 ms, silent soon after, and in tune on the way.
   // It used to stop within 30 ms. A louder note takes longer. In the detached style the tongue still stops it at once.
   for (const key of [2, 7, 12, 19]) {

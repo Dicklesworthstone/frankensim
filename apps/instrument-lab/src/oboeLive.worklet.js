@@ -143,6 +143,14 @@ const FALL = [[-0.05, 0.15, 90], [0.1, 0.2, 60], [0.2, 0.35, 90], [0.3, 0.4, 90]
 // alone. Slurred to from C 5 and higher it takes the row it had, on which it leaves the octave sooner.
 const F_FROM_ABOVE = [7634944, 7280, [6600, 6900, 7800, 8800, 9800], [348, 359.6, 400.2, 446.6, 496.5], [0, 0, 0, 0, 0]];
 
+// Three slurs after which the long tube stood an octave up, or hollow, for 200 to 500 ms: to E flat 4 from G 4 to B 4, to F 4
+// from D 5 and higher, and up to F sharp 4. Over these control blocks the player adds a share of slit and of breath, and lips,
+// and takes them back. Rehearsed from 4 to 12 keys at 2 to 5 breaths, in 16 to 70 ways each, and kept because they also won
+// at four other breaths after a longer note. Chosen on this model alone. Not cured: F 4 starts flat there (every start in tune
+// stood 5 to 8 dB over the held note), and low C starts hollow now and then (the best way found made about as many as it cured).
+const arrival = (key, from) => key === 3 && from >= LONG && from < 12 ? [0, 0.15, 0, 18]
+  : key === 5 && from >= 14 ? [-0.3, -0.2, -0.1, 12]
+  : key === 6 && from < 6 ? [-0.1, 0, 0.15, 25] : null;
 // How a player ends a note that the tongue does not stop: the breath runs out, by this share of what it was, ms after the
 // key is let go. Mouth pressure of an expert clarinettist at the end of a normal note, read from Fig. 4b of Almeida, Li, Smith
 // and Wolfe, ISMRA 2016, paper 86, as far as that reed sounds; from there it goes on straight to nothing, by choice. Here too
@@ -490,6 +498,13 @@ export function instrument(api) {
       const w = 1 - ease((beat - 20) / 12);
       lip = Math.max(0, lip - 0.15 * w);
       p *= 1 - 0.12 * w;
+    }
+    const arrives = held && slur && from >= 0 && arrival(key, from);
+    if (arrives) {
+      const [slit, push, lips, blocks] = arrives, w = 1 - ease(beat / blocks);
+      opening *= 1 + slit * w;
+      p = Math.min(11900, p * (1 + push * w));
+      lip = Math.max(0, lip + lips * w);
     }
     const stopping = decay - tail, stop = stroke === "detached" || stroke === "portato";
     if (held) [slit, grip] = [opening, lip];
