@@ -1112,9 +1112,12 @@ As of 2026-12-18 (replace the dated facts when they change):
   registration that landed as aa55d29649). It type-checks every target; it
   does not link or run them. Still compile and test the crates you touch.
 - Known red on main (2027-01-01): seven viscoelastic and fatigue tests of
-  `fs-solid` (bead `frankensim-q1lrg`) and the reference-row test of an
-  enthalpy body in `fs-system` (`frankensim-0j00g`). This list is not complete:
-  before chasing a failure, check whether it is already on `HEAD`.
+  `fs-solid` (bead `frankensim-q1lrg`), three tests of `fs-system`'s
+  `lowering_registry` (two `heated_block` ones and
+  `pressure_indexed_contact_curve_lowers_at_declared_clamping_pressure`; the
+  repair is not committed yet, `frankensim-rc-1109-root-3gc12.29.102`) and
+  `precond_golden_hash` in `fs-sparse`. This list is not complete: before
+  chasing a failure, check whether it is already on `HEAD`.
 - `suite-receipt.json` is from 2026-08-01 and is not green. No retained
   receipt describes the current tree. Do not cite it as current evidence.
 - `README.md` was revised through 2026-12-18. Its count badges and capability
