@@ -53,7 +53,7 @@ export async function render(root, r) {
     h('div', null,
       h('p.eyebrow', null, 'FrankenSim · instrument tests'),
       h('h1', null, 'Instruments computed from ', h('em', null, 'physics'), ', played next to the real thing'),
-      h('p.lede', null, 'Strings, bores, reeds, lips, plates and air, described from published measurements and solved in time. No recorded samples. The drums and the timpani take one value each from a recording: the tension of the head, tuned to the pitch of a real drum. ',
+      h('p.lede', null, 'Strings, bores, reeds, lips, plates and air, described from published measurements and solved in time. No recorded samples. The drums and the timpani take one value each from a recording: the tension of the head, tuned to the pitch of a real drum. In the drum groove the level of each piece is matched to a real kit as well. ',
         'Every clip below comes with its spectrogram, the notes it was asked to play, and how far it landed from them.'),
       h('p.lede.muted', null, `Some of it already sounds like the instrument; some of it plainly does not. Both are shown. ${t.graded_notes} single notes are graded against real recordings: ${fmt.pct(t.measures_inside / measured)} of their measures fall inside the spread between real instruments.`),
       h('div.actions', null,
