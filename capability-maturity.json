@@ -407,7 +407,7 @@
           "ref": "crates/fs-conduction/tests/adjoint.rs::ift_gradient_matches_central_differences"
         }
       ],
-      "notes": "Re-promoted to L3 on 2026-12-18 (bead frankensim-rc-1109-root-3gc12.28.19): backed by live Journey A execution (scripts/e2e/cooling_01.sh -> scripts/ci/solve_stage_producers_e2e.sh, 66/66 checks, 7/7 solve stages executed, deterministic run id baae09717c8dfe3f), independent MMS/analytic/IFT-adjoint tests, and M5 transitive non-test producer-AST Merkle root in spine-e2e-summary.json. The default binary also computes an explicitly requested `temperature-volume-mean-bound` Verified interval for the temperature-max region's volume mean under nominal linear conduction (bounding the mean, not the maximum). Level-C vacuum contact validation (atkins-1964) is retained in data/vv-corpus/level-c/receipts-v1.jsonl; full L4 promotion across non-vacuum regimes remains future work."
+      "notes": "Re-promoted to L3 on 2026-12-18 (bead frankensim-rc-1109-root-3gc12.28.19): backed by live Journey A execution (scripts/e2e/cooling_01.sh -> scripts/ci/solve_stage_producers_e2e.sh, 66/66 checks, 7/7 solve stages executed, deterministic run id baae09717c8dfe3f), independent MMS/analytic/IFT-adjoint tests, and M5 transitive non-test producer-AST Merkle root in spine-e2e-summary.json. The default binary also computes an explicitly requested `temperature-volume-mean-bound` Verified interval for the temperature-max region's volume mean under nominal linear conduction (bounding the mean, not the maximum). A vacuum-contact run that agrees with the closed form for the same measured resistance (atkins-1964) is retained in data/vv-corpus/level-c/receipts-v1.jsonl; full L4 promotion across non-vacuum regimes remains future work."
     },
     {
       "id": "ledger.design-ledger",
@@ -503,7 +503,7 @@
           "ref": "examples/assemblies/summary-receipt.json"
         }
       ],
-      "notes": "L3 integrated workflow on the shared Component v1 composition kernel (`frankensim run`, `frankensim study`, `frankensim explain --explain-level 0..3`): verified end to end across the 35 `.fsim` gallery assemblies exercised by scripts/e2e/assemblies.sh (40 `.fsim` files now live under examples/assemblies/; receipt at examples/assemblies/summary-receipt.json), certified fs-ivl enclosures (.28.6), LDFI/HDD and Galois/Symmetry study modules (.28.32), and M5 non-test producer-AST Merkle root in data/validation/assembly-e2e-receipt.json. Keeps Estimate-only authority whenever model-form/boundary-condition terms remain unmeasured; legacy fs-couple pairings remain tracked separately at L1 under coupled.multiphysics."
+      "notes": "L3 integrated workflow on the shared Component v1 composition kernel (`frankensim run`, `frankensim study`, `frankensim explain --explain-level 0..3`): verified end to end across the 35 `.fsim` gallery assemblies exercised by scripts/e2e/assemblies.sh (62 `.fsim` files now live under examples/assemblies/; receipt at examples/assemblies/summary-receipt.json), certified fs-ivl enclosures (.28.6), LDFI/HDD and Galois/Symmetry study modules (.28.32), and M5 non-test producer-AST Merkle root in data/validation/assembly-e2e-receipt.json. Keeps Estimate-only authority whenever model-form/boundary-condition terms remain unmeasured; legacy fs-couple pairings remain tracked separately at L1 under coupled.multiphysics."
     },
     {
       "id": "coupled.multiphysics",
@@ -607,7 +607,7 @@
     },
     {
       "id": "instruments.ungraded-families",
-      "title": "Ungraded instrument families (flute/flue, brass, plucked/piano, percussion, voice)",
+      "title": "Instrument families without a committed grade sweep (flute/flue, brass, plucked/piano, percussion, voice)",
       "level": "L1",
       "owner": "jemanuel",
       "last_review": "2026-11-24",
@@ -626,7 +626,7 @@
           "ref": "crates/fs-couple/tests/flue_gates.rs::fg_003_overblowing_ladder_walks_fundamental_to_octave"
         }
       ],
-      "notes": "L1: description packs under data/instruments/descriptions/ and self-consistency tests exist for flute/flue/organ, brass, guitar/piano, drums/timpani, and voice, but no committed grade-ledger runs exist under data/instruments/grades/ for these families yet."
+      "notes": "L1: description packs under data/instruments/descriptions/ and self-consistency tests exist for flute/flue/organ, brass, guitar/piano, drums/timpani, and voice, and data/instruments/grade-ledger.jsonl holds graded notes of most of them, but no committed grade sweep exists under data/instruments/grades/ for these families yet."
     },
     {
       "id": "cli.cooling-cht",
