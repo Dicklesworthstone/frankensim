@@ -74,7 +74,7 @@ The separate implicit parcel lane is not modified by this API.
 
 ```sh
 cargo test -p fs-solid bridge::contact::pair
-cargo test -p fs-conduction transient::deposition
+cargo test -p fs-thermal enthalpy::coverage
 cargo test -p fs-couple --example deformed_contact_cooling
 cargo run -p fs-couple --example deformed_contact_cooling
 ```

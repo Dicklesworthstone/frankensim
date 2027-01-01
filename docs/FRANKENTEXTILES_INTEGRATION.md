@@ -64,7 +64,7 @@ cargo run -p xtask -- matdb-pack \
   --manifest /tmp/textile-sheet/manifest.tsv \
   --out /tmp/textile-sheet/material.pack
 
-cargo run -p fs-couple --example textile_sheet -- \
+cargo run -p fs-couple --features frozen-thermo-solids --example textile_sheet -- \
   /tmp/textile-sheet/material.pack 293.15 333.15 5 0.3
 ```
 
@@ -102,7 +102,7 @@ python3 scripts/import_franken_textiles.py \
 
 cargo run -p xtask -- matdb-pack \
   --manifest /tmp/dried-batting/manifest.tsv --out /tmp/dried-batting/material.pack
-cargo run -p fs-couple --example textile_sheet -- \
+cargo run -p fs-couple --features frozen-thermo-solids --example textile_sheet -- \
   /tmp/dried-batting/material.pack --conductivity-at 288.15
 ```
 

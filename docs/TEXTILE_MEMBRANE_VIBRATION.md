@@ -8,7 +8,7 @@ or infer bending, heat capacity, damping or radiation from missing data.
 ## Run the existing textile executable
 
 ```sh
-cargo run -p fs-couple --example textile_sheet -- \
+cargo run -p fs-couple --features frozen-thermo-solids --example textile_sheet -- \
   /path/to/material.pack --membrane 293.15 1.02 0.05 9.81 0.3 0.1
 ```
 
@@ -218,9 +218,9 @@ trajectory and temperature accuracy.
 cargo test -p fs-solid --test membrane -- --test-threads=1
 cargo test -p fs-solid --test membrane_viscosity -- --test-threads=1
 cargo test -p fs-couple --features frozen-unreached --test legacy_regression -- membrane_thermal:: --test-threads=1
-cargo test -p fs-couple --lib membrane_thermal::tests -- --test-threads=1
+cargo test -p fs-couple --features frozen-thermo-solids --lib membrane_thermal::tests -- --test-threads=1
 cargo test -p fs-thermal --lib interval_source -- --test-threads=1
-cargo test -p fs-couple --example textile_sheet -- --test-threads=1
+cargo test -p fs-couple --features frozen-thermo-solids --example textile_sheet -- --test-threads=1
 ```
 
 The damping runtimes, thermal endpoint sources, thermal integration tests and

@@ -5453,7 +5453,7 @@ Focused G1/G3/G4 checks cover analytic unequal-volume diffusion, compliant
 pressure transients and hydrostatic equilibrium, retained-solute equilibrium,
 nonselective convection, leaking-species free-energy decrease, nonlinear branch
 selection, graph refinement, stiff donor remainders and atomic failure/replay.
-`cargo run -p fs-flux --example osmotic_columns` exercises two finite columns:
+`cargo run -p fs-flux --features osmosis --example osmotic_columns` exercises two finite columns:
 water transfer changes dilution and hydrostatic pressure until these balance.
 Its explicit numerical coefficients are illustrative, not a calibrated source.
 
@@ -5940,7 +5940,7 @@ G1/G3 checks compare finite diffusion with the series-resistance analytical
 solution, tiny-step retained-solute water rates with independent film roots,
 slow polarized relaxation with the unchanged finite-reservoir equilibrium,
 and leaking-mixture conservation, orientation and ideal free-energy decrease.
-`cargo run -p fs-flux --example osmotic_filtration` compares finite forward and
+`cargo run -p fs-flux --features osmosis --example osmotic_filtration` compares finite forward and
 pressure-driven reverse osmosis with and without films. It reports actual
 bulk inventories and conserved interval-mean water flux, using illustrative
 explicit coefficients. Films prescribe quasi-steady mass transfer and negligible

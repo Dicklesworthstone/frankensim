@@ -29,7 +29,7 @@ cargo run -p xtask -- matdb-pack \
   --manifest /tmp/nonlinear-sheet/manifest.tsv \
   --out /tmp/nonlinear-sheet/material.pack
 
-cargo run -p fs-couple --example textile_sheet -- \
+cargo run -p fs-couple --features frozen-thermo-solids --example textile_sheet -- \
   /tmp/nonlinear-sheet/material.pack --membrane 300 1.02 0.05 9.81 0.0 0.1
 ```
 

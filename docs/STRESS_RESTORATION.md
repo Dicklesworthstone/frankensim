@@ -79,7 +79,7 @@ rustfmt, DSR and RCH were unavailable in the implementation environment.
 Independent scalar acceptance-policy checks are not an executed elasticity run.
 
 ```sh
-cargo test -p fs-topols --lib robust_descent::engine::projected::restoration
+cargo test -p fs-topols --lib robust_descent_v2::engine::projected::restoration
 cargo test -p fs-marquee --bin fs-marquee-elasticity-robust --test projected_resume --test projected_multiload
 ```
 

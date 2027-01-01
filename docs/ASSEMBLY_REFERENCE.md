@@ -308,6 +308,11 @@ Fields:
   - `(step :t <s_switch> :before <qty> :after <qty>)`
   - `(piecewise-linear (<t0> <v0>) (<t1> <v1>) ...)`
 
+Sources on the same port add. Two 10 N forces push like one of 20 N, two 500 W
+heaters heat like one of 1000 W, and two 1 V supplies stand in series and act
+like one of 2 V. A port can be held at one temperature only: a second
+`(constant 300K)` on it is refused.
+
 Minimal examples (gallery: [`examples/assemblies/forced_oscillator.fsim`](../examples/assemblies/forced_oscillator.fsim), [`examples/assemblies/elevator.fsim`](../examples/assemblies/elevator.fsim)):
 ```lisp
 (source "load" :part "mass" :port "mechanics" :history (constant 10N))

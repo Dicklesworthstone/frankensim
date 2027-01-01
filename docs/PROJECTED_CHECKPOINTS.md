@@ -79,7 +79,7 @@ The actual-binary tests cover a stress-constrained split run, exhausted budgets,
 invalid checkpoints, immutable policy, and non-overwrite. Focused commands:
 
 ```sh
-cargo test -p fs-topols --lib robust_descent::engine::projected::checkpoint
+cargo test -p fs-topols --lib robust_descent_v2::engine::projected::checkpoint
 cargo test -p fs-marquee --bin fs-marquee-elasticity-robust --test projected_resume --test projected_multiload
 ```
 
