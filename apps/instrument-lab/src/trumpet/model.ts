@@ -125,14 +125,24 @@ export function layout(bore:Bore):Layout{
   return{air,loops,slideBow:front,bellBow:rear,rim:RIM,inlet,outlet};
 }
 
+/** Where a tube gets its rings: every `pitch` mm, and closer in a bow, so that no step turns it by more than 4.3 degrees. */
+function stations(line:Line,from:number,to:number,pitch:number){
+  const n=max(2,Math.ceil((to-from)/pitch)),S=[from],along=(s:number)=>line.place(min(line.length,max(0,s))).along;
+  for(let i=0;i<n;i++){
+    const a=from+(to-from)*i/n,b=from+(to-from)*(i+1)/n,k=max(1,Math.ceil(along(a).angleTo(along(b))/.075));
+    for(let j=1;j<=k;j++)S.push(a+(b-a)*j/k);
+  }
+  return S;
+}
+
 /** A tube wall along a line. `s` runs along the bore and is kept on every vertex, so that a solved field can colour it.
  *  With `open` only one half is drawn: +1 the half against the line's side vector, -1 the half along it. */
 export function sweep(line:Line,from:number,to:number,radius:(s:number)=>number,{around=40,pitch=3,open=0,offset=0,inward=false}:
     {around?:number;pitch?:number;open?:0|1|-1;offset?:number;inward?:boolean}={}){
-  const n=max(2,Math.ceil((to-from)/pitch)),P:number[]=[],N:number[]=[],S:number[]=[],UV:number[]=[],I:number[]=[];
+  const at=stations(line,from,to,pitch),n=at.length-1,P:number[]=[],N:number[]=[],S:number[]=[],UV:number[]=[],I:number[]=[];
   const m=open?around/2:around,h=.05;
   for(let i=0;i<=n;i++){
-    const s=from+(to-from)*i/n,p=line.place(min(line.length,max(0,s))),r=radius(s);
+    const s=at[i]!,p=line.place(min(line.length,max(0,s))),r=radius(s);
     const slope=(radius(min(to,s+h))-radius(max(from,s-h)))/(min(to,s+h)-max(from,s-h));
     for(let j=0;j<=m;j++){
       const a=open?-open*PI*j/m:2*PI*j/m,c=cos(a),q=sin(a);
@@ -158,9 +168,9 @@ export function sweep(line:Line,from:number,to:number,radius:(s:number)=>number,
 const kept=(line:Line)=>line.place(0).side.z>.3?-1:1;
 /** The cut faces of a tube wall: two ribbons between its inside and its outside. */
 function lips(line:Line,from:number,to:number,inside:(s:number)=>number,outside:(s:number)=>number,pitch=3){
-  const n=max(2,Math.ceil((to-from)/pitch)),P:number[]=[],N:number[]=[],S:number[]=[],I:number[]=[],open=kept(line);
+  const at=stations(line,from,to,pitch),n=at.length-1,P:number[]=[],N:number[]=[],S:number[]=[],I:number[]=[],open=kept(line);
   for(const edge of [1,-1])for(let i=0;i<=n;i++){
-    const s=from+(to-from)*i/n,p=line.place(min(line.length,max(0,s))),k=P.length/3;
+    const s=at[i]!,p=line.place(min(line.length,max(0,s))),k=P.length/3;
     for(const r of [inside(s),outside(s)]){
       const w=p.at.clone().addScaledVector(p.normal,edge*r),o=p.side.clone().multiplyScalar(open);
       P.push(w.x,w.y,w.z);N.push(o.x,o.y,o.z);S.push(s);
