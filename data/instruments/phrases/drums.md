@@ -515,7 +515,15 @@ the speakers. It writes its samples into memory that the browser's sound
 thread reads, so drawing the picture cannot hold the sound up. A browser that
 does not share memory gets the same samples as messages. The page counts
 every sample that comes too late and then lets the drums work further ahead,
-up to 43 milliseconds.
+up to 43 milliseconds. Where a cymbal is solved at under twice the speed it
+sounds at, they all start at 43 milliseconds: with 21 its first stroke lost
+about 20 milliseconds of sound on a busy Mac, in most of the trials.
+
+A live cymbal is drawn from the travel of its grid points. Its edge lies
+beyond the last of them, so a curved surface is laid through the points around
+each drawn place. A plate that only tilts is then drawn exactly. Until 31
+December the edge took the value of the nearest points, and a tilting crash
+was drawn up to 14 % of its travel wrong there.
 
 The playable kit is set up from the same file as the performance,
 [session-kit.tsv](../descriptions/drums/session-kit.tsv), and its gold twin
@@ -554,8 +562,8 @@ where it is touched.
 
 One stroke on each piece, half a second, measured with that panel on 26
 December 2026, the two rides on 28 December, the bongos, struck at the edge, on
-30 December and the floor tom on 31 December. The level is the finer solution's
-against the live one, at the place where the live drums are heard:
+30 December, the floor tom and the crash on 31 December. The level is the finer
+solution's against the live one, at the place where the live drums are heard:
 
 | Piece | Live: points, clock | Finer: points, clock | All of it | Grid alone | Time step alone | More air shapes alone |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -564,7 +572,7 @@ against the live one, at the place where the live drums are heard:
 | Rack tom | 357, 12 kHz | 2129, 48 kHz | +1.0 dB | +0.3 dB | 0.0 dB | −0.1 dB |
 | Floor tom | 261, 12 kHz | 2617, 48 kHz | +0.7 dB | +0.8 dB | 0.0 dB | −0.1 dB |
 | Hi-hat | 136, 24 kHz | 828, 144 kHz | +5.5 dB | +2.4 dB | +2.1 dB | |
-| Crash | 128, 48 kHz | 1136, 96 kHz | | +1.2 dB | | |
+| Crash | 68, 48 kHz | 1136, 96 kHz | | +0.8 dB | | |
 | Ride | 176, 48 kHz | 1312, 96 kHz | | 0.0 dB | | |
 | Lighter ride | 260, 24 kHz | 1312, 96 kHz | +3.0 dB | +1.0 dB | 0.0 dB | |
 | Splash | 220, 48 kHz | 400, 96 kHz | −0.2 dB | −1.2 dB | +1.0 dB | |
@@ -591,7 +599,11 @@ shows what a coarse grid does:
   page holds those on a second, finer grid, as modes that the stick's landing
   sets off. The crash then lies within 2 dB of the finer solution in every
   octave from 63 Hz to 8 kHz, and so does the fuller ride from 125 Hz to
-  8 kHz. The lighter ride does up to 4 kHz and is 6.5 dB too weak at 8 kHz: at
+  8 kHz. With all its waves up to 9 kHz on that second grid, the crash's own
+  grid carries only what they do to one another. It has 68 points since 31
+  December and had 128 before. Over 36 strokes no octave changed by more than
+  0.1 dB on average, or 0.5 dB with the kit in gold, and it takes three quarters
+  of the work. The lighter ride does up to 4 kHz and is 6.5 dB too weak at 8 kHz: at
   its 24,000 steps a second no wave of the live plate can swing faster than
   6.6 kHz, so above that it has the held modes alone. Both rides were measured
   over the first tenth of a second of a stroke, the other pieces over 0.4 s.

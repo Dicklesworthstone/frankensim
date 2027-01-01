@@ -294,7 +294,7 @@ test("a finer cymbal holds its own short waves, and the finer hi-hat keeps the l
     const [a, b] = k.instances.slice(-2).map(p => [p.scale, settings(p).get(name)]);
     return mode === "grid" ? { finer: a, live: b } : { finer: b, live: a };
   };
-  assert.deepEqual(await run("crash", "grid", "short-waves"), { finer: [2, undefined], live: [6, "2,9000"] });
+  assert.deepEqual(await run("crash", "grid", "short-waves"), { finer: [2, undefined], live: [8, "2,9000"] });
   // The ride's reach further than its finer grid does, so both grids hold them beside.
   assert.deepEqual(await run("ride", "grid", "short-waves"), { finer: [2, "1.3,19000"], live: [5.5, "1.3,19000"] });
   assert.equal(set.trials("ride").some(o => o.mode === "full" || o.mode === "clock"), false);

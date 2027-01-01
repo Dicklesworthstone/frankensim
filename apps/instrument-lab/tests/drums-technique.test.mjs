@@ -189,6 +189,24 @@ test("Live probes resolve a sloping field and distinguish a held rim from a free
   const free=surfaceMap(grid,.5,2,8),disc=new Float32Array(free.length);
   free.sample(new Float32Array(9).fill(-2),disc);
   assert.ok(disc.every(v=>v===-2));
+  // A plate that tilts stays flat out to its edge, a whole cell beyond its last points.
+  free.sample(new Float32Array(plane),disc);
+  for(let i=0;i<16;i++){
+    const r=i<8?.5:2,theta=i*Math.PI/4;
+    assert.ok(Math.abs(disc[i]-r*(2*Math.cos(theta)-Math.sin(theta)))<1e-6);
+  }
+});
+
+test("A cymbal bent along two lines is drawn within a tenth of its travel from 68 points",()=>{
+  const radius=.229,h=.048,xy=[],field=[];
+  const bend=(x,y)=>(x*x-y*y)/radius**2;
+  for(let i=-4;i<=4;i++)for(let j=-4;j<=4;j++)if((i||j)&&Math.hypot(i*h,j*h)<radius-.25*h){xy.push(i*h,j*h);field.push(bend(i*h,j*h));}
+  const map=surfaceMap({xy:new Float32Array(xy),radius,h},.0065,24,72),out=new Float32Array(map.length);
+  assert.ok(Math.abs(map.sample(new Float32Array(field),out)-1)<.1);
+  for(let k=0;k<out.length;k++){
+    const r=.0065+(radius-.0065)*Math.floor(k/72)/23,theta=2*Math.PI*(k%72)/72;
+    assert.ok(Math.abs(out[k]-bend(r*Math.cos(theta),r*Math.sin(theta)))<.1);
+  }
 });
 
 test("The hand and pedal share a reversible map between motor commands and launch speeds",()=>{

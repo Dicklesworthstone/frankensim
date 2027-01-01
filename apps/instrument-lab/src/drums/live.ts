@@ -402,10 +402,7 @@ export class LiveSet{
       this.onTiming?.();
       // Buy just the missed lead, in whole audio quanta. Do not
       // change the grid, integration clock, impact speeds or gain.
-      if(this.ahead<MAX_AHEAD){
-        this.ahead=Math.min(MAX_AHEAD,this.ahead+128*Math.ceil(lost/128));
-        for(const l of this.lanes.values())if(l.ready)l.lane.ahead(this.ahead);
-      }
+      this.lookAhead(Math.min(MAX_AHEAD,this.ahead+128*Math.ceil(lost/128)));
       this.change();clearTimeout(this.gapTimer);
       this.gapTimer=window.setTimeout(()=>this.change(),GAP_SHOWN_MS+50);
     });
@@ -677,7 +674,16 @@ export class LiveSet{
     l.upper=picture(ready,inner);
     if(ready.lower)l.lower=picture(ready.lower,inner,ready.lower.facing);
     l.ready=ready;
+    // Where a plate is solved at under twice real time its first stroke loses about 20 ms of sound, and the look-ahead
+    // then grows to the most allowed. Such a device starts there, so that the first stroke is whole as well.
+    if(inner&&(ready.realtime??TAKES_OVER_AT)<TAKES_OVER_AT)this.lookAhead(MAX_AHEAD);
     if(this.ahead!==AHEAD)l.lane.ahead(this.ahead);
+  }
+  /** Every drum looks equally far ahead, so that a chord stays together. */
+  private lookAhead(frames:number){
+    if(frames<=this.ahead)return;
+    this.ahead=frames;
+    for(const l of this.lanes.values())if(l.ready)l.lane.ahead(frames);
   }
   /** One model of a piece in a worker of its own, with everything it reports. */
   private lane(mix:LiveMix,piece:Voice,light:boolean):Lane{
