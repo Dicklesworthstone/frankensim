@@ -820,6 +820,24 @@ test("G2 · D3 to B♭5 and register jumps through the live two-mic path",()=>{
   }
 });
 
+test("G2 · a leap from the low register settles on the pitch of the same key from rest",()=>{
+  const at=concert=>notes.findIndex(n=>n.concert===concert),block=new Float32Array(128+probes);
+  const sound=(voice,blocks)=>{
+    const out=new Float32Array(128*blocks);
+    for(let i=0;i<out.length;i+=128){voice.render(block,128);out.set(block.subarray(0,128),i);}
+    return out;
+  };
+  for(const [low,top,breath,hold] of [["D3","F5",2100,45],["G#3","G#5",2400,130],["A3","A5",3000,375],["D4","A#5",2700,45]]){
+    const rest=make(),leap=make();
+    rest.play({note:at(top),breath});
+    const pitch=strongest(sound(rest,190).subarray(-9600));
+    leap.play({note:at(low),breath});sound(leap,hold);
+    leap.play({note:at(top),breath});
+    const measured=strongest(sound(leap,112).subarray(-9600));
+    assert.ok(Math.abs(measured-pitch)<5,`${low} to ${top}: ${measured} Hz, ${pitch} from rest`);
+  }
+});
+
 test("G3 · thumb rolls, compression and loss of seal under reduced effort",()=>{
   const voice=make(),frame=new Float32Array(128+probes);
   const row=frame.subarray(128),hand=row.subarray(width);

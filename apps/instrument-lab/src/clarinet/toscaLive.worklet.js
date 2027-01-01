@@ -106,7 +106,7 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
     pads:api.wind_fingering(index)|(vent?1<<(vent-1):0),lip:lip??seats[concert],concert,
     lower:concert.endsWith("3") || /^(C|D|E|F|G)#?4$/.test(concert)
   }));
-  let key=keys[0],blowing=false,tract=1024,prepare=false;
+  let key=keys[0],blowing=false,tract=1024,raised=0,prepare=false;
   let rest=.0004,pressure=0,target=0,opening=rest,ramp=0,tail=0,age=0,releasing=false;
   let articulation="legato",remaining=0,duration=0,peak=0,unload=0,seal=false;
   // Player cues, in audio quanta and newtons. The muscle moves through
@@ -133,7 +133,7 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       api.wind_inhale(0);
       api.wind_reach(0,0);
       cursor=event=0;run=perform;blowing=true;releasing=false;
-      prepare=false;remaining=unload=ramp=tail=age=depth=0;
+      prepare=false;raised=remaining=unload=ramp=tail=age=depth=0;
       articulation="legato";
       return;
     }
@@ -175,6 +175,10 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       const code=next.concert==="A4"?2064:high?2048:1024;
       if(code!==tract && !api.wind_voice(code))throw Error("Unknown vocal tract");
       tract=code;
+      // The raised tongue catches the upper register. Left there, it
+      // holds the top notes flat, A5 by a semitone. Lower it 40 ms
+      // after the seal opens. The solo's player waits 120 ms.
+      raised=high?31:0;
       // A transfer between two loaded paddles needs unloading and a
       // lateral stroke before the next attack. Keep the breath moving
       // behind the tongue while the index rolls across.
@@ -287,6 +291,10 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
         start+=step;
       }
       pressure=p;rest=gap;
+      if(raised && !--raised){
+        if(!api.wind_voice(1024))throw Error("Unknown vocal tract");
+        tract=1024;
+      }
       if(unload)unload--;
       else if(ramp)ramp--;
       age++;
