@@ -50,12 +50,15 @@ const walls=new WeakMap<Bore,(x:number)=>number>();
 export function lipSection(c:C,bore:Bore,q:Lips,box:{x:number;y:number;w:number;h:number},reach:number,arrows=true){
   const k=box.h/(2*reach),x0=box.x+box.w*(reach>6?.40:.42),y0=box.y+box.h/2,X=(x:number)=>x0+k*x,Y=(y:number)=>y0-k*y;
   c.save();c.beginPath();c.rect(box.x,box.y,box.w,box.h);c.clip();
-  // Mouth, then cup, tinted by their pressure on one scale.
+  // The air of the cup and, over it, the air of the mouth, tinted by their pressure on one scale. They meet where the solve has them
+  // meet, in the slit between the lips' edges; everywhere else the border runs inside the lips, which are drawn over it.
   const scale=16000,gap=max(0,q.gap);
-  c.fillStyle=css(shade(q.mouth,scale));c.fillRect(box.x,box.y,X(0)-box.x,box.h);
   const right=(box.x+box.w-x0)/k,inner=walls.get(bore)??smoothRadius(bore.chain);walls.set(bore,inner);
-  const cup=()=>{c.moveTo(X(0),Y(inner(0)));for(let x=0;x<=right+1;x+=.25)c.lineTo(X(x),Y(inner(x)));for(let x=right+1;x>=0;x-=.25)c.lineTo(X(x),Y(-inner(x)));c.closePath();};
-  c.beginPath();cup();c.fillStyle=css(shade(q.cup,scale));c.fill();
+  c.fillStyle=css(shade(q.cup,scale));c.fillRect(X(-1),Y(10.9),1.5*k,21.8*k);c.beginPath();
+  for(let x=0;x<=right+1;x+=.25)c.lineTo(X(x),Y(inner(x)));for(let x=right+1;x>=0;x-=.25)c.lineTo(X(x),Y(-inner(x)));c.closePath();c.fill();
+  c.fillStyle=css(shade(q.mouth,scale));c.beginPath();c.moveTo(box.x,box.y);
+  for(const [x,y] of [[-1.7,30],[-1.7,7.5],[q.out,gap+1],[q.out,-gap-1],[-1.7,-7.5],[-1.7,-30]] as const)c.lineTo(X(x),Y(y));
+  c.lineTo(box.x,box.y+box.h);c.closePath();c.fill();
   // The mouthpiece's wall round the cup.
   const metal=c.createLinearGradient(0,Y(reach),0,Y(-reach));
   sheen.wall.forEach((q,i)=>metal.addColorStop([0,.22,.5,.8,1][i]!,q));
@@ -76,7 +79,7 @@ export function lipSection(c:C,bore:Bore,q:Lips,box:{x:number;y:number;w:number;
   // Tongue: its tip leaves the back of the teeth as the player lets the air go.
   const lift=max(0,min(1,q.tongue)),ty=-4.4*lift+1.1,tip=-6.4-2.2*lift;
   c.beginPath();c.moveTo(X(-40),Y(-3.5));c.bezierCurveTo(X(-22),Y(ty+4.6),X(tip-5),Y(ty+3.2),X(tip),Y(ty+.6));c.bezierCurveTo(X(tip+1.1),Y(ty-.6),X(tip-1.5),Y(ty-3.4),X(tip-7),Y(-10));c.lineTo(X(-40),Y(-24));c.closePath();
-  c.fillStyle="#a9565b";c.fill();line(c,"#d58a86",1.2,()=>{c.moveTo(X(-22),Y(ty+3.6));c.bezierCurveTo(X(-16),Y(ty+3.9),X(tip-5),Y(ty+3.2),X(tip),Y(ty+.6));});
+  c.fillStyle="#a9565b";c.fill();line(c,"#d58a86",1.2,()=>{c.moveTo(X(-40),Y(-3.5));c.bezierCurveTo(X(-22),Y(ty+4.6),X(tip-5),Y(ty+3.2),X(tip),Y(ty+.6));});
   for(const s of [1,-1]){
     // Front teeth behind the lips; the jaw holds the lower ones a little back.
     const b=s>0?-3.6:-4.1,edge=s>0?3.1:3.5;
@@ -86,8 +89,8 @@ export function lipSection(c:C,bore:Bore,q:Lips,box:{x:number;y:number;w:number;
     const e=q.out,g=s*max(q.gap,-.15);
     const skin=()=>{
       c.moveTo(X(-3.3),Y(s*30));c.lineTo(X(-3.35),Y(s*7.5));c.bezierCurveTo(X(-3.5),Y(s*4.6),X(e-2.7),Y(g+s*1.9),X(e-1.35),Y(g+s*.55));
-      c.quadraticCurveTo(X(e-.7),Y(g),X(e),Y(g));c.quadraticCurveTo(X(e+.75),Y(g),X(e+1.2),Y(g+s*.95));
-      c.bezierCurveTo(X(e+1.75),Y(g+s*2.4),X(1.7),Y(s*6.2),X(-.1),Y(s*8.3));c.lineTo(X(-.55),Y(s*11));c.lineTo(X(1.2),Y(s*15.5));c.lineTo(X(1.2),Y(s*30));c.closePath();
+      c.quadraticCurveTo(X(e-.8),Y(g),X(e),Y(g));c.quadraticCurveTo(X(e+.75),Y(g),X(e+1.2),Y(g+s*.95));
+      c.bezierCurveTo(X(e+1.89),Y(g+s*2.4),X(1.7),Y(s*6.2),X(-.1),Y(s*8.3));c.lineTo(X(-.55),Y(s*11));c.lineTo(X(1.2),Y(s*15.5));c.lineTo(X(1.2),Y(s*30));c.closePath();
     };
     const flesh=c.createLinearGradient(X(-3.5),0,X(2.6),0);flesh.addColorStop(0,"#a4585a");flesh.addColorStop(.5,ink.flesh);flesh.addColorStop(1,"#e0a08f");
     c.beginPath();skin();c.fillStyle=flesh;c.fill();line(c,"rgba(255,214,196,.55)",1,skin);

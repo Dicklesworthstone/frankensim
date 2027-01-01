@@ -525,6 +525,9 @@ function draw(ms:number){
   aside(p,d,v,phase,lips,down,key,sounding,fine,note);
   const inner=limb(view);if(inner)p.wantBody();
   const [c,w,h]=plot.pen(sheet("ink")),seat=pick(playsLive?"liveSeat":"seat").value,body=inner?p.body(cursor):undefined,traced=inner&&(view!=="hands"||box("bones").checked),panel=traced?column(w,h):0,legend=view==="hands"?20:0,floor=traced&&!panel?Math.min(158,.38*h)+legend:0;
+  // The title and its line end before the column of curves.
+  const beside=view==="lips"?column(w,h):panel,room=beside?`${Math.min(560,Math.floor(w-beside-36))}px`:"",title=el("headline").style;
+  if(title.maxWidth!==room)title.maxWidth=room;
   let told:(()=>string)|undefined;
   const player=view==="player"?inner?"inside":"body":view==="hands"?box("bones").checked&&body?"bones":"hands":view==="mouth"||view==="chest"?view:"none";
   if(!flat(view)){
