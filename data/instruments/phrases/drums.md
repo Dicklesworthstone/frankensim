@@ -372,9 +372,9 @@ by 60 dB:
 | D | third | 4.6 s | 3.7 s |
 
 The solved times are medians over the strokes that have the drum to themselves,
-read without the room. Until 30 December 2026 the performance charged each shape
-of the film its loss at one frequency, and the lowest partials took 2.1 and 0.8 s,
-less than on the real drum. With the loss at every frequency they ring longer than
+read without the room. If each shape of the film is charged its loss at one
+frequency only, the lowest partials take 2.1 and 0.8 s, less than on the real drum.
+With the loss at every frequency, as solved here, they ring longer than
 this drum: the A by a fifth, as the same drum did with the maker's other bowl (3.7 s),
 and the D by half.
 The solved bowl is rigid and its stand gives nothing; a real one may take a share.
@@ -521,9 +521,9 @@ about 20 milliseconds of sound on a busy Mac, in most of the trials.
 
 A live cymbal is drawn from the travel of its grid points. Its edge lies
 beyond the last of them, so a curved surface is laid through the points around
-each drawn place. A plate that only tilts is then drawn exactly. Until 31
-December the edge took the value of the nearest points, and a tilting crash
-was drawn up to 14 % of its travel wrong there.
+each drawn place. A plate that only tilts is then drawn exactly. The value of
+the nearest points alone would draw the edge of a tilting crash up to 14 % of
+its travel wrong.
 
 A drumhead is drawn at rest along its edge, because the shell holds it there.
 The outermost cells of the solver's grid reach a little past that edge and do
@@ -594,12 +594,11 @@ shows what a coarse grid does:
 - The kick, the snare and the rack tom leave out the wave of extra stretch that
   runs through a struck head, and the whole head tightens at once instead.
   With the wave put back the rack tom would need one and a half times as long.
-- The floor tom keeps that wave, on 261 points. Until 31 December it had 437
-  points without the wave, and on a busy Mac it lost up to 42 % of its sound
-  in gaps when played hard. It now takes four fifths of that time and loses
-  under 1 %. Its octaves at 250 and 500 Hz and at 4 and 8 kHz lie 1 to 3 dB
-  nearer to the finer solution than before; the one around 2 kHz lies 3 dB
-  farther off and is 12 dB too weak.
+- The floor tom keeps that wave, on 261 points, and loses under 1 % of its
+  sound in gaps when played hard on a busy Mac. 437 points without the wave
+  lost up to 42 %. The choice brings its octaves at 250 and 500 Hz and at 4
+  and 8 kHz 1 to 3 dB nearer to the finer solution; the one around 2 kHz lies
+  3 dB farther off and is 12 dB too weak.
 - A crash and a ride need short waves that their live grid cannot carry. The
   page holds those on a second, finer grid, as modes that the stick's landing
   sets off. The crash then lies within 2 dB of the finer solution in every
@@ -626,13 +625,12 @@ shows what a coarse grid does:
   sounds softer and darker than the finer solution. The coarse grid and the
   long time step each cost it about 2 dB of its level.
 - The larger bongo has as many points as the smaller one, and follows the waves
-  of the air inside it up to 2,400 Hz. Until 30 December it had 261 points and
-  air up to 4,000 Hz. It then took almost as long to solve as it sounds, and
-  played hard on a busy Mac it lost 2 to 33 % of its sound in gaps. Now it
-  loses about as little as the smaller one, 0 to 1 %. Over twelve strokes its
-  octaves lie 2.3 dB from the finer solution on average, where they lay 1.9 dB
-  before, and its pitch 4 cents, where it lay 25. The octave around 1 kHz is
-  3.5 dB too strong and the one around 4 kHz 4.6 dB too weak.
+  of the air inside it up to 2,400 Hz. Played hard on a busy Mac it loses 0 to
+  1 % of its sound in gaps, about as little as the smaller one. 261 points and
+  air up to 4,000 Hz take almost as long to solve as they sound, and lost 2 to
+  33 %. Over twelve strokes its octaves lie 2.3 dB from the finer solution on
+  average (1.9 dB with 261 points) and its pitch 4 cents (25). The octave
+  around 1 kHz is 3.5 dB too strong and the one around 4 kHz 4.6 dB too weak.
 
 ## Limits
 
@@ -710,9 +708,8 @@ shows what a coarse grid does:
   under it above.
 - The player is drawn after the fact. The arms, legs and head follow the
   score and the solved strokes, and no force of theirs enters the solution.
-  The seat, the lean and the spread of the knees are choices. They were set
-  on 1 January 2027 so that legs, hands and sticks pass beside the drums. Until
-  then the left thigh ran through the snare drum.
+  The seat, the lean and the spread of the knees are choices, set so that
+  legs, hands and sticks pass beside the drums.
 - The solution lays a rimshot's shaft over the hoop along the radius through
   the tip. So close to the centre that radius can point straight at the player.
   The stick is drawn at least 40 degrees out to its own hand's side. Six of the
