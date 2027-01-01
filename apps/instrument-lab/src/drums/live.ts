@@ -102,7 +102,7 @@ export const pads:Record<Station,Pad[]>={kit:[
   {key:"k",label:"Macho, inside",piece:"bongo-macho",u:.2,v:.2,speed:1.2},
   {key:"a",label:"Thumb",...thumb},
   {key:"s",label:"Fingertips",piece:"bongo-macho",...fingerPair},
-  {key:"f",label:"Hembra, at the edge",piece:"bongo-hembra",u:.85,v:0,speed:3.8},
+  {key:"f",label:"Hembra, open",piece:"bongo-hembra",u:.5,v:0,speed:2.4},
   {key:"d",label:"Hembra, inside",piece:"bongo-hembra",u:.2,v:.2,speed:1.2},
 ]};
 /** What the second limb does at each station: a foot on the hi-hat, or a hand resting on the heads [N]. */
@@ -558,12 +558,12 @@ export class LiveSet{
     const options:{mode:string;title:string;labels:[string,string];note:string;first:typeof live;alternate?:typeof live;
       /** How long both solves together may take, where two minutes are not enough. */
       minutes?:number}[]=[];
-    const {clockHz,shortWaves,heldClockHz}=this.row(piece);
+    const {clockHz,shortWaves,heldClockHz,without}=this.row(piece);
     if(live.reduction.airReach!==undefined||asked<48000||heldClockHz)
       options.push({mode:"full",title:"Live vs finer grid",labels:["Live","Finer"],first:live,
         alternate:piece==="hihat"?{...live,scale:finer,reduction:finerReduction(piece)!}:undefined,
         note:piece==="hihat"?"The finer grid also restores the full clock. The rims can meet at the same number of places on both.":
-          hasHeads(piece)?"The finer grid also restores the full clock, the air settings and the stretch that travels through the heads.":
+          without?.includes("stretch")?"The finer grid also restores the full clock, the air settings and the stretch that travels through the heads.":
           heldClockHz?"The finer grid also steps as fast as the stiff bell asks. The live one slows the bell’s few fastest shapes instead.":
           "The finer grid also restores the full clock and air settings."});
     // A coarse plate's short waves are held on a grid of their own. The finer grid holds them itself, unless they are too short for it as well.

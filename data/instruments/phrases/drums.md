@@ -544,21 +544,25 @@ given more inertia, so that 48,000 steps a second hold them. Crash analysis
 calls this [selective mass scaling](https://doi.org/10.1002/nme.1293). The
 other shapes move as before.
 
+The open key of the larger bongo strikes half way in, where the martillo's
+player strikes that drum. Beside a recorded lesson a blind listener gave it 76
+of 100 for likeness in both orders, and a stroke at the edge 64 and 83.
+
 No two strokes of one key are alike: place and speed stray as the player's do
 in the performance. A drum struck with the mouse or a finger is struck exactly
 where it is touched.
 
 One stroke on each piece, half a second, measured with that panel on 26
-December 2026, the two rides on 28 December and the bongos, struck at the edge,
-on 30 December. The level is the finer solution's against the live one, at the
-place where the live drums are heard:
+December 2026, the two rides on 28 December, the bongos, struck at the edge, on
+30 December and the floor tom on 31 December. The level is the finer solution's
+against the live one, at the place where the live drums are heard:
 
 | Piece | Live: points, clock | Finer: points, clock | All of it | Grid alone | Time step alone | More air shapes alone |
 | --- | --- | --- | --- | --- | --- | --- |
 | Kick | 293, 12 kHz | 1893, 48 kHz | +0.9 dB | 0.0 dB | 0.0 dB | 0.0 dB |
 | Snare | 113, 16 kHz | 465, 96 kHz | +0.3 dB | −0.1 dB | +0.1 dB | 0.0 dB |
 | Rack tom | 357, 12 kHz | 2129, 48 kHz | +1.0 dB | +0.3 dB | 0.0 dB | −0.1 dB |
-| Floor tom | 437, 12 kHz | 2617, 48 kHz | +1.2 dB | +0.4 dB | 0.0 dB | −0.1 dB |
+| Floor tom | 261, 12 kHz | 2617, 48 kHz | +0.7 dB | +0.8 dB | 0.0 dB | −0.1 dB |
 | Hi-hat | 136, 24 kHz | 828, 144 kHz | +5.5 dB | +2.4 dB | +2.1 dB | |
 | Crash | 128, 48 kHz | 1136, 96 kHz | | +1.2 dB | | |
 | Ride | 176, 48 kHz | 1312, 96 kHz | | 0.0 dB | | |
@@ -574,11 +578,15 @@ live grid change the sound?" gives both, by octave, from
 [liveDetail.json](../../../apps/instrument-lab/src/drums/liveDetail.json). It
 shows what a coarse grid does:
 
-- The kick, the snare and the toms leave out the wave of extra stretch that
-  runs through a struck head, and the whole head tightens at once instead. A
-  floor tom played live is 7 dB too weak in the octave around 500 Hz and 17 dB
-  too weak at 8 kHz, a third to a half of it for this reason. With the wave
-  put back the browser would need one and a half times as long.
+- The kick, the snare and the rack tom leave out the wave of extra stretch that
+  runs through a struck head, and the whole head tightens at once instead.
+  With the wave put back the rack tom would need one and a half times as long.
+- The floor tom keeps that wave, on 261 points. Until 31 December it had 437
+  points without the wave, and on a busy Mac it lost up to 42 % of its sound
+  in gaps when played hard. It now takes four fifths of that time and loses
+  under 1 %. Its octaves at 250 and 500 Hz and at 4 and 8 kHz lie 1 to 3 dB
+  nearer to the finer solution than before; the one around 2 kHz lies 3 dB
+  farther off and is 12 dB too weak.
 - A crash and a ride need short waves that their live grid cannot carry. The
   page holds those on a second, finer grid, as modes that the stick's landing
   sets off. The crash then lies within 2 dB of the finer solution in every
