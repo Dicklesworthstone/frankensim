@@ -545,9 +545,9 @@ If you need to violate this, stop and redesign the API.
 
 ## Workspace Map
 
-As of 2026-12-22:
+As of 2027-01-01:
 
-- `crates/` holds 180 flat `fs-*` crates (165 in the native workspace, 15
+- `crates/` holds 183 flat `fs-*` crates (167 in the native workspace, 16
   standalone workspaces). Each declares its layer in
   `[package.metadata.frankensim] layer` in its `Cargo.toml` (L0 to L6, plus
   `UTIL` and `TOOL`); `cargo run -p xtask -- check-layers` enforces the
@@ -556,13 +556,13 @@ As of 2026-12-22:
 - `xtask/` holds the repository checks (`check-all`, `check-layers`,
   `check-deps`, `check-contracts`, `check-docs`, `check-maturity`,
   `check-apps` and the rest).
-- `apps/` holds the 10 browser applications (all registered in
+- `apps/` holds 11 applications (all registered in
   `capability-maturity.json` with explicit origin disclosures):
   `instrument-explorer`, `instrument-lab`, `kitchen-explorer`, `kitchen-lab`,
   `kitchen-studio`, `kitchen-web` (in-app TypeScript models, no runtime WASM),
-  `observatory`, `pocket-watch`, `steam-turbine`, and `wright-flyer`.
-  `apps/landfill` holds the standalone engine for a page in FrankenWaste.
-  Its README identifies the physics owners and the remaining in-app models.
+  `observatory`, `pocket-watch`, `steam-turbine`, `wright-flyer`, and
+  `landfill`, the standalone engine for a page in FrankenWaste. Its README
+  identifies the physics owners and the remaining in-app models.
 - `crates/fs-cli` also exposes 14 commercial-kitchen pre-operational design
   verbs (`kitchen-capex`, `kitchen-checkup`, `kitchen-coldwatch`,
   `kitchen-delivery`, `kitchen-exemplars`, `kitchen-motion`, `kitchen-opt`,
@@ -1111,8 +1111,10 @@ As of 2026-12-18 (replace the dated facts when they change):
   machine-bearing verb, then unlanded, and the fs-system facility
   registration that landed as aa55d29649). It type-checks every target; it
   does not link or run them. Still compile and test the crates you touch.
-- Known red on main: `fs-runtime` `robotics_referee`
-  `e2e_d2_determinism_replay_and_snapshot_resume` (bead `frankensim-j2tq8`).
+- Known red on main (2027-01-01): seven viscoelastic and fatigue tests of
+  `fs-solid` (bead `frankensim-q1lrg`) and the reference-row test of an
+  enthalpy body in `fs-system` (`frankensim-0j00g`). This list is not complete:
+  before chasing a failure, check whether it is already on `HEAD`.
 - `suite-receipt.json` is from 2026-08-01 and is not green. No retained
   receipt describes the current tree. Do not cite it as current evidence.
 - `README.md` was revised through 2026-12-18. Its count badges and capability
