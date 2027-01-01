@@ -701,7 +701,9 @@ function wire(){
   const line=box("seek");let byPointer=false;
   line.oninput=()=>{loop=false;press(btn("loop"),false);seekTo(line.valueAsNumber);giveBack();plain();};
   // Reached with the Tab key, the line of time takes the arrows, and the music goes on. After a click on it they still step by a sample.
+  // (Safari gives it no focus with a click, so there is none to lose either: the Tab key tells.)
   line.onpointerdown=()=>{byPointer=true;};line.onblur=()=>{byPointer=false;};
+  addEventListener("keydown",e=>{if(e.key==="Tab")byPointer=false;},true);
   line.onkeydown=e=>{
     if(byPointer||playsLive||e.ctrlKey||e.altKey||e.metaKey)return;
     const s={ArrowRight:5,ArrowUp:5,ArrowLeft:-5,ArrowDown:-5,PageUp:30,PageDown:-30}[e.key];if(!s)return;
