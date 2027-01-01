@@ -171,7 +171,8 @@ Where the take was off to the same side of both channels, and by 18 ms or more, 
 done twice, and 42 stops moved. For two thirds of 118 notes the 5 dB point now lies between 21 ms before the recording's and 26 ms after
 it, while the recording's own channels differ by 35 ms (rms). A rest longer than 0.1 s is usually left to the breath, which lets the note
 fade. The F5 at 51.9 s stays full to its end in the recording. There the last column says `shut=1`: the tongue stops the note, and the
-breath waits behind it.
+breath waits behind it. The stop of the B♭4 at 52.3 s was read again where the page opens, and lies 61 ms earlier for it. Sixteen AI
+models heard that phrase both ways beside the recording. Six put the shorter note nearer, none the longer one, and ten could not choose.
 
 The strengths are the player's gestures. Long notes are read from harmonics 3 to 10 of the recording. Short ones are read a second time
 between 4 and 12 kHz, where the organ lies about 8 dB under the trumpet. Each note is compared only with itself or with other notes of the
@@ -230,7 +231,9 @@ F at 4.3 s is blown 4 dB in the list harder than its reading, with lips 0.72 tim
 were not marked as a guess, out of 64. The harder breath alone and the lighter lips alone were hardly noticed. The harder breath with the
 lighter lips was then tried on 19 quick notes of the tune. There it was put behind in 63 of 64 answers, none of them marked as a guess.
 Two more quick notes of the call, the D5 at 3.2 s and the E♭5 at 5.8 s, are blown 4 dB in the list more gently than their readings ask. From
-the place where the page opens they were brighter than the recorded ones (see The last choice).
+the place where the page opens they were brighter than the recorded ones (see The last choice). The two notes below that D5, the F4 at
+2.6 s and the B♭4 at 2.9 s, are blown 4.6 and 4.2 dB more gently as well, and the F4 stops 24 ms sooner. Of sixteen AI models five put
+the call with these two notes nearer to the recording, none the call without them, and eleven could not choose.
 
 A trumpet that is blown harder sounds brighter, so the tone also tells how hard a note was blown. From 47 s on, the breath of 20 single
 notes follows how bright each one is in the recording beside other notes of its name. The same was tried before 47 s and dropped,
@@ -346,11 +349,13 @@ A held note comes in more softly beside the player than in front of the bell, be
 strongly than the straight sound arrives. So the openings were read again beside the player, 1.7 m above the boards: the level from
 10 to 50 ms after the written start against that of the 0.3 s after it, between 0.7 and 6 kHz. From the 17th second on, 19 held notes
 open stronger for it, by 80 % of what they lacked beside the recording. Before that AI models that can hear preferred the softer openings
-in 11 of 16 judgements, so those stayed. Where the page opens, the 44 notes of 0.28 s and more begin 0.5 dB softer than the recorded
+in 11 of 16 judgements, so those stayed. Where the page opens, the 44 notes of 0.28 s and more begin 0.6 dB softer than the recorded
 ones in the middle case. Six notes are blown in more gently than these readings ask, by 3 to 5 dB in the list at the start: the ones at
 15.7, 16.4, 26.5, 53.1, 74.3 and 75.2 s. Ten starts were tried this way and heard in eight short stretches, where they were put nearer in
 30 of 64 answers. The six lie in the five stretches where at least half of the answers were for them, 25 of 40 together. They were picked
-by these same answers, so that count says less than it seems to.
+by these same answers, so that count says less than it seems to. The B♭4 at 23.7 s was one of the 19 and has been set back: its breath now
+starts 1 dB under its strength in the list and no longer 5.7 dB over it. Five of eight AI models put the gentler one nearer, none the
+stronger one, and three could not choose.
 
 Three D5s of the tune, at 41.1, 46.4 and 72.6 s, enter more softly still and then swell. Their breath starts 2.5 to 4.5 dB under its
 strength in the list, has it back after 0.14 to 0.19 s, stands 1.3 to 3.5 dB over it at 0.23 to 0.33 s and falls again. For the one at
@@ -360,6 +365,11 @@ as a guess, and the bright one in 5 of 32. So here the ear and the reading do no
 tried on fourteen other long notes. Together they were put nearer in 62 of 128 answers, so it is no rule. Four of the fourteen leaned
 towards it and were heard again by other listeners. Only the D5 at 46.4 s won again, 18 of 24 answers over both hearings. The D5 at 72.6 s
 was tried in its own phrase and heard twice, 40 of 64. The E5 and the C5 that follow the long D5 at 41.1 s swell as the recorded ones read.
+
+The B♭4 at 47.9 s swells too, as both channels of the recording do there. Its breath stays 5.5 to 8 dB under its strength in the list for
+the first 0.14 s, passes it at about 0.19 s and ends 3 dB over it. Seven of eight AI models put it nearer than the same note with an even
+course, and the eighth could not choose. The D5 at 49.4 s enters in the same way: its breath starts 6 dB under its strength and has it
+after 0.16 s. Sixteen models heard it. Thirteen put it nearer, one put the even note nearer, and two could not choose.
 
 Last comes the question when a note has found its pitch. On the solved flow at the bell each vibration is compared with the one before
 it. A note has settled when the two are alike (a correlation above 0.93) and as long as the written note asks, within 45 cents. Half of
@@ -613,6 +623,10 @@ what they had. Lips that settle through all 34 held notes of the tune were tried
 At the end the whole performance was heard this way with all of these choices and without them: 15 listeners to 1 for them in the tune, in
 eight stretches from 6.4 to 76.5 s, with 88 answers to 7, and 5 to 1 in the call, with 32 to 14.
 
+Six single notes were changed after that, at 2.6, 2.9, 23.7, 47.9, 49.4 and 52.3 s, each chosen in its own phrase as told above. The whole
+performance with them and without them was then heard in the same way. Three listeners to 1 were for them in the tune, with 14 answers to 7,
+and 2 to 0 in the call, with 5 to 1. The other ten of the 16 came out even, so as a whole the difference is small.
+
 The walls are brick, the floor in front of the platform carries pews with people in them, and the ceiling is plaster on lath. Each
 absorbs as table 15.1 of D. E. Hall's *Musical Acoustics* says (2nd edition, as printed at
 hyperphysics.gsu.edu/hbase/Acoustic/revmod.html). The platform takes the table's values for a wooden platform floor. It is flat, so it
@@ -691,14 +705,14 @@ names these differences, the most audible first:
 - Quick notes are tongued too hard and weigh too much alike, most of all between 57 and 60 seconds and between 70 and 72. The trumpeter
   leans on some and lets others pass.
 - The tone is narrower and more nasal than the recorded trumpet's. High notes can sound pressed. From 5 to 10 kHz, against its own middle,
-  a held note stands 2.0 dB over the recorded one and a quick note 0.2 dB.
+  a held note stands 1.8 dB over the recorded one and a quick note 0.3 dB.
 - Some low notes sound hollow, and some start roughly after a rest.
 
 Such a list has a limit, and it was measured. At 39 places where a fault had been named, the model marked that one fault without being
 told which sound was which: 0 for absent, 1 for a trace, 2 for plain. The recorded trumpeter was one of the sounds, reduced to the
-harmonics of the notes and laid over the same organ as this performance, which was reduced in the same way. The trumpeter got 1.03 on
-average and this performance 0.69, over 312 answers. So the model hears many of these faults in the real player too. One kind is plainly
-worse here: notes whose ends are all alike and too definite, 1.38 here and 0.58 there, over 24 answers. The evenness of the trill got 1.38
-here and 1.25 there, over 16. With the tune's breath at 19.25 Pa for each hertz the model was also asked, at six places with many quick
+harmonics of the notes and laid over the same organ as this performance, which was reduced in the same way. The trumpeter got 1.02 on
+average and this performance 0.72, over 312 answers. So the model hears many of these faults in the real player too. Two kinds are plainly
+worse here: notes whose ends are all alike and too definite, 1.33 here and 0.71 there, over 24 answers, and a trill counted out evenly, 1.62
+here and 1.19 there, over 16. With the tune's breath at 19.25 Pa for each hertz the model was also asked, at six places with many quick
 notes, whether they all begin in exactly the same way, as a machine would start them. The trumpeter got 1.18 and this performance 0.33, over
 96 answers.
