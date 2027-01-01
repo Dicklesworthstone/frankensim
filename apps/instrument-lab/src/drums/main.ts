@@ -414,6 +414,7 @@ function bodyTools(parent:HTMLElement,station:Station,playing=false){
 }
 
 function tools(){
+  write("hint",live?"Strike a drum · Drag beside it to turn":"Drag to turn · Shift to pan");
   if(!transport)return;
   for(const [k,b] of viewButtons){b.hidden=!allowed(k);b.disabled=!!live;pressed(b,k===view);}
   const m=transport.take.meta,[,label,plain]=views[view],title=m.gold&&view==="wires"?"Twenty gold coils":plain;
@@ -488,7 +489,6 @@ function tools(){
   byId("spectrum").hidden=view!=="spectrum";
   byId("stage").style.visibility=view==="spectrum"?"hidden":"visible";
   byId("hint").hidden=view==="spectrum";
-  write("hint",live?"Strike a drum · Drag beside it to turn":"Drag to turn · Shift to pan");
   for(const id of ["minus","plus","home","renderer"])byId(id).hidden=view==="spectrum";
   const mo=motion(),scale=(low:string,{bar}:typeof skinTones,high:Text)=>{const s=document.createElement("span"),i=document.createElement("i");i.style.background=bar;s.append(low,i,high);return s;};
   const lines:(string|HTMLElement)[]=[];
@@ -766,7 +766,7 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
   if(!practice)settle();
   else if(error){error="";byId("what").classList.remove("error");write("what","Choose an instrument");}
   const l:LiveSet=new LiveSet(station,()=>{if(live===l){report();preparing();}},invalidate,text=>{if(live===l)write("midi",text);},fill,gold);
-  if(live){l.inherit(live);leave();}
+  if(live){l.inherit(live);leave(true);}
   live=l;
   document.body.classList.add("live");pressed(button("perform"),true);
   if(station!=="kit"&&(liveView==="wires"||liveView==="pedal"))liveView="set";
@@ -1218,7 +1218,7 @@ function together(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButt
         if(m.type==="phrase"){
           const count=take.count?`${take.count} ${take.count===1?"strike":"strikes"}`:"Pedal only";
           if(!baseline){
-            const rate=trial?` Hi-hat and ride set to ${kHz(trial.from)}. Compare ${kHz(trial.to)} on the same grids.`:"";
+            const rate=trial?` Hi-hat set to ${kHz(trial.from)}. Compare ${kHz(trial.to)} on the same grids.`:"";
             stop(`${count} · live grids · 48 kHz.${rate} Finer grids also restore the full clock and air settings. Allow up to two minutes.`);
             bar.append(listen(trial?kHz(trial.from)+" solve":"live grids",m.samples));
             if(trial){
@@ -1228,13 +1228,13 @@ function together(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButt
             bar.append(finer);finer.onclick=()=>solve(take,m.samples,true);
           }else{
             const rates=refine?undefined:trial;
-            const change=rates?`${take.count?"Hi-hat and ride":"Hi-hat"} set to ${kHz(rates.to)}.`:"Finer grids, same inputs.";
+            const change=rates?`Hi-hat set to ${kHz(rates.to)}.`:"Finer grids, same inputs.";
             stop(`${count} · ${change} Both versions play at 48 kHz.`);
             const button=refine?finer:compare;
             button.onclick=null;bar.replaceChild(listen(rates?kHz(rates.to)+" solve":"finer grids",m.samples),button);
             const at=refine&&take.count?0:trial?.at??0;
             const bands=bandTable([[rates?kHz(rates.from):"Live",baseline.subarray(at)],[rates?kHz(rates.to):"Finer",m.samples.subarray(at)]]);
-            const interval=!take.count?"250 ms from the last pedal move":refine?"first 250 ms on each grid":"250 ms from the first pedal move, hi-hat or ride strike";
+            const interval=!take.count?"250 ms from the last pedal move":refine?"first 250 ms on each grid":"250 ms from the first pedal move or hi-hat strike";
             bands.caption!.textContent=`Mix · ${interval} · power above 30 Hz`;
             box.append(bands);
           }
@@ -1374,7 +1374,8 @@ function cover(){
   const on=document.body.classList.contains("wide");
   for(const e of document.querySelectorAll<HTMLElement>("header,.mast,#features,.settings,#views,#panel,#score,#technique,footer"))e.inert=on;
 }
-function leave(){
+/** Stop playing. `replaced`: another set takes over at once, so the picture keeps its size. */
+function leave(replaced=false){
   const l=live;
   if(l&&midiWanted!==false)midiWanted=l.authorized?true:undefined;
   document.querySelector("#recital .tempo")!.append(button("mute"),input("volume"));
@@ -1382,7 +1383,7 @@ function leave(){
   document.body.classList.remove("live");pressed(button("perform"),false);tools();report();
   button("perform").innerHTML='<svg><use href="#sticks"/></svg> Play the drums';
   if(practice){
-    if(document.body.classList.contains("wide"))button("wide").click();
+    if(!replaced&&document.body.classList.contains("wide"))button("wide").click();
     invalidate();
   }
 }

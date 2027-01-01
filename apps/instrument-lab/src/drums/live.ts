@@ -527,8 +527,8 @@ export class LiveSet{
     const finer={...live,tracks:tracks.map(t=>({...t,scale:finerGrid(t.piece),reduction:finerReduction(t.piece,t.reduction.shortWaves)}))};
     // Keep the grid and 48 kHz output fixed. Compare either live setting to the other.
     const from=this.minimumRate("hihat"),to=from===48000?24000:48000;
-    // The full ride needs 48 kHz for its short waves, so only the lighter one has two rates to compare.
-    const turns=(p:string)=>p==="hihat"||p==="ride"&&this.row(p).clockHz<48000;
+    // The ride needs 48 kHz for its short waves, so only the hi-hat has two rates to compare.
+    const turns=(p:string)=>p==="hihat";
     const first=Math.min(pedal,hits.find(h=>turns(h.piece))?.frame??Infinity);
     // With just a foot, the opening can precede the closure by more
     // than the entire analysis window. Measure from the final move.
