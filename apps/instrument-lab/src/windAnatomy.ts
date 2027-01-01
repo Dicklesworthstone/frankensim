@@ -122,6 +122,14 @@ function grid(rows:number,cols:number,closed=true){
   }
   return {g,xyz,rgb,finish};
 }
+// Shade a closed tube as one surface. Its last column of points lies on the
+// first, and the faces take the first, or the shading would break there.
+function rounded(g:T.BufferGeometry,sides:number){
+  const index=g.index!;
+  for(let i=0;i<index.count;i++)if(index.getX(i)%(sides+1)===sides)index.setX(i,index.getX(i)-sides);
+  g.computeVertexNormals();
+  return g;
+}
 function deform(mesh:T.Mesh){
   const g=mesh.geometry,p=g.attributes.position as T.BufferAttribute,start=p.array.slice();
   p.setUsage(T.DynamicDrawUsage);
@@ -520,13 +528,7 @@ function bronchialTree(tree:Part,right:boolean){
       }
     }
     const tip=new T.SphereGeometry(r1,sides,sides/2).translate(...points.at(-1)!);
-    for(const q of [g,tip]){
-      // The last column of points lies on the first. The faces take the first, or the shading would break there.
-      const index=q.index!;
-      for(let i=0;i<index.count;i++)if(index.getX(i)%(sides+1)===sides)index.setX(i,index.getX(i)-sides);
-      q.computeVertexNormals();
-      tree.add(q,colour);
-    }
+    for(const q of [g,tip])tree.add(rounded(q,sides),colour);
   };
   // The right main bronchus is shorter, broader and more vertical.
   // On the left, the lingula belongs to the superior lobe.
@@ -554,10 +556,10 @@ function bronchialTree(tree:Part,right:boolean){
     }
   }
   segment(upper,point(-22,37,49));
-  if(right)segment(upper,point(-46,18,66));
-  segment(upper,point(-7,11,72));
+  if(right)segment(upper,point(-46,16,53));
+  segment(upper,point(-7,8,56));
   segment(middle,point(1,-47,72));
-  segment(middle,point(-1,-71,43));
+  segment(middle,point(-1,-71,right?43:56));
   segment(split,point(-58,-41,66));
   if(right)segment(lower,point(-48,-94,32));
   segment(lower,point(-11,-101,74));
@@ -565,7 +567,7 @@ function bronchialTree(tree:Part,right:boolean){
   segment(lower,point(-54,-119,60));
 }
 function lung(parent:T.Group,side:number){
-  const right=side>0,rows=132,cols=112;
+  const right=side>0,rows=right?150:132,cols=112;
   const root=new T.Group();
   parent.add(root);
   const tint=new T.Color(),light=new T.Color(0xf1a28c),dark=new T.Color(0x782937);
@@ -576,18 +578,22 @@ function lung(parent:T.Group,side:number){
     const row=j/rows,carry=T.MathUtils.smoothstep(row<seam?row/seam:(1-row)/(1-seam),0,1);
     for(let k=0;k<cols;k++){
       const a=2*PI*k/cols,u=sin(a),v=cos(a),i=j*cols+k;
-      // The oblique fissure falls anteriorly. On the left it is the only
-      // one, and one row of the mesh runs along its bottom.
-      const oblique=.51+.265*v-.035*u;
-      const t=right?row:row+(oblique-seam)*carry;
+      // The oblique fissure falls anteriorly, and one row of the mesh runs
+      // along its bottom. On the right, another follows the horizontal
+      // fissure and stays above the oblique one where that fissure ends.
+      // The rows lie closer together towards the round top.
+      const oblique=.51+.265*v-.035*u,level=.42+.034*v,upper=Math.min(level,1.2*oblique-.112);
+      const t=!right?row+(oblique-seam)*carry
+        :j<42?upper*j/42*(1-.65*(1-j/42)**2):j<76?upper+(oblique-upper)*(j-42)/34:oblique+(1-oblique)*(j-76)/74;
       // A rounded apex above the first rib and a flared costal surface
       // ending in a narrow rim. The inferior border is lowest posteriorly.
-      const radial=t<.8 ? pow(sin(PI/2*t/.8),.58)
+      // The radius starts as a square root, which makes the top round.
+      const rise=sin(PI/2*Math.min(1,t/.8)),radial=t<.8 ? sqrt(rise)*pow((rise+.1)/1.1,.08)
         : sqrt(Math.max(0,1-((t-.8)/.2)**2));
       // The horizontal fissure only runs as far back as its junction
       // with the oblique one.
       const fissure=bell((t-oblique)/.014);
-      const minor=right?bell((t-.42-.034*v)/.014)*T.MathUtils.smoothstep(oblique,.4,.44):0;
+      const minor=right?bell((t-level)/.014)*T.MathUtils.smoothstep(oblique,.4,.44):0;
       const joint=1-(1-fissure)*(1-minor);
       const w=radial*(1-.066*joint);
       const medial=clamp(.22-.68*u+.55*v,0,1);
@@ -753,13 +759,18 @@ function chest(cage=false,larynx=true){
           pos.setXYZ(i,...v.add(centre).toArray());
         }
       }
-      shaft.computeVertexNormals();
-      rib.add(shaft,bone);
+      // The tip closes the flattened shaft from its last ring of points on, with the same three half axes.
+      const tip=new T.SphereGeometry(1,16,6,0,2*PI,0,PI/2),cap=tip.attributes.position!,way=tip.attributes.normal!;
+      const axes=j?new V(.65,1.46,.65):new V(1.46,.65,1.46),end=path.getPointAt(1),ahead=path.getTangentAt(1).multiply(axes).multiplyScalar(4.5);
+      for(let k=0;k<=6;k++)for(let h=0;h<=16;h++){
+        const v=new V().fromBufferAttribute(pos,48*17+16-h).sub(end).multiplyScalar(sin(k*PI/12)).addScaledVector(ahead,cos(k*PI/12));
+        cap.setXYZ(k*17+h,v.x+end.x,v.y+end.y,v.z+end.z);
+        v.divide(axes).divide(axes).normalize();way.setXYZ(k*17+h,v.x,v.y,v.z);
+      }
+      rib.add(rounded(shaft,16),bone);
       rib.oval(0,0,0,6,5.4,6.3,bone);
       rib.oval(...line[2]!,5.2,5.4,5.2,bone);
-      // The tip closes the flattened shaft with the same three half axes.
-      const [thin,broad]=[4.5*.65*1.01,4.5*1.46*1.01];
-      rib.oval(...line.at(-1)!,j?thin:broad,j?broad:thin,j?thin:broad,j<10?cartilage:bone);
+      rib.add(tip,j<10?cartilage:bone);
       rib.build(joint);
       // Upper ribs lift anteriorly. Lower ones swing laterally. Each
       // rotation preserves the length of the rib and its spinal joint.
