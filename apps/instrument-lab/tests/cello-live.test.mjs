@@ -689,14 +689,15 @@ test("G3 a plucked string slips off the finger by its own pull, and no hair touc
 test("G3 the wooden body takes the fundamental of a plucked F3 and gives some of it back",page,()=>{
   // The wolf of a cello. The string is the same on both bodies; the heavy
   // golden one hardly moves at 175 Hz and leaves the note to the string's own
-  // loss: what the card takes from it at either end, once a period.
+  // loss: what the card takes from it at the stop, once a period. (The return
+  // behind the bridge is another piece of string's.)
   const hz=440*2**((53-69)/12),n=Math.round(6*48000/hz)
   const course=kind=>{
     const body=instrument(kind),{v,send,render}=worklet(body)
     const key=keyboard("pizzicato",[36,43,50,kind==="gold"?52:57]).input("keys")
     const request=key.send(0x90,53,95),i=request.voices[0].wire
     assert.equal(i,2)
-    const row=new Float64Array(body.card,8*(18+18*i),18),own=-20*Math.log10(row[14]*row[16])*hz
+    const row=new Float64Array(body.card,8*(18+18*i),18),own=-20*Math.log10(row[16])*hz
     send({type:"gesture",frame:0,request})
     let left=-1,touched=false
     const force=[]

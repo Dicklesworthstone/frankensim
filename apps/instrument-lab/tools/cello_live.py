@@ -16,6 +16,27 @@ p.BOW = DESCRIPTION["bow"]["station_m"]
 UPPER = 5000.  # Hz. Modes above it reach the microphones but do not push back on the live strings.
 
 
+def mountings():
+    """What strings lose on a played wooden cello, C G D A (`derive_mounted_string_loss.py`): friction in stretching and in bending,
+    the friction of an end that rocks in its notch (a moment of that times the rate of the slope), how far the pair is from the
+    measured curve, and all that the open string's fundamental loses, in 1/s."""
+    table = np.loadtxt(p.DATA/"instruments/descriptions/cello/mounted-string-loss.tsv", skiprows=3)
+    if tuple(table[:, 0]) != p.OPEN:
+        raise ValueError("Expected the four open strings from the bass side")
+    return table[:, 1:]
+
+
+def far_return(wires, rubbing):
+    """What the piece of string behind the bridge gives back of a wave in one trip there and back, its own friction apart.
+
+    Both its ends rock in a notch and rub as those of the speaking string do: a moment `rubbing` (N m s) times the rate of the slope.
+    Two such ends take 8 c w^2/(speed^2 Z) of the energy, here at the piece's own lowest resonance, where it holds the bridge still.
+    """
+    tension, density = wires[:, 1], wires[:, 2]
+    resonance = np.pi*np.sqrt(tension/density)/p.AFTERLENGTH
+    return np.sqrt(1-8*rubbing*resonance**2*density/tension/np.sqrt(tension*density))
+
+
 def assembly(wires, body, metal=None):
     """fs-sliding-spans card in SI, channels ordered from the bass side."""
     nut, _ = p.shell.setup()
@@ -35,19 +56,18 @@ def assembly(wires, body, metal=None):
     # The finger is the same one on any string, so what the mounting takes is not its doing.
     losses = p.fingertip_losses(p.strings(metal), tuning)
     hz = 440*2.**((np.array(tuning)-69)/12)
-    # Stokes's drag of the air on a string that swings at its fundamental, 1/s.
-    # A bench loss was measured in air and holds it already.
-    drag = np.zeros(len(wires))
+    # The open fundamental's return, and that of the piece behind the bridge.
+    whole = behind = np.exp(-np.pi*wires[:, 4])
     if metal is None:
-        drag = np.array([p.cylinder_impedance(r, np.array([2*np.pi*f]), p.shell.RHO, p.shell.AIR_VISCOSITY)[0].real
-                         for r, f in zip(p.gauges(), hz)])/(2*wires[:, 2])
+        played = mountings()
+        # Measured whole on mounted strings, the air's drag included.
+        whole = np.exp(-played[:, 4]/hz)
+        behind = behind*far_return(wires, played[:, 2])
     rows = []
     for i, (wire, offset) in enumerate(zip(wires, p.bow_stations(wires), strict=True)):
-        reflection = np.exp(-np.pi*wire[4])
-        free = reflection*np.exp(-drag[i]/hz[i])
         # Losses above the fundamental come from the string's own two factors.
         rows.append([*wire, offset, p.AFTERLENGTH, 0., 0.,
-                     reflection, free, free*np.exp(-2*np.pi*losses[i]),
+                     behind[i], whole[i], whole[i]*np.exp(-2*np.pi*losses[i]),
                      DESCRIPTION["return"]["spreading"]])
     if body.ndim != 2 or body.shape[1] != 10 or not np.isfinite(body).all():
         raise ValueError("Expected angular frequency, damping and eight port velocities")

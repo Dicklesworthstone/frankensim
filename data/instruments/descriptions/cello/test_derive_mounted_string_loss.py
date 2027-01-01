@@ -32,9 +32,39 @@ class MountedString(unittest.TestCase):
         for line, (name, measured) in zip(card, rows.items(), strict=True):
             midi, *string = d.STRINGS[name]
             self.assertEqual(line[0], midi)
-            np.testing.assert_allclose(line[1:3], np.exp(np.log(d.own_loss(measured, string)).mean(axis=0)), rtol=1e-3)
-            # The three cellos agree among themselves better than with the bench.
-            self.assertLess(line[3:].max(), 1.8)
+            np.testing.assert_allclose(line[1:4], d.rocking_loss(measured, string, d.CARDS[name])[:3], rtol=6e-3)
+            # One number for both ends comes nearer to the nine partials than one cello does to another,
+            # and the bench alone is far off.
+            each = np.log([np.r_[low, b1+b2*(d.PARTIALS[6:]-1)**2] for b1, b2, *low in measured])
+            miss = lambda c: np.sqrt(np.mean((np.log(d.rocking_rate(c, d.PARTIALS, string, d.CARDS[name]))-each.mean(axis=0))**2))
+            self.assertLess(miss(line[3]), miss(0.))
+            self.assertLess(line[4], .4)
+            # The fundamental's own number lies among the three cellos' and holds more than air.
+            first = [low[0] for _, _, *low in measured]
+            self.assertTrue(min(first)-1e-3 <= line[5] <= max(first)+1e-3)
+            self.assertGreater(line[5], 2*d.air(string[0], *string[3:]))
+
+    def test_an_end_that_rocks(self):
+        tension, _, stiffness, *_ = d.CARDS["C"]
+        density = d.STRINGS["C"][5]
+        hz = np.geomspace(60., 7500., 30)
+        np.testing.assert_allclose(d.taken(hz, tension, density, stiffness, 0.), 0., atol=1e-12)
+        for c in (1e-6, 1e-4, 1e-2, 1.):
+            share = d.taken(hz, tension, density, stiffness, c)
+            self.assertTrue(np.all((share >= 0) & (share <= 1)))
+        # Light friction on a line that hardly bends: the slope at a fixed end is twice the arriving one, so the end
+        # takes c (2 k w)^2 / 2 of the arriving Z (2 pi f)^2 / 2 times w^2.
+        omega, speed = 2*np.pi*200., np.sqrt(tension/density)
+        light = 4*1e-7*(omega/speed)**2/np.sqrt(tension*density)
+        self.assertAlmostEqual(d.taken(200., tension, density, 1e-9, 1e-13)/(light*1e-6), 1., delta=.02)
+
+    def test_finds_the_rocking_it_was_given(self):
+        for name, given in (("C", 4e-5), ("A", 9e-7)):
+            string = d.STRINGS[name][1:]
+            r = d.rocking_rate(given, np.arange(1., 21.), string, d.CARDS[name])
+            b2 = (r[19]-r[13])/(19**2-13**2)
+            found = d.rocking_loss([[r[13]-b2*13**2, b2, *r[:5], r[9]]], string, d.CARDS[name])[2]
+            self.assertAlmostEqual(found/given, 1., delta=.06)
 
     def test_the_violins_card(self):
         violin = HERE.parent/"violin"
