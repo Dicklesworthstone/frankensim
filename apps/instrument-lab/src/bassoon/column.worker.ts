@@ -7,7 +7,7 @@ const recycled: Float32Array<ArrayBuffer>[] = [];
 
 function problem(error: unknown) {
   failed = true;
-  self.postMessage({ error: error instanceof Error ? error.message : "Could not load the air column." });
+  self.postMessage({ error: error instanceof Error && error.message || "Could not initialise the air column." });
 }
 
 // If the solver has little room to spare, keep a short queue on a

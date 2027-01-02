@@ -99,12 +99,14 @@ emit("franken_threed-LICENSE.txt", readFileSync(resolve(root, "../../../franken_
 for (const pkg of ["@fontsource-variable/inter", "@fontsource-variable/fraunces", "@fontsource/jetbrains-mono"])
   emit(pkg.split("/")[1] + "-LICENSE.txt", readFileSync(resolve(root, "node_modules", pkg, "LICENSE")));
 emit(".assetsignore", "**/._*\n**/.DS_Store\n", site);
-emit("_headers", `/bassoon/*.bin
+// The worklet's companion worker must inherit the same embedder
+// policy as the page, including on an uncached first load.
+emit("_headers", `/bassoon/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+/bassoon/*.bin
   Cache-Control: public, max-age=31536000, immutable
 /bassoon/assets/*
   Cache-Control: public, max-age=31536000, immutable
-/bassoon/
-  Cross-Origin-Opener-Policy: same-origin
-  Cross-Origin-Embedder-Policy: require-corp
 `, site);
 console.log(outDir, sources.size, "data blocks");

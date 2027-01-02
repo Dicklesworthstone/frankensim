@@ -119,7 +119,7 @@ export function playable(paint: () => void, warn: (text: string) => void) {
       if (ctx.sampleRate !== rate || ctx.state !== "running") throw Error("Choose a 48 kHz audio output.");
       const column = worker = new Worker(new URL("./column.worker.ts", import.meta.url), { type: "module" });
       const { port1, port2 } = new MessageChannel();
-      column.onerror = e => fail(id, e.message);
+      column.onerror = e => fail(id, e.message || "Could not load the wind solver worker. Reload the studio or retry.");
       column.onmessage = ({ data }) => {
         if (ticket !== id) return;
         if (data.error) { fail(id, data.error); return; }
