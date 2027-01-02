@@ -123,8 +123,12 @@
           <canvas id="front" aria-hidden="true"></canvas>
           <div id="brace" title="Drag the hand brace to move the slide" aria-hidden="true" hidden></div>
           <span id="renderer"></span>
-          <button id="call1" class="tag" hidden><b></b><span></span></button>
-          <button id="call2" class="tag" hidden><b></b><span></span></button>
+          <button id="call1" class="tag" hidden title="Compare the slide (amber) with the hand target (dashed). Open Slide.">
+            <b data-span="600 ms"></b><canvas aria-hidden="true" id="stroke"></canvas><span></span>
+          </button>
+          <button id="call2" class="tag" hidden title="Volume flow out of the bell. Open Bell modes.">
+            <b data-span="24 ms"></b><canvas aria-hidden="true" id="outlet"></canvas><span></span>
+          </button>
           <div id="tap" class="tag" hidden><b></b><span></span></div>
           <div id="tools">
             <button id="pop" title="Expand studio" aria-label="Expand studio" aria-pressed="false"><svg width="17" height="17" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 7V2H7M11 2H16V7M2 11V16H7M16 11V16H11" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>

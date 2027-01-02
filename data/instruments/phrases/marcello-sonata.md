@@ -8,8 +8,11 @@ up to the very same D, this time with the slide about 30 cm out. How
 can drawing out a tube make a higher note?
 
 Choose [**Two positions**](https://frankensim.org/trombone/?view=study&t=8.22#studio). The first D uses the fifth resonance of a short
-tube. The next uses the sixth of a longer one. Watch the number of
-pressure lobes in **Bore**. Compare the spacing at the bell in
+tube. The next uses the sixth of a longer one. Look below the slide.
+Start with the pressure peak at the mouthpiece. Follow the line to
+the dot at the bell. Count five humps the first time and six the
+next. Switch to **Bore** to see them inside the horn.
+Compare the spacing between harmonics at the bell in
 **Spectrum**. Then play the change yourself. Hold a key, select
 **Same lips** and draw the slide out. The change of air column can pull
 the lips along, stop them or make them jump to another resonance.
@@ -45,6 +48,15 @@ Under `data/instruments/phrases/`, read `marcello-sonata.tsv` for
 pitches, times, slurs (~), marked attacks (!), separations (.) and
 breaths (−). An optional `@` selects the harmonic, so `E3.@4` means
 a detached E3 on the fourth resonance, far out on the slide.
+On a rest, the dynamic sets inspiratory effort. Two faint sounds
+just before the first Allegro suggest taking air in two short
+draws. Read `-mp/89.963-90.206/90.510-90.752` as opening the
+corners twice during that rest. The second draw depends on how
+much air the first took in. Before the Largo, `n` on the first
+interval asks for a quiet nasal recovery before preparing at the
+lips. These are interpretive choices. Movement breaks in the
+recording include edits and we cannot tell who took each breath.
+
 A slash introduces a note’s opening, crest, ending and
 fractional time of maximum effort. Otherwise it follows the phrase
 in `marcello-reading.tsv`, which also gives the words in the listening
@@ -382,7 +394,7 @@ negative time means the gesture is already underway.
 | Pulse posture | Widen the throat up to 10% and increase lip half-opening 4% |
 | Inhalation on a rest | Above 140 ms, allow 3 ms to finish the release plus up to 170 ms more as the rest grows from 700 to 1290 ms. Leave 62 ms to charge the passage. Ease in and out over 22 ms |
 | Breath marks | Inward effort 680, 935, 1290, 1800, 2490 or 3400 Pa for pp, p, mp, mf, f or ff |
-| Shape of a draw | By mouth, start at 88% for rests through 430 ms. Reduce that floor smoothly to 58% by 680 ms and fill the rest of the effort with a half sine. Use the nose for rests over 1.8 s |
+| Shape of a draw | By mouth, start at 88% for intervals through 430 ms. Reduce that floor smoothly to 58% by 680 ms and fill the rest of the effort with a half sine. Unless marked, use the duration of the rest and switch to the nose for rests over 1.8 s. Only flow through the mouth feeds the intake sound |
 
 ### Finding a route
 
@@ -526,6 +538,18 @@ while the solver continues.
 * **Embouchure** looks across the 12 mm slit. The opening is exaggerated
   vertically. At 1/400 speed a 220 Hz vibration takes about 1.8 s
   on screen. Use **Next lip closure** to see where contact starts.
+* On wide screens the labels on **Trombone** carry two traces.
+  Compare the green dashes of the hand target with the amber line
+  of actual travel over 600 ms. The other label shows 24 ms of
+  volume flow at the bell. The dot marks the current instant, at the
+  centre during the recital and at the right edge when playing live.
+  Each scale follows its local peak.
+* **Two positions** unrolls the air column on a fixed four-metre
+  ruler. The height at each tap is its root mean square pressure
+  over 52 ms. The largest of these values sets the vertical scale,
+  with a floor of 0.1 kPa to keep the trace quiet during rests.
+  The moving dot is the end of the tube. Pulling a slide 30 cm
+  lengthens both straight runs, moving that dot about 60 cm.
 * **Bore** uses 81 pressure taps along the tube and nine in the vocal
   passage. In [the opening A](https://frankensim.org/trombone/?view=bore&t=2.78#studio),
   drag a finger along the pressure curve. The marker travels down
@@ -544,8 +568,12 @@ while the solver continues.
   The white hoop stays at rest. **Rim** shows movement along the
   axis and change in radius at the wire. **Stem** plots both from
   the socket to the rim, each divided by its labelled absolute
-  peak. Ticks are 100 mm apart. Colour uses axial displacement
-  divided by the largest component anywhere on the wall, with
+  peak. Ticks are 100 mm apart. Colour shows motion perpendicular
+  to the resting surface. Motion along the axis slides the straight
+  wall along itself but displaces air at the flare. At each station
+  the local tangent follows the chord through its neighbours. Project
+  each mode onto the outward normal before computing RMS. The colour
+  scale runs to the largest absolute normal displacement on the wall, with
   a denominator floor of 50 nm for the sum and 0.5 nm for an
   isolated mode. The indicated gain limits the largest displayed
   component to 13 mm. The readings are always unscaled.

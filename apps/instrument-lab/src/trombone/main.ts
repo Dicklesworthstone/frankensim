@@ -227,6 +227,7 @@ function start(p: Program) {
     const frame = pictures.at(m, at, magnified, music);
     if (Math.abs(at - lastPrepare) > .4 || lastPrepare < 0) { t.prepare(at); lastPrepare = at; }
     player.layers.rms = !magnified || !frame?.detail;
+    lenses.prepare(m);
     player.draw(frame, m, music);
     lenses.draw(frame, n, trailing, t.seat);
     scopes.draw(at, frame, mic, magnified && !node("steps").hidden ? .012 : .024);

@@ -6,6 +6,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import worker,{shareTags} from "../cloudflare/studios.mjs";
 import drumKit from "../cloudflare/drum-kit.mjs";
+import trombone from "../cloudflare/trombone.mjs";
 import cello from "../cloudflare/cello.mjs";
 import violin from "../cloudflare/violin.mjs";
 import {build} from "../tools/studios-build.mjs";
@@ -15,6 +16,19 @@ const seen=[];
 const bind=name=>({fetch:async request=>{seen.push([name,new URL(request.url).pathname]);return new Response(name);}});
 const env={SITE:bind("site"),EXPLORER:bind("explorer"),ASSETS:bind("assets")};
 const get=path=>worker.fetch(new Request(site+path),env);
+
+test("the trombone forwards Explorer documents and keeps the selected study",async()=>{
+  const open=path=>trombone.fetch(new Request(site+path),env);
+  const query="?play=1&view=slide";
+  for(const suffix of ["","/","/index.html"]){
+    const response=await open("/instrument-tests/trombone"+suffix+query);
+    assert.equal(response.status,307);
+    assert.equal(response.headers.get("location"),site+"/trombone/"+query);
+  }
+  for(const [path,owner] of [["/trombone/","assets"],["/trombone/part.bin","assets"],
+    ["/trombones","site"],["/instrument-tests/trombones","explorer"],["/instrument-tests/trombone/part.bin","explorer"]])
+    assert.equal(await (await open(path)).text(),owner);
+});
 
 test("the drum kit owns its directory and redirects only old page URLs",async()=>{
   const kit=path=>drumKit.fetch(new Request(site+path),env);

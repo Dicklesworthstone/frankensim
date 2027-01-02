@@ -1,4 +1,5 @@
 const path = "/trombone";
+const explorer = "/instrument-tests" + path;
 const live = "https://frankensim.org/trombone/?play=1";
 const title = "Play the trombone live | FrankenSim";
 const description = "Play a B-flat tenor with your keyboard, touch or MIDI. Ride the slide, shape the breath and watch the lips set the air column ringing.";
@@ -8,6 +9,12 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.host !== "frankensim.org") return new Response(null, { status: 404 });
+    if (url.pathname.startsWith(explorer)) {
+      const rest = url.pathname.slice(explorer.length);
+      if (rest !== "" && rest !== "/" && rest !== "/index.html") return env.EXPLORER.fetch(request);
+      url.pathname = path + "/";
+      return Response.redirect(url, 307);
+    }
     if (url.pathname === path) {
       url.pathname += "/";
       return Response.redirect(url, 308);

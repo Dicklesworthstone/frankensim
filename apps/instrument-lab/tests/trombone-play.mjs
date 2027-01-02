@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { silenceSpeakers } from "./silent-speakers.mjs";
 import { BATCH, LIVE_SCALE_PA, Performance, READINGS, liveCard } from "../src/trombone/perform.ts";
 import { regular } from "../src/trombone/improvise.ts";
+import { readScore } from "../src/trombone/score.ts";
+import { performance as recital } from "../src/trombone/player.ts";
 import { RATE } from "../src/trombone/solver.ts";
 import { RingReader, RingWriter, ringMemory } from "../src/live/ring.ts";
 
@@ -17,6 +19,24 @@ const book = JSON.parse(file("book.json"));
 const horn = JSON.parse(file(book.horn));
 const wasm = new WebAssembly.Module(file(book.engine));
 const band = liveCard(file(book.takes.brass.card).toString(), 1);
+// A nasal recovery and a late intake at the lips must leave silence
+// between them. Both must finish before the next attack.
+function score(draws) {
+  return readScore("events\n1\t1\tA\t0.3:A3 0.8:-mp/" + draws + " 3.1:C4 3.6:-p",
+    "phrases\nA\tBreaths\tp\tmf\tp\t.5\tdraw twice");
+}
+assert.throws(() => score("n1.1-1.6/1.3-1.7"), /intake interval/);
+assert.throws(() => score("2.8-3.08"), /onset/);
+const part = recital(score("n1.1-1.6/2.7-3.0"), horn.metals.brass.load);
+function preparation(time) {
+  part.write(time, 48, part.row);
+  return [part.row[1] < 0, part.row[3] > 0];
+}
+assert.deepEqual(preparation(1.35), [true, true]);
+assert.deepEqual(preparation(2), [false, false]);
+assert.deepEqual(preparation(2.85), [true, false]);
+assert.deepEqual(preparation(3.06), [false, false]);
+
 function play(blocks) {
   const voice = new Performance(wasm, band, LIVE_SCALE_PA, horn.metals.brass.load, packet => {
     // Like the actual worker, relinquish each completed display block.
@@ -302,6 +322,17 @@ try {
   await tapControl.press("End");
   await tapControl.press("ArrowLeft");
   assert.equal(await tapControl.getAttribute("aria-valuenow"), "80");
+  assert.equal(await page.textContent("#moment"), stopped);
+  // Reopening the wall resets the chooser to all modes. At a frozen
+  // instant the shape must recompute before the first label is painted.
+  await view("Bell modes");
+  await page.waitForFunction(() => document.querySelector("#deflection")?.textContent.includes("Rim"));
+  const all = await page.textContent("#deflection");
+  await page.selectOption("#mode", "7");
+  await page.waitForFunction(all => document.querySelector("#deflection").textContent !== all, all);
+  await view("Bore"); await view("Bell modes");
+  await page.waitForFunction(() => document.querySelector("#mode")?.value === "-1");
+  assert.equal(await page.textContent("#deflection"), all);
   assert.equal(await page.textContent("#moment"), stopped);
   assert.deepEqual(errors, []);
   console.log("PASS", engine, mode, "startup, overlap, motion, capture, MIDI, metal, suspend, resume");

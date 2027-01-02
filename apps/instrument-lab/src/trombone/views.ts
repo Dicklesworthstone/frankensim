@@ -1,7 +1,7 @@
 import { BODY, TIP, type Event, type Program, type Seat, type Snapshot } from "./take.ts";
 import { type Focus, type Stage } from "./stage.ts";
 import { amber, axis, button, choice, dim, dot, grid, ice, ivory, jade, key, label, line, node,
-  number, pad, paper, pointer, pressed, spelling, text, type G } from "./draw.ts";
+  graph, number, pad, paper, peak, pointer, pressed, spelling, text, type G } from "./draw.ts";
 import { clamp } from "./positions.ts";
 import { v, type V } from "./turning.ts";
 import { contactY } from "./model.ts";
@@ -22,7 +22,7 @@ type Chapter = { title: string; panel: Panel; lenses: Focus[]; hint: string };
 const chapters = {
   horn: { title: "Trombone", panel: "Pulse",
     lenses: ["whole", "grip", "flare", "cup", "crook", "return", "medal", "stamp"],
-    hint: "Drag to turn. Follow either label to see where the air travels. Click a trace to freeze the sound at that instant." },
+    hint: "Drag to turn. Follow the slide or bell label to look closer. Click a panel trace to freeze the sound at that instant." },
   person: { title: "Player", panel: "Forces", lenses: ["player", "portrait", "slideHand", "pads", "support", "tendons", "bone"],
     hint: "The left hand supports the horn. The right thumb pushes the slide out. Index and middle fingers pull it back. In Grip, a negative pad reading means the fingertip has lifted." },
   slide: { title: "Slide", panel: "Forces", lenses: ["long", "grip", "crook", "whole"],
@@ -34,13 +34,13 @@ const chapters = {
   bore: { title: "Bore", panel: "Pulse", lenses: ["whole", "long", "cup", "flare", "crook", "return"],
     hint: "Drag along the graph or use its arrow keys to follow the 81 taps from mouthpiece to bell. Compare the selected pressure with the cup and microphone. Pause for the signed wave." },
   bell: { title: "Bell modes", panel: "Power", lenses: ["flare", "stamp", "return"],
-    hint: "The white hoop marks the rim at rest. Colour compares axial motion. Stem plots the two components, each scaled to its own peak. Pause the 52 ms RMS display for signed displacement." },
+    hint: "Colour shows motion perpendicular to the bell wall. The white hoop marks the rim at rest. Pause to see inward and outward motion. Choose Stem to compare axial and radial travel." },
   radiation: { title: "Radiation", panel: "Pulse", lenses: ["polar", "elevated", "axial"],
     hint: "Radius shows far-field pressure relative to the strongest direction at this frequency. The ray points to the seat centre. Move the frequency slider or change seats. The diagram excludes room reflections." },
   spectrum: { title: "Spectrum", panel: "Pulse", lenses: [],
     hint: "Amber tracks the selected ear. Blue tracks the other. Each line uses the last 85 ms of pressure at the seat, in dB re 20 µPa. Click the two-second history to freeze the view there. The strongest line may be an overtone." },
   study: { title: "Two positions", panel: "Forces", lenses: ["long", "whole", "grip"],
-    hint: "The player can reach D₄ with a short tube on partial 5 or a longer tube on partial 6. Jump between two such notes in the Adagio." },
+    hint: "Play the two Ds in the Adagio. Count the pressure peaks from cup to bell. The longer tube fits one more at the same pitch." },
 } satisfies Record<string, Chapter>;
 export type View = keyof typeof chapters;
 
@@ -148,8 +148,38 @@ function profiles(g: G, w: number, height: number, wall: Float32Array, s: number
 
 // The upper scale follows the hand brace. The lower two dimensions
 // compare the lengths of the two legs with the instrument shut.
+// Unroll the air column at a fixed distance scale. Show the measured
+// pressure lobes even in a slur or a missed attack. No pitch or partial
+// is needed to draw them.
+function column(g: G, stage: Stage, frame: Snapshot, left: number, right: number, y: number, height: number) {
+  const field = stage.field, width = right - left;
+  if (!field || width < 88 || height < 272) return;
+  field.profile(frame, true);
+  const { lengths, values } = field;
+  const high = peak(values), mm = width / 4000, compact = width < 194;
+  const h = Math.min(46, height * .095), base = y + h / 2;
+  const end = left + lengths[lengths.length - 1]! * mm;
+  for (let j = 0; j <= 4; j++) {
+    const x = left + j * 1000 * mm;
+    line(g, x, base - h, x, base + 4, "#bdced74d");
+    if (j === 4 || !compact || j === 0) axis(g, x, base + 15, j === 4 ? "4 m" : String(j), dim, "center");
+  }
+  line(g, left, base, right, base, "#bdced76b");
+  const fill = g.createLinearGradient(0, base, 0, base - h);
+  fill.addColorStop(0, "#58ddc30d"); fill.addColorStop(.65, "#65e0bd66"); fill.addColorStop(1, "#ffda927f");
+  g.beginPath();
+  for (let j = 0; j < values.length; j++) {
+    g.lineTo(left + lengths[j]! * mm, base - h * values[j]! / Math.max(high, 100));
+  }
+  g.strokeStyle = jade; g.lineWidth = compact ? 1.35 : 1.8; g.stroke();
+  g.lineTo(end, base); g.lineTo(left, base); g.closePath(); g.fillStyle = fill; g.fill();
+  dot(g, end, base, 2.8, amber);
+  const heading = (compact ? "RMS" : "Peak RMS · 52 ms") + "  " + number(high / 1000, 2) + " kPa";
+  axis(g, left, base - h - 7, heading, ivory, "left", compact ? 10 : width < 235 ? 11 : 12);
+}
+
 function slideLengths(g: G, w: number, height: number, stage: Stage, d: number, goal: number,
-                      travel: number, choices?: Event[]) {
+                      travel: number, frame: Snapshot, choices?: Event[]) {
   const { grip, end, bend, length } = stage.model.h;
   const hand = (mm: number) => stage.project(v(grip + mm, -bend));
   const a = hand(0), p = hand(d), b = hand(travel), y = height * .25;
@@ -189,6 +219,7 @@ function slideLengths(g: G, w: number, height: number, stage: Stage, d: number, 
   const left = Math.max(12, w * .07);
   axis(g, left, lower - 5, "2 × " + number(d) + " mm", amber, "left", size);
   axis(g, left, lower + 14, "Bore " + number((length + 2 * d) / 1000, 3) + " m", ivory, "left", size);
+  if (choices) column(g, stage, frame, Math.max(w * .23, left + size * 8.6), start - 22, lower + 3, height);
   return p;
 }
 
@@ -197,16 +228,19 @@ function slideLengths(g: G, w: number, height: number, stage: Stage, d: number, 
 function leader(g: G, w: number, h: number, stage: Stage, tag: HTMLElement, a: V, x: number, y: number,
                 title: string, value: string, ink: string) {
   const p = stage.project(a);
-  tag.hidden = false;
+  if (tag.hidden) tag.hidden = false;
   label(tag.firstElementChild as HTMLElement, title); label(tag.lastElementChild as HTMLElement, value);
   const tw = tag.offsetWidth, th = tag.offsetHeight;
   const left = x < 0 ? w + x - tw : x, top = y < 0 ? h + y - th : y;
   tag.style.left = left + "px"; tag.style.top = top + "px";
-  const tx = clamp(p.x, left + 12, left + tw - 12);
-  const ty = p.y < top ? top : p.y > top + th ? top + th : top + th / 2;
+  const edge = (p.x < left || p.x > left + tw) && p.y > top - 12 && p.y < top + th + 12;
+  const tx = edge ? (p.x < left ? left : left + tw) : clamp(p.x, left + 12, left + tw - 12);
+  const ty = edge ? clamp(p.y, top + 12, top + th - 12) : clamp(p.y, top, top + th);
   if (!p.front || Math.hypot(tx - p.x, ty - p.y) < 32) { tag.hidden = true; return; }
   g.beginPath(); g.moveTo(p.x, p.y);
-  g.lineTo(tx, ty + .28 * (p.y - ty)); g.lineTo(tx, ty);
+  if (edge) g.lineTo(tx + .2 * (p.x - tx), ty);
+  else g.lineTo(tx, ty + .28 * (p.y - ty));
+  g.lineTo(tx, ty);
   g.strokeStyle = ink; g.lineWidth = 1; g.stroke();
   dot(g, p.x, p.y, 8, "#0b1528ad");
   g.beginPath(); g.arc(p.x, p.y, 8, 0, Math.PI * 2); g.stroke();
@@ -309,8 +343,10 @@ export function views(stage: Stage, program: Program, panel: (name: Panel, bore?
       hint.append("50 ms apart");
     } else hint.replaceChildren(title, help);
   };
-  function modes(next: Snapshot["metal"]) {
-    if (metal === next) return;
+  // The choice and the mesh must agree on the first frame, even when
+  // paused on a cached page. A mode index belongs to just one metal.
+  function prepare(next: Snapshot["metal"]) {
+    if (view !== "bell" || metal === next) return;
     metal = next;
     const options = choice("mode");
     options.replaceChildren(new Option("All modes", "-1"));
@@ -345,7 +381,7 @@ export function views(stage: Stage, program: Program, panel: (name: Panel, bore?
     help = live && next === "slide"
       ? "Choose Hold note, then drag the hand brace in Side view. The green ring shows the target. Two arrows show how much tube you’ve added."
       : live && next === "study"
-      ? "Sound D₄ twice with the same breath and lip settings. The longer slide lets the sixth partial sound instead of the fifth."
+      ? "Sound D₄ twice with the same breath and lip settings. Count the pressure peaks. The longer slide lets the sixth partial sound instead of the fifth."
       : live && next === "mouth"
         ? "Freeze the view to explore the last four seconds. Step sample by sample to see contact and release at the rim."
         : chapter.hint;
@@ -414,8 +450,9 @@ export function views(stage: Stage, program: Program, panel: (name: Panel, bore?
   select(view);
   function draw(frame: Snapshot | undefined, n: Played | undefined, tail: Microphone, seat: Seat) {
     const { g, w, h: height } = paper(pad("front"), 1.5);
-    for (const tag of tags) tag.hidden = true;
-    tapLabel.hidden = true;
+    const showTags = view === "horn" && stage.focus === "whole" && !stage.moved && w >= 415 && frame;
+    if (!showTags) for (const tag of tags) if (!tag.hidden) tag.hidden = true;
+    if ((view !== "bore" || !frame) && !tapLabel.hidden) tapLabel.hidden = true;
     const side = (view === "slide" || view === "study") && stage.focus === "long" && !stage.moved;
     brace.hidden = !(side && view === "slide" && frame && document.body.classList.contains("live"));
     if (view === "radiation") {
@@ -472,7 +509,7 @@ export function views(stage: Stage, program: Program, panel: (name: Panel, bore?
     if (!frame) return;
     const b = frame.body, x = b[BODY.actual]!, goal = b[BODY.goal]!, d = x * 1000;
     if (side) {
-      const at = slideLengths(g, w, height, stage, d, goal, travel, view === "study" ? ds : undefined);
+      const at = slideLengths(g, w, height, stage, d, goal, travel, frame, view === "study" ? ds : undefined);
       if (!brace.hidden) {
         brace.style.left = at.x + "px"; brace.style.top = at.y + "px";
       }
@@ -486,15 +523,23 @@ export function views(stage: Stage, program: Program, panel: (name: Panel, bore?
       leader(g, w, height, stage, tapLabel, field.centre(i), 14, 46, id, value, jade);
     }
     if (pads && !stage.loading) pressure(g, stage, b, h.grip + d, program.horn.wrap.braceRadius * 1000);
-    const showTags = view === "horn" && stage.focus === "whole" && !stage.moved && w >= 415;
     if (showTags) {
+      const mini = w >= 610 && height >= 366;
+      for (const tag of tags) tag.classList.toggle("mini", mini);
       leader(g, w, height, stage, tags[0], v(h.grip + d, -h.bend), 18, 49,
         "Slide ↗", number(d) + " mm", amber);
       leader(g, w, height, stage, tags[1], h.axis, -20, -58,
         "Bell flow ↗", number(frame.tip[TIP.bell]!, 0) + " mL/s", jade);
+      if (mini && !tags[0].hidden) {
+        const rail = frame.trace("body", BODY.actual, .6), aim = frame.trace("body", BODY.goal, .6);
+        graph(pad("stroke"), rail, amber, Math.max(.012, peak(rail.values), peak(aim.values)), true, undefined, x, aim);
+      }
+      if (mini && !tags[1].hidden) {
+        const out = frame.trace("tip", TIP.bell, .024);
+        graph(pad("outlet"), out, jade, Math.max(20, peak(out.values)), false, undefined, frame.tip[TIP.bell]);
+      }
     }
     if (view === "bell") {
-      modes(frame.metal);
       const wall = stage.field!.wall, end = wall.length / 2 - 1;
       text("deflection", "Rim " + motion(wall[end]!) + " · " + number(layers.scale, 0) + "×");
       if (!stage.moved && stage.focus === "return" && w >= 300 && height >= 315)
@@ -504,9 +549,16 @@ export function views(stage: Stage, program: Program, panel: (name: Panel, bore?
         axis(g, right, height / 2 - 8, "AXIAL  " + motion(wall[end]!), amber, "right");
         axis(g, right, height / 2 + 10, "RADIAL  " + motion(wall[wall.length - 1]!), jade, "right");
       }
-      axis(g, 20, 60, layers.rms ? "RMS · 52 ms" : "IN   /   OUT", ivory);
-      line(g, 20, 70, 52, 70, layers.rms ? jade : ice, 4);
-      line(g, 54, 70, 86, 70, layers.rms ? amber : "#ff765a", 4);
+      const palette = g.createLinearGradient(18, 0, 112, 0);
+      palette.addColorStop(0, layers.rms ? "#102f59" : "#428fff");
+      palette.addColorStop(layers.rms ? .29 : .5, layers.rms ? "#49d2ce" : "#f2eeda");
+      palette.addColorStop(1, layers.rms ? "#ffce69" : "#ff4e2f");
+      g.save();
+      g.shadowBlur = 4; g.shadowColor = "#081825";
+      axis(g, 18, 60, layers.rms ? "RMS · 52 ms" : "IN         OUT", ivory, "left", 11);
+      g.fillStyle = palette; g.fillRect(18, 68, 94, 5);
+      axis(g, 18, 90, (layers.rms ? "0–" : "±") + motion(stage.field!.normalScale), ivory, "left", 11);
+      g.restore();
     } else if (view === "study") {
       text("studyValue", n ? spelling(n.pitch) + " · " + number(d, 0) + " mm" : "Rest");
       ds.forEach((a, i) => pressed(strip.children[i] as HTMLElement,
@@ -574,5 +626,5 @@ export function views(stage: Stage, program: Program, panel: (name: Panel, bore?
     const shot = chapters[next].lenses.find(f => f === params.get("focus"));
     if (shot) focus(shot);
   }
-  return { select, draw, open, get view() { return view; } };
+  return { select, prepare, draw, open, get view() { return view; } };
 }

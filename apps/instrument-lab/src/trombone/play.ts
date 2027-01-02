@@ -233,9 +233,10 @@ export function desk(o: Studio) {
     }
     const end = freeze ? Math.round(cursor) : s?.sample ?? 0;
     const tab = o.lenses.view;
-    const frame = memory?.at(end, !!freeze, tab === "bell" || tab === "bore");
+    const frame = memory?.at(end, !!freeze, tab === "bell" || tab === "bore" || tab === "study");
     const moving = !!(freeze ? slow : s?.awake);
     o.stage.layers.rms = !freeze;
+    o.lenses.prepare(metal);
     const study = tab === "mouth" || tab === "person" || tab === "breath" || tab === "bore" || tab === "bell";
     o.stage.draw(frame ?? (!s && study ? o.atRest(metal) : undefined), metal, moving, true);
     o.lenses.draw(frame, memory?.note(end), (t, n, side) => memory?.microphone(t, n, side, false), seat);

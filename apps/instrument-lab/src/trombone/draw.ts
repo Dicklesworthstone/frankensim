@@ -151,7 +151,7 @@ export const peak = (a: ArrayLike<number>) => {
 };
 
 export function graph(el: HTMLCanvasElement, row: Trace | undefined, color: string, scale: number,
-                      positive = false, contact?: Trace, current?: number) {
+                      positive = false, contact?: Trace, current?: number, target?: Trace) {
   const { g, w, h } = paper(el);
   const zero = positive ? h - 7 : h / 2;
   for (let i = 1; i < 10; i++) line(g, i * w / 10, 4, i * w / 10, h - 3, i === 5 ? "#9eafb786" : grid, .78);
@@ -181,6 +181,15 @@ export function graph(el: HTMLCanvasElement, row: Trace | undefined, color: stri
     if (hi !== lo) g.lineTo(dx * hi, y(hi));
   }
   g.stroke();
+  if (target) {
+    // Both traces come from the same snapshot with the same sampling grid.
+    g.strokeStyle = jade; g.lineWidth = 1.25; g.setLineDash([2, 4]);
+    g.beginPath();
+    for (let k = 0; k < target.values.length; k++) {
+      g.lineTo(k * dx, zero - target.values[k]! / scale * (zero - 7));
+    }
+    g.stroke(); g.setLineDash([]);
+  }
   const i = row.cursor ?? (data.length >> 1), cursor = clamp(i * dx, 3, w - 3);
   const level = current === undefined ? y(i) : zero - current / scale * (zero - 7);
   dot(g, cursor, level, 3.2, "#0f2127");

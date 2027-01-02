@@ -148,7 +148,14 @@ nav button:not([aria-pressed=true]){background:none;border-color:transparent}
 #shots button[aria-pressed=true]{background:#342a21ed;border-color:#b58854c4}
 .tag{position:absolute;display:flex;flex-direction:column;align-items:flex-start;gap:5px;border:none;box-shadow:0 0 0 1px #85b4c733;line-height:1.2;padding:10px 13px}
 .tag b{color:var(--amber);font-size:12px}
+#call1{min-width:102px}
+#call2{min-width:120px}
 #call2 b{color:var(--teal)}
+.tag canvas{display:none}
+.tag.mini{width:148px;height:100px}
+.tag.mini b{width:100%;display:flex;align-items:center;justify-content:space-between}
+.tag.mini b::after{content:attr(data-span);font:10px var(--mono);color:var(--faded)}
+.tag.mini canvas{display:block;order:1;width:100%;height:38px}
 #tap{pointer-events:none;border-radius:7px}
 #tap b{color:var(--teal);font-weight:620}
 #lens canvas[role=slider]{cursor:crosshair;touch-action:pan-y}

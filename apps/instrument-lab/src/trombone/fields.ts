@@ -66,16 +66,15 @@ export function surface(h: Design, horn: Horn, layout: Layout) {
     }
   }
   let extension = -1, grid: Layout | undefined;
-  function pressure(f: Snapshot, rms: boolean) {
+  // Share the physical tap positions and the same time window between
+  // the unfolded column and the moving tube. Only the latter updates
+  // the mesh's cached extension and grid.
+  function profile(f: Snapshot, rms: boolean) {
     const map = f.layout ?? layout, { bore, cells } = map;
     const a = cells ? h.length * Math.ceil(cells * low / h.length) / cells : low;
     const b = cells ? h.length * Math.floor(cells * high / h.length) / cells : high;
     const jac = (s: number) => clamp((s - a) / (b - a));
-    const position = tube.getAttribute("position"), normal = tube.getAttribute("normal");
     const x = f.body[BODY.actual]! * 1000;
-    const move = x !== extension || grid !== map;
-    grid = map;
-    extension = x;
     bore.forEach((coordinate, j) => {
       const s = coordinate * h.length;
       lengths[j] = s + 2 * x * jac(s);
@@ -88,6 +87,14 @@ export function surface(h: Design, horn: Horn, layout: Layout) {
         values[j] = Math.sqrt(sum / a.length);
       }
     });
+    return { x, jac, map };
+  }
+  function pressure(f: Snapshot, rms: boolean) {
+    const { x, jac, map } = profile(f, rms), { bore } = map;
+    const position = tube.getAttribute("position"), normal = tube.getAttribute("normal");
+    const move = x !== extension || grid !== map;
+    grid = map;
+    extension = x;
     let left = 0;
     for (let i = 0; i < sites.length; i++) {
       const u = sites[i]!, s = u + 2 * x * jac(u);
@@ -117,12 +124,32 @@ export function surface(h: Design, horn: Horn, layout: Layout) {
     dye.needsUpdate = true;
   }
 
-  const wall = new Float32Array(n * 2), instant = new Float32Array(n * 2);
+  // On a cylindrical stem axial motion is tangential. The same travel
+  // can sweep a large volume at the flare. Project each mode onto the
+  // outward normal of the resting profile *before* taking RMS, keeping
+  // interference between axial and radial components as well as modes.
+  function shapes(parts: typeof skin) {
+    return parts.modes.map(({ axial, radial }) => {
+      const result = new Float64Array(3 * n);
+      result.set(axial); result.set(radial, n);
+      for (let i = 0; i < n; i++) {
+        const a = parts.points[Math.max(i - 1, 0)]! * 1000;
+        const b = parts.points[Math.min(i + 1, n - 1)]! * 1000;
+        const dx = a - b, dr = h.radius(h.length - b) - h.radius(h.length - a);
+        result[2 * n + i] = (dx * radial[i]! - dr * axial[i]!) / Math.hypot(dx, dr);
+      }
+      return result;
+    });
+  }
+  const bank = { brass: shapes(skin), gold: shapes(horn.metals.gold) };
+  const field = new Float32Array(n * 3), instant = new Float32Array(n * 3);
+  const wall = field.subarray(0, 2 * n), normal = field.subarray(2 * n);
+  let normalScale = 0;
   function walls(f: Snapshot, mode: number, gain: number, rms: boolean) {
     const geometry = shell.getAttribute("position");
-    wall.fill(0);
+    field.fill(0);
     let amplitude = 0;
-    const skin = horn.metals[f.metal];
+    const skin = horn.metals[f.metal], shapes = bank[f.metal];
     // At concert speed show the RMS envelope at each point. Sum the
     // actual mode responses *before* squaring so cancellation survives.
     // Pausing and slowing down expose the signed instantaneous shape.
@@ -132,15 +159,12 @@ export function surface(h: Design, horn: Horn, layout: Layout) {
     const samples = coeff[0]?.length ?? 1;
     if (gram) {
       let slot = offset;
-      for (const [j, a] of skin.modes.entries()) {
-        for (let k = j; k < skin.modes.length; k++) {
+      for (const [j, a] of shapes.entries()) {
+        for (let k = j; k < shapes.length; k++) {
           const term = gram[slot++]! * (j === k ? 1 : 2);
           if (mode >= 0 && (mode !== j || mode !== k)) continue;
-          const b = skin.modes[k]!;
-          for (let i = 0; i < n; i++) {
-            wall[i] = wall[i]! + term * a.axial[i]! * b.axial[i]!;
-            wall[i + n] = wall[i + n]! + term * a.radial[i]! * b.radial[i]!;
-          }
+          const b = shapes[k]!;
+          for (let i = 0; i < field.length; i++) field[i] = field[i]! + term * a[i]! * b[i]!;
         }
       }
     } else for (let k = 0; k < samples; k++) {
@@ -148,16 +172,16 @@ export function surface(h: Design, horn: Horn, layout: Layout) {
       for (let j = 0; j < skin.modes.length; j++) {
         if (mode >= 0 && mode !== j) continue;
         const step = rms ? coeff[j]![k]! : f.field[offset + j]!;
-        const shape = skin.modes[j]!;
-        for (let i = 0; i < n; i++) {
-          instant[i] = instant[i]! + step * shape.axial[i]!;
-          instant[i + n] = instant[i + n]! + step * shape.radial[i]!;
-        }
+        const shape = shapes[j]!;
+        for (let i = 0; i < field.length; i++) instant[i] = instant[i]! + step * shape[i]!;
       }
-      for (let i = 0; i < wall.length; i++) wall[i] = rms ? wall[i]! + instant[i]! ** 2 : instant[i]!;
+      for (let i = 0; i < field.length; i++) field[i] = rms ? field[i]! + instant[i]! ** 2 : instant[i]!;
     }
-    if (rms) for (let i = 0; i < wall.length; i++) wall[i] = Math.sqrt(Math.max(0, wall[i]!) / samples);
+    if (rms) for (let i = 0; i < field.length; i++) field[i] = Math.sqrt(Math.max(0, field[i]!) / samples);
     for (const q of wall) amplitude = Math.max(amplitude, abs(q));
+    // A lower floor resolves nodes of the quiet, higher modes.
+    normalScale = mode < 0 ? .05 : .0005;
+    for (const q of normal) normalScale = Math.max(normalScale, abs(q));
     // Display gain in mm per micrometre. Keep the visible excursion
     // smaller than the depth of the turn round the bell.
     const scale = Math.min(.001 * gain, 13 / Math.max(amplitude, .00001));
@@ -165,9 +189,7 @@ export function surface(h: Design, horn: Horn, layout: Layout) {
       const s = skin.points[i]! * 1000;
       const x = h.rim - s + wall[i]! * scale;
       const r = h.radius(h.length - s) + wall[i + n]! * scale;
-      // The high modes can move by just a few nanometres. Use a
-      // lower noise floor when examining their nodes in isolation.
-      tint(color, wall[i]! / Math.max(mode < 0 ? .05 : .0005, amplitude), rms);
+      tint(color, normal[i]! / normalScale, rms);
       for (let j = 0; j <= radial; j++) {
         const t = 2 * PI * j / radial, k = i * (radial + 1) + j;
         geometry.setXYZ(k, x, r * cos(t), r * sin(t));
@@ -180,7 +202,8 @@ export function surface(h: Design, horn: Horn, layout: Layout) {
     return scale * 1000;
   }
   return {
-    root, wall, lengths, values, tap: Math.floor(bore.length / 4),
+    root, wall, lengths, values, profile, tap: Math.floor(bore.length / 4),
+    get normalScale() { return normalScale; },
     centre(j: number) {
       const at = v();
       fold(lengths[j]!, extension, at, up, cross);
