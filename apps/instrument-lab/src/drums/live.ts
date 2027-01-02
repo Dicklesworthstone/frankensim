@@ -5,7 +5,7 @@ import {createLiveAudioContext,LIVE_BASE_URL} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
-import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,flankingPads,hasHeads,headTensions,heardFromAbove,holdLoad,kettleRange,kitSettings,restPosition,secondPad,steadyLimit,strayed,strainerOf,StrokeClock,technique,threeFingers,fingersOnly,wristSeconds,type Attack,type Contact,type Damping,type Drum,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
+import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,flankingPads,hasHeads,headTensions,heardFromAbove,holdLoad,kettleRange,kitSettings,nearRide,restPosition,secondPad,steadyLimit,strayed,strainerOf,StrokeClock,technique,threeFingers,fingersOnly,wristSeconds,type Attack,type Contact,type Damping,type Drum,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
 import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {surfaceMap} from "./surface";
@@ -90,7 +90,7 @@ export const pads:Record<Station,Pad[]>={kit:[
   {key:"h",label:"Hi-hat",piece:"hihat",u:.85,v:0,speed:2.5},
   {key:"c",label:"Crash",piece:"crash",u:.85,v:0,speed:6},
   {key:"x",label:"Splash",piece:"splash",u:.9,v:.05,speed:4},
-  {key:"r",label:"Ride",piece:"ride",u:.6,v:0,speed:2.5},
+  {key:"r",label:"Ride",piece:"ride",...nearRide,speed:2.5},
   {key:"e",label:"Ride bell",piece:"ride",u:.12,v:0,speed:3},
 ],timpani:[
   {key:"a",label:"Left kettle",piece:"kettle-low",u:.12,v:-.71,speed:1.6},

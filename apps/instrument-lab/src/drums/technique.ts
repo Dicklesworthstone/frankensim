@@ -305,10 +305,14 @@ export class Bearing{
   }
 }
 
+/** The drummer plays the ride on the side that faces the stool [parts of the radius]. Where the shared score player
+ * strikes it, on the far side, the reach would fold the body over the kit. */
+export const nearRide={u:-.37,v:-.47};
 // The shared score player substitutes a crash for GM 55. The live kit
 // has the 8-inch splash itself, at the same fractional strike position.
 const kitNote=(note:number)=>note===55?
-  {...DRUM_MAP[55]!,piece:"splash" as const,g:1,label:"Splash cymbal"}:DRUM_MAP[note];
+  {...DRUM_MAP[55]!,piece:"splash" as const,g:1,label:"Splash cymbal"}:
+  note===51||note===59?{...DRUM_MAP[note]!,...nearRide}:DRUM_MAP[note];
 /** Electronic kits send the hi-hat's edge, closed and open, and the third tom's rim on notes that General MIDI leaves
  * free or gives to small percussion. */
 const padNote=(note:number)=>note===22?42:note===26?46:note===58?43:note;

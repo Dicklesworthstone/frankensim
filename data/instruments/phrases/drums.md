@@ -545,6 +545,11 @@ plate's waves up to 9 kHz and plays at once. The fuller one holds them up to
 device solves it at least twice as fast as it sounds. On a slower device the
 lighter one stays.
 
+The ride's key and its MIDI notes strike it at 0.6 of its radius, on the side
+that faces the drummer. That side is a choice: on the far side the drummer
+would have to fold over the kit. One stroke solved at six places round that
+circle kept every octave from 125 Hz to 8 kHz within 5 dB.
+
 The playable splash is the model that the notes of the recorded kit name, an
 8-inch Paiste PST 5. A test [weighed one](https://www.bonedo.de/artikel/einzelansicht/paiste-pst5-medium-becken-2014er-version-test.html)
 at 155 g and gives its alloy as 92 % copper and 8 % tin. No thickness was

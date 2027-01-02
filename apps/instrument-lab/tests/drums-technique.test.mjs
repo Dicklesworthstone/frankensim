@@ -6,6 +6,7 @@ import {Bearing,driveOf,effort,flankingPads,headTensions,heardFromAbove,kettleRa
 import {stickFactor} from "../src/midi/drums.ts";
 import {compareHeads,compareLoads,mismatch} from "../src/drums/tone.ts";
 import {alongWire,surfaceMap,wireRow} from "../src/drums/surface.ts";
+import geometry from "../src/drums/geometry.json" with {type:"json"};
 const macho=restPosition(readFileSync(new URL("../../../data/instruments/descriptions/drums/bongo-macho.tsv",import.meta.url),"utf8"));
 import {prepare,pressBoard,rehearse,preparationMs} from "../src/anatomy/impactDrive.ts";
 
@@ -271,6 +272,17 @@ test("The outer cymbals and the low bongo have a near hand when both hands are f
   const bongo=player("bongos");
   bongo.p.down("d",{piece:"bongo-hembra",u:.2,v:.2,speed:1.2});
   assert.equal(bongo.hits[0].limb,"right");
+});
+
+test("Both ride notes land on the side of the cymbal that faces the stool, and the bell stays the bell",()=>{
+  const {hits,m}=player(),[x,,z]=geometry.places.ride,[seatX,,seatZ]=geometry.players.kit;
+  for(const note of [51,59,53])m(0x99,note,100);
+  assert.deepEqual(hits.map(h=>h.piece),["ride","ride","ride"]);
+  for(const h of hits.slice(0,2)){
+    // Seen from above, +v on a struck face points away from the players.
+    assert.ok(h.u*(seatX-x)-h.v*(seatZ-z)>0,"towards the stool");
+    assert.ok(Math.hypot(h.u,h.v)>2*Math.hypot(hits[2].u,hits[2].v),"well outside the bell");
+  }
 });
 
 test("GM 55 plays the splash independently of both crashes",()=>{
