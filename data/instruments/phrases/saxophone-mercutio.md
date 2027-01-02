@@ -211,8 +211,11 @@ from the current air, finger and reed state. The geometry and fingertip
 contacts are those of the standing player. The live player cannot know
 the next note. Its preparation times, pressure, lip support and
 partial key strokes in `liveDriver.ts` are separate playing choices.
-For example the high written F♯ from rest lets the tongue go just
-before opening the last palm key. Neither reed receives pitch feedback.
+For high written F♯ from rest or after a detached note, the tongue
+lets go just before the last palm key opens. A leap back down to the
+bell gives the pads time to return as the pressure falls. A quick
+tap gets at least 32 ms after the tongue lifts unless another attack
+interrupts it. Neither reed receives pitch feedback.
 There is no guarantee that every gesture will start a note or produce
 the indicated register. Try taking the breath down or closing the
 octave vents. Both affect the oscillation itself.

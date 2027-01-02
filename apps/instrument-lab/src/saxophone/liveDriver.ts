@@ -95,8 +95,16 @@ export class Driver{
       const high=m>84;
       // Stop the leaf under the tongue while changing register. Fingers
       // stay down between neighbouring slurred notes on one breath.
-      const prep=cold?m===88?38:Math.max(17,posture[m-56]![0]/90,high?(m-84)*10+9:0)
+      const ordinary=cold?m===88?38:Math.max(17,posture[m-56]![0]/90,high?(m-84)*10+9:0)
         :repeat?15:start?12:cross||wide?next.legato?5:14:0;
+      // On a detached palm F♯, voicing and the final vent need time
+      // to separate. An adjacent slur can stay in the upper mode.
+      const palm=m===88&&(start||repeat||prev.note<84)?32:0;
+      // The stroke of the large bell pads outlasts the change of
+      // register. Allow the breath to fall as well after a palm note.
+      const leavingPalm=m<=72&&prev&&prev.note>=85;
+      const bell=leavingPalm&&(start||m<62||m===72)?45:m<62&&cross?25:0;
+      const prep=Math.max(ordinary,palm,bell);
       this.lift=f+ms(prep);
       this.since=f;
     }
@@ -140,7 +148,14 @@ export class Driver{
         // Keep even a very short tap audible. A new, different press can
         // still interrupt it. A returning older key waits for the tap.
         const held=this.on&&!p.cancel&&(!p.strike&&this.key?.note!==p.next?.note||p.repeat);
-        const due=Math.max(p.at,held?this.lift+ms(32):0);
+        // Never let the minimum duration of a tap queue up a run of
+        // old releases behind the fingers. Honour the next attack at
+        // its own sample, even when a release precedes it in the queue.
+        let due=p.at;
+        if(held){
+          const attack=this.pending.find(e=>e.strike);
+          due=Math.max(due,Math.min(this.lift+ms(32),attack?.at??Infinity));
+        }
         if(due>this.frames){left=Math.min(left,due-this.frames);break;}
         this.pending.shift();this.change(p);
       }

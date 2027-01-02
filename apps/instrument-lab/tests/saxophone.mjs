@@ -3,6 +3,49 @@
 import assert from "node:assert/strict";
 import {silenceSpeakers} from "./silent-speakers.mjs";
 
+// Run with the same WASM bytes as the browser. A separated attack on
+// written F♯ after F used to stay in the lower mode around 686 Hz.
+export async function exercisePalm(wasm) {
+  const {Driver,packet}=await import("../src/saxophone/liveDriver.ts");
+  const chart=new Map([[87,0xd7adf5],[88,0xd7adf7],[56,0]]);
+  const module=await WebAssembly.compile(wasm);
+  for(const stock of ["brass","gold"]){
+    const wind=new WebAssembly.Instance(module).exports;
+    const player=new Driver(wind,stock,chart),out=new Float32Array(packet);
+    let time=0;
+    for(const note of [87,88,56]){
+      const next={note,velocity:.64,expression:1,pressure:0,timbre:0,bend:0,soft:0,
+        modulation:0,air:1,jaw:0,vibrato:0};
+      player.input({time,next,strike:true});
+      let x=0,y=0,power=0;
+      for(let i=0;i<120;i++){
+        if(i===88)player.input({time,release:.4});
+        player.render(out,false);
+        if(i>=52&&i<84)for(let j=0;j<128;j++){
+          const a=2*Math.PI*1318.51*(128*i+j)/48000;
+          x+=out[j]*Math.cos(a);y+=out[j]*Math.sin(a);power+=out[j]**2;
+        }
+        time+=128/48;
+      }
+      if(note===88)assert(2*Math.hypot(x,y)/4096>.12,stock+" high E failed to speak");
+      if(note===56)assert(Math.sqrt(power/4096)>.20,stock+" low A flat failed after the leap");
+    }
+    // A single tap gets time to speak. A burst of taps must not make
+    // a later held note wait for all their minimum durations.
+    const push=(note,blocks)=>{
+      const next=note?{note,velocity:.64,expression:1,pressure:0,timbre:0,bend:0,
+        soft:0,modulation:0,air:1,jaw:0,vibrato:0}:undefined;
+      player.input({time,next,strike:!!note});
+      for(let i=0;i<blocks;i++){player.render(out,false);time+=128/48;}
+    };
+    for(let i=0;i<12;i++){push(87,2);push(undefined,4);}
+    push(88,2);
+    assert.equal(player.note,88,"A held note arrived behind earlier tap releases");
+    push(undefined,1);
+    assert.equal(player.note,88,"The final tap must get time to speak");
+  }
+}
+
 export async function exercise(page, url) {
   const errors = [];
   const noteError = e => errors.push(e.message);
@@ -203,7 +246,7 @@ export async function exerciseLive(page,url) {
         if(window.sink)return;
         const send=this.port.postMessage.bind(this.port),pending=[];
         const count=event=>{if(event.data.final)sink.ends++;};
-        const sink=window.sink={ends:0,pending,blocked:false,resume(){
+        const sink=window.sink={context:this.context,ends:0,pending,blocked:false,resume(){
           this.port.removeEventListener("message",count);
           this.blocked=false;
           for(const args of pending.splice(0))send(...args);
@@ -339,6 +382,26 @@ export async function exerciseLive(page,url) {
   await page.keyboard.press("Escape");
   await up("v");
   await note("—");
+  // An interrupted receiver cannot send another packet to clear
+  // the last sounding light. The next session starts at rest.
+  for(const interrupt of ["suspend","leave"]){
+    await down("v");
+    await note("D4");
+    assert.equal(await page.locator("#keyboard .singing").count(),1);
+    if(interrupt==="suspend"){
+      await page.evaluate(()=>window.sink.context.suspend());
+      await page.locator("#retry").waitFor({state:"visible"});
+      await up("v");
+      await click("#retry");
+    }else{
+      await click("#recital");
+      await up("v");
+      await click("#live");
+    }
+    await ready();
+    await note("—");
+    assert.equal(await page.locator("#keyboard .singing").count(),0);
+  }
   for(const k of ["gold","shut","brass"]){
     await click("[data-kind="+k+"]");
     await ready();

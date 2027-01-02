@@ -58,7 +58,7 @@ export function liveConsole(context:()=>AudioContext,wake:()=>void){
     for(const [n,b] of keys){
       const v=String(pressed.has(n));
       if(b.getAttribute("aria-pressed")!==v)b.setAttribute("aria-pressed",v);
-      b.classList.toggle("singing",n===current.note);
+      b.classList.toggle("singing",ready&&n===current.note);
     }
   }
   function play(strike=false,repeat=false,release?:number,time=performance.now(),cancel=false){
@@ -117,6 +117,9 @@ export function liveConsole(context:()=>AudioContext,wake:()=>void){
   };
   function detach(){
     ready=false;
+    // A suspended or replaced receiver cannot deliver its last frame.
+    // Keep held fingers across a body change, clear the old sounding key.
+    lights();
     if(node){
       node.port.postMessage({stop:true});
       node.disconnect();
