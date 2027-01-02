@@ -93,6 +93,17 @@ impl Voice {
         start: f64,
         outside: &[[f64; 2]],
     ) -> Option<Self> {
+        Self::sectioned(setup, |_| stock, start, outside)
+    }
+
+    /// The same pressure vessel assembled from sections of different
+    /// materials. Select the stock at each pressure station, in metres.
+    pub fn sectioned(
+        setup: Setup,
+        stock: impl Fn(f64) -> RingStock,
+        start: f64,
+        outside: &[[f64; 2]],
+    ) -> Option<Self> {
         let mut voice = Self::new(setup).ok()?;
         let profile = &voice.geometry;
         let column = &mut voice.column;
@@ -118,7 +129,7 @@ impl Voice {
             let volume = profile.integrals(x - 0.5 * dx, x + 0.5 * dx).0;
             let r = (volume / (super::PI * dx)).sqrt();
             let gas = column.nodes[i].gain * (TAU * r * dx) / DT;
-            column.rings.push(Ring::new(stock, r, outer, gas, DT)?);
+            column.rings.push(Ring::new(stock(x), r, outer, gas, DT)?);
         }
         Some(voice)
     }

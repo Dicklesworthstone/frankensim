@@ -1,0 +1,30 @@
+# Outside section, axial station from bocal and effective radius in mm.
+# On the boot each leg gets the surrounding wood up to the shared web.
+crook	0	2.67
+crook	288	5.05
+crook	324.328	5.4
+socket	325.368	15.9
+socket	375	15.9
+wing	527	15.7
+wing	770	17.2
+wing	867.208	17.45
+boot	868.248	17.5
+boot	1207	17.5
+bend	1208.224	11.05
+bend	1263.344	11.2
+return	1264	17.5
+return	1600.824	17.5
+long	1603	18.8
+long	1820	19.6
+long	2055	20.9
+long	2237.304	22.9
+bell	2243.856	23.3
+bell	2300	22.9
+bell	2365	24.7
+bell	2403	25.1
+bell	2450	23.3
+bell	2490	22.3
+bell	2520	22.9
+bell	2538	25
+bell	2549	28.5
+bell	2554.088	28.6

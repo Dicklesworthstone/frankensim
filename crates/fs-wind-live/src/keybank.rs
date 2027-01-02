@@ -242,6 +242,14 @@ impl<const N: usize> KeyBank<N> {
         }
     }
 
+    /// Moving mass reflected at a button, in kg. Directly covered
+    /// holes keep the original fingertip load when the key stock changes.
+    pub fn slider(&mut self, port: usize, kg: f64) {
+        assert!(kg.is_finite() && kg > 0.);
+        let b = self.keys.iter_mut().find(|b| b.port == port).unwrap();
+        b.press.lever.slider_kg = kg;
+    }
+
     pub fn link(mut self, relay: Relay, kg: f64) -> Self {
         assert!(kg.is_finite() && kg > 0.);
         for b in &mut self.keys {

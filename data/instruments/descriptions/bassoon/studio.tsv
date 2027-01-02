@@ -1,0 +1,22 @@
+frankensim.wind-description.v1	folded
+# Loaded valve, SI. Pressure area, full effective width, gap with easy grip,
+# relative-coordinate mass, stiffness and damping ratio. See folded-v1/NOTES.md.
+pair	0.000026	0.0093	0.000645	0.00000364	247	0.116279069767
+# Firm grip, free length fraction and aperture.
+support	0.81	0.00048
+# Recovery coefficient and downstream area, thickness at edge, half difference
+# between left and right gaps, impact loss coefficient, curvature retained.
+slot	0.75	0.000028	0.00010	0.000028	1	0.55
+# Preloaded tongue stroke (N), unopposed attack time (s), jet seed.
+touch	0.35	0.005	292
+# Maximal static pressure (Pa), transverse seal fraction, upper & lower lip
+# preloads (N), modal arm, backing thickness (m), travel ratio.
+grip	14170.60925	0.8	0.15	0.12	0.65	0.0004	3
+# Analogue of longitudinal maple beam stock in the radial & tangential plane.
+# Density (kg/m³), radial & hoop moduli (Pa), nu_RT and inverse Q.
+shell	700	2000000000	1100000000	0.4	0.015
+# Isotropic Cu alloy proxy for crook and bend. Density, E, ν and loss.
+alloy	8600	120000000000	0.34	0.002
+# Bend geometry from the receiver toward the reed. Straight, radius,
+# turn angle (degrees), tangent, second radius, exit angle, yaw (degrees).
+crook	0.033	0.036	150	0.09	0.08	110	28

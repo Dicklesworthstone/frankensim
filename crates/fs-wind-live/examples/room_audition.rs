@@ -1,5 +1,6 @@
 //! One-way audition of bandlimited volume sources. No microphone input.
 //! Usage: room_audition club|lined|recital|stand|direct|left|right|cross|balcony IN.dbr.flux NEW.f32 [--intake]
+//! Or room_audition near-l|near-r|seat-l|seat-r|loft-l|loft-r IN.flux NEW.f32 --folded
 #![deny(unsafe_code)]
 // Reuse the standalone radix-2 plan without importing the native executor.
 #[path = "../../fs-fft/src/toroidal_conv2d.rs"]
@@ -39,13 +40,18 @@ impl Spectrum {
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().collect();
-    let intake = args.len() == 5 && args[4] == "--intake";
-    if args.len() != 4 && !intake {
+    let folded = args.len() == 5 && args[4] == "--folded";
+    let intake = folded || (args.len() == 5 && args[4] == "--intake");
+    let seat = matches!(
+        args.get(1).map(String::as_str),
+        Some("near-l" | "near-r" | "seat-l" | "seat-r" | "loft-l" | "loft-r")
+    );
+    if (args.len() != 4 && !intake) || folded != seat {
         return Err(io::Error::other(
             "room_audition club|lined|recital|stand|direct|left|right|cross|balcony IN.dbr.flux NEW.f32 [--intake]",
         ));
     }
-    let channels = PORTS + usize::from(intake);
+    let channels = PORTS + usize::from(intake) + usize::from(folded);
     let mut input = File::open(&args[2])?;
     let bytes = input.metadata()?.len() as usize;
     if bytes == 0 || !bytes.is_multiple_of(channels * 4 * SAMPLE_RATE) {
@@ -65,7 +71,7 @@ fn main() -> io::Result<()> {
         // vault up to 10.7 m, 542 seats of 5.3 m3, about 1.5 s). The three
         // absorption estimates are authored to give that decay. The vault,
         // cupola and rear balcony are not drawn.
-        "left" | "right" => {
+        "left" | "right" | "near-l" | "near-r" | "seat-l" | "seat-r" | "loft-l" | "loft-r" => {
             room.size_m = [12.3, 22.9, 10.2];
             room.wall_reflection = [
                 [0.86_f64.sqrt(); 2],
@@ -96,12 +102,34 @@ fn main() -> io::Result<()> {
             ));
         }
     }
-    let p = profile::CONSERVATOIRE_WET.lower(false);
-    assert_eq!(p.ports + 1, PORTS);
+    let route = folded.then(profile::folded::Route::assemble);
+    let p = if folded {
+        profile::folded::FOLDED
+    } else {
+        profile::CONSERVATOIRE_WET
+    }
+    .lower(false);
+    assert_eq!(p.ports + 1 + usize::from(intake), channels);
     let hall = matches!(args[1].as_str(), "left" | "right");
-    let bell = if hall { [6.4, 3.4, 1.05] } else { [2.4, 2.75, 1.05] };
+    let bell = if hall {
+        [6.4, 3.4, 1.05]
+    } else {
+        [2.4, 2.75, 1.05]
+    };
     let mic = MicPlacement {
         position_m: match args[1].as_str() {
+            side if folded => {
+                // Listener facing -y, 17 cm ear spacing. Keep the stage,
+                // instrument pose, enclosure and calibration fixed.
+                let ear = if side.ends_with("-l") { -0.085 } else { 0.085 };
+                if side.starts_with("near") {
+                    [6.40 + ear, 3.97, 1.16]
+                } else if side.starts_with("seat") {
+                    [6.80 + ear, 5.54, 1.38]
+                } else {
+                    [4.84 + ear, 11.48, 3.90]
+                }
+            }
             "stand" | "direct" => [2.05, 2.75, 1.25],
             // Two independent omnis, 17 cm apart, for a listener who faces
             // the player from 1.73 m beyond the bell and 1.2 m above it.
@@ -116,14 +144,27 @@ fn main() -> io::Result<()> {
     let plan = Radix2Plan::new(N);
     let mut paths = Vec::new();
     for i in 0..channels {
-        let [x, y, z] = match i {
-            PORTS => [0.; 3], // lip corners at the inlet
-            _ if i == p.ports => [p.length, 0., 0.],
-            _ => p.holes[i].centre(),
+        let position_m = if let Some(route) = &route {
+            let [x, y, z] = if i == p.ports + 1 {
+                route.axis(0.)
+            } else if i == p.ports {
+                route.axis(p.length)
+            } else {
+                route.mouth(i, p.holes[i])
+            };
+            // Tilt the whole assembly toward the player's left.
+            let (s, c) = 12_f64.to_radians().sin_cos();
+            [6.30 + x * c - y * s, 3.53 + z, 0.46 + y * c + x * s]
+        } else {
+            let [x, y, z] = match i {
+                PORTS => [0.; 3], // lip corners at the inlet
+                _ if i == p.ports => [p.length, 0., 0.],
+                _ => p.holes[i].centre(),
+            };
+            [bell[0] + x - p.length, bell[1] + y, bell[2] + z]
         };
-        // Horizontal bore along +x, 1.05 m above the floor. Individual monopoles.
         let source = SourcePlacement {
-            position_m: [bell[0] + x - p.length, bell[1] + y, bell[2] + z],
+            position_m,
             directivity: None,
         };
         let ir = compute_room_impulse(&room, source, mic, SAMPLE_RATE as u32, 7).unwrap();
@@ -147,7 +188,7 @@ fn main() -> io::Result<()> {
     }
     let mut out = io::BufWriter::new(File::create_new(&args[3])?);
     let mut buffer = vec![0; BLOCK * channels * 4];
-    let mut previous = [0.; PORTS + 1];
+    let mut previous = [0.; PORTS + 2];
     let mut carry = vec![0.; BLOCK];
     let mut src = Spectrum::empty();
     let mut sum = Spectrum::empty();

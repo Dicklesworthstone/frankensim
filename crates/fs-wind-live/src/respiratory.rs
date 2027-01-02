@@ -414,8 +414,8 @@ impl Boundary {
 /// including a possible partial stroke. Only the actual loads and travel
 /// reach the pressure solve.
 #[cfg(not(target_arch = "wasm32"))]
-pub struct Performer {
-    hands: super::keybank::KeyBank<9>,
+pub struct Performer<const N: usize = 9> {
+    hands: super::keybank::KeyBank<N>,
     airway: Boundary,
     intake: super::intake::Intake,
     passage: Option<Passage>,
@@ -535,6 +535,30 @@ impl Performer {
         })
     }
 
+    /// Same 45 finger channels and 16 oral and respiratory channels
+    /// as the live packet. All measurements are in SI units.
+    pub fn observe(&self, v: &Voice) -> [f32; 45 + SENSORS] {
+        let mut row = [0.; 45 + SENSORS];
+        self.read(v, &mut row);
+        row
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<const N: usize> Performer<N> {
+    pub(super) fn from_parts(
+        v: &Voice,
+        hands: super::keybank::KeyBank<N>,
+        airway: Boundary,
+    ) -> Self {
+        Self {
+            hands,
+            airway,
+            intake: super::intake::Intake::new(),
+            passage: Passage::new(v),
+        }
+    }
+
     /// Read the requested key stops and tongue effort. Repeating this
     /// call during the approach must not replace effort by contact load.
     pub fn command(&mut self, v: &Voice) {
@@ -544,13 +568,13 @@ impl Performer {
 
     /// Which digits, in the order of the touch card, these pads leave with
     /// nothing to press.
-    pub fn free(&self, pads: u32, shade: Option<(usize, f64)>) -> [bool; 9] {
+    pub fn free(&self, pads: u32, shade: Option<(usize, f64)>) -> [bool; N] {
         self.hands.free(pads, shade)
     }
 
     /// Carry the free digits this far (m) clear of their keys. The caller
     /// knows the score and brings each back before its next key.
-    pub fn raise(&mut self, clearance_m: [f64; 9]) {
+    pub fn raise(&mut self, clearance_m: [f64; N]) {
         self.hands.raise(clearance_m);
     }
 
@@ -643,13 +667,11 @@ impl Performer {
         )
     }
 
-    /// Same 45 finger channels and 16 oral and respiratory channels
-    /// as the live packet. All measurements are in SI units.
-    pub fn observe(&self, v: &Voice) -> [f32; 45 + SENSORS] {
-        let mut row = [0.; 45 + SENSORS];
-        self.hands.observe(&mut row[..45]);
-        self.airway.observe(v, &mut row[45..]);
-        row
+    /// Five mechanical channels per digit followed by 16 airway channels.
+    pub fn read(&self, v: &Voice, row: &mut [f32]) {
+        assert_eq!(row.len(), N * 5 + SENSORS);
+        self.hands.observe(&mut row[..N * 5]);
+        self.airway.observe(v, &mut row[N * 5..]);
     }
 }
 

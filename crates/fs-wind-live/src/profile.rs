@@ -4,6 +4,11 @@ use fs_biomech::vibration::THIGH_SKIN;
 use std::f64::consts::PI;
 
 mod flared;
+#[cfg(all(
+    feature = "fine-grid",
+    any(test, not(target_arch = "wasm32"), not(feature = "direct-contact"))
+))]
+pub mod folded;
 #[cfg(not(target_arch = "wasm32"))]
 pub use flared::jacketed;
 #[cfg(all(
@@ -475,6 +480,19 @@ impl Description {
             .starts_with("frankensim.wind-description.v1")
     }
 
+    fn gas_stations(card: &str) -> Vec<(f64, Gas)> {
+        card.lines()
+            .filter(|l| l.starts_with("bore.gas_station."))
+            .map(|l| {
+                let [s, t, n, o, ar, co2, water] =
+                    numbers(&format!("gas {}", l.split('\t').nth(1).unwrap()));
+                let m = 28.0134 * n + 31.9988 * o + 39.948 * ar + 44.0095 * co2 + 18.0153 * water;
+                let cp = 29.12 * n + 29.38 * o + 20.79 * ar + 37.13 * co2 + 33.58 * water;
+                (s, Gas::mixture(t, m * 0.001, cp))
+            })
+            .collect()
+    }
+
     // Identical blades: each travels half the relative gap. The card
     // already halves the single-blade mass and stiffness. Pressure acts
     // on the common area once, including for displaced volume.
@@ -567,18 +585,7 @@ impl Description {
         assert!(rows.all(|r| !r.starts_with("tone-holes\t") && !r.starts_with("bore\t")));
         let ports = holes.len();
         holes.resize(HOLES, holes[ports - 1]);
-        let gas: Vec<_> = self
-            .performance
-            .lines()
-            .filter(|l| l.starts_with("bore.gas_station."))
-            .map(|l| {
-                let [s, t, n, o, ar, co2, water] =
-                    numbers(&format!("gas {}", l.split('\t').nth(1).unwrap()));
-                let m = 28.0134 * n + 31.9988 * o + 39.948 * ar + 44.0095 * co2 + 18.0153 * water;
-                let cp = 29.12 * n + 29.38 * o + 20.79 * ar + 37.13 * co2 + 33.58 * water;
-                (s, Gas::mixture(t, m * 0.001, cp))
-            })
-            .collect();
+        let gas = Self::gas_stations(self.performance);
         assert_eq!(gas.len(), 14);
         let rest = value("reed.rest_opening_m");
         let k = value("reed.stiffness_n_m");
@@ -666,6 +673,13 @@ impl Description {
     }
 
     pub fn lower(self, use_card_pull: bool) -> Profile {
+        #[cfg(all(
+            feature = "fine-grid",
+            any(test, not(target_arch = "wasm32"), not(feature = "direct-contact"))
+        ))]
+        if self.performance.starts_with("frankensim.wind-description.v1\tfolded") {
+            return folded::lower(self);
+        }
         if self.single_flap() {
             return flared::lower(self);
         }
