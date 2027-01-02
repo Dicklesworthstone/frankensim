@@ -729,9 +729,20 @@ and the acoustic contribution of ornamental hardware are unverified.
 `profile::jacketed` in the native player solves the radial ring response
 on the volume-equivalent section, starting after the mouthpiece.
 `valve_performance` takes frame counts, open masks, Pa, m, N, lip support,
-tract posture and optional tongue clearance in m. With `fine-grid`,
-`Performer::keyed` supplies nine contacts and the finite respiratory
-reservoir. The optional outlet stream in this configuration is 24 chimney
+then optional tract posture and tongue clearance in m. A further
+pair specifies a partly open port and its free stroke fraction (24, 1
+for no limit). A new gesture clears the previous limit. With
+`fine-grid`, `Performer::keyed` supplies nine contacts and the finite
+respiratory reservoir. The player can time inspirations by appending
+suction in Pa and an area ratio, followed optionally by nine clearances
+in m. These set how far free fingers lift off their touches. The linkage
+and pad travel use the resulting contact loads. The reservoir refills
+automatically in rests until the first explicit breathing command.
+Subsequent rows without the pair retain the last breathing command.
+In both the keyed field stream and the Wasm player, zero-based column
+85 tracks the height in m of one mouth corner.
+
+The optional outlet stream in this configuration is 24 chimney
 flows, bell flow and inspiratory flow in m³/s, at 48 kHz. The coarse
 fixture without this feature lacks the respiratory channel and is only
 for diagnostic trials. The matching `valve_room` observer

@@ -1,7 +1,10 @@
 //! Drive a flared column through a single leaf. Continuous controls in,
 //! receiver and mechanism probes out. No target pitch or audio input.
 //! Rows: frames, open-port mask (decimal), breath Pa, rest gap m, tongue N,
-//! lip support (fraction of the short-clamp excursion). Stream f32 LE.
+//! lip support (fraction of the short-clamp excursion). Optional suffixes
+//! in order: voicing, tongue clearance (m), port and fractional lift (24
+//! for none), inspiratory head (Pa) and corner area ratio, nine reach
+//! targets (m) in touch-card order. Stream f32 LE.
 use fs_wind_live::{CELLS, SAMPLE_RATE, Voice, profile};
 use std::fs::File;
 use std::io::{self, BufRead, BufWriter, Write};
@@ -44,7 +47,7 @@ fn main() -> io::Result<()> {
         }
     }
     let setup = profile::curved_setup(gold);
-    use fs_wind_live::Voicing::{AShortLow, BLongLow, BShortHigh};
+    use fs_wind_live::Voicing;
     let mut voice = if rigid {
         Voice::new(setup).ok()
     } else {
@@ -87,17 +90,39 @@ fn main() -> io::Result<()> {
             )
             .and_then(|()| voice.lip_support(support))
             .map_err(|e| io::Error::other(format!("frame {frame} {e:?}: {row}")))?;
-        let (extra, ready) = if let [_, gap] = extra {
-            (&extra[..1], read(gap)?)
-        } else {
-            (extra, 0.0018)
-        };
-        match extra {
-            [] => (),
-            ["low"] => voice.voice_to(AShortLow),
-            ["middle"] => voice.voice_to(BLongLow),
-            ["high"] => voice.voice_to(BShortHigh),
-            _ => return Err(io::Error::other(format!("voicing at {frame}: {row}"))),
+        if !matches!(extra.len(), 0..=2 | 4 | 6 | 15)
+            || (extra.len() > 4 && (fixture || !cfg!(feature = "fine-grid")))
+        {
+            return Err(io::Error::other(format!("player fields at {frame}: {row}")));
+        }
+        if let Some(&tract) = extra.first() {
+            voice.voice_to(match tract {
+                "low" => Voicing::AShortLow,
+                "middle" => Voicing::BLongLow,
+                "high" => Voicing::BShortHigh,
+                "a-short-mid" => Voicing::AShortMid,
+                "a-short-high" => Voicing::AShortHigh,
+                "b-short-low" => Voicing::BShortLow,
+                "b-short-mid" => Voicing::BShortMid,
+                "b-long-mid" => Voicing::BLongMid,
+                "b-long-high" => Voicing::BLongHigh,
+                _ => return Err(io::Error::other(format!("voicing at {frame}: {row}"))),
+            });
+        }
+        let ready = extra.get(1).map_or(Ok(0.0018), |s| read(s))?;
+        if !ready.is_finite() || ready < 0. {
+            return Err(io::Error::other(format!("tongue clearance at {frame}")));
+        }
+        if let [_, _, port, fraction, ..] = extra {
+            let id = port.parse().map_err(io::Error::other)?;
+            let lift = read(fraction)?;
+            if id != profile::HOLES {
+                voice
+                    .shade(id, lift)
+                    .map_err(|e| io::Error::other(format!("shade at {frame} {e:?}")))?;
+            } else if lift != 1. {
+                return Err(io::Error::other("missing shade port"));
+            }
         }
         #[cfg(feature = "fine-grid")]
         if let Some(p) = &mut player {
@@ -105,6 +130,18 @@ fn main() -> io::Result<()> {
                 return Err(io::Error::other(format!("tongue clearance at {frame}")));
             }
             p.command(&voice);
+            if let [_, _, _, _, head, corners, reach @ ..] = extra {
+                p.inhale(read(head)?, read(corners)?)
+                    .map_err(|e| io::Error::other(format!("intake at {frame} {e:?}")))?;
+                let mut lift = [0.; 9];
+                for (x, s) in lift.iter_mut().zip(reach) {
+                    *x = read(s)?;
+                    if !(0.0..=0.012).contains(x) {
+                        return Err(io::Error::other(format!("reach at {frame}")));
+                    }
+                }
+                p.raise(lift);
+            }
         }
         for _ in 0..count {
             #[cfg(feature = "fine-grid")]
@@ -154,7 +191,11 @@ fn main() -> io::Result<()> {
                 #[cfg(feature = "fine-grid")]
                 if let Some(p) = &player {
                     emit(file, p.observe(&voice).map(f64::from))?;
-                    emit(file, p.respiration(&voice).map(f64::from))?;
+                    let [_, flow, recoil, error] = p.respiration(&voice);
+                    emit(
+                        file,
+                        [p.corners()[1], flow.into(), recoil.into(), error.into()],
+                    )?;
                 }
                 let step = CELLS / 76;
                 emit(file, (0..=76).map(|i| voice.pressure(i * step)))?;

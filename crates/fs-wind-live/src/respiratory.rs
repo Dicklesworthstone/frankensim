@@ -261,6 +261,12 @@ impl Boundary {
         self.inward = self.supply(&self.lungs, dt, area);
     }
 
+    /// Inflow (m³/s) and height (m) at the corners of the mouth.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "valve-player"))]
+    pub(super) fn corner_probes(&self) -> [f64; 2] {
+        [self.inward, 0.003 * self.aperture]
+    }
+
     fn exchange(&mut self, dt: f64, out: f64, head: f64) {
         self.lungs.advance(
             dt,
@@ -655,7 +661,7 @@ impl<const N: usize> Performer<N> {
     /// Mean flow through the lips (m³/s, inward) and height of each open
     /// corner (m).
     pub fn corners(&self) -> [f64; 2] {
-        [self.airway.inward, 0.003 * self.airway.aperture]
+        self.airway.corner_probes()
     }
 
     /// Outward equivalent free-field flow at the lip corners (m³/s).

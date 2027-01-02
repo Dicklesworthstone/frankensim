@@ -93,6 +93,9 @@ impl Player {
                 self.fingers.observe(&mut row[24..69]);
                 self.lungs.observe(v, &mut row[69..85]);
                 row[85..89].copy_from_slice(&self.lungs.respiration(v));
+                // The MRI tract already includes the cheeks. In this
+                // packet the displacement is the actual corner opening.
+                row[85] = self.lungs.corner_probes()[1] as f32;
                 let step = CELLS / 76;
                 for j in 0..=76 {
                     row[89 + j] = v.pressure(j * step) as f32;
@@ -218,6 +221,7 @@ fn spans_and_sensors_do_not_change_the_sound() {
                     let p = slot.as_ref().unwrap();
                     let row = &p.packet[BLOCK..EXTRA];
                     assert_eq!(row[321], p.packet[EXTRA + (n - 1) * STRIDE + 3]);
+                    assert_eq!(row[85], p.lungs.corner_probes()[1] as f32);
                     audio.extend_from_slice(&p.packet[..n]);
                 });
                 left -= n;
