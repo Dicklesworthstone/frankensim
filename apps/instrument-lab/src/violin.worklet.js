@@ -1,13 +1,17 @@
 // A single persistent 96 kHz instrument. No fetching or per-note audio buffers.
 // Post the solved state at 30 Hz. Keep one packet in flight at a time.
 class MovingContactProcessor extends AudioWorkletProcessor {
-  constructor({processorOptions: {module,card,ringFrames=0,grip,crossing,suspension}}){
+  constructor({processorOptions: {module,card,ringFrames=0,grip,crossing,suspension,travel}}){
     super()
     if(sampleRate!==48000)throw Error('Use a 48 kHz audio context')
     const v=this.v=new WebAssembly.Instance(module).exports
     if(card.byteLength>v.capacity())throw Error('Mechanical assembly too large')
     new Uint8Array(v.memory.buffer,v.card(),card.byteLength).set(card)
     if(!v.init(card.byteLength))throw Error('Mechanical assembly rejected')
+    if(travel){
+      v.musician(1)
+      if(!v.travel(...travel))throw Error('Unresolved travel')
+    }
     if(grip){
       new Float64Array(v.memory.buffer,v.card(),grip.length).set(grip)
       if(!v.grasp(grip.length*8,1)||!v.anticipate_grip())throw Error('Invalid bow hold')
@@ -43,7 +47,7 @@ class MovingContactProcessor extends AudioWorkletProcessor {
     this.heldAt=0
     this.holdAfter=Infinity
     this.packet=new Float32Array(168+this.path.length+this.bounce.length+1+this.pulls.length)
-    this.human=false
+    this.human=!!travel
     this.suspended=!!grip&&!!suspension
     this.stroke='legato'
     this.activeStroke=0

@@ -30,7 +30,9 @@ header b,.plate b{font:570 20px var(--title);letter-spacing:-1px}
 header span,header nav{font-size:12.5px;color:var(--sub)}
 header span{padding-left:10px}
 header nav{gap:22px}
-#live{color:#8ce5d0;min-height:31px;padding:5px 11px}
+#live{display:inline-flex;color:#8ce5d0;min-height:31px;padding:5px 11px;align-items:center;border-radius:8px;
+ border:1px solid #366760;background:#132b2b;text-decoration:none}
+#live:hover{background:#244541}
 .title{gap:30px;margin:16px 0 18px}
 h1{font-size:clamp(53px,5.3vw,77px);letter-spacing:-4px;line-height:1.05}
 h1 span,.kicker{color:var(--honey)}

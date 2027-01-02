@@ -46,7 +46,7 @@ export function dashboard(state:()=>{view:View;look:Look;arc:Archive;span:number
     }
     const focus=(pairs:[string,string][])=>menu("Camera",pairs,look.focus,k=>{look.focus=k});
     if(view==="body"){
-      focus([["full","Whole viola"],["belly","Body"],["bow","Bow & bridge"],["neck","Fingerboard"],["scroll","Scroll"],["back","Maple back"]]);
+      focus([["full","Whole viola"],["belly","Body"],["bow","Bow & bridge"],["neck","Fingerboard"],["scroll","Scroll"],["tail","Tailpiece"],["back","Maple back"]]);
       toggle("Contact","markers");
     }else if(view==="player"){
       focus([["full","Player"],["left","Stopping hand"],["right","Bow hand"]]);

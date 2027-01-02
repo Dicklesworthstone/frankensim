@@ -6,8 +6,9 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
-    if (path === "/viola" || path === "/viola/play" || /^\/instrument-tests\/viola(?:\/|$)/.test(path)) {
-      url.pathname = path === "/viola/play" ? "/viola/play/" : "/viola/";
+    const play = path === "/viola/play" || path === "/viola/viola-play" || path === "/viola/viola-play.html";
+    if (path === "/viola" || play || /^\/instrument-tests\/viola(?:\/|$)/.test(path)) {
+      url.pathname = play ? "/viola/play/" : "/viola/";
       return Response.redirect(url, 308);
     }
     if (!path.startsWith("/viola/")) return new Response(null, {status:404});

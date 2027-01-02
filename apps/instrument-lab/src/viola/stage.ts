@@ -175,6 +175,7 @@ export async function stage(canvas:HTMLCanvasElement,label:HTMLElement,setup:Set
         case "bow": size=Math.max(.117,.19/aspect);turn=-.26;ray.set(.61,-.67,.88);target.set(0,-.098,.044);break;
         case "neck":size=Math.max(.245,.35/aspect);turn=-.97;target.set(0,.133,.019);break;
         case "scroll":size=Math.max(.122,.17/aspect);turn=-.72;ray.set(-.82,.2,.65);target.set(0,.303,-.02);break;
+        case "tail":size=Math.max(.109,.167/aspect);turn=-1.38;ray.set(-.21,-.31,1);target.set(0,-.232,.022);break;
         case "back":ray.set(.07,-.32,-1);turn=1.04;break;
         case "left":size=Math.max(.165,.239/aspect);turn=-.94;ray.set(-.65,.35,.85);follow=true;break;
         case "right":size=Math.max(.176,.25/aspect);turn=-.05;ray.set(.3,-.8,.9);follow=true;break;
@@ -260,6 +261,7 @@ export async function stage(canvas:HTMLCanvasElement,label:HTMLElement,setup:Set
         });
         const normal=motion.row[6+i]!;
         dot.visible=normal>0;
+        if(motion.distance!==undefined)dot.position.lerpVectors(b,n,motion.distance/m.wires[i]![0]!);
         dot.scale.setScalar(clamp(Math.sqrt(normal)*1.2,.59,1.65));
         const length=motion.row[i+2]!;
         stop.visible=length<.9999;

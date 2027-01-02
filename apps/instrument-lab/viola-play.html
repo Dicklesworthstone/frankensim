@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101616">
+  <title>Play the viola · FrankenSim</title>
+  <meta name="description" content="Play a physically simulated viola with a keyboard, touch or MIDI.">
+  <link rel="icon" href="../favicon.svg">
+</head>
+<body class="practice">
+<main>
+  <header>
+    <a href="../" target="_top"><b>FrankenSim</b> <span> / &nbsp; Instrument Lab</span></a>
+    <nav><a href="#help">How to play</a><a id="live" href="../">← Brahms recital</a></nav>
+  </header>
+  <section class="title">
+    <h1>Viola<span>.</span></h1>
+    <div><div class="kicker">Play live &nbsp; · &nbsp; A = 442 Hz</div>
+      <h2>Take the bow</h2></div>
+    <div class="actions"><button id="starter">Enable audio</button>
+      <button id="midi">Connect MIDI</button>
+      <button id="mute" title="Release all held notes (Escape)">All notes off</button></div>
+  </section>
+  <article id="desk">
+    <div class="workspace">
+      <div class="column">
+        <nav id="views" aria-label="Camera">
+          <button data-camera="body" aria-pressed="true">Viola</button>
+          <button data-camera="full">Player</button>
+          <button data-camera="left">Fingers</button>
+          <button data-camera="right">Grip</button>
+          <button data-camera="bow">Hair</button>
+          <button id="answer" aria-pressed="false">▷ Try Brahms</button>
+        </nav>
+        <div class="stage">
+          <canvas id="model" aria-label="Orbit the viola by dragging. Use the mouse wheel or pinch to zoom."></canvas>
+          <div class="plate"><b>FrankenSim</b><small>Live · Cassavetti</small></div>
+          <div id="renderer"></div>
+          <div id="zoom"><button aria-label="Zoom in">+</button><button aria-label="Zoom out">−</button><button aria-label="Reset camera">↺</button></div>
+          <div id="options">
+            <select id="tissue" hidden aria-label="Anatomy"><option value="skin">Skin</option><option value="tendons">Tendons</option><option value="bones">Bones</option></select>
+            <button id="contact" aria-pressed="true">Contacts</button>
+          </div>
+          <div id="loading" role="status">Carving the viola…</div>
+        </div>
+        <div class="feedback">
+          <strong id="keyName">—</strong>
+          <div><small>Bow speed</small><output id="speed">0.00 m/s</output></div>
+          <div><small>Hair load</small><output id="force">0.00 N</output></div>
+          <div><small>From bridge</small><output id="where">— mm</output></div>
+          <div><small>Rosin rise</small><output id="heat">0.0 K</output></div>
+        </div>
+      </div>
+      <aside aria-label="Bow controls">
+        <div class="row"><label for="stroke">Bow stroke</label>
+          <select id="stroke">
+            <option value="legato">Legato</option><option value="detache">Détaché</option>
+            <option value="portato">Portato</option><option value="martele">Martelé</option>
+            <option value="staccato">Staccato</option><option value="tremolo">Tremolo</option>
+            <option value="spiccato">Spiccato</option>
+          </select></div>
+        <div class="sliders">
+          <label>Draw <output for="draw"></output><input id="draw" type="range" min="0" max="100" value="47"></label>
+          <label>Weight <output for="weight"></output><input id="weight" type="range" min="50" max="150" value="100"></label>
+          <label>Vibrato <output for="depth"></output><input id="depth" type="range" min="0" max="100" value="48"></label>
+          <label id="frequency" hidden>Reversals <output for="pulse"></output><input id="pulse" type="range" min="5" max="13" step=".25" value="8"></label>
+          <label>Station <output for="station"></output><input id="station" type="range" min="19" max="48" step="1" value="19"></label>
+        </div>
+        <div class="row pick"><label for="head">Fingering</label><select id="head"><option value="auto">Across strings</option>
+          <option value="0">Prefer C</option><option value="1">Prefer G</option><option value="2">Prefer D</option><option value="3">Prefer A</option></select></div>
+        <div class="row"><span id="response">Hold a key to begin</span><button id="reset">Reset</button></div>
+      </aside>
+    </div>
+    <div id="keys">
+      <div class="row">
+        <strong>Fingerboard</strong><span id="tip">Hold a key, then slide along a string.</span>
+        <button id="higher" aria-pressed="false">High stops</button><button id="glide" aria-pressed="false">Free slide</button>
+      </div>
+      <div id="lanes" aria-label="Strings, from high A to low C"></div>
+    </div>
+  </article>
+  <div class="credit"><span id="status" role="status">Touch a note or use your computer keyboard.</span><span id="ports" role="status"></span></div>
+  <section id="help" class="reading">
+    <div class="kicker">At the bridge</div>
+    <h2>Listen for the string change</h2>
+    <div class="explain">
+      <div><h3>Left hand</h3><p>Each row is a string. Start on Z, A, Q or 1 for open C, G, D or A. Step to the right in semitones. Try the same pitch on two rows. A high stop on a thick string changes the attack and colour. Switch on Free slide for continuous pitch.</p>
+      <p>This is one melodic line. Overlap keys to slur. Release the top key to return to the one underneath. Use Escape to lift the bow. Try Brahms sends the opening solo phrase to the live player. A key takes over at once.</p></div>
+      <div><h3>Right hand</h3><p>Draw sets the arm’s requested speed. Weight changes the force on the hair. Station sets the target distance from the bridge. All the way left lets the arm choose. A high stop may pull the bow closer to the bridge.</p>
+      <p>Try a light, fast bow on the C string, then add weight until it catches. Look at Hair to see the two edges come down. Choose Spiccato to throw and catch the bow or Tremolo to keep reversing it.</p></div>
+      <div><h3>MIDI</h3><p>Enable audio and connect any Web MIDI input. The range is C3 to E♭6 on every channel. The newest key leads. Velocity shapes the draw, aftertouch adds weight, the wheel adds vibrato and pitch bend moves the finger.</p>
+      <p>Use breath (CC 2), expression (11), sustain (64), sostenuto (66), soft pedal (67), legato (68), bow position (74) or tremolo (92). MPE member channels follow their own bends and pressure. Previously granted inputs reconnect automatically.</p></div>
+    </div>
+    <p id="about"></p>
+  </section>
+  <footer><a href="../">← Return to Brahms</a><a href="../#method">Inside the instrument</a></footer>
+</main>
+<script type="module" src="./src/viola/live.ts"></script>
+</body>
+</html>

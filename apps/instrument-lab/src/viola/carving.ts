@@ -189,7 +189,11 @@ function fittings(group:T.Group,setup:Setup,wood:T.Material,black:T.Material,sil
   }
 
   // Tailpiece, saddle, two legs of the tailgut and the end button.
-  const tailY=setup.bridge[0]![2]-.0625;
+  const saddles=setup.bridge.map((at,i)=>{
+    const b=point(at),x=(i-1.5)*.0105,z=.0392-.0043*(x/.02)**2;
+    return new V(x,b.y-Math.sqrt(.0625**2-(b.x-x)**2-(b.z-z)**2),z);
+  });
+  const tailY=saddles.reduce((sum,s)=>sum+s.y,0)/4+.004;
   const tail=(u:number)=>new V(0,tailY-(.291+tailY)*u,.035-.026*u+.002*sin(PI*u));
   loft(group,series(35,u=>{
     const p=tail(u),r=.0087+.013*(1-u)**3+.0016*u**6;
@@ -199,9 +203,34 @@ function fittings(group:T.Group,setup:Setup,wood:T.Material,black:T.Material,sil
     const p=tail(delta);
     line(group,series(26,u=>new V(.04*(u-.5),p.y-.004,p.z+.0037-.0045*(2*u-1)**2)),.00056,trim);
   }
-  const p=tail(.63);
-  const seal=oval(group,new V(0,p.y,p.z+.0038),.005,.007,.0006,trim);
-  seal.rotation.x=.26;
+  // A maker's plate let into the curved ebony rather than a camera label.
+  // Its crown follows each cross-section, 0.22 mm proud of the surface.
+  const page=document.createElement("canvas");
+  page.width=1024;page.height=256;
+  const g=page.getContext("2d")!;
+  g.fillStyle="#d8a75c";g.fillRect(0,0,1024,256);
+  g.fillStyle="#372010";g.fillRect(9,9,1006,238);
+  g.fillStyle="#ffdfa3";g.fillRect(15,15,994,226);
+  g.fillStyle="#301909";g.font="bold 169px Georgia, serif";g.textAlign="center";
+  g.fillText("FrankenSim",512,185,845);
+  const enamel=new T.CanvasTexture(page);
+  enamel.colorSpace=T.SRGBColorSpace;enamel.anisotropy=8;
+  const badge=new T.MeshStandardMaterial({map:enamel,metalness:.47,roughness:.32});
+  badge.name="maker";
+  const path:T.Vector3[]=[],uv:number[]=[],faces:number[]=[];
+  const at=(s:number,t:number)=>{
+    const u=.71-.38*s,x=.0098*(.5-t),r=.0087+.013*(1-u)**3+.0016*u**6;
+    const p=tail(u);
+    p.x=x;p.z+=.0037*sqrt(1-(x/r)**2)-.22*x*x/r+.00022;
+    return p;
+  };
+  for(let i=0;i<=32;i++)for(let j=0;j<=10;j++){
+    const k=path.length;
+    path.push(at(i/32,j/10));uv.push(i/32,j/10);
+    if(i&&j)faces.push(k-12,k-1,k,k-12,k,k-11);
+  }
+  mesh(group,geometry(path,faces,uv),badge);
+  for(const t of [.055,.945])oval(group,at(t,.5),.00076,.00076,.00058,trim);
   for(const side of [-1,1]){
     line(group,[new V(.006*side,-.286,.006),new V(.004*side,-.304,.004),
       new V(.005*side,-.307,-.018),new V(0,-.307,-.024)],.00091,gut);
@@ -210,7 +239,7 @@ function fittings(group:T.Group,setup:Setup,wood:T.Material,black:T.Material,sil
   rod(group,new V(0,-.310,-.020),new V(0,-.3115,-.020),.0056,trim);
   rod(group,new V(-.015,-.303,.001),new V(.015,-.303,.001),.003,black);
   for(let i=0;i<4;i++){
-    const x=(i-1.5)*.0105,p=new V(x,tailY-.004,.0392-.0043*(x/.02)**2);
+    const p=saddles[i]!;
     const w=point(setup.bridge[i]!);
     const tie=p.clone().add(new V(0,-.007,-.0032));
     rod(group,w,p,setup.radii[i]!,silver);
@@ -257,9 +286,18 @@ export async function carve(setup:Setup){
     });
     mesh(internal,new T.TubeGeometry(new T.CatmullRomCurve3(course,true),420,.0026,10,true),maple);
   }
+  // Fit the end blocks inside the measured rib. Its outer curve is
+  // several millimetres lower than the top of the fingerboard root.
   for(const [y,w] of [[.092,.050],[-.293,.045]] as const){
-    const block=mesh(internal,new T.BoxGeometry(w,.017,.040),maple);
-    block.position.set(0,y,-.0195);
+    loft(internal,series(23,f=>{
+      const x=(f-.5)*w;
+      const near=rim.filter(q=>Math.sign(q.y)===Math.sign(y)&&Math.abs(q.y-y)<.016)
+        .reduce((a,b)=>Math.abs(a.x-x)<Math.abs(b.x-x)?a:b);
+      const edge=near.y-Math.sign(y)*.001;
+      const inner=y-Math.sign(y)*.009;
+      return [new V(x,inner,-.0036),new V(x,edge,-.0036),
+        new V(x,edge,-.0365),new V(x,inner,-.0365)];
+    }),maple);
   }
   const scroll=back.clone();
   scroll.color.setHex(0xd99461);
@@ -268,7 +306,7 @@ export async function carve(setup:Setup){
   const alloy=new T.MeshPhysicalMaterial({color:0xf6bf62,metalness:.91,roughness:.27,
     clearcoat:.09,clearcoatRoughness:.23,side:T.DoubleSide});
   const burnished=alloy.clone();burnished.color.setHex(0xc58844);burnished.roughness=.42;
-  wood.traverse(obj=>{if(obj instanceof T.Mesh&&obj!==wall&&!Array.isArray(obj.material))items.set(obj,obj.material)});
+  wood.traverse(obj=>{if(obj instanceof T.Mesh&&obj!==wall&&!Array.isArray(obj.material)&&obj.material.name!=="maker")items.set(obj,obj.material)});
   function material(gold:boolean){
     for(const [piece,original] of items)piece.material=gold?(original===ebony||original===back?burnished:alloy):original;
   }

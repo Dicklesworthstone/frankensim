@@ -51,6 +51,7 @@ export function bowGesture(rest: Bow, m: Expression) {
 
 type Player = {
   available: () => boolean
+  supports?: (note: number) => boolean
   outside: (device: string, note: number) => void
   /** The newest key's controllers, ahead of any change of note. */
   bow: (expression: Expression, device?: string, changingKey?: boolean) => void
@@ -70,7 +71,7 @@ export function violinHands(player: Player) {
   const attach = monophonicMidi(held, {
     available: player.available,
     cancelZone: true,
-    supports: note => note >= 55 && note <= 88,
+    supports: player.supports ?? (note => note >= 55 && note <= 88),
     outside: player.outside,
     changed(_attack, release, cancel) {
       const newest = Array.from(held.values()).at(-1)

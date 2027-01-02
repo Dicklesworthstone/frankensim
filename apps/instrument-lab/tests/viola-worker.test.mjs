@@ -20,6 +20,11 @@ test("directory and Explorer links keep the query and stay in the viola studio",
     assert.equal(result.headers.get("location"),root+"/viola/?bar=5");
   }
   assert.equal((await read("/violas/")).status,404);
+  for(const src of ["/viola/play","/viola/viola-play","/viola/viola-play.html"]){
+    const result=await read(src+"?midi");
+    assert.equal(result.status,308);
+    assert.equal(result.headers.get("location"),root+"/viola/play/?midi");
+  }
 });
 
 test("a last-minute seek works even when the static host returns the entire performance",async()=>{

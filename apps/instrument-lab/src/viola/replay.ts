@@ -3,7 +3,7 @@ import {readPlayer, type Gesture, type Player} from "../celloPlayer";
 import type {Meta as Bowed} from "../violinReplay";
 
 export type Version = "wood" | "gold" | "damped";
-type Catalog = {takes:Partial<Record<Version,string>>; pages:string[]; shell:string};
+type Catalog = {takes:Partial<Record<Version,string>>; pages:string[]; shell:string; live:boolean};
 declare const __VIOLA__:Catalog;
 export const catalog=__VIOLA__;
 export type Triple=[number,number,number];
@@ -53,7 +53,7 @@ async function read(file:string,hash:string,signal:AbortSignal,urgent:boolean){
   throw Error("Mismatched recording of "+file);
 }
 export type Basis={skin:Float32Array;bridge:Float32Array};
-export type Frame={ms:number; row:Float32Array; gesture:Gesture};
+export type Frame={ms:number; row:Float32Array; gesture:Gesture; distance?:number};
 type Motion={positions:Float32Array;player:Player};
 export class Trace {
   readonly flags:Uint8Array;

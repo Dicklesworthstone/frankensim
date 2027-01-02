@@ -17,6 +17,7 @@ function issue(e:unknown){
   status.textContent=e instanceof Error?e.message:String(e);
 }
 async function init(){
+  byId("live").hidden=!catalog.live;
   const initialVersion:Version=location.hash==="#gold"&&catalog.takes.gold?"gold":"wood";
   const first=await metadata(initialVersion);
   let m=first,version:Version=initialVersion,view:View="body",look=initial(),seat=0,span=24,band=6000;

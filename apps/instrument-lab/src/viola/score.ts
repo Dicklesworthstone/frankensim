@@ -4,6 +4,14 @@ export const byId=<E extends HTMLElement=HTMLElement>(id:string)=>document.getEl
 export const button=(id:string)=>byId<HTMLButtonElement>(id);
 export const select=(id:string)=>byId<HTMLSelectElement>(id);
 export const pressed=(el:HTMLElement,on:boolean)=>el.setAttribute("aria-pressed",String(on));
+// White gutters between systems in the three 2200px Simrock scans.
+// The first system also carries the title and the piano cue. Never let
+// a neighbouring staff's slurs drift across the highlight on this one.
+const gutters=[
+  [289,437,550,688,794,910,1027,1144,1260,1379,1511],
+  [176,300,428,539,644,749,855,960,1073,1173,1285,1397,1526],
+  [193,313,424,528,636,755,866,980,1091,1202,1315,1422,1542]
+];
 export function brush(canvas:HTMLCanvasElement){
   const w=canvas.clientWidth,h=canvas.clientHeight,d=Math.max(1,Math.min(devicePixelRatio||1,2.5));
   if(canvas.width!==Math.round(w*d)||canvas.height!==Math.round(h*d)){
@@ -42,11 +50,13 @@ export function scroll(take:Take,jump:(time:number)=>void,refresh:()=>void){
     follow=!follow;pressed(button("follow"),follow);refresh();
   };
   const nearest=(pg:number,y:number,x:number)=>{
+    const cuts=gutters[pg-1]!;
+    const i=clamp(cuts.filter(t=>t<y).length,1,cuts.length-1);
     let d=Infinity,found=0;
-    music.forEach((h,i)=>{
-      if(h[2]!==pg)return;
-      const dist=Math.abs(y-h[3])*6+Math.abs(x-h[6]);
-      if(dist<d){found=i;d=dist}
+    music.forEach((h,j)=>{
+      if(h[2]!==pg||h[3]<cuts[i-1]!||h[3]>=cuts[i]!)return;
+      const dist=Math.abs(x-h[6]);
+      if(dist<d){found=j;d=dist}
     });
     return found;
   };
@@ -106,12 +116,13 @@ export function scroll(take:Take,jump:(time:number)=>void,refresh:()=>void){
     const total=h[5]-h[4]+30;
     // Give ledger lines, slurs and dynamics the same vertical space on
     // a wide strip as on a phone. Centre short systems on the paper.
-    span=135*w/r;
+    const cuts=gutters[h[2]-1]!,j=cuts.findIndex(y=>y>h[3]);
+    const top=cuts[j-1]!,height=cuts[j]!-top;
+    const scale=r/Math.max(125,height);
+    span=w/scale;
     left=span>total?(h[4]+h[5]-span)/2:clamp(h[6]-span*.44,h[4]-13,h[4]-13+total-span);
-    const scale=w/span;
-    const height=r/scale;
     c.imageSmoothingEnabled=true;c.imageSmoothingQuality="high";
-    c.drawImage(img,left,h[3]-height*.52,span,height,0,0,w,r);
+    c.drawImage(img,left,top,span,height,0,(r-height*scale)/2,w,height*scale);
     const x=(h[6]-left)*scale;
     const next=music[browse+1],prev=music[browse-1];
     const stop=next&&sameStaff(h,next)?(next[6]+h[6])/2:h[6]+16;
