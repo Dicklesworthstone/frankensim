@@ -60,6 +60,11 @@ fn main() -> std::io::Result<()> {
         None
     };
     let mut player = (!has("--bench")).then(|| folded::player(&v).expect("contact map"));
+    if let Some(a) = &mut player
+        && !has("--inertive-draw")
+    {
+        a.radiating_intake();
+    }
     let mut out = BufWriter::new(stdout().lock());
     let mut frame: usize = 0;
     for line in stdin().lock().lines() {

@@ -606,6 +606,12 @@ impl<const N: usize> Performer<N> {
         self.airway.inhalation_area
     }
 
+    /// Include the load of the exterior air on the two openings during
+    /// a draw. Set before playing. The default retains inertive ends.
+    pub fn radiating_intake(&mut self) {
+        self.intake.baffled = true;
+    }
+
     /// Net inspiratory effort (Pa) and opening of the lips, as a multiple of
     /// the two 3 mm corners of a quick breath. Five of them, 3.6 cm², is
     /// near the opening of a cough. Neither takes effect until the outward

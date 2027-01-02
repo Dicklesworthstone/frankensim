@@ -233,13 +233,35 @@ impl Storage {
 
 // Low-ka radiation load, an inertance in parallel with a resistance.
 // Match Im(Z/Zc) = end*k and Re(Z/Zc) = coeff*(kr)^2 at low frequency.
-struct Rim {
+#[derive(Default)]
+pub(super) struct Rim {
     mass_step: f64,
     resistance: f64,
-    flow: f64,
+    pub(super) flow: f64,
 }
 
 impl Rim {
+    fn impedance(&self) -> f64 {
+        self.resistance / (1.0 + 0.5 * self.mass_step * self.resistance)
+    }
+
+    pub(super) fn advance(&mut self, impedance: f64, mean: f64) {
+        self.flow += self.mass_step * impedance * (mean - self.flow);
+    }
+
+    /// A compact aperture in a plane baffle. When the changing end mass
+    /// entrains still gas, conserve momentum. Shed gas leaves at speed.
+    #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+    pub(super) fn baffled(&mut self, radius: f64, dt: f64) -> f64 {
+        let mut next = Self::new(radius, 8. * radius / (3. * PI), 0.5, dt);
+        next.flow = self.flow;
+        if next.mass_step < self.mass_step {
+            next.flow *= next.mass_step / self.mass_step;
+        }
+        *self = next;
+        self.impedance()
+    }
+
     fn new(radius: f64, end: f64, coeff: f64, dt: f64) -> Self {
         let air = Gas::room();
         let area = PI * radius * radius;
@@ -388,7 +410,7 @@ impl Branch {
         // self-radiation of the shell used by the mutual field.
         assert!(!setup.interaction || end >= 0.5 * b);
         let rim = Rim::new(b, end, 0.5, dt);
-        let impedance = rim.resistance / (1.0 + 0.5 * rim.mass_step * rim.resistance);
+        let impedance = rim.impedance();
         let inlet = 0.5 * length + inner / (k * k) - reduction;
         let wet = 0.5 * t - reduction;
         // Effective loss radii preserve the leading wide-tube integrals:
@@ -484,7 +506,7 @@ impl Branch {
                 pad,
             );
             self.speed_squared += memory * ((mean / self.aperture).powi(2) - self.speed_squared);
-            self.rim.flow += self.rim.mass_step * self.impedance * (mean - self.rim.flow);
+            self.rim.advance(self.impedance, mean);
             self.out.advance(2.0 * (mean - self.out.y));
             mean
         } else {

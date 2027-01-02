@@ -26,6 +26,8 @@ pub(super) struct Neck {
     inertia: f64,
     source: f64,
     admittance: f64,
+    exterior: crate::air::Rim,
+    impedance: f64,
     pub sum: f64,
 }
 
@@ -35,10 +37,11 @@ impl Neck {
         self.admittance > 0.
     }
 
-    // Eliminate M du/dt + R u = source - p at the same midpoint
+    // Eliminate M du/dt + R u + p_ext = source - p at the same midpoint
     // as p = free - z (demand - u). Never delay p by an audio frame.
     fn free(&self) -> f64 {
-        (self.inertia * self.flow + self.source) * self.admittance
+        (self.inertia * self.flow + self.source + self.impedance * self.exterior.flow)
+            * self.admittance
     }
 
     pub fn load(&self, p: f64, z: f64) -> (f64, f64) {
@@ -48,6 +51,7 @@ impl Neck {
 
     pub fn accept(&mut self, p: f64) -> f64 {
         let mid = self.free() - self.admittance * p;
+        self.exterior.advance(self.impedance, mid);
         self.flow = 2. * mid - self.flow;
         self.sum += mid;
         mid
@@ -57,6 +61,8 @@ impl Neck {
 pub(crate) struct Intake {
     jet: Jet,
     air: Gas,
+    #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+    pub(super) baffled: bool,
     #[cfg(any(not(feature = "fine-grid"), test))]
     gesture: Gesture,
     pub flow: f64,
@@ -81,6 +87,8 @@ impl Intake {
         Self {
             jet: Jet::duct(0x616972, (ORAL / PI).sqrt(), air.density),
             air,
+            #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+            baffled: false,
             #[cfg(any(not(feature = "fine-grid"), test))]
             gesture: Gesture::default(),
             flow: 0.,
@@ -168,9 +176,23 @@ impl Intake {
             return;
         }
         let rho = self.air.density;
-        let m = rho * (0.005 + 1.7 * (area / (2. * PI)).sqrt()) / area;
-        port.inertia = 2. * m / super::DT;
-        port.admittance = 1. / (port.inertia + rho * flow.abs() / jet.powi(2));
+        let r = (area / (2. * PI)).sqrt();
+        let end = if self.baffled {
+            // Two short entries facing the same half-space. Keep the
+            // inner ends separate. At long wavelengths their outer
+            // face acts as one piston carrying the total volume flow.
+            port.impedance = port.exterior.baffled((area / PI).sqrt(), super::DT);
+            0.85 * r
+        } else {
+            port.impedance = 0.;
+            1.7 * r
+        };
+        let next = 2. * (rho * (0.005 + end) / area) / super::DT;
+        if self.baffled && next > port.inertia {
+            port.flow *= port.inertia / next;
+        }
+        port.inertia = next;
+        port.admittance = 1. / (next + rho * flow.abs() / jet.powi(2) + port.impedance);
         port.source = if compact {
             self.jet.pressure(flow / jet, jet)
         } else {
@@ -258,6 +280,58 @@ mod tests {
         }
         assert!(work > 0.);
         assert!((work - 0.5 * m * n.flow.powi(2)).abs() < 1e-12 * work);
+    }
+
+    #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+    #[test]
+    fn g1_baffled_vent_has_piston_resistance_and_passive_moving_ends() {
+        // Sinusoidal pressure across a ventilation grille at rest.
+        // Compare total impedance to the first terms of the exact
+        // baffled piston series, plus the two internal necks.
+        let mut a = Intake::new();
+        a.baffled = true;
+        let mut n = Neck::default();
+        a.connect(&mut n, 0., AREA, false);
+        let rho = a.air.density;
+        let c = a.air.c();
+        let radius = (AREA / PI).sqrt();
+        let period = 512;
+        let phase = 2. * PI / period as f64;
+        let k = phase / (crate::DT * c);
+        let mut re = 0.;
+        let mut im = 0.;
+        let mut work = 0.;
+        for i in 0..period * 8 {
+            let (s, p) = (phase * i as f64).sin_cos();
+            let q = n.accept(-p);
+            work += q * p * crate::DT;
+            if i >= period * 7 {
+                re += q * p;
+                im -= q * s;
+            }
+        }
+        let scale = 0.5 * period as f64 * AREA / (rho * c * (re * re + im * im));
+        let length = 0.005 + 0.85 * radius / 2_f64.sqrt() + 8. * radius / (3. * PI);
+        assert!((scale * re / (0.5 * (k * radius).powi(2)) - 1.).abs() < 0.003);
+        assert!((-scale * im / (k * length) - 1.).abs() < 0.002);
+        // Throttle then reopen without added work. Kinetic energy of
+        // the two stores can only fall, even during the area change.
+        let energy = |port: &Neck, r: f64| {
+            port.inertia * crate::DT * port.flow.powi(2) / 4.
+                + 0.5 * rho * 8. / (3. * PI * PI * r) * port.exterior.flow.powi(2)
+        };
+        let mut available = energy(&n, radius);
+        assert!(available > 0. && work > available);
+        for fraction in [0.55_f64, 0.01, 0.25, 1.] {
+            a.connect(&mut n, 0., fraction * AREA, false);
+            n.accept(0.);
+            let after = energy(&n, radius * fraction.sqrt());
+            assert!(after <= available);
+            available = after;
+        }
+        a.connect(&mut n, 0., 0., false);
+        assert!(!n.open());
+        assert_eq!([n.flow, n.exterior.flow], [0., 0.]);
     }
 
     #[test]

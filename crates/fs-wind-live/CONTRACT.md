@@ -816,6 +816,20 @@ files give aperture and source samples at 48 kHz, onset substeps at 288 kHz
 and 240 mechanical and acoustic snapshots per second. The separate room
 example propagates 26 sources per ear, with no feedback to the player.
 
+The native example enables `Performer::radiating_intake`. Other players
+retain their original load. Use `--inertive-draw` to replay the earlier
+folded performances. The internal end of each opening retains its
+0.85-radius correction. The exterior uses the same passive shunt
+inertance and resistance as a radiating side hole, for one disk with
+the combined area. This assumes in-phase flow into a plane baffle.
+The midpoint solve includes the reaction of the exterior gas at every
+substep. Increasing inertia entrains stationary gas. Decreasing inertia
+sheds it at the current velocity. The ventilation grille test checks
+the leading terms of [the baffled piston impedance, Eq. 3.36](https://jontalle.web.engr.illinois.edu/uploads/537.F18/Book/chapter3.pdf#page=8)
+and passive throttling. This is a compact-source approximation. It
+omits diffraction at the head and resolves neither slit shape nor
+individual directions at wavelengths comparable to the mouth width.
+
 `folded-player` exposes a second host for the same contacts, upper airway,
 valve and bore, with a rigid wall, automatic draws of breath at rest
 and a direct microphone in Pa. The 25 instrumental paths terminate at
