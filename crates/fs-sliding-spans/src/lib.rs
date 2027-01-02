@@ -83,6 +83,8 @@ struct LiveControl {
     player: player::Player,
     grip: Option<grip::Grip>,
     elapsed: f64,
+    rocking: Option<[f64; 2]>,
+    roll_phase: f64,
     filter: [Ports; 16],
     velocity: Ports,
     draw_speed: f64,
@@ -328,6 +330,8 @@ impl LiveControl {
             grip: None,
             system: SpanNetwork::prepare(assembly, modes, coating, rolling)?,
             elapsed: 0.,
+            rocking: None,
+            roll_phase: 0.,
             filter: [[0.; 8]; 16],
             velocity: [0.; 8],
             draw_speed: 0.13 + 0.47 * 0.58,
@@ -348,7 +352,12 @@ impl LiveControl {
         if step.is_multiple_of(8) {
             let dt = 8. / RATE;
             self.elapsed += dt;
-            let wrist = Wrist::at(self.elapsed, self.vibrato);
+            let wrist = if let Some([amplitude, hz]) = self.rocking {
+                self.roll_phase = (self.roll_phase + dt * hz).fract();
+                Wrist::rocking(self.roll_phase, amplitude * self.vibrato)
+            } else {
+                Wrist::at(self.elapsed, self.vibrato)
+            };
             // Split the player's kinetic energy between independent draws.
             let count = self.pending.count_ones();
             let mut stroke = self.draw_speed;
@@ -655,6 +664,7 @@ impl LiveControl {
             if self.tail == 0 {
                 self.active = false;
                 self.elapsed = 0.;
+                self.roll_phase = 0.;
                 self.filter.fill([0.; 8]);
                 self.passes = [const { None }; 4];
                 // Use the admitted snapshot, never mutable host input.
@@ -1169,6 +1179,32 @@ pub extern "C" fn approach(origin_m: f64) -> bool {
     ENGINE.with_borrow_mut(|v| v.as_mut().is_some_and(|v| v.player.approach(origin_m)))
 }
 
+/// Preferred palm position for subsequent stops, in m from the nut.
+/// A value of -1 restores the nearest-position rule.
+#[unsafe(no_mangle)]
+pub extern "C" fn aim(origin_m: f64) -> bool {
+    ENGINE.with_borrow_mut(|v| v.as_mut().is_some_and(|v| v.player.aim(origin_m)))
+}
+
+/// Command a wrist excursion on an extended board. Keep the phase through
+/// speed changes. 1.19 times the maximum reach fits the 6 mm travel reserve.
+/// A zero cycle rate restores the standard player.
+#[unsafe(no_mangle)]
+pub extern "C" fn rock(reach_m: f64, hz: f64) -> bool {
+    ENGINE.with_borrow_mut(|v| {
+        let Some(v) = v.as_mut() else { return false };
+        if !v.player.enabled
+            || v.player.supports.travel.is_none()
+            || !(0. ..=0.005).contains(&reach_m)
+            || !(0. ..=9.).contains(&hz)
+        {
+            return false;
+        }
+        v.rocking = (hz > 0.).then_some([reach_m, hz]);
+        true
+    })
+}
+
 #[unsafe(no_mangle)]
 /// Command the common contact distance from the support in metres.
 /// Zero restores the automatic pressure-dependent hand path.
@@ -1386,7 +1422,10 @@ mod tests {
             assert!(!travel(44., 0.021, 0.070));
             assert!(travel(28., 0.021, 0.070));
             assert!(!station(0.019) && station(0.023));
-            assert!(!approach(0.8) && approach(0.4));
+            assert!(!rock(0.0051, 4.) && !rock(0.003, f64::NAN));
+            assert!(rock(0.005, 5.) && rock(0., 0.));
+            assert!(!aim(0.8) && !aim(-0.5) && aim(0.4) && aim(-1.));
+            assert!(!approach(0.8) && approach(0.4) && aim(0.4));
             assert!(draw(0.31, 0., 1.));
             melody(0, 27., false, false);
             assert!(!approach(0.) && !travel(26., 0.018, 0.08));
@@ -1413,6 +1452,17 @@ mod tests {
                 }
             }
             assert_eq!(record::posture(), posture);
+            // One full cycle at a stationary, seated stop. A 4 mm
+            // excursion either side of centre sweeps 8 mm of cable.
+            assert!(rock(0.004, 5.) && draw(0.31, 1., 1.));
+            let (mut lo, mut hi) = (1.0_f64, 0.0_f64);
+            for _ in 0..9600 {
+                let (pair, _) = record::frame().unwrap();
+                let length = pair[0].contact[0].length_fraction * 0.69;
+                lo = lo.min(length);
+                hi = hi.max(length);
+            }
+            assert!((hi - lo - 0.008).abs() < 0.0001, "{lo}..{hi}");
             assert!(init_coated(bytes, 1700.));
         }
         assert!(!ring_down(1) && !ring_down(12 * 48000 + 1));

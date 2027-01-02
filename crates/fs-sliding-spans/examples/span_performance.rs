@@ -4,6 +4,7 @@
 //! Each forces row is 8 f32s at 48 kHz. Edges are one u16 at 96 kHz.
 //! Posture at 200 Hz is 48+84+24 f32s. Meters at 1 kHz and optional
 //! 96 kHz details are 80 f32s in the order given by `probes` below.
+//! Work is 20 f32 means of signed instantaneous W per complete millisecond.
 #![forbid(unsafe_code)]
 #[cfg(not(target_arch = "wasm32"))]
 use fs_sliding_spans::{self as rig, record};
@@ -66,6 +67,8 @@ fn command(op: &str, args: &[f64]) -> bool {
         ("digit", [at, d @ ..]) => record::coefficients(d).is_ok_and(|b| pluck_with(b, *at)),
         ("travel", [limit, near, gap]) => travel(*limit, *near, *gap),
         ("approach", [origin]) => approach(*origin),
+        ("aim", [origin]) => aim(*origin),
+        ("rock", [reach, hz]) => rock(*reach, *hz),
         ("cross", [speed, length]) => crossing_speed(*speed, *length),
         ("twist", [end]) => {
             pad_twist(*end > 0.);
@@ -146,7 +149,12 @@ fn practise(at: usize, args: &[f64], following: &[&str], played: &mut Output) ->
         if t >= end {
             break;
         }
-        if t < at || !matches!(op, "draw" | "rate" | "brush" | "scope" | "approach") {
+        if t < at
+            || !matches!(
+                op,
+                "draw" | "rate" | "brush" | "scope" | "approach" | "rock"
+            )
+        {
             return Err(format!("Trial crosses another stroke at {text}").into());
         }
         moves.push((t, op, values));
@@ -263,6 +271,8 @@ fn main() -> Result<()> {
     let mut state = open("edges.u16")?;
     let mut pose = open("posture.f32")?;
     let mut meters = open("meters.f32")?;
+    let mut work = open("work.f32")?;
+    let mut power = [0.; 20];
     let mut detail = open("detail.f32")?;
     let mut played = open("played.txt")?;
     let mut at: usize = 0;
@@ -285,9 +295,16 @@ fn main() -> Result<()> {
             floats(&mut force, &f)?;
             for sample in &pair {
                 state.write_all(&record::states(&sample.contact).to_le_bytes())?;
+                for (sum, p) in power.iter_mut().zip(sample.power()) {
+                    *sum += p;
+                }
                 if scope {
                     probes(&mut detail, sample)?;
                 }
+            }
+            if (at + 1).is_multiple_of(48) {
+                floats(&mut work, &power.map(|s| (s / 96.) as f32))?;
+                power.fill(0.);
             }
             if at.is_multiple_of(48) {
                 probes(&mut meters, &pair[0])?;
@@ -325,7 +342,7 @@ fn main() -> Result<()> {
             _ => return Err(format!("Refused command at {line}").into()),
         }
     }
-    for mut file in [force, state, pose, meters, detail, played] {
+    for mut file in [force, state, pose, meters, work, detail, played] {
         file.flush()?;
     }
     if !done {

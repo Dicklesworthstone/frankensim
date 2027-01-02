@@ -83,6 +83,47 @@ pub struct Sample {
     pub velocity_m_s: Ports,
 }
 
+impl Sample {
+    /// Simultaneous powers in W. First the eight signed powers into the
+    /// mount, then four tangential draw powers, four sliding losses and
+    /// four passing-pad powers. The last group uses the mean velocity
+    /// because the transverse pad force divides equally over both sites.
+    /// Normal work and energy stored in the moving band are not included.
+    #[must_use]
+    pub fn power(&self) -> [f64; 20] {
+        let mut p = [0.; 20];
+        for (i, (&f, v)) in self.force_n.iter().zip(self.velocity_m_s).enumerate() {
+            p[i] = f * v;
+        }
+        for (i, c) in self.contact.iter().enumerate() {
+            let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+            p[8 + i] = (c.traction_n[0] + c.traction_n[1]) * c.draw_m_s;
+            p[12 + i] = dot(c.traction_n, c.slip_m_s);
+            p[16 + i] = dot(c.finger_n, c.velocity_m_s);
+        }
+        p
+    }
+}
+
+#[test]
+fn g1_opposed_belt_pads_heat_even_at_zero_net_pull() {
+    // Two rollers with opposing surface velocities. Averaging the
+    // tractions or the velocities before multiplying would give zero.
+    let mut s = Sample::default();
+    s.force_n[5] = 12.;
+    s.velocity_m_s[5] = -0.25;
+    s.contact[1].draw_m_s = 0.5;
+    s.contact[1].traction_n = [3., -3.];
+    s.contact[1].slip_m_s = [0.75, -0.25];
+    s.contact[2].finger_n = [0.5, -2.];
+    s.contact[2].velocity_m_s = [1., -1.25];
+    let mut expected = [0.; 20];
+    expected[5] = -3.;
+    expected[13] = 3.;
+    expected[18] = 3.;
+    assert_eq!(s.power(), expected);
+}
+
 /// Returns the two steps and the same band-limited port forces (N)
 /// presented to the live receiver. Reinitialize after a failed solve.
 pub fn frame() -> Result<([Sample; 2], [f32; 8]), Invalid> {

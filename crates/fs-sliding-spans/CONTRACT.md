@@ -430,6 +430,15 @@ at the current contact section. Its reaction reaches both transverse
 planes. The arm supporting the pad is prescribed. Neither contact
 determines a note onset or pitch in the radiated sound.
 
+The optional `aim(m)` sets a preferred palm position for subsequent
+stops. Feasible reach and digit order take priority. It leaves the
+current motion alone. Passing `-1` clears the preference.
+On an extended board `rock(m, Hz)` lets the player choose a common
+wrist excursion of up to 5 mm and rate up to 9 Hz. The depth control
+scales the excursion and the wrist keeps phase across speed changes.
+Zero Hz restores the usual motion. A newly seated pad still takes time
+to rock and an open lane has no fingertip motion.
+
 In the continuous native host, `record::frame` advances two mechanical
 samples, exposes both sets of load, slip, velocity, temperature rise
 and support probes and returns the same eight filtered forces as an
@@ -442,6 +451,11 @@ Restoring replaces the thread's engine, leaving old observations in
 the display buffers until the next measurement. The example
 `span_performance` exercises a bounded phrase of input, then restores
 and executes its chosen controls. No trials or audio are spliced.
+Its `work.f32` contains 20 signed powers in W averaged over each
+complete millisecond. Multiply collocated samples before averaging.
+Eight powers into the common mount are followed by four at the draw,
+four friction losses and four from the passing pads. They omit the
+work of the normal carrier and energy stored in the band.
 
 Coefficients four and five of a lane are the loss factors of its tension
 and its bending energy. When either is positive the long return applies

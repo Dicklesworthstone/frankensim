@@ -411,6 +411,10 @@ pub struct Player {
     digits: [Digit; 4],
     anchor: f64,
     goal: f64,
+    // The next stop may belong to a group with one shared hand position.
+    // Project the preference onto feasible digit spans, never move a pad
+    // or unloaded hand when the preference itself is issued.
+    preferred: Option<f64>,
     arm: Arm,
     dwell: f64,
     pub rest: Option<(usize, f64)>,
@@ -487,6 +491,21 @@ impl Player {
 
     pub fn can_rest(&self) -> bool {
         self.reach() >= HOME[self.supports.count - 1]
+    }
+
+    pub fn aim(&mut self, origin_m: f64) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let limit = (self.reach() - HOME[3] - SPREAD[3]).max(0.14);
+        if origin_m == -1. {
+            self.preferred = None;
+        } else if (0. ..=limit).contains(&origin_m) {
+            self.preferred = Some(origin_m);
+        } else {
+            return false;
+        }
+        true
     }
 
     /// Carry a free hand towards the next position during a rest or
@@ -695,6 +714,7 @@ impl Player {
             digits,
             anchor: 0.,
             goal: 0.,
+            preferred: None,
             arm: Arm::new(assembly),
             dwell: 0.,
             rest: None,
@@ -922,7 +942,13 @@ impl Player {
                     {
                         continue;
                     }
-                    let pos = self.anchor.clamp(lo, hi);
+                    let pos = if let Some(aim) = self.preferred.filter(|_| j != UP || k != UP) {
+                        let feasible = aim.clamp(lo, hi);
+                        cost += 4. * (feasible - aim).abs();
+                        feasible
+                    } else {
+                        self.anchor.clamp(lo, hi)
+                    };
                     // Prefer an ordered substitution in the current hand
                     // position. Slide explicitly asks to retain the pad.
                     let old = self.boundary[first];

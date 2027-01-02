@@ -355,6 +355,7 @@ pub(super) fn resolved(wire: &Wire, strip: Strip, support: Supports) -> bool {
 pub struct Wrist {
     reach: f64,
     sine: f64,
+    absolute: bool,
 }
 
 impl Wrist {
@@ -364,6 +365,15 @@ impl Wrist {
         Self {
             sine: phase.sin(),
             reach: vibrato * 0.0044 * (0.83 + 0.21 * (3.3 * t).sin() - 0.10 * (8.4 * t).cos()),
+            absolute: false,
+        }
+    }
+
+    pub fn rocking(phase: f64, reach: f64) -> Self {
+        Self {
+            sine: (std::f64::consts::TAU * phase).sin(),
+            reach,
+            absolute: true,
         }
     }
 }
@@ -947,7 +957,11 @@ impl StringState {
             // settle before it can rock. Use the Concert player's slow
             // onset and slightly low centre (violin_player.py).
             let rolling = if self.active && g.pad_force > 0. {
-                let depth = wrist.reach * self.reach_scale * ease((g.contact_time - 0.024) / 0.144);
+                let depth = if wrist.absolute {
+                    wrist.reach
+                } else {
+                    wrist.reach * self.reach_scale
+                } * ease((g.contact_time - 0.024) / 0.144);
                 let width = (depth / self.length).min(g.stop / 1.19);
                 g.seating * width * (wrist.sine + 0.19)
             } else {
