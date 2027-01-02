@@ -1,0 +1,259 @@
+import "./studio.css";
+import { barAt, clamp, clock, duration, Fields, noteAt, noteName, rate, timeAt, timeName, versions,
+  type Body, type Frame, type Room } from "./data";
+import { Player } from "./player";
+import { diagrams, readings, score, scoreTime, waveform } from "./plots";
+import { stage, diagram, shots, views, type View } from "./stage";
+
+const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
+const button = (id: string) => $<HTMLButtonElement>(id);
+const select = (id: string) => $<HTMLSelectElement>(id);
+const press = (e: HTMLElement, state: boolean) => e.setAttribute("aria-pressed", String(state));
+const all = (selector: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(selector));
+const canvas = $<HTMLCanvasElement>("scene"), drawing = $<HTMLCanvasElement>("diagram");
+const wave = $<HTMLCanvasElement>("waveform"), roll = $<HTMLCanvasElement>("staff");
+const slider = $<HTMLInputElement>("seek");
+const words: Record<View, string> = {
+  Instrument: "Follow the silver crook into the wing. The air doubles back inside the boot.",
+  Player: "Ten fingertips act through soft tissue and springs. Try the hand cameras or open the chest.",
+  Reed: "A pressure difference drives the paired blades. The tip view uses 48,000 samples per second.",
+  Bore: "Warm regions are compressed, cool regions rarefied. The two curves mark the outer wall.",
+  Flow: "Warm flows toward the bell, cool toward the mouth. The balls grow with the pad openings.",
+  Power: "A negative value means energy is returning. Damping removes energy from the blade motion.",
+  Spectrum: "Pressure at the right ear. The brightest band can be a harmonic above the played note.",
+  Hall: "The green line runs from the bell to the selected microphone pair. Change seats to hear the reflections.",
+};
+const set = (e: HTMLElement, s: string) => { if (e.textContent !== s) e.textContent = s; };
+let timer = 0;
+function warn(message: string) {
+  const output = $("status");
+  output.hidden = false;
+  output.textContent = message;
+  clearTimeout(timer);
+  timer = window.setTimeout(() => { output.hidden = true; }, 4200);
+}
+let redraw = 0, version: Body = "maple", room: Room = "seat";
+let view: View = "Instrument", preset = 0, inside = false, overlay = true;
+const fields = new Fields(request, () => warn("A field is still loading. Retrying…"));
+const sound = new Player(request, warn);
+const picture = stage(canvas, $("renderer"), warn);
+const diagramView = diagrams(drawing, sound);
+let traces = readings(view, $("scope"), choose);
+let lastBar = -1, lastMotion: string | undefined, lastVersion: string | undefined;
+let scrub: number | undefined;
+function request() { if (!redraw) redraw = requestAnimationFrame(paint); }
+function position() { return scrub ?? sound.time; }
+function paint() {
+  redraw = 0;
+  const s = position(), take = sound.take, rollOn = sound.running ? sound.speed : 0;
+  const event = view === "Reed" && s < 1 && (rollOn <= 0.125 || select("step").value === "tick");
+  const body = fields.row(take, "body", s, true, rollOn);
+  const tip = view === "Reed" ? fields.row(take, "tip", s, true, rollOn) : undefined;
+  const onset = event ? fields.row(take, "onset", s, true, rollOn) : undefined;
+  const note = clock.notes[noteAt(s)]!, bar = barAt(s);
+  const key = (s * 1000 < note[1] && s * 1000 >= note[0]) || s < 0.22 ? note[2] : null;
+  const state: Frame = { time: s, fields, take, body, tip, onset, key, bar, ...sound.selection,
+    running: sound.running, speed: sound.speed };
+  if (lastBar !== bar) {
+    select("bars").selectedIndex = bar;
+    button("prev").disabled = bar === 0; button("next").disabled = bar + 1 >= clock.bars.length;
+    lastBar = bar;
+  }
+  set($("note"), key === null ? "—" : noteName(key));
+  set($("now"), timeName(s));
+  if (scrub === undefined) slider.value = String(s);
+  slider.setAttribute("aria-valuetext", timeName(s) + ", bar " + clock.bars[bar]![0]);
+  const loading = !body || (event && !onset) || (view === "Reed" && !tip);
+  set($("point"), loading ? "Loading…" : s.toFixed(event ? 6 : view === "Reed" ? 5 : 3) + " s");
+  const mode = sound.waiting ? "Loading" : sound.running ? "Pause" : "Play";
+  if (lastMotion !== mode) {
+    const play = button("play");
+    play.querySelector("use")!.setAttribute("href", sound.playing ? "#i-pause" : "#i-play");
+    set(play.querySelector("span")!, mode);
+    lastMotion = mode;
+  }
+  const positionKey = state.version + state.room;
+  if (lastVersion !== positionKey) {
+    for (const node of all("[data-body]")) press(node, node.dataset.body === state.version);
+    for (const node of all("[data-room]")) press(node, node.dataset.room === state.room);
+    set($("distance"), { near: "0.8 m", seat: "2.2 m", loft: "8.3 m" }[state.room]);
+    const experiment = $("experiment"), gold = state.version === "gold";
+    experiment.hidden = state.version === "maple";
+    set(experiment.querySelector("b")!, gold ? "14K gold" : "A vent held open");
+    set(experiment.querySelector("span")!, gold
+      ? "Gold replaces wood and key stock. Spaced gold skins in each blade preserve bending stiffness and double the moving mass."
+      : "A 2.1 mm opening on the wing stays open. Listen for a pitch change when the player leaves the first B♭.");
+    lastVersion = positionKey;
+  }
+  $("repeat").hidden = !sound.loop;
+  press(button("loop"), !!sound.loop);
+  if (sound.loop) set($("repeat").querySelector("output")!, sound.loop.map(t => t.toFixed(3)).join(" – ") + " s");
+  waveform(wave, state, sound.loop); score(roll, state); traces(state);
+  if (diagram(view)) diagramView(view, state);
+  else picture.update(state);
+  if (sound.running || sound.waiting) request();
+}
+
+function choose(next: View, shot = 0) {
+  if (view !== next) traces = readings(next, $("scope"), choose);
+  view = next;
+  preset = shot;
+  for (const tab of all("[data-view-tab]")) press(tab, tab.dataset.viewTab === view);
+  const chart = diagram(view);
+  canvas.hidden = !chart ? false : true;
+  drawing.hidden = !chart;
+  $("frame").dataset.chart = String(chart);
+  const cameras = shots[view].map((name, i) => {
+    const b = document.createElement("button");
+    b.textContent = name;
+    press(b, i === shot);
+    b.onclick = () => choose(next, i);
+    return b;
+  });
+  $("angles").replaceChildren(...cameras);
+  $("section").hidden = view !== "Player" || preset > 2;
+  set($("caption"), words[view]);
+  $("scale").hidden = view !== "Bore" && view !== "Flow";
+  if (!$("scale").hidden) $("scale").innerHTML = view === "Bore"
+    ? "−5.2 &nbsp; kPa &nbsp; +5.2<i></i>" : "−650 &nbsp; mL/s &nbsp; +650<i></i>";
+  picture.choose(view, preset, inside);
+  if (chart) void sound.prepare(position()).then(request).catch(() => warn("Audio page unavailable."));
+  request();
+}
+for (const name of views) {
+  const tab = document.createElement("button");
+  tab.textContent = tab.dataset.viewTab = name;
+  tab.onclick = () => choose(name);
+  $("views").append(tab);
+}
+button("section").onclick = () => {
+  inside = !inside;
+  press(button("section"), inside);
+  button("section").textContent = inside ? "Show skin" : "Show anatomy";
+  choose(view, preset);
+};
+button("expand").onclick = () => {
+  const enlarged = $("desk").classList.toggle("enlarged");
+  press(button("expand"), enlarged);
+  const text = enlarged ? "Restore the view" : "Enlarge the view";
+  button("expand").title = text; button("expand").setAttribute("aria-label", text);
+  $("desk").scrollIntoView({ block: "nearest" });
+  request();
+};
+button("overlay").onclick = () => {
+  overlay = !overlay;
+  press(button("overlay"), overlay);
+  $("readings").hidden = !overlay;
+};
+button("macro").onclick = () => choose("Reed");
+button("flow").onclick = () => choose("Flow", 3);
+button("plus").onclick = () => picture.zoom(1.4);
+button("minus").onclick = () => picture.zoom(1 / 1.4);
+button("home").onclick = picture.reset;
+function toggle() { if (sound.playing) sound.pause(); else void sound.play(); }
+button("play").onclick = toggle;
+select("speed").onchange = () => sound.tempo(Number(select("speed").value));
+function seek(t: number) {
+  const at = clamp(t, 0, duration);
+  sound.seek(at);
+  if (!sound.playing && view === "Spectrum") void sound.prepare(at).then(request).catch(() => warn("Loading pressure…"));
+  request();
+}
+slider.oninput = () => { scrub = slider.valueAsNumber; request(); };
+slider.onchange = () => { scrub = undefined; seek(slider.valueAsNumber); };
+slider.onpointercancel = () => { scrub = undefined; request(); };
+slider.onpointermove = e => {
+  const f = clamp(e.offsetX / slider.clientWidth);
+  const output = $("hover");
+  output.hidden = false;
+  output.style.left = clamp(f * 100, 13, 87) + "%";
+  output.textContent = timeName(f * duration) + " · " + clock.bars[barAt(f * duration)]![0];
+};
+slider.onpointerleave = () => { $("hover").hidden = true; };
+roll.onclick = e => seek(scoreTime(e.offsetX, roll.clientWidth, position()));
+for (const [key] of clock.bars) {
+  const option = new Option("Bar " + key, key);
+  if (key.endsWith("b")) option.title = "Repeat";
+  select("bars").add(option);
+}
+select("bars").onchange = () => seek(timeAt(select("bars").selectedIndex));
+button("prev").onclick = () => seek(timeAt(barAt(position()) - 1));
+button("next").onclick = () => seek(timeAt(barAt(position()) + 1));
+function barLoop() {
+  const i = barAt(position());
+  sound.repeat([timeAt(i), timeAt(i + 1)]);
+}
+button("loop").onclick = () => { if (sound.loop) sound.repeat(); else barLoop(); };
+button("onebar").onclick = barLoop;
+button("a").onclick = () => {
+  const start = position();
+  if (sound.loop && start < sound.loop[1] - 0.05) sound.repeat([start, sound.loop[1]]);
+};
+button("b").onclick = () => {
+  const end = position();
+  if (sound.loop && end > sound.loop[0] + 0.05) sound.repeat([sound.loop[0], end]);
+};
+function step(direction: number) {
+  const t = position();
+  sound.pause();
+  const mode = select("step").value;
+  if (mode === "tick" && t >= 1) {
+    warn("Substeps cover the first second. Use First attack to return.");
+    return;
+  }
+  const dt = mode === "tick" ? 1 / (6 * rate) : mode === "frame" ? 1 / rate : Number(mode);
+  if ((mode === "tick" || mode === "frame") && view !== "Reed") choose("Reed");
+  seek((Math.round(t / dt) + direction) * dt);
+}
+button("earlier").onclick = () => step(-1);
+button("later").onclick = () => step(1);
+button("event").onclick = () => {
+  sound.pause();
+  sound.repeat();
+  select("step").value = "tick";
+  choose("Reed");
+  seek(0.22);
+};
+for (const node of all("[data-body]")) node.onclick = () => {
+  version = node.dataset.body as Body;
+  void sound.select({ room, version });
+};
+for (const node of all("[data-room]")) node.onclick = () => {
+  room = node.dataset.room as Room;
+  void sound.select({ room, version });
+};
+
+const moments: [number, string, string, View, number][] = [
+  [0, "A reed starts to sing", "The B♭ begins as two blades pull together. Pause to inspect a single opening.", "Reed", 0],
+  [12.61, "The octave drop", "Watch the right hand catch the low D as the player eases the breath.", "Player", 2],
+  [49.8, "The trill", "The pads move between two fingerings before the phrase drops to low F.", "Flow", 0],
+  [229.1, "One breath, two Gs", "Watch the chest refill before the leap to the sustained upper G.", "Player", 3],
+];
+for (const [t, name, copy, v, k] of moments) {
+  const b = document.createElement("button");
+  b.innerHTML = "<small>▶ " + timeName(t) + "</small><strong>" + name + "</strong><span>" + copy + "</span>";
+  b.onclick = () => {
+    sound.pause(); sound.repeat(); choose(v, k); seek(t); void sound.play();
+    $("desk").scrollIntoView({ block: "start" });
+  };
+  $("moments").append(b);
+}
+window.addEventListener("keydown", e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || (e.target as Element)?.closest("input,select,textarea")) return;
+  if (e.key === "Escape" && $("desk").classList.contains("enlarged")) button("expand").click();
+  if (e.code === "Space" && !(e.target as Element)?.closest("button,a")) {
+    e.preventDefault(); if (!e.repeat) toggle();
+  }
+  if (e.key === "," || e.key === ".") step(e.key === "." ? 1 : -1);
+});
+window.addEventListener("pagehide", e => {
+  sound.pause();
+  if (!e.persisted) { sound.dispose(); picture.dispose(); }
+});
+document.addEventListener("visibilitychange", () => { if (document.hidden) sound.pause(); else request(); });
+window.addEventListener("resize", request);
+document.fonts.ready.then(request);
+choose("Instrument");
+void sound.prepare(0).catch(() => warn("Press Play to load the recording."));
+button("live").hidden = true;
+window.setTimeout(picture.preparePlayer, 2100);

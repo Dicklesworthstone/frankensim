@@ -1,0 +1,17 @@
+// Deploy a fresh site built by tools/bassoon-build.mjs with
+// wrangler deploy --config cloudflare/bassoon.jsonc --assets SITE
+{
+  "name": "frankensim-bassoon",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "../dist/bassoon-site",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    { "pattern": "frankensim.org/bassoon", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/bassoon/*", "zone_name": "frankensim.org" }
+  ]
+}
