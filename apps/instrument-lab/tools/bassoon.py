@@ -256,6 +256,43 @@ def separation(note, following):
     return min(110, round(length * 0.24))
 
 
+def answer(bar, note, age):
+    """Wind fraction over a short reply. A slur is often a decrescendo.
+    Treat each return as an echo, especially after a sustained arrival.
+    """
+    k, i = note.midi, note.index
+    length = note.stop - note.start
+    if length >= 750 or k < 52:
+        return 1.
+    section = bar - 64 if 65 <= bar <= 82 else bar
+    tail = ease((age - 24) / max(65, length * 0.75))
+    if section in (1, 2):
+        return (0.81 if section == 1 else 0.74) - 0.11 * tail
+    if section in (3, 4, 5):
+        return 0.88 if k in (57, 60) else 0.95
+    if section in (6, 7, 8, 9):
+        return (0.78 if k == 57 else 0.94) - 0.095 * tail
+    if section in (11, 12, 13, 14) and i:
+        return (0.73 if k == 57 else 0.83 if note.joined else 0.92) - 0.095 * tail
+    if section in (15, 16, 17, 18):
+        return (0.64 if k == 57 else 0.79 if note.joined else 0.91) - 0.115 * tail
+    if bar in (21, 22, 23, 25, 27, 85, 86, 87, 88, 89):
+        return 0.79 if note.short else 0.92
+    if bar in (28, 29, 59):
+        return (0.62 if k == 57 else 0.84) - 0.11 * tail
+    if bar in (41, 42, 106, 107):
+        return 0.90 if i < 8 else 0.94
+    if bar in (46, 48, 56, 60, 61, 62, 64) or (bar == 45 and i > 5):
+        return (0.63 if k == 57 else 0.78 if note.joined else 0.87) - 0.11 * tail
+    if bar in (50, 51, 52, 53):
+        return (0.79 if k == 57 else 0.96) - 0.05 * tail
+    if bar in (93, 94, 95, 96, 97, 98, 99, 100, 101):
+        return (0.61 if k == 57 else 0.75) - 0.12 * tail
+    if bar in (110, 111):
+        return (0.65 if i >= 4 or bar == 111 else 0.85) - 0.15 * tail
+    return 1.
+
+
 def gestures(times, notes, *, start=LEAD, end=END, positions=None):
     """Perform continuously. Interleave independent hand, mouth and breath
     preparation. Return sample counts and physical targets at the 1 ms clock.
@@ -274,6 +311,12 @@ def gestures(times, notes, *, start=LEAD, end=END, positions=None):
         until = n.stop - sep
         intake = next_at - until > 200
         f = fingers[n.midi]
+        if n.midi == 65 and n.stop - n.start >= 700:
+            # Resonance fingering for the long Fs. Open the second
+            # A flat and close low C to bring out the second partial.
+            # Return to the simpler grip for the quick alternations.
+            f = Position((f.ports | 1 << 12) & ~(1 << 22), round(f.pressure * 0.90),
+                         round(f.gap * 0.97), f.support + 0.025, f.shade)
         # An unforced slur shares one airstream. On the other notes the
         # tongue seats in advance, allowing the fingertips to travel.
         drop = i > 0 and not n.joined and (
@@ -284,7 +327,7 @@ def gestures(times, notes, *, start=LEAD, end=END, positions=None):
         # time out of the low note. Bar 92 launches a run from G.
         early = 0
         if drop:
-            early = {46: 19, 47: 16, 48: 24, 50: 19}.get(n.midi, 0)
+            early = {46: 19, 47: 16, 48: 24, 50: 19, 51: 32}.get(n.midi, 0)
         if n.label == "92" and n.index == 0:
             early = 35
         key_at = n.start - early - (23 if n.joined else 45 if drop else 31)
@@ -310,6 +353,26 @@ def gestures(times, notes, *, start=LEAD, end=END, positions=None):
         # Let them go once the second register is speaking.
         if key_note.midi == 60 and (not key_note.joined or key_note.label == "83") and t < key_note.start + 40:
             ports &= ~((1 << 13) | (1 << 15))
+            # After a quiet E or when slurring down from the high F,
+            # release the C sharp key just after the other fingers.
+            if key_note.label.rstrip("b") in ("31", "35", "83") and t < key_note.start + 16:
+                ports |= 1 << 6
+            if key_note.label in ("19", "19b") and key_note.index == 4:
+                # Coming down from F, let the middle finger rise
+                # with the index finger. Return it under the C.
+                ports |= 1 << 8
+        # Pass through the closed G cup in the shifts to A, B and C
+        # after a jump. The two hands finish the change in sequence.
+        if (key_note.label, key_note.index) in (("60", 5), ("81", 7), ("92", 8)) and t < key_note.start + 42:
+            ports &= ~(1 << 13)
+        if key_note.label == "90" and key_note.midi == 51 and t < key_note.start + 56:
+            ports &= ~((1 << 13) | (1 << 15))
+        # Delay the G cup across the octave drop to F. At the end of
+        # the triplets roll off F sharp as the tongue leaves the reed.
+        if key_drop and key_note.midi == 53 and t < key_note.start + 48:
+            ports &= ~(1 << 13)
+        if key_note.label in ("22", "22b") and key_note.index == 6 and t < key_note.start + 6:
+            ports &= ~(1 << 13)
         # Keep the right ring finger down across the D octave drop,
         # then release it under the lower note.
         if key_drop and key_note.midi == 50 and t < key_note.start + 84:
@@ -336,8 +399,6 @@ def gestures(times, notes, *, start=LEAD, end=END, positions=None):
             effort -= 0.19 * ease((t - until + span * 0.34) / (span * 0.34))
         elif n.short:
             effort -= 0.085 * ease((age - 16) / max(25, span - 14))
-        if n.midi == 41:
-            effort = 1 + 0.49 * (effort - 1)
         p = f.pressure * (effort + wobble)
         h = f.gap * (1 + 0.81 * (effort - 1) + depth * 0.057 * sin(phase + 0.45))
         support = f.support + depth * 0.12 * sin(phase - 0.37)
@@ -358,6 +419,97 @@ def gestures(times, notes, *, start=LEAD, end=END, positions=None):
             elif bar in (19, 20, 39, 43, 83, 84):
                 p *= 1.09
                 support -= 0.08
+        # Sustain a singing note by changing wind and jaw together.
+        # The high F blooms early. G carries into its answer. In the
+        # recapitulation the length and stress come from its own clock.
+        length = n.stop - n.start
+        k = n.midi
+        if length > 750 and k in (55, 58, 60, 62, 63, 65):
+            peak = 0.45 if k >= 62 else 0.64
+            rise = ease((age + 90) / (length * peak + 90))
+            fall = ease((length - 100 - age) / (length * (1 - peak)))
+            shade = 1 - rise * fall
+            if k == 55:
+                rise = ease((age + 120) / (length * 0.66 + 120))
+                fall = ease((length - age) / (length * 0.17))
+                shade = 0.86 * (1 - rise * fall)
+            wind, jaw = 0.89 - 0.39 * shade, 0.85 - 0.25 * shade
+            if k == 58:
+                wind *= 1.18
+                jaw *= 1.135
+            elif k == 65:
+                wind = 0.88 - 0.33 * shade
+                jaw = 0.86 - 0.21 * shade
+                support += 0.08
+            elif k == 55:
+                wind *= 1.02 - 0.105 * shade
+                jaw *= 1.01 - 0.055 * shade
+            p *= wind
+            h *= jaw
+            support += 0.105 * shade - 0.0175
+        elif k >= 54:
+            # Give the slurred pickups under the opening notes room
+            # for an answer. Bring the subsequent short turns forward
+            # by degrees. The low octave changes keep the full grip.
+            opening = bar - 64 if 65 <= bar <= 74 else bar
+            if k == 58 and length < 380:
+                h *= 0.88
+                p *= 0.90
+            if 1 <= opening <= 10:
+                echo = (0.64 if opening <= 3 else 0.69 if opening == 4
+                        else 0.77 if opening <= 6 else 0.83)
+                if k == 58:
+                    echo += 0.125
+                if k == 60:
+                    echo -= 0.045
+                if n.joined:
+                    echo -= 0.02
+                p *= echo
+                h *= echo + 0.03
+            elif length <= 320 and k != 58:
+                p *= 0.91
+                h *= 0.90
+        # Echoes and replies. Let the jaw follow the wind down so
+        # that the blades keep meeting even at piano. Support the
+        # turning A through the change of register, then release.
+        if bar in (30, 34) and k in (55, 52):
+            scale = 0.68 if k == 55 else 0.76
+            p *= scale
+            h *= scale
+        if bar in (31, 33, 35) and k == 57:
+            lean = 1 - ease((age - 65) / (0.81 * length))
+            p *= 0.50 + 0.14 * lean
+            h *= 0.50 + 0.16 * lean
+            support += 0.075 * lean
+        if bar in (32, 36) and k in (61, 62, 55, 58):
+            scale = 0.71 if n.short else 0.80
+            p *= scale
+            h *= scale
+        scale = answer(bar, n, age)
+        p *= scale
+        h *= 1 + 0.93 * (scale - 1)
+        if bar == 90 and k == 51:
+            # Keep the jaw firm as the column lengthens for the
+            # octave drop, then relax it into the lower register.
+            h *= 0.90 + 0.10 * ease((age - 85) / 160)
+        if bar in (40, 44, 105, 109) and n.index == 1:
+            scale = 1 - 0.23 * ease((t - times[n.label][1]) / 860)
+            p *= scale
+            h *= scale
+        if k == 67 and length > 2000:
+            # The G across the bar line is one held note. Keep a
+            # steady upper lip through its crest and diminuendo.
+            crest = ease((age / length + 0.1) / 0.56) * ease((1 - age / length) / 0.50)
+            ripple = depth * sin(phase)
+            p = f.pressure * (0.64 + 0.42 * crest + 0.040 * ripple)
+            h = f.gap * (0.71 + 0.31 * crest + 0.030 * ripple)
+            support = f.support + 0.05 * ripple
+        if k == 41:
+            # Let the long wave return without biting into a higher
+            # mode. Keep this low pedal quiet and nearly straight.
+            relax = ease((age - 128) / 330)
+            p = f.pressure * (1 + 0.095 * (effort - 1) + 0.14 * wobble - 0.15 * relax)
+            h, support = (1 - 0.13 * relax) * f.gap, f.support
         if rising_drop and n.midi in (48, 50):
             # Catch the low mode cleanly, then let the lip firm up.
             reach = 1 - ease((age - 75) / 140)
@@ -419,10 +571,10 @@ def perform(vent=False, *, start=LEAD, end=END):
             length = min(710 if full else 325, room - 215)
             # A quiet breath through wide corners can carry a full
             # phrase. When the rest is short, open more quickly.
-            effort = {33: 960, 46: 1090, 61: 930, 74: 1020, 94: 890}.get(bar, 880)
+            effort = {33: 370, 46: 430, 61: 335, 74: 390, 94: 330}.get(bar, 290)
             if not full:
-                effort = 690 if bar not in (69, 92) else 850
-            breaths.append((finish - length, finish, effort, 2.82 if full else 1.95))
+                effort = 210 if bar not in (69, 92) else 245
+            breaths.append((finish - length, finish, effort, 3.10 if full else 2.70))
     j = 0
     for t, (count, ports, *rest) in enumerate(gestures(times, notes, start=start, end=end), start):
         while j < len(breaths) and t >= breaths[j][1]:
@@ -432,7 +584,9 @@ def perform(vent=False, *, start=LEAD, end=END):
             first, last, strength, opening = breaths[j]
             phase = (t - first) / (last - first)
             draw = ease(phase / 0.38) * ease((1 - phase) / 0.30)
-            area = round(opening * draw, 5)
+            # Open before applying suction. Let the last of the flow
+            # die away before drawing the corners together again.
+            area = round(opening * draw**0.5, 5)
             suction = round(strength * draw)
             release = ease(phase / 0.25) * ease((1 - phase) / 0.50)
         relax = (0.0021, 0.0017, 0.0012, 0.0026, 0.0018, 0.0011, 0.001, 0.0013, 0., 0.)
