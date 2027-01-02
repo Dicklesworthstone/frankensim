@@ -1,4 +1,4 @@
-import {catalogue,findAt,frame,margin,materialNames,movement,names,pageAt,pitch,readTake,seatNames,timeLabel,
+import {catalogue,contactPage,findAt,frame,margin,materialNames,movement,names,pageAt,pitch,readTake,seatNames,timeLabel,
   type Frame,type Take} from "./doubleBassRecital";
 import {Transport} from "./doubleBassTransport";
 import {stage,type Stage,type Lens} from "./doubleBassStage";
@@ -260,21 +260,24 @@ async function start(){
   const step=(k:number)=>{stopSlow();t.pause();seek((Math.round(t.time*96000)+k)/96000);};
   id("minus").onclick=()=>step(-1);
   id("plus").onclick=()=>step(1);
-  id("next-change").onclick=async()=>{
+  let search=0;
+  async function nextChange(task:number){
     stopSlow();t.pause();
     const now=frame(take,t.time);
     if(!now)return;
     const bit=4*(pinned<0?now.primary:pinned);
-    const start=t.time,initial=take;
+    const start=t.time,initial=take,selected=pinned;
     for(let i=now.page;i<take.files.edge!.length;i++){
-      const [,bits]=await movement(take,i);
-      if(t.playing||take!==initial||t.time!==start)return;
+      const bits=await contactPage(take,i);
+      if(task!==search||slow||t.playing||take!==initial||t.time!==start||selected!==pinned)return;
       for(let j=i===now.page?now.step+1:0;j<bits.length;j++){
         if(((bits[j]!^now.bits)>>bit)&15){seek(i*take.page+j/96000);return;}
       }
     }
-    info.textContent="No further change on this string.";
-  };
+    await movement(initial,now.page);
+    if(take===initial&&start===t.time)info.textContent="No further change on this string.";
+  }
+  id("next-change").onclick=()=>void nextChange(++search).catch(issue);
   id("slow").onclick=()=>{
     if(slow){stopSlow();return;}
     t.pause();cursor=t.time;stamp=performance.now();

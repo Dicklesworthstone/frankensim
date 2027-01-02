@@ -42,22 +42,28 @@ export function findAt<T>(list:T[],time:number,start:(entry:T)=>number) {
   return Math.max(0,lo-1);
 }
 
-export async function asset(url:string) {
-  const r=await fetch(url);
-  if(!r.ok)throw Error("Cannot load "+url+" ("+r.status+")");
-  return r;
+export async function bytes(url:string) {
+  // Retry one interrupted body or transient server error. Missing assets
+  // and explicit refusals must be reported immediately.
+  for(let pass=0;;pass++){
+    let response:Response|undefined;
+    try{
+      response=await fetch(url,{signal:AbortSignal.timeout(12000)});
+      if(response.ok)return await response.arrayBuffer();
+    }catch(e){if(pass)throw e;continue;}
+    if(pass||response.status<500)throw Error("Cannot load "+url+" ("+response.status+")");
+  }
 }
 
 export async function unpack(url:string) {
-  const r=await asset(url);
-  const data=await r.arrayBuffer(), v=new Uint8Array(data);
+  const data=await bytes(url),v=new Uint8Array(data);
   if(v[0]!==31||v[1]!==139)return data;
   const stream=new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip"));
   return new Response(stream).arrayBuffer();
 }
 
 export async function readTake(key:string):Promise<Take> {
-  const t:Take=await (await asset(catalogue.takes[key]!)).json();
+  const t:Take=await new Response(await bytes(catalogue.takes[key]!)).json();
   if(t.rate!==48000||!t.files.pair||!t.files.hand||!t.files.edge||!t.seconds)
     throw Error("Missing recital channels");
   return t;
@@ -77,16 +83,18 @@ export class Pages<T>{
     }
     return value;
   }
+  remember(url:string,v:T){
+    this.items.delete(url);
+    this.items.set(url,v);
+    if(this.items.size>this.limit)this.items.delete(this.items.keys().next().value!);
+    return v;
+  }
   load(url:string){
     const ready=this.get(url);
     if(ready!==undefined)return Promise.resolve(ready);
     const existing=this.pending.get(url);
     if(existing)return existing;
-    const p=this.read(url).then(v=>{
-      this.items.set(url,v);
-      if(this.items.size>this.limit)this.items.delete(this.items.keys().next().value!);
-      return v;
-    }).finally(()=>this.pending.delete(url));
+    const p=this.read(url).then(v=>this.remember(url,v)).finally(()=>this.pending.delete(url));
     this.pending.set(url,p);
     return p;
   }
@@ -109,8 +117,15 @@ export function pageAt(t:Take,sec:number) {
 }
 
 export function movement(t:Take,i:number) {
-  return Promise.all([records.load(t.files.hand![i]!),edges.load(t.files.edge![i]!)]);
+  const a=t.files.hand![i]!,b=t.files.edge![i]!;
+  return Promise.all([records.load(a),edges.load(b)]).then(([body,bits])=>{
+    records.remember(a,body);
+    edges.remember(b,bits);
+    return [body,bits] as const;
+  });
 }
+
+export function contactPage(t:Take,i:number){return edges.load(t.files.edge![i]!);}
 
 /** The history and edge strip straddle page boundaries. Request only
  * the adjacent channel actually visible, including after a random seek. */

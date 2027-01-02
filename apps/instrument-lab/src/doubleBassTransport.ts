@@ -1,4 +1,4 @@
-import { Pages, asset, movement, pageAt, type Take } from "./doubleBassRecital";
+import { Pages, bytes, movement, pageAt, type Take } from "./doubleBassRecital";
 
 type Segment={node:AudioBufferSourceNode;when:number;until:number;from:number;to:number};
 const clamp=(t:number,a:number,b:number)=>Math.min(b,Math.max(a,t));
@@ -9,7 +9,7 @@ const clamp=(t:number,a:number,b:number)=>Math.min(b,Math.max(a,t));
 export class Transport {
   private decoder?:OfflineAudioContext;
   private audio=new Pages(7,async url=>{
-    const raw=await (await asset(url)).arrayBuffer();
+    const raw=await bytes(url);
     this.decoder??=new OfflineAudioContext(2,1,48000);
     const buffer=await this.decoder.decodeAudioData(raw);
     if(buffer.sampleRate!==48000||buffer.duration!==this.take.page)
@@ -47,7 +47,8 @@ export class Transport {
   async prepare(t:Take,seat:string,time:number){
     const i=pageAt(t,time),url=t.files[seat]?.[i];
     if(!url)throw Error("That seat is unavailable");
-    await Promise.all([this.audio.load(url),movement(t,i)]);
+    const [buffer]=await Promise.all([this.audio.load(url),movement(t,i)]);
+    return buffer;
   }
   private stop(){
     this.generation++;
@@ -81,7 +82,9 @@ export class Transport {
     else {
       this.playing=false;
       const id=this.generation;
-      this.prepare(this.take,this.seat,this.cursor).then(this.paint).catch(e=>{if(id===this.generation)this.failed(e);});
+      this.prepare(this.take,this.seat,this.cursor).then(()=>{
+        if(id===this.generation)this.paint();
+      }).catch(e=>{if(id===this.generation)this.failed(e);});
       this.paint();
     }
   }
@@ -135,10 +138,10 @@ export class Transport {
     const from=at, page=pageAt(this.take,from), begin=page*this.take.page;
     const to=Math.min(begin+this.take.page,this.range?.[1]??this.take.seconds);
     this.scheduled=true;
-    this.prepare(this.take,this.seat,from).then(()=>{
+    // Keep the resolved buffer through a slow pose download. Other
+    // (now superseded) seeks can fill the entire audio cache meanwhile.
+    this.prepare(this.take,this.seat,from).then(buffer=>{
       if(id!==this.generation)return;
-      const buffer=this.sound(page);
-      if(!buffer)throw Error("Audio page was evicted");
       const node=clock.createBufferSource();
       node.buffer=buffer;
       node.playbackRate.value=this.speed;

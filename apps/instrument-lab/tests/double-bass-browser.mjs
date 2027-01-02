@@ -15,6 +15,7 @@ try{
   p.on("pageerror",e=>errors.push(e.message));
   p.on("console",m=>{if(m.type()==="error")errors.push(m.text().slice(0,180));});
   p.on("response",r=>{if(r.status()>=400)errors.push(r.status()+" "+r.url());});
+  p.on("requestfailed",r=>errors.push(r.url()+" "+r.failure()?.errorText));
   await p.addInitScript(silenceSpeakers);
   await p.addInitScript(()=>{
     window.heard=[];
@@ -74,10 +75,26 @@ try{
   await p.waitForFunction(()=>!document.querySelector("#info").textContent.includes("0.46001"));
   await choose("phrases","28");
   await tap("#loop");assert.equal(await p.locator("#loop").getAttribute("aria-pressed"),"true");
+  // Hold the final pose while other seeks complete. The final sound
+  // should outlive its LRU slot. Drop the first request for it too.
+  await p.evaluate(()=>{
+    const original=window.fetch;
+    window.attempts=0;
+    window.fetch=async(url,...args)=>{
+      if(String(url).includes("-desk117-")&&!window.attempts++)throw new TypeError("Interrupted");
+      const r=await original(url,...args);
+      if(String(url).includes("-hand117-"))await new Promise(done=>{window.arrive=done;});
+      return r;
+    };
+  });
+  for(let i=61;i<70;i++)await go(i*5+.2);
   await go(589.7);
   await tap("#play");
+  await p.waitForFunction(()=>window.arrive&&window.attempts>=2);
+  await p.evaluate(()=>window.arrive());
   await p.waitForFunction(()=>document.querySelector("#play").getAttribute("aria-label")==="Play sonata");
-  assert.equal(await cursor(),590);
+  assert.equal(await cursor(),590,JSON.stringify({errors,info:await p.locator("#info").textContent(),
+    scheduled:await p.evaluate(()=>window.heard.slice(-2))}));
   await tap("#play");
   await p.waitForFunction(()=>document.querySelector("#position").valueAsNumber<4);
   await tap("#play");
