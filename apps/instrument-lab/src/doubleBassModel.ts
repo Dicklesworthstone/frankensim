@@ -5,6 +5,7 @@ import { bowModel, breath, bridgeMap, plate, varnishes } from "./luthier";
 import { fairPlate, meshedPlate } from "./meshedPlate";
 import { catalogue, unpack, type Body, type Frame, type XYZ } from "./doubleBassRecital";
 import type { Posture } from "./celloAnatomy";
+import { shift } from "./doubleBassPlayer";
 
 const { PI, cos, sin, sqrt }=Math;
 const { lerp, smoothstep }=T.MathUtils;
@@ -334,7 +335,7 @@ function tail(parent:T.Group,body:Body,ebony:T.Material,brass:T.Material,steel:T
       new V(x,-.849,-.066),new V(.016*s,-.842,-deep),new V(0,-.842,-deep-.017)],.0028);
   }
   batch(g);
-  return cap;
+  return {cap,group:g};
 }
 
 function ribMesh(p:Part){
@@ -390,7 +391,7 @@ export async function instrument(parent:T.Group,body:Body){
   const support=group(fittings,"Neck and fingerboard");
   neck(support,body,ebony,maple);
   boxwood(support,body,maple,brass,ebony,steel);
-  const cap=tail(fittings,body,ebony,brass,steel);
+  const {cap,group:tailpiece}=tail(fittings,body,ebony,brass,steel);
   const pins=[1,3,4,2].map(i=>at(body.head[i]!));
   const strings=group(fittings,"Four wires and speaking lengths");
   const silk=[0x853627,0xad6f36,0x363f68,0x497166].map(color=>new T.MeshStandardMaterial({color,roughness:.59}));
@@ -439,8 +440,10 @@ export async function instrument(parent:T.Group,body:Body){
       const bearing=p.clone().lerp(q,1-frame.meter[h+12]!/state.wires[i]!.length);
       // Pluck pose supplies pad travel relative to the unloaded wire.
       const j=132+6*i;
-      if(frame.pose[j+4]||frame.pose[j+5]){
-        bearing.addScaledVector(pose.stick,-frame.pose[j]!).addScaledVector(pose.out,frame.pose[j+1]!);
+      if(frame.pose[j+2]||frame.pose[j+3]){
+        // The wire follows its two integrated displacements. The
+        // adjacent pair in the record is the centre of the soft pad.
+        shift(bearing,state,i,frame.pose[j+2]!,frame.pose[j+3]!);
       }
       const points=[p,stopped,bearing,q];
       segments.forEach((part,k)=>{
@@ -454,7 +457,11 @@ export async function instrument(parent:T.Group,body:Body){
     sides.visible=!open;
     inner.color.setHex(open?0xf0cf9b:0x110c07);
   }
-  return {perform,finish,openBody,instrument,face,back,sides,table,rear,carving,bridge,cut,parts,slots,nut,strings,bow};
+  function revealBridge(on:boolean){
+    tailpiece.visible=!on;
+    for(const {bottom,sleeve} of wires)bottom.visible=sleeve.visible=!on;
+  }
+  return {perform,finish,openBody,revealBridge,instrument,face,back,insideBack,sides,table,rear,carving,bridge,cut,parts,slots,nut,strings,bow};
 }
 
 export type Model=Awaited<ReturnType<typeof instrument>>;

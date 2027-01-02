@@ -5,7 +5,7 @@
 
 ## What is being played
 
-The first study covers all three movements, *Emptiness*, *Anger* and *Scream*.
+The study covers all three movements, *Emptiness*, *Anger* and *Scream*.
 The source for the music is the supplied audio of [Martín’s recital](https://www.youtube.com/watch?v=u17C1gPB7z0).
 The clock in the score starts at the beginning of that file. The page starts
 13 seconds later and ends at 603 seconds, before the applause. The headings
@@ -17,10 +17,10 @@ Try the very opening. The player starts a low A, then shifts up the adjacent
 E string while the A is still sounding. Listen for a very different attack in
 the low B passage. At the plucks under a long note late in the third movement
 a free finger can release another string without lifting the bow. The two
-voices share one bridge. In the first study some entries on the two lowest
-strings are faint, a wide shift can leave an open string ringing, and the
-upper replies can break into separate attacks. These are differences heard
-in complete comparisons of both materials with the recital.
+voices share one bridge. The fast register changes, bow weight in the
+tremolo and roughness of the low register are particularly sensitive
+to the choice of gesture. A pitch tracker that follows only one note
+often reports an octave or a gap in these parts. Listen to both voices.
 
 ## Specimen and player
 
@@ -53,6 +53,24 @@ grip torque and the hair load follow the shared player. The visual figure
 uses the solved hands and inverse kinematics. Its stance and face are
 illustrative. No marker data or microphone signal controls the body.
 
+The early answers cross from A onto E. The hand can already be waiting
+there. During a pause the arm lifts the whole bow and can reset nearer
+the frog. Separate strokes reserve travel according to their length and
+the available lever arm. The extended board lets the left hand climb as
+far as 38 semitones. The deliberate changes of bow speed, distance from
+the bridge, weight and vibrato within each draw are player choices.
+
+A second gesture on a free course is marked `p` for a brush or `s` for
+a descending strike. Compare the short blows at 371.37 and 371.69
+seconds of the source, just before the second movement ends, to the
+three fingers descending in succession at 559.61. The pass uses one
+flexing chain per active digit. The striking pad follows a turning
+parabola when unloaded. The string sees the pad reaction and a unilateral
+backing constraint. The guide is rigid. A direct impact of a palm on
+the wood would be a different event. The free fingertips in the view
+follow the pad positions at contact. Their approach and return, and
+the path of the shoulders around the upper bout, are kinematic.
+
 ## From hand to hall
 
 1. The shared Rust span model advances the contact twice per 48 kHz sample.
@@ -80,6 +98,31 @@ illustrative. No marker data or microphone signal controls the body.
    model. All channels use the same 2 Pa full scale, rounded once to signed
    24-bit PCM. Five-second FLAC pages divide the stream after the solve.
    The site never receives the reference audio.
+
+## Reading the views
+
+* Contact keeps the two-bit state of each quadrature site at every 96 kHz
+  step. The probe selector gives the two tangential tractions, slip, two
+  normal loads, temperature rise, the two components of notch force, or
+  the passing pad force and wire speed. The strip always refers to hair.
+* Bridge flex comes from the full displacement basis sampled 100 times per
+  second. Click a triangle for its principal strain in the plane. The
+  display exaggerates deformation and undersamples fast motion.
+* Modes retains the lowest 32 shapes. Modal velocities are observed at
+  2 kHz and summed before taking a 24 ms trailing RMS. A solo isolates a
+  contribution to motion. It leaves all voices in the acoustic solve.
+* Power averages products at the mechanical clock over each millisecond.
+  Outgoing sound power is a diagonal modal estimate over 10 ms. It
+  omits cross terms and is a different quantity from the signed power
+  exchanged at the supports.
+* Pressure shows a direct far-field approximation along 13 azimuths
+  at 15 degree intervals, with travel time and inverse-distance spreading
+  from a reference distance of one metre. A separate forward calculation
+  uses the two openings alone. These 8 kHz visual traces omit reflections.
+  Higher frequencies and close-range interference are outside that view.
+  The seats and the spectrum use the separate 48 kHz hall solution.
+* The field files use signed 16-bit square-root coding of motion and
+  pressure for display. The audio has its own lossless pages.
 
 ## 14K gold
 

@@ -3,6 +3,9 @@ import {catalogue,contactPage,findAt,frame,margin,materialNames,movement,names,p
 import {Transport} from "./doubleBassTransport";
 import {stage,type Stage,type Lens} from "./doubleBassStage";
 import type {Layer} from "./celloHands";
+import {fields,type Settings} from "./doubleBassFields";
+import {Probes} from "./doubleBassProbes";
+import {powerChart,powerViews,spectrumChart,fit,detail,quantities} from "./doubleBassCharts";
 
 const id=<T extends HTMLElement=HTMLElement>(key:string)=>document.getElementById(key) as T;
 const select=(k:string)=>id<HTMLSelectElement>(k);
@@ -16,11 +19,17 @@ const views:Record<string,[Lens,string,Partial<Record<Lens,string>>]>={
   player:["full","The moving hand sets the length of each note. Look for the shift during the opening A, before the first stopped note sounds.",
     {full:"Stance",fingers:"Fingers",frog:"Grip",contact:"Hair"}],
   contact:["contact","Two strips of hair cross each string. Pause and step one 96 kHz sample to see one edge start to slip while the other still holds.",
-    {contact:"Hair",frog:"Grip",bridge:"Notches"}],
-  bridge:["bridge","A force at one notch moves all four. Pin a string as its neighbour takes the bow to watch a reaction without a new attack.",
+    {contact:"Hair",frog:"Grip",pluck:"Pluck",bridge:"Notches"}],
+  bridge:["bridge","Click a triangle to follow its largest principal strain. Amber shows extension, cyan compression. Flex magnifies the motion alone.",
     {bridge:"Bridge",body:"Body",contact:"Bow"}],
+  modes:["table","These 32 modes move both plates. Play to see 24 ms RMS speed. Pause for the direction at one instant. Colour follows the current peak.",
+    {table:"Table",back:"Back",body:"In the hall"}],
+  power:["power","Positive work moves into the bridge. A negative excursion returns energy to the wire, even on a string the bow never touches.",{}],
   cut:["cut","The long bar stiffens the bass side of the table. The soundpost on the other side carries motion across to the back.",
     {cut:"Inside",back:"Outside",bridge:"Bridge"}],
+  air:["waves","Touch the wave to measure its pressure. The arcs mark metres from the bass. F-holes isolates the two openings as one forward source.",
+    {waves:"Oblique",above:"Overhead"}],
+  spectrum:["body","Frequency runs up the chart. A brighter ridge means more pressure at your seat. Touch the chart to read one frequency band.",{}],
 };
 
 function buttons(where:string,key:string,choices:Record<string,string>,current:string,action:(k:string)=>void){
@@ -39,16 +48,7 @@ function active(key:string,value:string){
 }
 function pressed(key:string,on:boolean){id(key).setAttribute("aria-pressed",String(on));}
 
-function size(c:CanvasRenderingContext2D){
-  const target=c.canvas,w=target.clientWidth,h=target.clientHeight;
-  if(!w||!h)return;
-  const d=Math.min(2.5,Math.max(1,devicePixelRatio));
-  const width=Math.round(w*d),height=Math.round(h*d);
-  if(target.width!==width||target.height!==height){target.width=width;target.height=height;}
-  c.setTransform(width/w,0,0,height/h,0,0);
-  c.clearRect(0,0,w,h);
-  return {w,h};
-}
+const size=fit;
 function wave(t:Take,time:number,range?:[number,number]){
   const dim=size(hour);if(!dim)return;
   const {w,h}=dim,progress=time*w/t.seconds;
@@ -74,6 +74,10 @@ function wave(t:Take,time:number,range?:[number,number]){
 }
 
 function scope(f:Frame,lane:number,view:string){
+  id("probe-rate").textContent="200 Hz";
+  id("unit").textContent="1 s · 5 ms steps";
+  id("small").textContent="String contact";
+  if(!id("strip-key").firstElementChild)id("strip-key").innerHTML="<i></i>Stick <i></i>Slip <i></i>Lift";
   const offset=16*lane;
   const support=view==="bridge",hand=view==="player";
   function sample(k:number){
@@ -135,7 +139,7 @@ function scope(f:Frame,lane:number,view:string){
   id("readout").textContent=names[lane]!;
   id("gauge").textContent=support?"Bridge reaction":hand?"Draw speed":"Bow force";
   id("value").textContent=sample(j).toFixed(hand?3:2)+(hand?" m/s":" N");
-  id("sample").textContent="24 ms";
+  id("sample").textContent="24 ms · 96 kHz";
 }
 function issue(e:unknown){
   console.error(e);
@@ -147,6 +151,22 @@ async function start(){
   let view="instrument",pinned=-1,layer:Layer="skin",busy=0,lens:Lens="body";
   let painted=-1,raf=0,slow=0,cursor=0,stamp=0;
   const t=new Transport(take,()=>paint(true),issue);
+  const diagram=ctx("diagram"),panel=id("field-tools");
+  const settings:Settings={view,solo:-1,vectors:true,wire:true,bending:false,phase:true,holes:false,relief:true,chosen:6,
+    lane:3,marks:true,axes:false,loads:true,distance:2};
+  let fieldView:ReturnType<typeof fields>|undefined;
+  let power=0,meter=0,hover=-1,queued=false;
+  function refresh(){
+    if(!queued){
+      queued=true;
+      requestAnimationFrame(()=>{queued=false;paint(true);});
+    }
+  }
+  const bank=new Probes(refresh,issue),spectrum=spectrumChart(refresh,issue);
+  diagram.canvas.onpointermove=e=>{
+    if(view==="spectrum"){hover=e.clientY-diagram.canvas.getBoundingClientRect().top;refresh();}
+  };
+  diagram.canvas.onpointerleave=()=>{hover=-1;refresh();};
   const group=select("phrases"),seat=select("seat");
   function phrase(s:number){return findAt(take.phrases,s,r=>r[2]);}
   function sync(){
@@ -182,9 +202,24 @@ async function start(){
         margin(take,s,()=>{if(!t.playing)paint(true);},issue);
       }
       const lane=pinned>=0?pinned:f.primary;
-      scope(f,lane,view);
+      settings.lane=lane;
+      bank.begin();
+      const moving=t.playing||!!slow;
+      if(view==="power")powerChart(diagram,take,f,bank,t.playing,lane,power);
+      else if(view==="spectrum")spectrum(diagram,t,f,hover);
+      else{
+        scope(f,lane,view);
+        if(take.fields&&view==="contact"){
+          const trace=bank.contact(take,f,t.playing);
+          if(trace)detail(trace,lane,meter);
+        }
+      }
+      fieldView?.(take,settings,f,bank,moving,t.playing);
+      id("waiting").hidden=!bank.missing;
+      if(bank.missing)id("waiting").textContent=bank.error?"Measurement unavailable":"Reading measurements…";
       info.textContent=(sound?sound+"  ·  ":"")+s.toFixed(5)+" s  ·  "+take.modes.toLocaleString()+" modes";
-      stageView?.move(f,t.playing||!!slow);
+      if(!diagram.canvas.hidden)return;
+      stageView?.move(f,moving);
     }
   }
   function stopSlow(){
@@ -199,15 +234,81 @@ async function start(){
     seek(p?p[2]:direction>0?take.seconds:0);
   }
   function toggle(){stopSlow();if(t.playing)t.pause();else t.play();sync();}
+  function options(){
+    panel.replaceChildren();
+    function choose(title:string,options:string[],index:number,pick:(k:number)=>void){
+      const sel=document.createElement("select");
+      sel.setAttribute("aria-label",title);
+      for(const [j,name] of options.entries())sel.add(new Option(name,String(j)));
+      sel.value=String(index);
+      sel.onchange=()=>{pick(+sel.value);refresh();};
+      panel.append(sel);
+    }
+    function flag(key:string,text:string,current:boolean,change:(b:boolean)=>void){
+      const button=document.createElement("button");
+      button.textContent=text;button.id=key;
+      panel.append(button);
+      pressed(key,current);
+      button.onclick=()=>{change(current=!current);pressed(key,current);refresh();};
+    }
+    if(view==="contact"){
+      const why=()=>{id("finding").textContent=meter===6
+        ?"Next change finds a touch or release. Amber shows the sideways pull, blue the normal force. The hand pose updates every 5 ms."
+        :views.contact![1];};
+      choose("Probe",quantities,meter,i=>{meter=i;why();});
+      why();
+    }
+    if(view==="contact"||view==="cut")flag("marks","Labels",settings.marks,v=>{settings.marks=v;});
+    if(view==="modes"&&take.fields){
+      const picks=take.fields.hz.map((hz,j)=>String(j+1).padStart(2,"0")+" · "+hz.toFixed(2)+" Hz");
+      choose("Plate mode",["All 32 modes",...picks],settings.solo+1,j=>{settings.solo=j-1;});
+      flag("vectors","Vectors",settings.vectors,v=>{settings.vectors=v;});
+    }
+    if(view==="air"&&take.fields){
+      const picks=take.fields.angles.map(x=>x===0?"Straight ahead":Math.abs(x)+"° "+(x<0?"left":"right"));
+      if(!settings.holes)choose("Azimuth",picks,settings.chosen,j=>{settings.chosen=j;});
+      flag("holes","F-holes",settings.holes,v=>{settings.holes=v;options();});
+      flag("relief","Relief",settings.relief,v=>{settings.relief=v;});
+    }
+    if(view==="bridge"&&lens==="bridge"){
+      flag("loads","Forces",settings.loads,v=>{settings.loads=v;});
+      flag("strain","Strain",settings.phase,v=>{settings.phase=v;options();});
+      if(settings.phase){
+        flag("wire","Mesh",settings.wire,v=>{settings.wire=v;});
+        flag("flex","Flex ×450",settings.bending,v=>{settings.bending=v;});
+        flag("axes","Axes",settings.axes,v=>{settings.axes=v;});
+      }
+    }
+    if(view==="power"){
+      const describe=()=>{id("finding").textContent=[
+        views.power![1],
+        "The bow does work on the wire. Sliding turns some into heat. A plucking finger can add energy too. The bridge exchanges power with the body.",
+        "The dot traces 120 ms at the selected notch. In the shaded quadrants force and velocity have the same sign. Lateral power goes into the bridge."
+      ][power]!;};
+      choose("Power view",powerViews,power,i=>{power=i;describe();});
+      describe();
+    }
+    panel.hidden=!panel.childElementCount;
+  }
   function look(name:string){
     view=name;
+    settings.view=view;
+    id("studio").dataset.panel=view;
+    bank.retry();
+    const plot=view==="power"||view==="spectrum";
+    id("stage").style.visibility=plot?"hidden":"";
+    diagram.canvas.hidden=!plot;
+    id("strings").hidden=view==="spectrum";
+    id("inspect").hidden=view==="spectrum";
+    id("observation").textContent=view==="power"?"Power flow":view==="spectrum"?"Receiver pressure":"Live measurements";
     const [home,note,choices]=views[name]!;
     lens=home;
     id("tissues").hidden=view!=="player"&&view!=="contact";
     id("finding").textContent=note;
+    options();
     active("view",name);
     buttons("lenses","lens",choices,lens,k=>{
-      lens=k as Lens;active("lens",lens);stageView?.view(lens);
+      lens=k as Lens;active("lens",lens);options();stageView?.view(lens);paint(true);
     });
     stageView?.setCast(view==="player"||view==="contact",layer);
     stageView?.view(lens);
@@ -227,6 +328,7 @@ async function start(){
       if(request!==busy)return;
       if(nextTake!==take)stageView?.material(nextTake);
       key=next;take=nextTake;
+      options();
       t.change(take,place);
       seat.value=place;
       active("take",key);
@@ -265,8 +367,15 @@ async function start(){
     stopSlow();t.pause();
     const now=frame(take,t.time);
     if(!now)return;
-    const bit=4*(pinned<0?now.primary:pinned);
+    const lane=pinned<0?now.primary:pinned,bit=4*lane;
     const start=t.time,initial=take,selected=pinned;
+    if(view==="contact"&&meter===6&&take.fields){
+      const tick=now.page*take.page*96000+now.step;
+      const at=take.fields.contacts[lane]!.find(v=>v>tick);
+      if(at!==undefined)seek(at/96000);
+      else info.textContent="No further finger pass on "+names[lane]+".";
+      return;
+    }
     for(let i=now.page;i<take.files.edge!.length;i++){
       const bits=await contactPage(take,i);
       if(task!==search||slow||t.playing||take!==initial||t.time!==start||selected!==pinned)return;
@@ -299,6 +408,27 @@ async function start(){
   id("in").onclick=()=>stageView?.zoom(.78);
   id("out").onclick=()=>stageView?.zoom(1/.78);
   id("read").onclick=()=>{document.querySelector("details")!.open=true;};
+  const guides:[number,string,string,string,number,number][]=[
+    [.323,"The first catch","contact","One edge slips while the other grips the A. Step through a release at 96,000 samples per second.",3,0],
+    [228.91,"A tremolo turns","power","The low B joins its octave. Find the energy that travels back into a string.",1,4],
+    [358.405,"Off the string","contact","The right index catches the low E. Choose Next change to find the instant it lets go.",0,6],
+    [385.82,"After the cry","modes","Change plates on the low E or choose a single resonance from the list.",0,4],
+    [462.385,"Two hands","contact","A free finger plucks the open B as the bow sustains the upper voice.",1,6],
+    [546.615,"Three fingers","contact","Watch the B, E and A hit the fingerboard in quick succession over the low E.",2,6],
+  ];
+  for(const [second,title,page,why,lane,probe] of guides){
+    const button=document.createElement("button");
+    const when=document.createElement("span"),heading=document.createElement("strong"),note=document.createElement("p");
+    heading.textContent=title;note.textContent=why;when.textContent=timeLabel(second)+"  ↗";
+    button.append(when,heading,note);
+    button.onclick=()=>{
+      stopSlow();t.pause();seek(second);
+      pinned=lane;meter=probe;active("string",String(lane));look(page);
+      if(probe===6)id("lenses").querySelector<HTMLButtonElement>("[data-lens=pluck]")?.click();
+      id("studio").scrollIntoView({block:"center"});
+    };
+    id("landmarks").append(button);
+  }
   document.addEventListener("keydown",e=>{
     if(e.code==="Escape"&&document.body.classList.contains("wide"))id("wide").click();
     if(e.target instanceof Element&&e.target.closest("button,input,select,summary,a,[role=button]"))return;
@@ -315,6 +445,7 @@ async function start(){
   void t.prepare(take,t.seat,0).catch(issue);
   const model=await stage(id<HTMLCanvasElement>("stage"),id("renderer"),first,frame(first,0)!,issue);
   stageView=model;
+  fieldView=fields(model,refresh);
   model.material(take);
   model.setCast(view==="player"||view==="contact",layer);
   model.view(lens);

@@ -6,6 +6,20 @@ place. Under Contact, select one string and use Next change to find a release.
 Each step moves one sample at 96 kHz. The hair can slip at its bridge edge
 while the edge toward the fingerboard still grips.
 
+For a two-hand example, choose **Two hands** below the player. It stops at
+462.385 s. The upper E carries a stopped C while a second finger pulls the B.
+Choose **Next change** to jump to the first zero of the pad force after
+contact. Step back one sample to read both force components just before
+release. Try **Three fingers** for a very different attack. The contact
+graph shows 96 kHz data at these landmarks, 1 kHz away from the detailed
+windows. The body and hands are drawn from 200 poses per second.
+
+In **Power** select a string, then choose *Force × speed*. Both signs of
+power occur at the same notch. Follow a single mode on the back in
+**Modes**, then go to **Pressure** and tap a point on the outgoing wave
+to read a direct pressure. The **Spectrum** view includes reflections and
+changes with the seat. Pausing freezes the pressure field at one instant.
+
 [Performance and model notes](../../data/instruments/phrases/martin-sonata.md)
 describe the inputs, physical approximations and listening checks. The reference
 audio stays outside the repository and build. The only music input to the
@@ -55,6 +69,11 @@ timeout 3400 python3 -B double_bass_recital.py "$WORK/$kind" "$@" play \
   "$WORK/bin/span_performance" "$WORK/$kind-take"
 timeout 900 python3 -B double_bass_recital.py "$WORK/$kind" "$@" publish \
   "$WORK/$kind-take" "$WORK/$kind-pages"
+timeout 2700 python3 -uB double_bass_fields.py "$WORK/$kind" project
+for field in contact body air; do
+  timeout 2700 python3 -uB double_bass_fields.py "$WORK/$kind" "$field" \
+    "$WORK/$kind-take" "$WORK/$kind-pages" || break
+done
 ```
 
 After both runs, check the assembled systems and build only the new site.
@@ -68,7 +87,7 @@ timeout 150 node tools/build-double-bass.mjs "$WORK/site" "$WORK/wood-pages" "$W
 
 Serve `$WORK/site` from a static HTTP server on loopback. With Playwright
 available, set `URL` to its `/double-bass/` URL and run
-`timeout 150 node tests/double-bass-browser.mjs "$URL" chromium` and the same
+`timeout 240 node tests/double-bass-browser.mjs "$URL" chromium` and the same
 command ending in `webkit`. The tests route the audio output through a mute.
 The isolated worker in `cloudflare/double-bass.jsonc` takes the site root as
 `--assets "$WORK/site"`. Only the site root belongs in the upload.

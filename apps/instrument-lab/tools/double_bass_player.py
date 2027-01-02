@@ -59,25 +59,30 @@ def score(source=SCORE):
             continue
         words = iter(line.split())
         for sec, token in zip(words, words, strict=True):
-            t = float(sec.removeprefix("p"))
+            spare = sec.startswith(("s", "p"))
+            t = float(sec[1:] if spare else sec)
             if not (ORIGIN <= t < END):
                 raise ValueError(sec)
-            if not sec.startswith("p") and notes and not notes[-1].end:
+            if not spare and notes and not notes[-1].end:
                 if t <= notes[-1].time:
                     raise ValueError(f"Check order at {sec}")
                 notes[-1].end = t
             if token == ".":
                 continue
-            m = re.fullmatch(r"(\d+(?:/\d+)?)([:=~<>!t^*])([1-9])", token)
+            m = re.fullmatch(r"(\d+(?:/\d+){0,2})([:=~<>!t^*])([1-9])", token)
             if not m:
                 raise ValueError(token)
             pitches = tuple(map(int, m[1].split("/")))
             cue = Cue(phrase, t, pitches, m[2], int(m[3]))
-            if sec.startswith("p"):
-                if cue.mark != "*" or len(pitches) != 1 or pitches[0] not in OPEN:
-                    raise ValueError("Expected one open course under the free finger")
+            if spare:
+                slap = sec.startswith("s")
+                if (cue.mark != ("!" if slap else "*") or not slap and len(pitches) != 1
+                        or len(set(pitches))!=len(pitches) or not set(pitches)<=set(OPEN)):
+                    raise ValueError("Expected free fingers on open courses")
                 extra.append(cue)
             else:
+                if len(pitches)>2:
+                    raise ValueError("At most two simultaneous bearings")
                 notes.append(cue)
     if not notes or not notes[-1].end or any(a.end>b.time for a,b in zip(notes,notes[1:])):
         raise ValueError("Missing release or out of order")
@@ -105,7 +110,12 @@ def homes(stops):
             lo = max(lo, x-HOME[d]-SPREAD[d])
             hi = min(hi, x-HOME[d]+SPREAD[d])
         if lo <= hi:
-            choices.add(round((lo+hi)/2,6))
+            choices.add((lo+hi)/2)
+            # Neighbouring stops can have very different preferred
+            # midpoints but a common hand position. Include shared
+            # positions every 15 mm in the overlap of reachable bands.
+            for i in range(math.ceil(lo/.015), math.floor(hi/.015)+1):
+                choices.add(.015*i)
     return sorted(choices)
 
 
@@ -117,7 +127,11 @@ def fingerings(cue, blocked):
                 continue
             # Keep the first four answers on E, so the open A can
             # sound through the change (performance map P01–03).
-            if cue.phrase <= 3 and pitches[0] >= 55 and first != 2:
+            if (cue.phrase <= 3 or 51.13 < cue.time < 60.45) and pitches[0] >= 55 and first != 2:
+                continue
+            if 45.22 <= cue.time < 47.59 and first != (3 if pitches[0] == 69 else 2):
+                continue
+            if 230.68 <= cue.time < 263.2 and 47 in pitches and stops[pitches.index(47)][0]!=2:
                 continue
             for hand in homes(stops):
                 yield stops, hand
@@ -129,11 +143,11 @@ def finger(notes, extra):
     links = []
     last = None
     for c in notes:
-        blocked = {OPEN.index(p.pitches[0]) for p in extra if c.time-.07 <= p.time < c.end+.02}
+        blocked = {OPEN.index(x) for p in extra if c.time-.07 <= p.time < c.end+.02 for x in p.pitches}
         row, parents = [], []
         for stops, hand in fingerings(c, blocked):
             # Prefer ringing open courses and the thin wire for high notes.
-            cost = sum(.05*fret+.003*fret**2 if fret else -1.45 for _,fret in stops)
+            cost = sum(.033*fret+.0019*fret**2 if fret else -1.45 for _,fret in stops)
             if c.mark=="t":
                 cost += .65*abs(stops[0][0]-2)
             lane = (stops[0][0]+stops[-1][0])/2
@@ -144,12 +158,19 @@ def finger(notes, extra):
                 crossing = abs(lane-(pos[0][0]+pos[-1][0])/2)
                 shift = 0. if hand is None or anchor is None else abs(hand-anchor)
                 connected = c.mark in "=~>" and c.time==last.end
-                leave = 4. if c.mark=="~" else 1.1 if connected else .55
+                leave = 5. if c.mark=="~" else .65 if connected else .46
+                # Preserve the bass pedal through an upper reply. Across
+                # two strings a large interval can lie under one hand.
+                pedal = .85 if anchor is None and hand is not None and not crossing else 0.
+                if hand is not None and anchor is not None:
+                    # A string between two stopped voices has to be cleared.
+                    leave += 1.15 * max(0., crossing-1)
+                substitution = .65 if shift > 0. and connected and c.mark!="~" else 0.
                 # As the available time shrinks, a wide leap becomes
                 # expensive, particularly when the arm must change plane.
                 need = max(shift/1.45, crossing*.027)
                 hurry = max(0., need-.34*(c.time-last.time))
-                return prev+leave*crossing+shift*6.+220*hurry**2
+                return prev+leave*crossing+shift*26.+300*hurry**2+pedal+substitution
             value, parent = min((transition(k),k) for k in range(len(prior)))
             row.append((value+cost,stops,hand))
             parents.append(parent)
@@ -175,6 +196,16 @@ def cue_times(notes):
             lead = .027+max(change, max(0.,shift-.018)/1.45)
             if c.mark in "=~>" and last.end==c.time and last.string==c.string:
                 lead = .022+min(.06,shift/2.9)
+            if c.phrase!=1:
+                # The arm and the palm can prepare concurrently.
+                # A carried slide can take part of the incoming note.
+                lead = max(.027+.020*abs(c.centre-last.centre), .038+shift/1.45)
+                if c.mark in "=~>" and last.string==c.string:
+                    lead = .013+max(shift/1.95, .008)
+                if c.mark=="!" or c.mark=="^":
+                    lead += .014
+                if c.mark=="t" and last.mark=="t" and c.stops==last.stops:
+                    lead = 0.
             if c.mark=="*" and last.mark!="*":
                 lead += .11
             if last.mark=="*" and c.mark!="*":
@@ -182,12 +213,16 @@ def cue_times(notes):
             if c.time>last.end:
                 lead = min(lead, .018+c.time-last.end)
             lead = min(lead, .56*(c.time-last.time))
+            lead = max(.003,lead)
+        if c.phrase in (1,2) and max(c.pitches)>45:
+            # Bring the upper line in over the fading open A.
+            lead += .055 if c.phrase==1 else .036
         c.start = c.time-lead
         last = c
 
 
-def plan():
-    titles,notes,extra = score()
+def plan(source=SCORE):
+    titles,notes,extra = score(source)
     finger(notes,extra)
     cue_times(notes)
     return titles,notes,extra
@@ -204,9 +239,10 @@ def setup(send, metal, trail=True):
     send(0, "travel", *p["travel"])
     send(0, "twist", 1)
     send(0, "cycles")
+    send(0, "follow")
     send(0, "rest", 4*RATE, .22, 38400, 2800)
     if trail:
-        send(0, "trail", .32, 3840)
+        send(0, "trail", .74, 18240)
 
 
 def draw(c, u):
@@ -216,46 +252,182 @@ def draw(c, u):
     fret = max(n for i,n in c.stops)
     length = 2**(-fret/12.)
     w = c.weight
-    speed = .104+.024*w
+    span = c.end-c.time
+    speed = .038+.016*w+.00155*w*w
     if c.mark=="<":
-        speed *= np.interp(u, [0.,.16,.66,.85,1.], [.58,.69,1.19,1.15,.85])
+        speed *= np.interp(u, [0.,.16,.66,.85,1.], [.41,.57,1.39,1.45,.52])
     elif c.mark==">":
-        speed *= np.interp(u, [0.,.44,.82,1.], [1.09,.91,.64,.31])
+        speed *= np.interp(u, [0.,.44,.82,1.], [1.16,.94,.52,.18])
     elif c.mark=="!":
-        speed *= np.interp(u,[0.,.18,.48,1.],[1.29,1.2,.91,.77])
+        speed *= np.interp(u,[0.,.27,.55,1.],[1.68,1.32,1.07,.64])
     elif c.mark=="t":
-        speed *= 1.24
+        speed *= 1.36
     elif c.mark=="*":
         speed = .155+.035*w
     else:
-        speed *= np.interp(u,[0.,.34,.74,1.],[.96,1.06,1.,.89])
+        speed *= np.interp(u,[0.,.34,.74,1.],[.92,1.13,1.,.83])
     if len(c.stops)>1:
         speed *= 1.25
     # A solo line has to carry as the vibrating length gets shorter.
     speed *= 1.+.55*(1.-length)
-    rolling = (.38+.062*w)*(.72+.28*math.sin(math.pi*u))
+    rolling = (.39+.062*w)*(.69+.31*math.sin(math.pi*u))
     if c.mark in "^t":
         rolling *= .34
-    if c.end-c.time>1.7:
+    if span>1.7:
         rolling *= 1.+.13*math.sin(8.*u)
-    pressure = (.80+.22*(1.-length)+.018*(w-5))
+        # The handle travels about 320 mm from the starting position.
+        # Spend that length in the direction of the dynamic mark.
+        crest = 1.+.19*math.sin(math.pi*u)
+        if c.mark=="<":
+            crest = .52+2.34*u**4
+        if c.mark==">":
+            crest = 1.64-1.21*u
+        speed = min(speed,.293/span*crest)
+    pressure = .69+.19*(1.-length)+.017*(w-5)
+    if c.centre<1.5:
+        pressure = .52+.10*(1.-length)
+    elif c.stops==((3,0),):
+        pressure = .98
     if c.mark=="=":
         pressure *= .93
     if c.mark=="t":
-        pressure *= .95
+        pressure *= .86
+        speed = (.037+.007*w+.0058*w*w)*(.77+.38*u)
     if c.mark=="*":
         pressure = .54+.093*w
-    distance = (.101-.0016*(w-4))*length**.55
-    if c.phrase <= 3 and c.pitches[0] >= 55:
-        # The response to the open A starts under its decay.
-        speed *= .69 if c.phrase == 1 else .62 if c.phrase == 2 else .87
-        rolling *= 1.16
-        pressure *= .89
-        distance *= 1.04
+    distance = (.102-.0025*(w-3))*length**.61
+    if c.phrase<=7 and fret==0:
+        # A single rising draw opens each of the first exchanges. Brake
+        # before crossing instead of lifting a fully loaded ribbon.
+        speed = np.interp(u,[0,.18,.47,.75,.84,.94,1],[.047,.099,.152,.292,.146,.024,.003])
+        speed *= {1:1.,2:.69,3:1.19,4:.94,5:1.2,6:1.16,7:1.02}[c.phrase]
+        distance = .102
+        pressure = (1.10,.71,.53,.52)[3-c.string[0]]
+    if c.phrase in (1,2) and not fret:
+        speed=np.interp(u,[0.,.17,.33,.47,.68,.76,.84,.91,.976,1.],
+                        [.012,.036,.075,.117,.22,.251,.201,.118,.04,.005])
+        speed *= 1.07 if c.phrase==1 else .49
+        pressure = 1.09 if c.phrase==1 else 1.11
+        distance=.112
+    elif c.phrase in (1,2):
+        # One answer in the returning direction. The last note lifts
+        # from the aftersound of the pedal.
+        entry = 14.165 if c.phrase==1 else 22.80
+        v = (c.start+(c.end-c.start)*u-entry)/2.54
+        speed = np.interp(v,[0,.046,.092,.18,.235,.29,.38,.48,.53,.62,.69,.8,.87,.96,1],
+                          [.1,.16,.20,.195,.108,.166,.145,.169,.126,.146,.095,.082,.077,.035,.013])
+        speed *= .91 if c.phrase==1 else .61
+        pressure, distance, rolling = .86, .053 if c.phrase==1 else .063, .71
+    elif c.phrase in (3,4) and fret:
+        speed *= .78
+        rolling *= 1.13
+        pressure *= 1.03
+    elif c.phrase in (5,6,7) and fret:
+        speed *= {5:.81,6:.84,7:.74}[c.phrase]
+        pressure = .95
+        distance = .042
+    elif c.phrase==7:
+        pressure, distance = .75,.111
+    if hammered(c):
+        # Lean into the short, heavy interruptions. Recover the
+        # weight before the next attack on the open course.
+        distance = .107 if not fret else .076
+        speed = np.interp(u,[0,.20,.65,.91,1],[.56,.59,.51,.38,.11])
+        pressure = np.interp(u,[0,.32,.7,1],[.53,.79,.88,.45])
+        if len(c.stops)>1:
+            distance, pressure = .108,.57
+    if c.phrase==29 and fret:
+        # Begin very still. Save more than half of this bow for the
+        # last quarter and let the left wrist open with the surge.
+        speed = np.interp(u,[0,.21,.62,.74,.87,.93,.95,.975,1],
+                          [.041,.043,.048,.063,.127,.262,.435,.38,.009])
+        pressure = np.interp(u,[0,.51,.92,1],[.59,.68,.87,.73])
+        rolling = np.interp(u,[0,.58,.82,.91,1],[.2,.39,.95,.95,.82])
+        distance = .070
+    if 29<=c.phrase<=32 and c.pitches==(28,):
+        distance = np.interp(u,[0,.65,.91,1],[.122,.114,.082,.082])
+        speed = np.interp(u,[0,.11,.43,.74,.85,.92,1],[.58,.55,.59,.57,.38,.18,.035])
+        pressure = np.interp(u,[0,.28,.47,.65,.82,.98],[.51,.67,1.10,.74,.50,.50])
+    if c.phrase in (41,42) and c.pitches==(28,):
+        # Settle the heavy winding before drawing out the whole arm.
+        distance = .118
+        speed *= .78
+        pressure = .74
+    if 225.61<=c.time<229.81:
+        speed *= .92
+        if c.time==228.27:
+            speed *= np.interp(u,[0.,.17,.48,.84,1.],[1.4,1.4,1.,.44,.13])
     return min(.58,speed), min(1.,rolling), pressure, max(.021,distance)
 
 
-def commands(notes, extra, begin=ORIGIN, end=END, *, metal=None, rehearse=True, trail=True, detail=()):
+def hammered(c):
+    return (13 <= c.phrase <= 27 and c.mark=="!" and c.end-c.time<=.85
+            or c.phrase==24 and c.mark=="^" and c.centre<=1.5)
+
+
+# Free-hand positions at the interruptions in II and III. Each group
+# gives a palm goal and the zero-based fingers used on successive wires.
+# Keep the digit on the singing voice free of the slap.
+SLAPS = {
+    292.64: (.270,(2,3)), 293.10: (.255,(1,3)),
+    303.56: (.420,(1,3)), 304.69: (.420,(1,3)),
+    371.37: (.765,(1,3)), 371.69: (.765,(1,3)),
+    559.61: (.306,(0,1,2)), 567.56: (.390,(0,1,2)), 574.41: (.318,(0,2)),
+}
+
+
+def free_hand(p, active):
+    """Onset, course, free digit and goal distance from the bridge in metres."""
+    if p.mark=="!":
+        palm,digits = SLAPS[p.time]
+        if len(digits)!=len(p.pitches):
+            raise ValueError(f"Check striking hand at {p.time}")
+    else:
+        line = next((n for n in active if n.start<=p.time<n.end),None)
+        if line is None:
+            line = min(active, key=lambda n:abs(n.time-p.time))
+        palm = line.hand if line.hand is not None else .345
+        # Reach with the little finger or index, whichever lies clear.
+        stop = position(max(n for _,n in line.stops))
+        digits = (0 if stop>palm+.0675 else 3,)
+    for k,(pitch,d) in enumerate(zip(p.pitches,digits,strict=True)):
+        contact = p.time+(.0025*k-.003 if p.mark=="!" else -.019)
+        yield contact, OPEN.index(pitch), d, SCALE-palm-HOME[d]
+
+
+def pass_digits(p, active, begin, end, at, emit, releases):
+    # The spare finger and the bow have separate contact sections. Set
+    # out early while the strand is clear. The solver limits the slew.
+    for contact,i,_,station in free_hand(p,active):
+        start = max(begin, contact-.69, releases.get(i,begin))
+        for j,n in enumerate(active):
+            if i not in n.string or n.start>=contact:
+                continue
+            free = min(n.end-.017,active[j+1].start) if j+1<len(active) else n.end-.017
+            start = max(start,free+.024)
+        if start>=contact:
+            raise ValueError(f"No free finger at {p.time} on course {OPEN[i]}")
+        emit(at(start),"auxiliary",i,station)
+        if p.mark=="!":
+            speed = 1.05+.366*p.weight
+            reach = .006+.00154*p.weight
+            gap = .0006+SPEC["clearance_slope"]*(SCALE-station)
+            emit(at(contact),"strike",i,speed,reach,gap)
+        else:
+            emit(at(contact),"brush",i,.375+.059*p.weight,.0023+.00042*p.weight)
+        releases[i] = contact+.083
+        if releases[i]<end:
+            emit(at(releases[i]),"auxiliary",i,0.)
+
+
+# Short windows in which a visitor can examine the unaveraged mechanical
+# samples, including both a solitary pluck and one beneath the bow.
+DETAIL = ((13.14,13.55),(14.17,14.54),(92.,92.41),(166.22,166.63),
+          (241.66,242.30),(303.30,303.95),(371.22,371.93),(398.51,399.16),
+          (468.46,468.96),(475.18,475.74),(500.47,500.99),(559.41,559.97),(560.54,561.04))
+
+
+def commands(notes, extra, begin=ORIGIN, end=END, *, metal=None, rehearse=True, trail=True, detail=DETAIL):
     events = []
     def emit(frame, action, *args):
         events.append((frame,action,*args))
@@ -284,43 +456,86 @@ def commands(notes, extra, begin=ORIGIN, end=END, *, metal=None, rehearse=True, 
         for i in other:
             if i not in c.string:
                 emit(first, "lift", i)
+        if (last is None or c.start-last.end>.48) and c.mark!="*":
+            # In a breath take the bow back over the next string.
+            # Start near the frog for leverage on the wound courses.
+            go = 0 if last is None else at(max(last.end+.065,c.start-.81))
+            pickup = {1:.198,2:.143,3:.155,7:.171,18:.129,41:.151}.get(c.phrase,.122)
+            emit(go, "retake", pickup, c.centre)
+            emit(go, "station", draw(c,0.)[-1])
         if from_rest and c.hand is not None:
             silence = begin if last is None else last.end+.010
             emit(min(first,at(max(silence,c.start-.71))), "approach", c.hand)
         connected = bool(other) and c.mark in "=~>" and last.mark != "*"
         continuing = bool(other) and c.mark==last.mark and c.mark=="t"
-        slide = c.mark=="~" and connected and other==c.string
+        slide = (connected and other==c.string and len(other)==1 and
+                 (c.mark=="~" or (c.phrase<=4 and abs(c.pitches[0]-last.pitches[0])<=2)))
         kind = {"^":3,"t":5,"*":7}.get(c.mark,1)
+        if hammered(c) or (29<=c.phrase<=32 and c.pitches==(28,)):
+            kind = 2
+        if connected and (last.mark in "^t" or hammered(last)):
+            kind = 0
+        # A prescribed hand position helps two stopped voices stay down
+        # together across a string change. Leave the sliding pad free.
+        aim = c.hand if c.hand is not None and not slide and c.phrase>1 else -1.
+        emit(first,"aim",aim)
+        arm = 5.46 if c.phrase==1 else 4.36+.181*c.weight+.22*math.sin(c.time)
+        emit(first,"rock",.0049 if max(c.pitches)<62 else .0033,arm)
+        if c.phrase >= 8:
+            # Hold space for the slur that follows, including an arrival
+            # on a second plane. Give short notes the alternating stroke.
+            target = 0.
+            for j in range(k,len(active)):
+                u = active[j]
+                if j != k and (u.mark not in "~=>" or u.time!=active[j-1].end):
+                    break
+                target += (u.end-u.time)*sum(draw(u,s)[0] for s in (.125,.375,.625,.875))/4.
+            emit(first,"reserve", -1. if 29<=c.phrase<=32 else min(.35,target))
         emit(first, "attack", kind)
         if kind==5:
             emit(first, "rate", 7.15+.53*c.weight+.36*math.sin(c.time*1.77))
         for i,fret in c.stops:
-            emit(first, "lean", i, 1.)
+            effort = .79 if i==0 and kind!=7 else 1.
+            emit(first, "lean", i, effort)
         for i,fret in c.stops:
             if not (continuing and last.stops==c.stops):
                 emit(first,"stop",i,fret,int(slide),int(connected or continuing))
         # During a ringing open note the unoccupied hand can make the
         # full shift to the run that follows it.
-        if c.hand is None and nxt and nxt.hand is not None:
-            emit(first, "approach", nxt.hand)
+        if c.time==559.61:
+            emit(at(max(begin,c.start-.81)),"approach",SLAPS[c.time][0])
+        if c.time==573.89:
+            emit(first,"approach",SLAPS[574.41][0])
+        elif c.hand is None and nxt and nxt.hand is not None:
+            preparation = first
+            if c.time in SLAPS or c.time==293.10:
+                preparation = at(c.time+.060)
+            emit(preparation,"approach", nxt.hand)
         finish = min(at(end), at(c.end-.017) if to_rest else at(nxt.start))
         if to_rest and nxt:
             finish = min(finish,at(nxt.start)-1)
         if finish<=first:
             raise ValueError(f"Compressed stroke at {c.time}")
-        if rehearse and kind!=7 and not (continuing and c.stops==last.stops):
-            budget = min(finish-first, round((.32+.10*(c.centre<1.5))*RATE))
+        if (rehearse and 7<c.phrase<41 and c.phrase not in (17,22,28)
+                and kind not in (2,5,7) and not slide
+                and finish-first>=.22*RATE and (not connected or other!=c.string)):
+            budget = min(finish-first, round((.21+.095*(c.centre<1.5))*RATE))
             emit(first,"trial",budget,*(x for pair in c.stops for x in pair))
         for frame in range(first,finish,1440):
             u = (frame-first)/(finish-first)
-            emit(frame,"draw",*draw(c,u))
+            speed,vibrato,pressure,distance = draw(c,u)
+            if c.phrase>4 and c.phrase!=29 and kind not in (3,5,7) and c.mark!="!" and finish-first>.25*RATE:
+                if to_rest or c.string!=nxt.string:
+                    speed *= min(1.,.05+(finish-frame)/(.082*RATE))
+            emit(frame,"draw",speed,vibrato,pressure,distance)
         if to_rest:
             for i in c.string:
                 emit(finish,"lift",i)
         last = c
+    releases = {}
     for p in extra:
         if begin <= p.time < end:
-            emit(at(p.time-.019),"brush",OPEN.index(p.pitches[0]),.29+.052*p.weight,.002+.00038*p.weight)
+            pass_digits(p, active, begin, end, at, emit, releases)
     emit(at(end),"end")
     return sorted(events,key=lambda x:x[0])
 

@@ -1,19 +1,45 @@
 import { Group, Vector3 as V, Box3, MeshStandardMaterial, MathUtils } from "three";
 import { seatedPlayer } from "./anatomy/seated";
-import { liveHands } from "./celloLiveHands";
+import { liveHands, type FreeDigits } from "./celloLiveHands";
 import { anatomy, type Mount, type Posture } from "./celloAnatomy";
 import { seatedHands, type Layer } from "./celloHands";
 import { oxford } from "./steinwayOxford";
 import adult from "../../../data/anatomy/human/arm.json" with {type:"json"};
-import type { Body, Frame } from "./doubleBassRecital";
+import { findAt, type Body, type Frame, type Pass, type XYZ } from "./doubleBassRecital";
 
 const height=adult.stature_mm*.001;
 const upper=height*adult.upper_arm_fraction,lower=height*adult.forearm_fraction;
 const up=new V(0,1,0);
 // Wide stance with the torso turned towards the bow arm. Metres in
 // the instrument's frame. The head and suit are kinematic studies.
-const left=new V(.177,.400,-.268),right=new V(-.177,.361,-.151);
+const left=new V(.064,.465,-.367),right=new V(-.284,.409,-.291);
 const centre=left.clone().lerp(right,.5);
+
+// Kinematic swivel of the two sleeves around the upper bout. Stay
+// outside the rib with the drawing elbow. The other arm reaches over
+// the shoulder of the instrument into thumb position. Solve backwards
+// from the measured wrist, preserving both anatomical segment lengths.
+function around(wrist:V,side:boolean){
+  if(side){
+    const up=MathUtils.smoothstep(wrist.y,.16,.55);
+    const over=MathUtils.smoothstep(wrist.y,-.156,.026);
+    const pole=new V(.105+.088*over,.247-.29*up,-.018-.032*over-.201*up);
+    const elbow=wrist.clone().add(pole.clone().setLength(lower));
+    // As the hand comes off the high stops, lift the elbow clear of
+    // the rim before bringing the shoulder back behind the neck.
+    const around=MathUtils.smoothstep(wrist.y,.04,.163);
+    const x=.118-.038*around-elbow.x;
+    const radius=Math.sqrt(Math.max(0,upper**2-x*x));
+    const angle=.049+1.35*around+.92*MathUtils.smoothstep(wrist.y,.334,.591);
+    const shoulder=elbow.add(new V(x,radius*Math.cos(angle),-radius*Math.sin(angle)));
+    return {pole,shoulder,fromWrist:true};
+  }
+  const out=-wrist.x;
+  const dx=MathUtils.clamp(out-Math.max(.35,.242+.43*out),-.24,.24);
+  const dz=Math.min(0,Math.max(.087-wrist.z,-.189,-Math.sqrt(Math.max(0,lower**2-dx**2-.138**2))));
+  const dy=Math.sqrt(Math.max(0,lower**2-dx**2-dz**2));
+  return {pole:new V(dx,dy,dz),shoulder:new V(-.357,.355,-.122),fromWrist:true};
+}
 
 function mount(body:Body):Mount {
   const start=new V(...body.posture.origin);
@@ -22,18 +48,7 @@ function mount(body:Body):Mount {
   const heel=(body.heel-start.y)/along.y;
   return {
     reverse:false,upper,lower,
-    arm(wrist,isLeft){
-      const home=isLeft?left:right;
-      const shoulder=home.clone();
-      // Lower the arm with the advancing hand. The remaining reach is
-      // supplied by the shoulder girdle in the common two-link solver.
-      const turn=MathUtils.smoothstep(home.y-wrist.y,.23,.65);
-      shoulder.y-=(isLeft?.087:.079)*turn;
-      const delta=wrist.clone().sub(shoulder);
-      shoulder.addScaledVector(delta.normalize(),Math.max(0,shoulder.distanceTo(wrist)-upper-lower-.022));
-      const pole=isLeft?new V(1.6,-.74,-1.1):new V(-1.48,-1.15,-1.22);
-      return {shoulder,pole};
-    },
+    arm:around,
     thumb(station,side){
       const s=station-.02;
       const u=MathUtils.clamp(s/.95,0,1);
@@ -51,11 +66,79 @@ function mount(body:Body):Mount {
   };
 }
 
+// The passing pad and the line use the fixed transverse axes of this
+// string. The bow can be rolling across an entirely different string.
+export function shift(base:V,body:Body,lane:number,along:number,up:number){
+  const angle=body.cards.grip[6+lane]!,x=Math.cos(angle),y=Math.sin(angle);
+  return base.add(new V(-x*along+y*up,0,y*along+x*up));
+}
+const point=([x,y,z]:XYZ)=>new V(x,z,-y);
+export function site(body:Body,lane:number,station:number){
+  return point(body.bridge[lane]!).lerp(point(body.nut[lane]!),station/body.wires[lane]!.length);
+}
+
+function bowFinger(body:Body,f:Frame){
+  const notes=body.notes;
+  if(!notes?.length)return 0;
+  const i=findAt(notes,f.time,n=>n[0]);
+  let weight=0;
+  for(let k=Math.max(0,i-1);k<=Math.min(i+1,notes.length-1);k++){
+    const [a,b,,mark]=notes[k]!;
+    if(mark==="*")weight=Math.max(weight,MathUtils.smoothstep(f.time,a-.14,a)*
+      (1-MathUtils.smoothstep(f.time,b,b+.15)));
+  }
+  return weight;
+}
+
+function passing(body:Body,f:Frame):FreeDigits|undefined{
+  const away=bowFinger(body,f);
+  const near=body.free?.filter(([at])=>f.time>at-.102&&f.time<at+.118);
+  if(!away&&!near?.length)return;
+  const {pose:p,meter:m}=f;
+  const used=(i:number)=>!!(p[8+10*i]!&p[7]!)&&p[8+10*i+5]!>.08;
+  const radius=1.7*body.cards.finger[17]!;
+  const free:FreeDigits={mask:0,targets:new Map(),away};
+  for(const [at,lane,want,mark,goal] of near??[]){
+    free.mask|=1<<lane;
+    // A stop in the preceding group can still be on its way up.
+    const i=[0,1,2,3].filter(d=>!used(d)&&!free.targets.has(d))
+      .sort((a,b)=>Math.abs(a-want)-Math.abs(b-want))[0];
+    if(i===undefined)continue;
+    const j=132+6*lane;
+    const t=f.time-at,active=p[j]!==0||p[j+1]!==0;
+    const weight=MathUtils.smoothstep(t,-.102,0)*(1-MathUtils.smoothstep(t,.037,.118));
+    const resting=mark==="!"?0:t<0?-.009:.009;
+    const x=active?p[j]!:resting;
+    const up=active?p[j+1]!-radius:.0015+.009*(1-weight);
+    const tip=shift(site(body,lane,active?m[16*lane+12]!:goal),body,lane,x,up);
+    const force=Math.hypot(p[j+4]!,p[j+5]!);
+    const depth=force?Math.max(0,radius-Math.hypot(p[j]!-p[j+2]!,p[j+1]!-p[j+3]!)):0;
+    free.targets.set(i,{tip,weight,force,depth});
+  }
+  return free;
+}
+
+/** Follow a group of impacts, retaining the same centre for every
+ * finger in a chord. Ease back out to the bow hand between groups. */
+export function focusPass(body:Body,f:Frame,rest:V){
+  const finger=bowFinger(body,f);
+  if(finger)return rest.clone().lerp(site(body,0,f.meter[12]!),finger);
+  const group=body.free?.filter(([t])=>Math.abs(t-f.time)<.315);
+  if(!group?.length)return rest;
+  const gap=(p:Pass)=>Math.abs(p[0]-f.time);
+  const first=group.reduce((a,b)=>gap(a)<gap(b)?a:b);
+  const chord=group.filter(p=>Math.abs(p[0]-first[0])<.010);
+  const centre=chord.reduce((sum,[,i,,,s])=>sum.add(site(body,i,s)),new V()).multiplyScalar(1/chord.length);
+  return centre.lerp(rest,MathUtils.smoothstep(gap(first),.112,.315));
+}
+
 export function joints(body:Body){
   const target=mount(body);
-  const recover=liveHands(body);
+  // The long bow can play up to 135 mm from the bridge. When a high
+  // stop leaves less room, the hand can still release the bow index.
+  const recover=liveHands({...body,pluck:{finger:body.cards.finger,at:body.cards.pluck,from:.135,mount:target}});
   return (f:Frame)=>{
-    const g=recover(f.hand);
+    const g=recover(f.hand,passing(body,f));
     g.left.slice(0,4).forEach((d,i)=>{
       const j=116+4*i;
       d.pulls=[f.pose[j]!,f.pose[j+1]!,f.pose[j+2]!,f.pose[j+3]!];
@@ -77,12 +160,12 @@ export function player(stage:Group,body:Body){
     const shoe=new Group();
     shoes.add(shoe);
     oxford(shoe,{bronze},-s);
-    const hip=centre.clone().add(new V(.075*s,-.3*height,0));
-    const ankle=hip.clone().add(new V(.108*s,0,s===1?.055:-.098));
+    const hip=centre.clone().addScaledVector(left.clone().sub(right).normalize(),.075*s).addScaledVector(up,-.3*height);
+    const ankle=hip.clone().add(new V(.113*s,0,s===1?-.061:-.101));
     ankle.y=body.pin[1]+.072;
     const axis=ankle.clone().sub(hip),dist=axis.length();
     const a=.232*height,b=.247*height,d=(dist*dist+a*a-b*b)/(2*dist);
-    const bend=new V(.7*s,0,1);
+    const bend=new V(1.5*s,0,s===1?-.8:-.3);
     axis.normalize();
     bend.addScaledVector(axis,-bend.dot(axis)).normalize();
     const thigh=axis.multiplyScalar(d).addScaledVector(bend,Math.sqrt(Math.max(0,a*a-d*d)));

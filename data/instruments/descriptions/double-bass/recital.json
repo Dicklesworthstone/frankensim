@@ -11,7 +11,7 @@
   "travel": [38, 0.021, 0.085],
   "tailpiece": {"length_m": 0.31, "volume_m3": 0.000185, "density_kg_m3": 1210},
   "bow": {
-    "mass_kg": 0.134, "balance_m": 0.184, "moment_limit_nm": 0.89,
+    "mass_kg": 0.134, "balance_m": 0.184, "moment_limit_nm": 1.42,
     "normal_limit_n": 12, "tension_n": 95, "hair_q": 20, "modes": 96
   },
   "pluck_m": 0.184,
@@ -19,7 +19,7 @@
   "sources": {
     "set": "D’Addario Kaplan Solo KS610, 3/4. F#1 B1 E2 A2. Tensions as reported by D’Addario in post 22 at https://www.talkbass.com/threads/daddario-kaplan-solo-set-review.1197739/page-2. The bottom string is lowered to E1 for this interpretation.",
     "wire": "Spirocore gauge scaled at constant effective density and the logarithmic centre of each published pack’s EI bounds stand in for unpublished Kaplan construction. Both the tension loss surrogate and twist Q are from the wound monochord in Bavu, Smith and Wolfe (2005), https://www.phys.unsw.edu.au/jw/reprints/Bavuetal.pdf. Neither is a Kaplan measurement. Additional stopped-end loss is two tension loss factors as on the live cello.",
-    "hand": "Player choices. Overhand French grip. The articulated plucker has the existing player's three links, pose angles and muscle tone. The board is extended for the upper register. Travel gives maximum semitones, nearest band centre and reserved length to the pad in metres.",
+    "hand": "Player choices. Overhand French grip. The effort ceiling corresponds to 28 N and 10 N on index and middle fingers at 45 and 16 mm from the thumb. That is a budget for the command. The tendons determine the applied forces. The articulated plucker has the existing player's three links, pose angles and muscle tone. The board is extended for the upper register. Travel gives maximum semitones, nearest band centre and reserved length to the pad in metres.",
     "bow": "Pitteroff and Woodhouse 1998 bass hair dimensions, mass and count. Preload, normal and torque limits, balance, mass and hair Q are construction and player choices. The bundle is divided between two quadrature stations.",
     "tailpiece": "Authored ebony pivot on a fixed cord. Afterlength approximately 1/6 of the scale. Volume represents the tapered and hollowed part.",
     "fastening": "Uniform 19/s joint loss transferred from the cello study in cello_shell.py. No estimate fitted to this performance."

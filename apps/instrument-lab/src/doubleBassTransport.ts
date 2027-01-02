@@ -44,6 +44,10 @@ export class Transport {
     const name=this.take.files[this.seat]?.[i];
     return name?this.audio.get(name):undefined;
   }
+  async nearby(i:number){
+    const name=this.take.files[this.seat]?.[i];
+    if(name)return this.audio.load(name);
+  }
   async prepare(t:Take,seat:string,time:number){
     const i=pageAt(t,time),url=t.files[seat]?.[i];
     if(!url)throw Error("That seat is unavailable");

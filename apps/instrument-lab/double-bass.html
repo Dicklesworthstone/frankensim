@@ -45,7 +45,11 @@
           <button data-view="player">Player</button>
           <button data-view="contact">Contact</button>
           <button data-view="bridge">Bridge</button>
+          <button data-view="modes">Modes</button>
+          <button data-view="power">Power</button>
           <button data-view="cut">Cutaway</button>
+          <button data-view="air">Pressure</button>
+          <button data-view="spectrum">Spectrum</button>
         </nav>
         <label class="seat"><svg><use href="#icon-ear"/></svg><select id="seat" aria-label="Listen from"></select></label>
       </div>
@@ -53,6 +57,8 @@
         <div id="canvas">
           <canvas id="stage" aria-label="Orbit the three-dimensional double bass" tabindex="0"></canvas>
           <div class="fade"></div>
+          <canvas id="overlay" aria-hidden="true"></canvas>
+          <canvas id="diagram" hidden aria-label="Measurements in the selected view"></canvas>
           <div id="sequence" class="caption"><span id="mode">I · Emptiness</span><strong id="phrase">The first call</strong></div>
           <div class="tools">
             <button id="wide" aria-label="Wide view" title="Wide view" aria-pressed="false"><svg><use href="#icon-expand"/></svg></button>
@@ -61,6 +67,9 @@
             <button id="home" aria-label="Reset camera" title="Reset camera"><svg><use href="#icon-home"/></svg></button>
           </div>
           <div id="notice" role="status">Carving the bass…</div>
+          <div class="field-tools switch" id="field-tools" hidden></div>
+          <div id="legend" hidden><span></span><i></i><span></span></div>
+          <div id="waiting" role="status" hidden>Reading measurements…</div>
           <div id="tissues" class="switch" role="group" aria-label="Anatomy" hidden></div>
           <div id="lenses" class="switch" role="group" aria-label="Camera">
             <button data-lens="full">Full</button><button data-lens="body" aria-pressed="true">Body</button>
@@ -69,7 +78,7 @@
         </div>
       </article>
       <aside id="analysis">
-        <div class="overline"><span>Live measurements</span><span class="tag">96 kHz</span></div>
+        <div class="overline"><span id="observation">Live measurements</span><span class="tag" id="probe-rate">96 kHz</span></div>
         <div class="metric"><h3 id="gauge">Bow force</h3><output id="value">0.00 N</output></div>
         <canvas id="history" class="plot" aria-label="Normal force over the preceding second"></canvas>
         <div class="measure"><span id="unit">1 second</span><span id="touch">Bow lifted</span></div>
@@ -81,7 +90,7 @@
         <div class="secondary">
           <div class="metric"><h3 id="small">String contact</h3><output id="readout">A₂</output></div>
           <canvas id="strip" class="plot" aria-label="Bow hair contact at the bridge and fingerboard edges"></canvas>
-          <div class="measure"><span class="key"><i></i>Stick <i></i>Slip <i></i>Lift</span><span id="sample">24 ms</span></div>
+          <div class="measure"><span class="key" id="strip-key"><i></i>Stick <i></i>Slip <i></i>Lift</span><span id="sample">24 ms</span></div>
         </div>
         <div class="inspect" id="inspect">
           <button id="minus" aria-label="Previous contact sample">−1</button>
@@ -114,12 +123,19 @@
       <span>Drag to orbit <i>·</i> Scroll to zoom <i>·</i> Right-drag to pan</span>
       <span id="info" role="status"></span>
     </div>
+    <section id="tour">
+      <h2>At the string</h2>
+      <div id="landmarks"></div>
+    </section>
     <section id="about">
       <details><summary>Inside the performance</summary>
         <div class="reading">
           <p>This is a working interpretation of <a href="https://www.youtube.com/watch?v=u17C1gPB7z0">Andrés Martín’s performance</a>. A transcription by ear specifies gestures, notes and pauses. All the sound here comes from the simulation.</p>
           <p>Follow the opening across two strings. An open A can keep ringing under the answer on the E below it. Pause and step through the pale and amber bands to see where the hair lets go.</p>
           <p>Each draw loads two strips of hair on a moving string. The four notches of the bridge pass the forces into a wooden shell and its enclosed air. The seated listeners receive pressure from the moving surface, the sound holes and reflections in a model hall.</p>
+          <p>In the last movement a finger can pluck a string while the bow keeps another singing. Under <b>Contact</b>, choose Pad force. The trace in the three finger studies follows individual steps of the contact solver. The hands are drawn at 200 poses per second. The stance and face are illustrations.</p>
+          <p><b>14K gold</b> asks what the same gestures would sound like if the body, bridge, fittings and strings were made from a gold alloy. The pressure scale stays fixed. Long, quiet overtones come from a fresh calculation of the structure and the air.</p>
+          <p><b>Pressure</b> shows direct sound travelling away from the body. <b>Spectrum</b> includes the hall. Read more about the <a href="https://github.com/Dicklesworthstone/frankensim/blob/main/data/instruments/phrases/martin-sonata.md">geometry, performance and measurements</a>.</p>
         </div>
       </details>
     </section>

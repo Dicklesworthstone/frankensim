@@ -10,7 +10,9 @@ const vector=(a:number[])=>new V(a[0],a[1],a[2]);
 export type Mount={
   reverse:boolean;
   upper:number; lower:number;
-  arm:(wrist:V,left:boolean)=>{shoulder:V;pole:V};
+  /** With fromWrist, pole gives the forearm direction from the wrist.
+   * The shoulder girdle follows the resulting elbow. */
+  arm:(wrist:V,left:boolean)=>{shoulder:V;pole:V;fromWrist?:boolean};
   thumb:(station:number,side:number)=>{pad:V;face:V;rest:V};
 };
 const unit=(a:V,b:V)=>b.clone().sub(a).normalize();
@@ -104,6 +106,11 @@ function arm(wrist:V,left:boolean,back:V,across:V,mount?:Mount){
   // The seated and raised players use the same guide-arm dimensions.
   const upper=mount?.upper??.302, lower=mount?.lower??.255, side=left ? 1 : -1;
   const seat=mount?.arm(wrist,left);
+  if(seat?.fromWrist){
+    const elbow=wrist.clone().add(seat.pole.clone().setLength(lower));
+    const shoulder=seat.shoulder.clone().sub(elbow).setLength(upper).add(elbow);
+    return {wrist,elbow,shoulder};
+  }
   const lean=left ? 0 : smooth((-wrist.x-.255)/.26);
   const shoulder=seat?.shoulder??new V(SHOULDERS.x*side-.062*lean,SHOULDERS.y-.036*lean,SHOULDERS.z+.066*lean);
   const direction=unit(shoulder,wrist);

@@ -73,6 +73,16 @@ try{
   assert.match(await p.locator("#info").textContent(),/0\.46001/);
   await tap("#next-change");
   await p.waitForFunction(()=>!document.querySelector("#info").textContent.includes("0.46001"));
+  await p.getByRole("button",{name:/Two hands/}).click();
+  await p.waitForFunction(()=>document.querySelector("#info").textContent.includes("462.385")&&
+    document.querySelector("#gauge").textContent==="Pad force"&&
+    document.querySelector("#probe-rate").textContent==="96 kHz");
+  assert.notEqual(parseFloat(await p.locator("#value").innerText()),0);
+  await tap("#next-change");
+  await p.waitForFunction(()=>document.querySelector("#info").textContent.includes("462.39"));
+  await p.waitForFunction(()=>parseFloat(document.querySelector("#value").innerText)===0);
+  await tap("#minus");
+  await p.waitForFunction(()=>parseFloat(document.querySelector("#value").innerText)!==0);
   await choose("phrases","28");
   await tap("#loop");assert.equal(await p.locator("#loop").getAttribute("aria-pressed"),"true");
   // Hold the final pose while other seeks complete. The final sound

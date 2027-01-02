@@ -199,3 +199,62 @@ summary::marker{color:var(--accent);font-size:14px}
   nav button{height:46px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+#overlay,#diagram{position:absolute;inset:0;width:100%;height:100%}
+#overlay{pointer-events:none}
+#diagram{touch-action:pan-y;cursor:crosshair;background:#0b1418}
+#canvas:has(#diagram:not([hidden])) .tools button:not(#wide){display:none}
+.studio:is([data-panel=modes],[data-panel=air],[data-panel=bridge],[data-panel=cut],[data-panel=power]) .viewport{
+  background:radial-gradient(ellipse at 53% 48%,#23404a,#0a151e 72%,#081116)}
+#canvas:has(.field-tools:not([hidden])) .caption{display:none}
+#canvas:has(#diagram:not([hidden])) .caption{display:none}
+[data-panel=power] #diagram{cursor:default}
+@media(min-width:861px) and (max-width:1050px){
+  .measure{font-size:10px}
+  .inspect button{padding:0 4px}
+}
+@media(max-width:350px){
+  #analysis .measure{font-size:10px}
+}
+.field-tools{position:absolute;left:16px;top:17px;max-width:calc(100% - 86px);box-shadow:0 3px 18px #0003;backdrop-filter:blur(14px);flex-wrap:wrap}
+.field-tools select,.field-tools button{min-height:30px;font-size:12px}
+.field-tools button{padding:0 10px}
+#legend,#waiting{position:absolute;left:50%;transform:translateX(-50%);background:#060e15de;backdrop-filter:blur(8px);
+  font:11px var(--mono);display:flex;align-items:center;border-radius:5px;padding:7px 11px;gap:10px;white-space:nowrap;pointer-events:none}
+#legend{bottom:66px}
+#legend i{opacity:1;width:clamp(72px,11vw,140px);height:5px;border-radius:3px;background:linear-gradient(90deg,#b0fcff,#17bfff,#2043bb,#091529,#bb3426,#ff8932,#ffef9e)}
+#legend[data-scale=strain] i{background:linear-gradient(90deg,#48e4e2,#12243f,#ff833b)}
+#legend[data-scale=rms] i{background:linear-gradient(90deg,#173988,#1486a6,#20debe,#ffdb6e)}
+#waiting{bottom:24%;color:#ddd}
+#tour{margin:24px 0 28px;border-top:1px solid var(--line);padding-top:20px}
+#tour h2{font-size:23px;letter-spacing:-.03em}
+#landmarks{display:grid;grid-template-columns:repeat(3,1fr);gap:13px;margin-top:16px}
+#landmarks button{text-align:left;white-space:normal;align-items:flex-start;flex-direction:column;background:#161f1c;gap:7px;padding:16px 18px;color:#becbc5;line-height:1.5;border:1px solid var(--line);min-width:0}
+#landmarks button:hover{background:#1e2b26;border-color:#77948b}
+#landmarks button span{font:11px var(--mono);color:var(--mint)}
+#landmarks button strong{font:20px var(--serif);color:var(--paper);letter-spacing:-.035em}
+#landmarks button p{flex:1}
+.wide #tour{display:none}
+@media(max-width:1150px){
+  nav button{padding:0 12px;font-size:13px}
+  #landmarks{grid-template-columns:repeat(2,1fr)}
+  #landmarks button{padding:14px}
+}
+@media(max-width:980px){
+  nav button{padding:0 8px}
+}
+@media(max-width:860px){
+  nav{mask-image:linear-gradient(90deg,#000 92%,transparent);padding-right:8px}
+}
+@media(max-width:625px){
+  #landmarks{gap:8px}
+  #landmarks button{font-size:12px;padding:12px}
+  #landmarks button strong{font-size:17px}
+  #legend{bottom:54px;font-size:10px;gap:5px;padding:6px}
+  .field-tools{top:11px;left:9px;max-width:calc(100% - 58px)}
+  .field-tools button,.field-tools select{font-size:11px;min-height:28px}
+  .field-tools button{padding:0 7px}
+  #lenses{max-width:98%}
+  #lenses:empty{display:none}
+}
+#lenses:empty{display:none}

@@ -16,7 +16,7 @@ import cello_player
 import double_bass as bass
 import double_bass_frame as frame
 import double_bass_hall as hall
-from double_bass_player import commands, END, ORIGIN, plan, RATE, write
+from double_bass_player import commands, END, free_hand, ORIGIN, plan, RATE, write
 from elastic_alloy import yellow_gold
 from modal_response import ReceiverPlan, RingingTransfer
 
@@ -105,7 +105,9 @@ def describe(metal, modes, take=None):
                 modes=len(modes), posture=posture, hall=hall.stage(), cards=cards, phrases=phrases,
                 notes=[[round(c.time-ORIGIN, 4), round(c.end-ORIGIN, 4), c.phrase, c.mark, c.stops]
                        for c in notes],
-                plucks=[[round(p.time-ORIGIN, 4), bass.OPEN.index(p.pitches[0])] for p in extras])
+                plucks=[[round(p.time-ORIGIN, 4), bass.OPEN.index(p.pitches[0])] for p in extras if p.mark=="*"],
+                free=[[round(when-ORIGIN, 5), lane, finger, p.mark, station]
+                      for p in extras for when,lane,finger,station in free_hand(p,notes)])
 
 
 def posture_spacing():
@@ -166,13 +168,15 @@ def publish(folder, take, body, metal, transfers, seats):
     spec = describe(metal, body, take)
     if not seats or seats[0] != "pair" or len(seats)!=len(set(seats)):
         raise ValueError("The first seat must be the stereo pair")
-    folder.mkdir()
+    # Acoustic and visual probes can finish in either order.
+    folder.mkdir(exist_ok=True)
     spec["seats"] = seats
     trace(take, folder)
     for seat in seats:
         pressure = observe(take, transfers, seat)
         if seat == "pair":
-            wavfile.write(folder/"pair.wav", RATE, pressure.T)
+            with (folder/"pair.wav").open("xb") as f:
+                wavfile.write(f, RATE, pressure.T)
             spec["peaks"] = np.max(np.abs(pressure[0].reshape(SECONDS*10, -1)), axis=1).round(6).tolist()
         for n, block in enumerate(range(0, len(pressure[0]), PAGE*RATE)):
             flac(folder/f"{seat}{n}.flac", pressure[:, block:block+PAGE*RATE])

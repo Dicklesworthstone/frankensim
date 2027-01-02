@@ -12,6 +12,7 @@ import numpy as np
 import double_bass as bass
 import double_bass_player as hand
 import double_bass_recital as recital
+from double_bass_fields import touches
 from elastic_alloy import yellow_gold
 
 
@@ -28,15 +29,31 @@ class Recital(unittest.TestCase):
             self.assertEqual(c.string[-1]-c.string[0], len(c.stops)-1)
             self.assertIn(c.hand, hand.homes(c.stops))
         for p in taps:
-            course = bass.OPEN.index(p.pitches[0])
-            for n in notes:
-                if n.start <= p.time < n.end:
-                    self.assertNotIn(course, n.string)
+            passes = list(hand.free_hand(p,notes))
+            self.assertEqual(len(set(d for _,_,d,_ in passes)), len(p.pitches))
+            for when,course,d,station in passes:
+                self.assertIn(d, range(4))
+                self.assertTrue(0 < station < bass.SCALE)
+                for n in notes:
+                    if n.start <= when < n.end:
+                        self.assertNotIn(course, n.string)
         self.assertTrue(taps)
         self.assertTrue(any(c.mark == "t" for c in notes))
         rows = hand.commands(notes,taps)
         self.assertEqual(rows[-1], (48000*590,"end"))
-        self.assertEqual(sum(s[1] == "brush" for s in rows), len(taps))
+        for op,mark in (("brush","*"),("strike","!")):
+            passes = [(round((when-hand.ORIGIN)*hand.RATE),i)
+                      for p in taps if p.mark == mark for when,i,_,_ in hand.free_hand(p,notes)]
+            self.assertGreater(len(passes), 0)
+            self.assertEqual([(s[0],s[2]) for s in rows if s[1] == op], passes)
+
+    def test_force_component_crossing_zero_is_not_a_release(self):
+        force = np.zeros((7,80))
+        force[1:4,6] = [1.,0.,-1.]
+        force[2,7] = 2.
+        force[3:5,55] = -1.
+        self.assertEqual(touches(force,432,1), [[433,436],[],[],[435,437]])
+        self.assertEqual(touches(force,0,96), [[96,384],[],[],[288,480]])
 
     def test_g1_retensioned_line_and_changed_bending(self):
         wood, r = bass.instrument()

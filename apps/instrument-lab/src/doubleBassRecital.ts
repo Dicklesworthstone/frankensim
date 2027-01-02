@@ -2,6 +2,7 @@ import type { Assembly } from "./celloLiveStage";
 import type { Gesture } from "./celloPlayer";
 
 export type XYZ=[number, number, number];
+export type Pass=[onset:number,lane:number,digit:number,gesture:"!"|"*",station:number];
 export type Note=[start:number, end:number, phrase:number, mark:string, stops:[lane:number, fret:number][]];
 export type Body=Pick<Assembly,"posture"|"nut"|"bridge"|"radii"|"hair"|"spacing"|"slope"|"board"|"hall"|"tuning"> & {
   wires:{length:number;tension:number;density:number;rigidity:number}[];
@@ -9,11 +10,19 @@ export type Body=Pick<Assembly,"posture"|"nut"|"bridge"|"radii"|"hair"|"spacing"
   after:number; tailpiece:number; heel:number; radius:number; ribbon:number;
   head:XYZ[]; pin:[number,number]; blocks:XYZ[]; corners:[number,number][][];
   cards:{pluck:number;finger:number[];travel:XYZ;effusivity:number;grip:number[]};
+  free?:Pass[];
+  notes?:Note[];
+};
+export type Observations={
+  plates:[number,number]; hz:number[]; nodes:number; modes:number;
+  airRate:number; plateRate:number; flexRate:number; c:number; angles:number[];
+  tiles:[number,number][]; contacts:number[][]; origin:XYZ;
 };
 export type Take=Body & {
   gold:boolean; seconds:number; rate:number; scalePa:number; page:number;
   modes:number; peaks:number[]; phrases:[number,string,number][]; notes:Note[];
   plucks:[number,number][]; seats:string[]; files:Record<string,string[]>;
+  fields?:Observations;
 };
 declare const __DB_RECITAL__:{takes:Record<string,string>; shell:string};
 export const catalogue=__DB_RECITAL__;
