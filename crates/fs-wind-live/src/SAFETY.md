@@ -12,11 +12,16 @@ function. The rest of the crate denies unsafe code.
   `oboe_posture`, `oboe_recovery`, `oboe_begin`, `oboe_span`, `oboe_stereo`, `duduk_open`,
   `duduk_bridle`, `duduk_rest`, `duduk_span` and `duduk_play`.
 - The optional `valve-player` module replaces the fine-grid entry points
-  with `valve_init`, `valve_gesture`, `valve_rest` and `valve_span`.
+  with `valve_init`, `valve_paths`, `valve_listen`, `valve_gesture`,
+  `valve_rest` and `valve_span`.
   Read at most eight header floats after a non-null init. After a
   successful span of n frames read n samples at 0, 330 probes at 128
   and n records of 34 floats at 458. Read the last 25 fields per record
-  only when requested. Each borrow expires on the next export.
+  only when requested. Before the first span, a non-null result
+  from `valve_paths(k)` allows writing 50 × k floats (257 ≤ k ≤ 65536).
+  Once `valve_listen` succeeds, each span also permits reading n left
+  samples at 4810 and n right samples at 4938. Offsets count floats.
+  Each borrow expires on the next export.
 - The optional `folded-player` exports are `folded_init`, `folded_pose`,
   `folded_span` and `folded_rest`. A successful init returns six floats
   (sample rate, maximum frames, cells, substeps, probes and tip fields).
@@ -33,9 +38,9 @@ function. The rest of the crate denies unsafe code.
 ## Aliasing assumptions
 
 Rust holds no reference into the buffers between calls. The host reads them
-through the instance memory. `wind_sources` returns the one buffer that the host
-writes: 384 rows of outgoing flows as `f32`. The host must finish writing before
-it calls `wind_field`.
+through the instance memory. `wind_sources` allows writing 384 rows of
+outgoing flows as `f32` before `wind_field`. A room path buffer is
+writable only between its allocation and the next export.
 
 ## Alignment assumptions
 
@@ -78,5 +83,5 @@ exercises the fine-grid module and compares its output with the audio graph.
 ## Proof obligations discharged by callers
 
 The host reads within the lengths that the geometry header and the channel
-layout give, and writes only to the `wind_sources` array. A host that writes
+layout give, and writes only to explicitly writable arrays. A host that writes
 elsewhere can corrupt this instance, but nothing outside its own memory.

@@ -4,6 +4,8 @@
 #![cfg_attr(target_arch = "wasm32", allow(unsafe_code))]
 use super::*;
 use std::cell::RefCell;
+#[path = "receiver/field.rs"]
+mod field;
 
 const DIGITS: usize = 9;
 const PROBES: usize = 330;
@@ -11,12 +13,16 @@ const TIP: usize = 9;
 const OUTLETS: usize = HOLES + 1;
 const STRIDE: usize = TIP + OUTLETS;
 const EXTRA: usize = BLOCK + PROBES;
+const EARS: usize = EXTRA + BLOCK * STRIDE;
 
 struct Player {
     voice: Voice,
     fingers: keybank::KeyBank<DIGITS>,
     lungs: respiratory::Boundary,
     packet: Vec<f32>,
+    room: Option<field::Field<OUTLETS>>,
+    impulses: Vec<f32>,
+    started: bool,
 }
 
 impl Player {
@@ -29,7 +35,7 @@ impl Player {
         }
         // Front row, centre of the recital pair in inlet coordinates.
         voice.receiver.active = Receiver::array(&voice.geometry, [1.38, -0.11, 0.])?;
-        let mut packet = vec![0.; EXTRA + BLOCK * STRIDE];
+        let mut packet = vec![0.; EARS + 2 * BLOCK];
         packet[..8].copy_from_slice(&[
             SAMPLE_RATE as f32,
             BLOCK as f32,
@@ -45,6 +51,9 @@ impl Player {
             fingers,
             lungs,
             packet,
+            room: None,
+            impulses: Vec::new(),
+            started: false,
         })
     }
 
@@ -52,6 +61,7 @@ impl Player {
         if !(1..=BLOCK).contains(&frames) {
             return None;
         }
+        self.started = true;
         let v = &mut self.voice;
         for i in 0..frames {
             self.fingers.advance(v);
@@ -84,6 +94,19 @@ impl Player {
                 return None;
             }
             self.packet[i] = pa;
+            if let Some(room) = &mut self.room {
+                // Independent of the display switch. Use the sampling
+                // filter on each source before adding the image paths.
+                let mut q = [0.; OUTLETS];
+                v.sources(&mut q);
+                let [l, r] = room.receive(&q);
+                if !l.is_finite() || !r.is_finite() {
+                    v.failed = true;
+                    return None;
+                }
+                self.packet[EARS + i] = l;
+                self.packet[EARS + BLOCK + i] = r;
+            }
             self.packet[at..at + TIP].copy_from_slice(&tip);
             if i + 1 == frames {
                 // Share the recital's 330-channel layout. The interactive
@@ -123,6 +146,41 @@ pub extern "C" fn init(foil: bool) -> *const f32 {
         *slot = Player::new(foil);
         slot.as_ref()
             .map_or(std::ptr::null(), |p| p.packet.as_ptr())
+    })
+}
+
+/// Reserve one impulse per outlet per ear. The host writes all left
+/// paths, then all right paths, before calling valve_listen.
+#[cfg_attr(target_arch = "wasm32", unsafe(export_name = "valve_paths"))]
+pub extern "C" fn paths(frames: usize) -> *mut f32 {
+    PLAYER
+        .with_borrow_mut(|slot| {
+            let p = slot.as_mut()?;
+            if !(257..=65536).contains(&frames) || p.started || p.room.is_some() {
+                return None;
+            }
+            p.impulses = vec![0.; 2 * OUTLETS * frames];
+            Some(p.impulses.as_mut_ptr())
+        })
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Install a one-way observer before the first frame. The direct
+/// microphone remains available in the first block of the packet.
+#[cfg_attr(target_arch = "wasm32", unsafe(export_name = "valve_listen"))]
+pub extern "C" fn listen() -> bool {
+    PLAYER.with_borrow_mut(|slot| {
+        let Some(p) = slot.as_mut() else { return false };
+        if p.started || p.room.is_some() {
+            return false;
+        }
+        let Some(room) = field::Field::new(&p.impulses) else {
+            return false;
+        };
+        p.voice.observe_outlets();
+        p.impulses = Vec::new();
+        p.room = Some(room);
+        true
     })
 }
 
@@ -196,6 +254,52 @@ pub extern "C" fn rest(frames: u32) -> bool {
         p.lungs.inhale(frames);
         true
     })
+}
+
+#[test]
+fn stereo_observer_follows_the_bell_without_changing_the_microphone() {
+    let play = |stereo| {
+        assert!(!init(false).is_null());
+        if stereo {
+            assert!(!listen());
+            assert!(paths(256).is_null());
+            assert!(!paths(301).is_null());
+            PLAYER.with_borrow_mut(|slot| {
+                let h = &mut slot.as_mut().unwrap().impulses;
+                h[HOLES * 301 + 256] = 0.5;
+                h[(OUTLETS + HOLES) * 301 + 300] = 0.25;
+            });
+            assert!(listen());
+        }
+        assert!(command(0, 1570., 0.00061, 0.04, 0., 0, 0.5, HOLES, 1.));
+        let mut mic = Vec::new();
+        let mut flux = vec![0.; 301];
+        for i in 0..4096 {
+            assert!(!span(1, i % 2 == 0).is_null());
+            PLAYER.with_borrow(|slot| {
+                let p = slot.as_ref().unwrap();
+                mic.push(p.packet[0]);
+                if stereo {
+                    let mut sources = [0.; OUTLETS];
+                    p.voice.sources(&mut sources);
+                    flux.push(f64::from(sources[HOLES] as f32));
+                    for (j, lag, gain) in [(EARS, 256, 0.5), (EARS + BLOCK, 300, 0.25)] {
+                        let k = i + 301 - lag;
+                        let pa = gain * (flux[k] - flux[k - 1]) * 48_000. * 1.204
+                            / (4. * std::f64::consts::PI);
+                        assert!((f64::from(p.packet[j]) - pa).abs() < 1e-6);
+                    }
+                }
+            });
+        }
+        assert!(paths(301).is_null());
+        assert!(!listen());
+        if stereo {
+            assert!(flux.iter().any(|q| q.abs() > 1e-5));
+        }
+        mic
+    };
+    assert_eq!(play(true), play(false));
 }
 
 #[test]

@@ -40,7 +40,7 @@ impl Spectrum {
     }
 }
 
-fn paths(plan: &Radix2Plan, space: &str, seat: &str) -> io::Result<Vec<[Spectrum; 2]>> {
+fn paths(space: &str, seat: &str) -> io::Result<Vec<[Spectrum; 2]>> {
     let mut room = RoomSpec::small_club();
     // Estimated pressure-reflection coefficients. The two smaller
     // spaces hold the same listeners but change wall absorption.
@@ -59,12 +59,13 @@ fn paths(plan: &Radix2Plan, space: &str, seat: &str) -> io::Result<Vec<[Spectrum
     room.scatter_sigma = 0.;
     let [across, forward, above] = match seat {
         "front" | "direct" => [0., 1.38, 1.48],
+        "stalls" => [0., 2.30, 1.48],
         "keys" => [0.54, 0.37, 1.36],
         "bell" => [-0.21, 0.73, 1.29],
         "house" => [-1.2, 5.8, 1.16],
         _ => {
             return Err(io::Error::other(
-                "expected front, direct, keys, bell or house",
+                "expected front, direct, stalls, keys, bell or house",
             ));
         }
     };
@@ -105,20 +106,47 @@ fn paths(plan: &Radix2Plan, space: &str, seat: &str) -> io::Result<Vec<[Spectrum
                     *v += s;
                 }
             }
-            path.transform(plan, false);
         }
         paths.push(pair);
     }
     Ok(paths)
 }
 
+// Transfer the very same paths to the streaming receiver. The live
+// player supplies the 24 chimneys and bell, without a mouth source.
+fn export_paths(space: &str, seat: &str, file: &str) -> io::Result<()> {
+    let paths = paths(space, seat)?;
+    let outlets = &paths[..PORTS - 1];
+    let mut frames = 0;
+    for path in outlets.iter().flatten() {
+        if path.re[..256].iter().any(|&h| h != 0.) {
+            return Err(io::Error::other("choose a more distant seat"));
+        }
+        let last = path.re.iter().rposition(|&h| h != 0.).unwrap_or_default();
+        frames = frames.max(last + 1);
+    }
+    let mut output = BufWriter::new(File::create_new(file)?);
+    for ear in 0..2 {
+        for pair in outlets {
+            for &h in &pair[ear].re[..frames] {
+                output.write_all(&(h as f32).to_le_bytes())?;
+            }
+        }
+    }
+    eprintln!("{} sources, two ears, {frames} frames each", outlets.len());
+    output.flush()
+}
+
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let [_, space, seat, flux, stereo] = args.as_slice() else {
         return Err(io::Error::other(
-            "valve_room SPACE SEAT flux.f32 stereo.f32",
+            "valve_room SPACE SEAT flux.f32 stereo.f32 | SPACE SEAT --paths impulses.f32",
         ));
     };
+    if flux == "--paths" {
+        return export_paths(space, seat, stereo);
+    }
     let mut input = File::open(flux)?;
     let bytes = usize::try_from(input.metadata()?.len()).map_err(io::Error::other)?;
     if bytes == 0 || !bytes.is_multiple_of(4 * PORTS) {
@@ -127,7 +155,10 @@ fn main() -> io::Result<()> {
         ));
     }
     let plan = Radix2Plan::new(N);
-    let paths = paths(&plan, space, seat)?;
+    let mut paths = paths(space, seat)?;
+    for path in paths.iter_mut().flatten() {
+        path.transform(&plan, false);
+    }
     let mut output = BufWriter::new(File::create_new(stereo)?);
     let mut last = [0.; PORTS];
     let mut tails = vec![[0.; 2]; HALF];

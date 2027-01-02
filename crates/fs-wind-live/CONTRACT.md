@@ -775,13 +775,25 @@ respiratory boundary, reed and duct for 1 to 128 frames per call at
 48 kHz. It returns a direct microphone in Pa, the last mechanical and
 column state and a tip trace, with optional flow at the 25 outlets.
 See `src/SAFETY.md` for the packet layout. The audio column has rigid
-walls and an open-air listener. The thorax draws during rests, including
+walls and a direct listener. The thorax draws during rests, including
 time asleep reported once via `valve_rest` after pressure falls to zero.
 The `valve-interactive` Wasm build reduces 304 cells and six substeps
 to 152 and three. An explicit `five-substeps` retains 304 cells.
 On the same grid and binary the same gesture times give identical audio
 across probe choices and block subdivisions. There is no claim of
 sample equality between grids or a guaranteed device deadline.
+
+The optional stereo observer in `src/receiver/field.rs` consumes the 25
+individually bandlimited flows, excluding mouth intake. Its two
+pressures (Pa) supplement the direct microphone. Generate the paths with
+`valve_room salon stalls --paths impulses.f32` for a pair 2.30 m in front
+of the player, spaced 170 mm. The little-endian f32 file holds 25 consecutive
+responses at the left ear then 25 at the right, each sampled at 48 kHz.
+The first 256 samples of every response must be zero to allow for the
+partitioned computation. `valve_listen` accepts the paths only before
+the first span. Drain the responses before reporting sleep. The
+single-bell test checks the delayed volume derivative at each ear and
+exact preservation of the direct signal.
 
 ## Folded duct and opposed blades
 
