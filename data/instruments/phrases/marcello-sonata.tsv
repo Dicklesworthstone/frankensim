@@ -1,6 +1,7 @@
 # Transcribed from the supplied Kilman / Preuss performance (img8duUBFpc), at concert pitch. Solo line only.
 # Movement-local bars are rehearsal divisions. Seconds on the recording clock. An event lasts to the next onset.
 # A dash begins a rest. Its dynamic sets the effort of the inward breath. ~ enters under a slur, . is detached, ! is marked. Other notes take an ordinary tongue.
+# Optional /start-end intervals place separate draws within the rest. Prefix an interval with n for the nose.
 # Append @ and a harmonic number after the articulation to ask for an alternate position. Other positions are chosen over the whole line.
 # For a hairpin on one note append /start/crest/end/turn, three dynamics followed by the fraction of the note before the turn.
 movement	bar	phrase	events
@@ -27,7 +28,7 @@ movement	bar	phrase	events
 1	21	I9	74.990:A3/pp/p/pp/.48 76.010:B3/pp/mp/p/.72 77.020:C#4/mp/f/mf/.45 77.940:D4/mf/f/mf/.62 78.920:F4/mp/mf/mf/.43 79.280:E4~
 1	22	I9	79.930:D4/mf/mp/mp/.46 80.260:C4~ 80.670:-mp 81.030:G#3/mp/f/mp/.57 81.330:A3/mp/f/mp/.29 81.990:D4 82.260:C4~
 1	23	I9	82.570:B3~ 82.800:D4~ 82.900:B3~ 83.110:D4~ 83.350:B3~ 84.140:A3/mp/mf/p/.41 84.970:-p
-1	24	I9	85.340:A3/p/mf/pp/.17 87.520:-p
+1	24	I9	85.340:A3/p/mf/pp/.17 87.520:-mp/89.963-90.206/90.510-90.752
 2	1	II1	91.250:E4. 91.630:C4. 91.980:A3. 92.310:E4. 92.640:E3. 92.990:A3. 93.320:A2./mp/mf/p/.22 93.660:A3.
 2	2	II1	94.000:C4. 94.340:B3 94.490:A3 94.650:G#3 94.800:F#3 94.960:E3.@4 95.270:D4. 95.590:C4. 95.910:A3. 96.250:C4.
 2	3	II1	96.580:G3. 96.930:A3 97.080:G3 97.220:F3 97.360:E3 97.510:D3. 97.840:G3. 98.170:E3. 98.520:C3 98.885:-pp
@@ -58,7 +59,7 @@ movement	bar	phrase	events
 2	28	II11	161.210:B3 161.350:C4 161.520:D4 161.680:E4 161.840:C4 161.990:D4 162.160:B3 162.310:D4~ 162.440:B3~ 162.650:A3 163.390:-mp
 2	29	II12	163.870:E4 164.180:F4 164.370:G4 164.510:F4 164.680:E4 164.840:D4 165.000:B3 165.170:C4 165.320:D4 165.480:E4 165.650:F4 165.800:E4 165.960:D4 166.130:C4 166.290:A3
 2	30	II12	166.460:B3 166.620:C4 166.780:D4 166.940:E4 167.100:C4 167.260:D4 167.430:B3 167.610:D4~ 167.750:B3~ 167.960:A3 168.380:C4 168.530:B3 168.710:C4~ 168.770:A3~
-2	31	II12	168.930:G#3 169.190:B3~/mp/mf/p/.42 169.260:G#3~/mp/mf/mp/.39 169.390:B3~/mf/mf/mp/.28 169.470:G#3~ 170.010:A3 170.720:A3/mp/mf/pp/.24 172.090:-p
+2	31	II12	168.930:G#3 169.190:B3~/mp/mf/p/.42 169.260:G#3~/mp/mf/mp/.39 169.390:B3~/mf/mf/mp/.28 169.470:G#3~ 170.010:A3 170.720:A3/mp/mf/pp/.24 172.090:-mp/n172.420-172.858/174.668-175.107
 3	1	III1	175.660:A3/p/mf/mp/.65 177.010:A3~/mp/f/mp/.73 178.290:F4~/p/mp/mp/.69
 3	2	III1	181.590:F4~/mf/mf/p/.73 182.470:-mp 183.100:B3/p/mf/mp/.79 184.220:B3~/p/mf/mp/.68 185.440:E4~/pp/mp/mp/.83
 3	3	III1	188.480:E4~/mp/mp/pp/.47 189.220:-p 190.220:A3/p/mp/p/.63 191.260:A3~/p/mf/mp/.67 192.280:D4~/pp/mp/mp/.88
@@ -66,7 +67,7 @@ movement	bar	phrase	events
 3	5	III2	196.590:C4!/mf/f/mf/.69 197.720:B3/mp/f/mf/.71 198.900:C4/mf/mf/mp/.39 199.660:-mp
 3	6	III2	200.200:B3/mp/f/mf/.68 201.990:A3~/mp/mp/p/.29 203.090:A3~/p/pp/p/.39
 3	7	III2	205.990:A3~/p/f/mf/.87 208.910:A3~/mf/mf/mp/.22 209.270:-mf
-3	8	III3	209.860:D4/mf/f/mf/.78 211.020:C4~/mf/mf/mp/.32 212.010:Bb3/f/f/mp/.24 213.210:Bb3~/mp/mf/p/.38
+3	8	III3	209.860:D4/mf/f/mf/.78 211.020:C4~/mf/mf/mp/.32 212.010:Bb3/f/f/mp/.24 213.210:Bb3~/mf/f/p/.31
 3	9	III3	214.310:A3~/p/mf/mp/.58 215.430:G#3/mp/mf/mf/.84 216.690:A3 217.040:-mf
 3	10	III4	217.810:D4/mf/mf/p/.32 218.920:C4~/mf/f/mp/.21 220.120:B3/mf/f/p/.29
 3	11	III4	222.120:A3~/mp/mf/pp/.46 223.140:A3/mp/p/pp/.31 226.680:-mp

@@ -249,18 +249,23 @@ export function performance(score: Score, load: number) {
     const length = before ? pause : rest;
     const remain = before ? -age : (next?.start ?? DURATION) - t;
     const elapsed = length - remain;
+    const source = before || note;
+    const cue = source.draws?.find(c => t > c.start && t < c.end);
     const lift = .003 + .17 * smooth((length - .7) / .59);
-    if (length > .14 && elapsed > lift && remain > .062) {
-      const draw = smooth((elapsed - lift) / .022) * smooth((remain - .062) / .022);
-      nose = length > 1.8 ? 1 : 0;
+    const opening = cue ? t - cue.start : elapsed - lift;
+    const closing = cue ? cue.end - t : remain - .062;
+    if ((cue || (!source.draws && length > .14)) && opening > 0 && closing > 0) {
+      const draw = smooth(opening / .022) * smooth(closing / .022);
+      nose = Number(cue?.nose ?? (length > 1.8));
       if (!nose) closure *= 1 - draw;
       // Spread the work across a short catch breath. A long intake
       // can afford the gentler, more rounded rise and fall.
-      const floor = mix(.88, .58, smooth((length - .43) / .25));
-      const arc = mix(floor, 1, Math.sin(Math.PI * (elapsed - lift) / (length - lift - .062)));
+      const span = cue ? cue.end - cue.start : length - lift - .062;
+      const floor = mix(.88, .58, smooth(((cue ? span : length) - .43) / .25));
+      const arc = mix(floor, 1, Math.sin(Math.PI * opening / span));
       // Breath marks describe the effort at the peak of each draw.
       // The chest and open corners decide how much actually gets in.
-      const mark = (before || note).breath ?? 2;
+      const mark = source.breath ?? 2;
       const inhale = [680, 935, 1290, 1800, 2490, 3400][mark]!;
       pressure = -inhale * draw * (nose ? 1 : arc);
     }

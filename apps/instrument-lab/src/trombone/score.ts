@@ -18,6 +18,7 @@ export type Note = {
   partial?: number;
   hairpin?: { dynamics: number[]; crest: number };
   breath?: number;
+  draws?: { start: number; end: number; nose: boolean }[];
 };
 export type Score = { notes: Note[]; phrases: Phrase[] };
 
@@ -61,8 +62,22 @@ export function readScore(staff: string, plan: string): Score {
       time = start;
       if (token?.startsWith("-")) {
         const effort = DYNAMICS.indexOf(token.slice(1) || "mp");
-        if (swell.length || effort < 0 || !active) throw Error("Check breath " + symbol);
+        if (effort < 0 || !active) throw Error("Check breath " + symbol);
         active.breath = effort;
+        // A long rest may contain several distinct preparations. Reserve
+        // the release of the preceding note and the next tongue attack.
+        if (swell.length) {
+          let free = start + .041;
+          active.draws = swell.map(pair => {
+            const span = /^(n?)(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)$/.exec(pair);
+            if (!span || +span[2]! < free || +span[3]! - +span[2]! < .044 || +span[3]! > DURATION) {
+              throw Error("Check intake interval " + pair);
+            }
+            free = +span[3]!;
+            return { start: +span[2]!, end: free, nose: !!span[1] };
+          });
+          time = free + .062;
+        }
         active = undefined;
         continue;
       }
