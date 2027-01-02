@@ -1,6 +1,6 @@
 // Build a new, self-contained studio from the compiled geometry, the
 // score clock and three packet directories. Never clean a destination.
-// node tools/bassoon-build.mjs FOLDED SITE MAPLE GOLD VENT [SHARES]
+// FOLDED_WASM=path FOLDED_PATHS=dir node tools/bassoon-build.mjs FOLDED SITE MAPLE GOLD VENT [SHARES]
 import { build } from "vite";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -35,10 +35,28 @@ const takes = [maple, gold, vent].map(dir => {
 });
 assert(takes.every(t => t.pascals === takes[0].pascals && t.page === takes[0].page));
 const digestOf = bytes => createHash("sha256").update(bytes).digest("hex").slice(0, 24);
+assert(process.env.FOLDED_WASM, "set FOLDED_WASM to the folded-interactive module");
+const wasm = readFileSync(process.env.FOLDED_WASM);
+const solver = digestOf(wasm);
+assert(process.env.FOLDED_PATHS, "supply the two seat impulse banks from room_audition --paths");
+const responses = Buffer.concat(["l", "r"].map(k => {
+  const response = readFileSync(resolve(process.env.FOLDED_PATHS, "rec-seat-" + k + ".f32"));
+  assert.equal(response.length, 25 * 62400 * 4);
+  return response;
+}));
+const hall = digestOf(responses);
+const trial = new WebAssembly.Instance(new WebAssembly.Module(wasm)).exports;
+const ptr = trial.folded_init(0);
+assert(ptr && trial.folded_pose && trial.folded_span && trial.folded_rest);
+assert.deepEqual([...new Float32Array(trial.memory.buffer, ptr, 6)], [48000, 128, 152, 3, 259, 16]);
+const ir = trial.folded_paths(62400);
+assert(ir);
+new Uint8Array(trial.memory.buffer, ir, responses.length).set(responses);
+assert(trial.folded_listen());
 const card = images && JSON.parse(readFileSync(resolve(images, "cards.json"))).bassoon;
 const bundle = await build({
   root, configFile: false, publicDir: false, base: "./", logLevel: "warn",
-  define: { __K292__: JSON.stringify({ clock, geometry, takes }) },
+  define: { __K292__: JSON.stringify({ clock, geometry, takes, solver, hall }) },
   plugins: [{
     name: "committed-renderer", enforce: "pre",
     load(id) {
@@ -73,6 +91,8 @@ for (const [digest, dir] of sources) {
   assert.equal(digestOf(buf), digest);
   emit(digest + ".bin", buf);
 }
+emit(solver + ".bin", wasm);
+emit(hall + ".bin", responses);
 if (card) for (const name of new Set([card.opengraph, card.twitter])) emit(name, readFileSync(resolve(images, name)));
 emit("favicon.svg", readFileSync(resolve(root, "public/favicon.svg")));
 emit("franken_threed-LICENSE.txt", readFileSync(resolve(root, "../../../franken_threed/LICENSE")));

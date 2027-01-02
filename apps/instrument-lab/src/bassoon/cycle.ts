@@ -19,17 +19,19 @@ export function traceCycle(canvas: HTMLCanvasElement, s: Frame, ms: number, held
   const draw = ink(canvas);
   if (!draw) return;
   const { ctx: c, w, h } = draw;
-  const fine = held ? held.hz > rate : s.time < 1;
-  const hz = fine ? 6 * rate : rate, track = fine ? "onset" : "tip";
+  const fine = !s.live && (held ? held.hz > rate : s.time < 1);
+  const loadsAvailable = fine || !!s.live;
+  const hz = fine ? 6 * rate : rate, track = loadsAvailable ? "onset" : "tip";
   const pad = w < 520 ? 13 : 24, left = pad + 29;
   const side = w > 715 ? clamp(w * 0.26, 208, 340) : 0;
   const width = w - left - pad - side;
-  const count = (fine ? 1 : duration) * hz;
+  const count = s.live ? Infinity : (fine ? 1 : duration) * hz;
   const index = clamp(Math.floor(s.time * hz + 1e-6), 0, count - 1);
   const steps = held?.steps ?? Math.round(hz * ms / 1000);
   // A drag just after 1 s uses the audio-rate clock. Keep that window
   // on its side of the boundary so release doesn't change its clock.
-  const start = held?.start ?? clamp(index - Math.floor(steps / 2), fine ? 0 : hz, count - steps - 1);
+  const start = s.live ? index - steps
+    : held?.start ?? clamp(index - Math.floor(steps / 2), fine ? 0 : hz, count - steps - 1);
   const range = { start, steps, hz, left, width };
   const now = index - start, px = (i: number) => left + width * i / steps;
   const footer = h - 92, top = w < 610 ? 102 : 87;
@@ -60,7 +62,7 @@ export function traceCycle(canvas: HTMLCanvasElement, s: Frame, ms: number, held
     }
     raw[j] = row[1]! * 1e6;
     height[j] = row[2]! * 1e6;
-    flow[j] = row[fine ? 11 : 5]! * 1e6;
+    flow[j] = row[loadsAvailable ? 11 : 5]! * 1e6;
     pressure[j] = row[0]! / 1000;
     if (raw[j]! < raw[min]!) min = j;
     if (raw[j]! > raw[max]!) max = j;
@@ -130,7 +132,7 @@ export function traceCycle(canvas: HTMLCanvasElement, s: Frame, ms: number, held
     text("Signed gap", x, ref + radius + 18, rose);
     text(gap.toFixed(1) + " µm", edge, ref + radius + 18, rose, "right");
     const begin = ref + radius + 53;
-    if (fine) {
+    if (loadsAvailable) {
       text("Blade forces", x, begin, inkWhite, "left", "580 12px Inter");
       text("mN", edge, begin, muted, "right");
       const loads = ["Pressure", "Spring", "Damping", "Contact", "Tongue"];

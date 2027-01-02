@@ -27,12 +27,12 @@
     <a class="back" href="https://frankensim.org/#studios" target="_top"><svg><use href="#i-back"/></svg><b>FrankenSim</b><span>All instruments</span></a>
     <nav>
       <a href="#guide">Listening guide</a><a href="#inside">About the model</a>
-      <button id="live"><svg><use href="#i-key"/></svg>Play live <span>· MIDI</span></button>
+      <button id="live" aria-controls="liveKeys" aria-pressed="false"><svg><use href="#i-key"/></svg><b>Play live</b><span>· MIDI</span></button>
     </nav>
   </header>
   <section class="intro" aria-labelledby="name">
     <h1 id="name">Bassoon<span>.</span></h1>
-    <div class="piece"><div class="eyebrow">Wolfgang Amadeus Mozart <b>·</b> K. 292</div>
+    <div class="piece"><div class="eyebrow"><span>Wolfgang Amadeus </span>Mozart <b>·</b> K. 292</div>
       <h2>Sonata in B♭ major <i>· I. Allegro</i></h2></div>
     <div class="experiments" role="group" aria-label="Compare performances">
       <button data-body="maple" aria-pressed="true" title="Maple body and wet cane"><span class="grain"></span>Maple</button>
@@ -76,7 +76,30 @@
         <button id="a">Set in</button><output></output><button id="b">Set out</button>
         <button id="onebar">This bar</button><span>Use the waveform to seek within the loop.</span>
       </div>
-      <div id="liveKeys" hidden></div>
+      <div id="liveKeys" hidden>
+        <div class="console">
+          <div class="lineup">
+            <output id="sounding" aria-label="Held note">—</output>
+            <span id="connection" role="status">Preparing the column…</span>
+            <button id="retry" hidden>Retry</button>
+            <button id="panic" title="Release all notes (Esc)">All off</button>
+            <button id="record" aria-pressed="false" disabled title="Save up to 90 seconds of your playing at 48 kHz">Record</button>
+            <a id="wav" hidden download="FrankenSim-bassoon.wav">WAV ↓</a>
+          </div>
+          <div id="keyboard" role="group" aria-label="Play the bassoon from F2 to G4"></div>
+        </div>
+        <div class="livePanel">
+          <div class="midi">
+            <span>MIDI</span><span id="ports"></span><button id="reconnect" hidden>Connect</button>
+            <button id="neutral" title="Restore the three controls">Reset</button>
+          </div>
+          <div class="hands">
+            <label>Wind <output></output><input aria-label="Blowing pressure" id="effort" type="range" min="82" max="118" value="100"></label>
+            <label>Jaw <output></output><input aria-label="Lip support" id="jaw" type="range" min="-100" max="100" value="0"></label>
+            <label>Vibrato <output></output><input aria-label="Vibrato depth" id="vibrato" type="range" min="0" max="100" value="25"></label>
+          </div>
+        </div>
+      </div>
     </div>
     <div id="experiment" hidden><b></b> <span></span></div>
     <div class="workbench">
@@ -106,6 +129,7 @@
             <button id="macro"><span>Reed opening <b>↗</b></span><canvas></canvas><strong></strong></button>
             <button id="flow"><span>Bell flow <b>↗</b></span><strong></strong></button>
             <div id="scale" hidden></div>
+            <table id="arrivals" aria-label="Travel times from the bell in milliseconds" hidden></table>
           </div>
           <div id="angles" role="group" aria-label="Camera position"></div>
           <span id="status" hidden role="status"></span>
@@ -114,6 +138,7 @@
       <aside id="bench" aria-label="Physical measurements">
         <div class="panel-head"><span class="eyebrow" id="scope-title">At the reed</span><span id="point">0.000 s</span></div>
         <div id="scope"></div>
+        <div id="listenLive" hidden><b id="listenerMode">Stalls</b><span id="listenerSeat">2.2 m</span></div>
         <div id="steps">
           <button id="event" title="Inspect the first attack at 288 kHz">First attack ↗</button>
           <div><button id="earlier" aria-label="Step backwards">−</button>
@@ -135,7 +160,10 @@
       <p>A breath bends two thin leaves together. The pressure wave that returns from the bore can open them again. That feedback chooses the pitch. Follow it through the curved bocal, down the wing joint and around the U-shaped bend in the boot. The returning tube ends at the bell.</p>
       <p>The solo part comes from the <a href="https://imslp.org/wiki/Sonata_for_Bassoon_and_Violoncello,_K.292_(Mozart,_Wolfgang_Amadeus)#IMSLP78959">1881 Breitkopf &amp; Härtel score</a>. The repeat, pacing and breaths follow a reading of <a href="https://www.youtube.com/watch?v=ngJRj1B3Mqg">George Sakakeeny and Steven Doane’s performance</a>. All the sound here comes from the simulated bassoon and its player. The cello part is left silent.</p>
       <p>The instrument combines a historical <a href="https://davidrachor.com/heckel-johann-adam-bassoons/">Heckel survey</a> with a longer crook, an extended return, a revised vent layout and an estimated modern exterior. It is a playable design study. Neither the instrument nor the anatomy is a measurement of the soloist.</p>
-      <p>The shared wind solver advances the reed, mouth and 304-cell air column at 288 kHz. Ten spring contacts move a subset of the 24 openings. The other pads follow finite-travel controls. The wall model estimates local radial compliance. The room uses direct and reflected paths in a rectangular hall. The three stereo pairs share one calibration.</p>
+      <p>The shared wind solver advances the reed, mouth and 304-cell air column at 288 kHz. Ten spring contacts move a subset of the 24 openings. The other pads follow finite-travel controls. The wall model estimates local radial compliance.</p>
+      <p>The three stereo pairs share one calibration. Sound travels along direct and reflected paths in a 12.3 × 22.9 × 10.2 m rectangular hall. The seating, stage trim and balcony show scale. The sound calculation uses average wall, floor and ceiling absorption.</p>
+      <p>Choose <b>Play live</b> to use touch, the letter keys or a MIDI controller. Hold Shift for a firmer attack. Keep one key down while playing another to slur. Try a breath controller, pitch wheel or aftertouch. Record captures up to 90 seconds of your playing as a 48 kHz floating-point WAV. The studio never uses your microphone.</p>
+      <p>Live mode runs the same Rust equations for the reed and airway. It uses 152 cells, three steps per sample at 144 kHz and rigid bore walls. The stereo pair in the stalls hears 1.3 seconds of paths from every opening and the bell. If the room takes too long to load or compute, a centre microphone follows the direct paths in mono.</p>
     </div>
   </section>
   <footer><a href="https://frankensim.org/" target="_top">FrankenSim</a> <span>Wind instruments · Double reeds</span></footer>

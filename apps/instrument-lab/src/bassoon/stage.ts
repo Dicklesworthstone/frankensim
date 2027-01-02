@@ -15,7 +15,7 @@ export const shots = {
   Reed: ["Tip", "Profile", "Binding", "Cycle"],
   Bore: ["Whole", "Turn", "Vents", "Bell"],
   Flow: ["Whole", "Turn", "Vents", "Bell"],
-  Power: [], Spectrum: [], Hall: ["Room", "Stage"],
+  Power: [], Spectrum: [], Hall: ["Room", "Stage", "Paths"],
 } as const;
 export const cycle = (v: View, shot: number) => v === "Reed" && shots.Reed[shot] === "Cycle";
 export const diagram = (v: View, shot = 0) => v === "Power" || v === "Spectrum" || cycle(v, shot);
@@ -24,7 +24,7 @@ function shot(view: View, preset: number, ratio: number): Shot {
   const size = (height: number, width: number) => Math.max(height, width / ratio);
   const name = shots[view][preset];
   const diagonal = (length: number, width: number, tilt = 1.06) => {
-    const roll = ratio < 0.88 ? 0.13 : Math.atan(ratio * tilt);
+    const roll = ratio < 0.88 || (ratio < 1.22 && length > 1000) ? 0.13 : Math.atan(ratio * tilt);
     const h = length * cos(roll) + width * sin(roll);
     const w = length * sin(roll) + width * cos(roll);
     return { height: size(h, w), roll };
@@ -38,7 +38,8 @@ function shot(view: View, preset: number, ratio: number): Shot {
     case "Right hand": return { target: V(-3, 222, 5), from: V(0.17, 0.28, 1), height: size(262, 289), roll: 0.24 };
     case "Lungs": return { target: V(266, 543, -101), from: V(-0.78, 0.22, 0.8), height: size(670, 810) };
     case "Mouth": return { target: station(0).center.addScaledVector(station(0).center.sub(station(5).center).normalize(), 25), from: across.clone().negate(), height: size(126, 183) };
-    case "Posture": return { target: V(136, 555, -76), from: V(-0.31, 0.13, 1), height: size(1540, 1010) };
+    case "Posture": return { target: V(ratio < 1.2 ? 35 : 97, ratio < 1.2 ? 262 : 299, -54),
+      from: V(-0.31, 0.11, 1), height: size(ratio < 1.2 ? 2350 : 2230, 1260) };
     case "Tip":
     case "Profile":
     case "Binding": {
@@ -53,9 +54,12 @@ function shot(view: View, preset: number, ratio: number): Shot {
     }
     case "Turn": return { target: V(0, 56, 0), from: V(-0.18, 0.19, 1), height: size(200, 186) };
     case "Vents": return { target: V(21, 776, -30), from: V(0.13, 0.2, -1), ...diagonal(389, 170) };
-    case "Room": return { target: V(-190, 1325, 3800), from: V(1, 0.59, 0.47), height: size(6750, 12600), far: 120 };
-    case "Stage": return { target: V(330, 890, 980), from: V(1, 0.41, 0.3), height: size(2140, 3120), far: 74 };
-    default: return { target: V(24, 625, 0), from: V(0.085, 0.16, 1), ...diagonal(1445, 129, 1.07) };
+    case "Room": return { target: V(450, 1250, 4030), from: V(-1, 0.47, 0.4), height: size(6690, 12400), far: 120 };
+    case "Stage": return { target: V(90, 428, 701), from: V(-1, 0.23, -0.46), height: size(2670, 3550), far: 74 };
+    case "Paths": return { target: V(470, 1550, 2190), from: V(-1, 0.94, 0.08), height: size(8940, 15100), far: 120 };
+    default: return ratio < 1.22
+      ? { target: V(24, 530, 0), from: V(0.085, 0.16, 1), ...diagonal(1650, 129) }
+      : { target: V(24, 625, 0), from: V(0.085, 0.16, 1), ...diagonal(1445, 129, 1.07) };
   }
 }
 export function stage(canvas: HTMLCanvasElement, label: HTMLElement, warn: (s: string) => void) {
@@ -90,7 +94,7 @@ export function stage(canvas: HTMLCanvasElement, label: HTMLElement, warn: (s: s
   }
   function update(s: Frame) {
     if (!dirty && last && last.time === s.time && !!last.body === !!s.body && !!last.tip === !!s.tip &&
-        !!last.onset === !!s.onset && last.version === s.version && last.room === s.room) return;
+        !!last.onset === !!s.onset && last.version === s.version && last.room === s.room && last.live === s.live) return;
     last = s;
     if (diagram(selected, preset)) return;
     if (metal !== (s.version === "gold")) {
@@ -105,13 +109,14 @@ export function stage(canvas: HTMLCanvasElement, label: HTMLElement, warn: (s: s
     air.group.visible = pipe;
     hall.group.visible = selected === "Hall";
     studio.room.visible = !hall.group.visible;
-    recital.rotation.z = hall.group.visible ? 12 * PI / 180 : 0;
+    studio.ground.position.y = selected === "Player" && !preset ? -0.46 : -1.48;
+    recital.rotation.z = hall.group.visible || (selected === "Player" && !preset) ? PI / 15 : 0;
     human.visible = selected === "Player" || hall.group.visible;
     if (pipe) air.update(s.body, selected === "Bore" ? "pressure" : "flow");
     else {
       instrument.update(s.body);
       reed.update(s);
-      if (hall.group.visible) hall.select(s.room);
+      if (hall.group.visible) hall.select(s.room, preset === 2 && (!s.live || s.live.stereo));
       if (human.visible && s.body && dress) dress(s.body, selected === "Player" && (inside || preset > 2));
     }
     dirty = false;

@@ -63,7 +63,8 @@ function lighting(scene: T.Scene, room: T.Group) {
   scene.background = new T.Color(0x1b1b21);
   const pane = show(room, new T.PlaneGeometry(12.3, 6.15), wall());
   pane.position.set(0, 0.9, -3.53);
-  const ground = show(room, new T.PlaneGeometry(12.3, 22.9), new T.MeshBasicMaterial({ color: 0x20191d }));
+  const ground = show(room, new T.PlaneGeometry(12.3, 22.9),
+    new T.MeshStandardMaterial({ color: 0x18171d, roughness: 0.73 }));
   ground.rotation.x = -PI / 2;
   ground.position.set(0, -1.48, -3.53 + 22.9 / 2);
   ground.castShadow = false;
@@ -81,6 +82,7 @@ function lighting(scene: T.Scene, room: T.Group) {
   const fill = new T.DirectionalLight(0xc8e4ff, 1.12);
   fill.position.set(1.9, 0.25, 1);
   scene.add(key, key.target, rim, fill, new T.HemisphereLight(0xe0ecff, 0xd57743, 0.68));
+  return ground;
 }
 
 export interface Shot {
@@ -94,7 +96,7 @@ export function theatre(canvas: HTMLCanvasElement, label: HTMLElement, frame: (a
   stand.add(model);
   stand.scale.setScalar(0.001);
   const camera = new T.PerspectiveCamera(24, 1, 0.001, 36);
-  lighting(scene, room);
+  const ground = lighting(scene, room);
   punchyAgx();
   const gl = new T.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "high-performance" });
   gl.outputColorSpace = T.SRGBColorSpace;
@@ -280,6 +282,6 @@ export function theatre(canvas: HTMLCanvasElement, label: HTMLElement, frame: (a
     native?.renderer.dispose();
     choice.show(false); sky.dispose(); gl.dispose();
   }
-  return { model, room, camera, draw, reset, zoom, dispose,
+  return { model, room, ground, camera, draw, reset, zoom, dispose,
     point(local: T.Vector3) { return model.localToWorld(local.clone()).project(camera); } };
 }

@@ -14,9 +14,9 @@ export type Take = { pascals: number; seconds: number; page: number;
   listen: Record<Room, { blocks: string[]; envelope: number[]; peak: number; sha: string }>;
   body: string[]; tip: string[]; onset: string[] };
 
-declare const __K292__: { clock: Score; geometry: Geometry; takes: [Take, Take, Take] };
-const { clock, geometry, takes } = __K292__;
-export { clock, geometry };
+declare const __K292__: { clock: Score; geometry: Geometry; takes: [Take, Take, Take]; solver: string; hall: string };
+const { clock, geometry, takes, solver, hall } = __K292__;
+export { clock, geometry, solver, hall };
 export const versions = { maple: takes[0], gold: takes[1], vent: takes[2] };
 export const duration = clock.duration / 1000;
 export const rate = 48000;
@@ -38,8 +38,8 @@ export const barAt = (s: number) => locate(clock.bars, s, n => n[1]);
 
 // Separate decoded audio and display caches. A view change can never
 // invalidate, abort or reschedule an audio page.
-export async function fetchBytes(hash: string) {
-  const reply = await fetch("./" + hash + ".bin", { signal: AbortSignal.timeout(20000) });
+export async function fetchBytes(hash: string, timeout = 20000) {
+  const reply = await fetch("./" + hash + ".bin", { signal: AbortSignal.timeout(timeout) });
   if (!reply.ok) throw new Error("Packet returned " + reply.status);
   const bytes = await reply.arrayBuffer();
   if (window.crypto.subtle) {
@@ -144,7 +144,8 @@ export interface Frame {
   take: Take;
   version: Body;
   room: Room;
-  fields: Fields;
+  fields: Pick<Fields, "row">;
+  live?: { stereo: boolean; ear(sample: number): number };
   body?: Row;
   tip?: Row;
   onset?: Row;

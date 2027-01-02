@@ -62,9 +62,10 @@ function pad(parent:T.Object3D,place:T.Matrix4,width:number,depth:number,thick:n
   parent.add(panel);
 }
 
-function chair(parent:T.Object3D,floor:number,top:number,front:number){
+/** Orchestra chair in metres, player facing +Z. */
+export function chair(parent:T.Object3D,floor:number,top:number,front:number,
+    hide:T.Material=new T.MeshPhysicalMaterial({color:0x1b1517,roughness:.5,sheen:.25})){
   const steel=new T.MeshPhysicalMaterial({color:0x17181a,metalness:.72,roughness:.34,clearcoat:.5,clearcoatRoughness:.3});
-  const hide=new T.MeshPhysicalMaterial({color:0x1b1517,roughness:.5,sheen:.25});
   const back=front-.42,half=.205,tread=floor+.011;
   pad(parent,new T.Matrix4().makeRotationX(.035).setPosition(0,top-.027,front-.21),.45,.43,.054,.004,hide);
   pad(parent,new T.Matrix4().makeRotationX(1.42).setPosition(0,top+.30,back-.052),.42,.20,.034,.030,hide);

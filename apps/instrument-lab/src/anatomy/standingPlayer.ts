@@ -21,6 +21,8 @@ export type Stance={
   mouth:V;away:V;top:V;
   /** How far the tube hangs below the level, and how far the head bows to it [rad]. */
   droop:number;bow:number;
+  /** Optional thigh and shin directions, left first, when playing on a chair. */
+  seated?:{knees:[V,V];shins:[V,V]};
 };
 /** The body's own axes and joints in the caller's frame. The player's right hand is on the side of `away` x `top`. */
 export function stand({mouth,away,top,droop,bow}:Stance){
@@ -74,7 +76,7 @@ export function voiceBox(part:Part,way:(t:number)=>V,front:V){
 export function standingPlayer(parent:T.Group,stance:Stance,wrists:readonly[V,V],spans:readonly[V,V],tube:(x:number,z:number)=>number,
     /** The end of the tube in the mouth, the way from it to the tongue and half its height there. */
     reed:{tip:V;under:V;half:number}){
-  const root=new T.Group();root.name="Standing player";parent.add(root);
+  const root=new T.Group();root.name=stance.seated?"Seated player":"Standing player";parent.add(root);
   const {mouth,away,top}=stance,body=stand(stance),{front,up,right,look,crown,from}=body;
   const arms=body.arms(wrists);
   const sleeves=new T.Group();root.add(sleeves);
@@ -91,10 +93,10 @@ export function standingPlayer(parent:T.Group,stance:Stance,wrists:readonly[V,V]
   const seat={left:metres(body.shoulders[0]),right:metres(body.shoulders[1])};
   const dress=seatedPlayer(person,{...seat,up,look,crown:crown.clone().multiplyScalar(.98),
     jaw:metres(mouth.clone().addScaledVector(look,-26.5).addScaledVector(crown,-38.5).addScaledVector(right,-21)),
-    knees:[knee(-1),knee(1)],shins:[shin(),shin()],
+    knees:stance.seated?.knees??[knee(-1),knee(1)],shins:stance.seated?.shins??[shin(),shin()],worn:!!stance.seated,
     // From the lips to the frame of the sculpted head.
     column:[-138.5-COLUMN[0],189.5+COLUMN[1]],
-    bearing:{point:metres(from(0,0,2000)),normal:front},hem:-690,throat:0,collar:{lean:0,drop:22},hairline:true});
+    bearing:{point:metres(from(0,0,2000)),normal:front},hem:stance.seated?-590:-690,throat:0,collar:{lean:0,drop:22},hairline:true});
   const pose={left:{shoulder:metres(arms[0].shoulder),elbow:metres(arms[0].elbow)},right:{shoulder:metres(arms[1].shoulder),elbow:metres(arms[1].elbow)}};
   // The lips part round the tube and close again beside it.
   let portrait!:T.Mesh,bust:T.Object3D|undefined;

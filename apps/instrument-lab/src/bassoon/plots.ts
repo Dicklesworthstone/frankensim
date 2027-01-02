@@ -137,7 +137,7 @@ export const chartSets: Record<View, [string, Probe[]]> = {
 
 function graph(c: CanvasRenderingContext2D, s: Frame, probe: Probe, w: number, h: number) {
   const span = probe.span ?? 2.8;
-  const sta = clamp(s.time - 0.64 * span, 0, duration - span);
+  const sta = s.live ? s.time - span : clamp(s.time - 0.64 * span, 0, duration - span);
   // A seek can land near either end of a page. Request each block
   // needed by the visible history, including the longer lung trace.
   for (let t = sta; t < sta + span; t += s.take.page) s.fields.row(s.take, "body", t, true);
@@ -202,9 +202,9 @@ export function readings(view: View, container: HTMLElement, change: (v: View, k
 
 const size = 4096, bins = 513;
 const transform = pressureLines(size, bins);
-function track(sound: Player, t: number) {
+function track(sound: Pick<Player, "ear">, t: number, causal: boolean) {
   const pcm = new Float32Array(size);
-  const first = Math.round(t * rate) - size / 2;
+  const first = Math.round(t * rate) - (causal ? size - 1 : size / 2);
   for (let i = 0; i < size; i++) {
     const v = sound.ear(first + i, 1);
     if (!Number.isFinite(v)) return;
@@ -217,6 +217,7 @@ function track(sound: Player, t: number) {
 // ear and take, so moving the playhead backwards cannot leave stale peaks.
 export function diagrams(canvas: HTMLCanvasElement, sound: Player) {
   const memo = new Map<number, Float32Array>();
+  let stream: Frame["live"];
   let room = "";
   const palette = Array.from({ length: 128 }, (_, j) => {
     const colors = [[15,24,31],[23,63,76],[43,148,151],[151,218,179],[244,178,87],[255,242,208]];
@@ -249,10 +250,11 @@ export function diagrams(canvas: HTMLCanvasElement, sound: Player) {
       return;
     }
     const key = s.version + s.room;
-    if (key !== room) { memo.clear(); room = key; }
-    const spectrum = track(sound, s.time);
+    if (key !== room || stream !== s.live) { memo.clear(); room = key; stream = s.live; }
+    const ear = s.live ?? sound;
+    const spectrum = track(ear, s.time, !!s.live);
     c.fillStyle = muted;
-    c.fillText("Right ear · 85 ms Hann · dB re 1 Pa", pad, 69);
+    c.fillText((s.live && !s.live.stereo ? "Direct" : "Right ear") + " · 85 ms Hann · dB re 1 Pa", pad, 69);
     if (!spectrum) {
       c.fillText("Reading pressure…", pad, 99);
       return;
@@ -279,7 +281,7 @@ export function diagrams(canvas: HTMLCanvasElement, sound: Player) {
       if (k < 0) continue;
       let lines = memo.get(k);
       if (!lines) {
-        lines = track(sound, k / 48);
+        lines = track(ear, k / 48, !!s.live);
         if (!lines) continue;
         memo.set(k, lines);
         if (memo.size > columns * 3) memo.delete(memo.keys().next().value!);

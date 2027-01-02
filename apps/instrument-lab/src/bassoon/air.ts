@@ -1,4 +1,5 @@
 import * as T from "three";
+import { furnish } from "./salon";
 import { geometry, clamp, type Row, type Room } from "./data";
 import { Bench, V, axis, bead, finish, hoop, joints, length, mouth, rod, show, station, sweep } from "./craft";
 
@@ -80,44 +81,82 @@ export class Air {
 const listener = {
   near: V(100, 700, 440), seat: V(500, 920, 2010), loft: V(-1460, 3440, 7950),
 };
+const bell = station(length).center.applyAxisAngle(V(0, 0, 1), Math.PI / 15);
+export const bellDistance = (room: Room) => bell.distanceTo(listener[room]) / 1000;
+
+// Same image-source construction as room_audition, restricted to a
+// few first arrivals from the bell. The rendered IR sums all sources
+// and images through order seven. Coordinates in mm, flight times in ms.
+export function arrivals(room: Room, mono: boolean) {
+  const planes = [
+    ["Direct", 0x67efcf, "x", 0], ["Floor", 0xffbe66, "y", -460],
+    ["Back", 0xf997ab, "z", -3530], ["Side", 0x7edcff, "x", 6000],
+  ] as const;
+  return planes.slice(0, mono ? 1 : 4).map(([name, color, axis, wall]) => {
+    const image = bell.clone();
+    if (wall) image[axis] = 2 * wall - bell[axis];
+    const paths = (mono ? [0] : [-85, 85]).map(x => {
+      const end = listener[room].clone().add(V(x, 0, 0));
+      const bounce = wall ? end.clone().lerp(image, (wall - end[axis]) / (image[axis] - end[axis])) : undefined;
+      return { end, bounce, ms: image.distanceTo(end) / 343.2 };
+    });
+    return { name, color, paths };
+  });
+}
 export class Hall {
   group = new T.Group();
   private pointers = new Map<Room, T.Group>();
-  constructor() {
-    const floor = finish(0x734731), wall = finish(0x44343a), rail = finish(0xe8b579, 0.34, 0.62);
+  private routes = new Map<Room, T.Group>();
+  private build() {
+    furnish(this.group);
+    const rail = finish(0xe8b579, 0.34, 0.62);
+    const steel = finish(0x24232b, 0.42, 0.21), mesh = finish(0x474656, 0.5, 0.69);
     const b = new Bench();
-    b.add(floor, new T.BoxGeometry(12300, 80, 22900).translate(-150, -500, 7920));
-    b.add(wall, new T.BoxGeometry(12300, 10200, 80).translate(-150, 4640, -3570));
-    b.add(wall, new T.BoxGeometry(80, 10200, 22900).translate(-6340, 4640, 7920));
-    const seats = finish(0x6c2533, 0.75);
-    for (let y = 0; y < 18; y++) {
-      for (let x = -7; x < 8; x++) {
-        if (x === 0) continue;
-        const seat = V(x * 656 - 150, -110, 2750 + y * 909);
-        b.add(seats, new T.BoxGeometry(500, 580, 108).translate(seat.x, seat.y + 230, seat.z + 173));
-        b.add(seats, new T.BoxGeometry(500, 132, 420).translate(seat.x, seat.y, seat.z));
-      }
-    }
     for (const [key, p] of Object.entries(listener)) {
       const group = new T.Group();
       group.position.copy(p);
       this.pointers.set(key as Room, group);
       this.group.add(group);
+      const floor = key === "loft" ? 1992 : -460;
+      const foot = V(p.x, floor, p.z + (key === "near" ? 384 : -261));
+      const hanger = p.clone().add(V(0, -120, 0));
+      b.add(steel, new T.CylinderGeometry(139, 156, 26, 36).translate(foot.x, floor + 14, foot.z));
+      const neck = V(foot.x, hanger.y, foot.z);
+      b.add(steel, rod(13, foot, neck));
+      b.add(rail, new T.CylinderGeometry(19, 19, 45, 24).translate(foot.x, (floor + neck.y) / 2, foot.z));
+      b.add(steel, rod(11, neck, hanger));
+      b.add(steel, rod(10, hanger.clone().add(V(-100)), hanger.clone().add(V(100))));
       for (const sign of [-1, 1]) {
-        b.add(rail, bead(p.clone().add(V(85 * sign, 0, 0)), 46, 57, 60));
+        const head = p.clone().add(V(85 * sign, 0, 0));
+        b.add(mesh, bead(head, 34, 49, 34));
+        b.add(rail, hoop(head, V(0, 1), 34, 4));
+        b.add(rail, new T.CylinderGeometry(21, 16, 88, 24).translate(head.x, head.y - 79, head.z));
       }
-      b.add(rail, rod(14, p.clone().add(V(-85, 0, 0)), p.clone().add(V(85, 0, 0))));
       const lamp = new T.MeshBasicMaterial({ color: 0x67efcf });
       show(group, hoop(V(), V(0, 1, 0), 225, 21), lamp);
       show(group, hoop(V(), V(0, 0, 1), 220, 12), lamp);
       // A direct path, from the tilted bell to this listener's centre.
       // The pointer group is already translated to the chosen seat.
-      const bell = station(length).center.applyAxisAngle(V(0, 0, 1), 12 * Math.PI / 180);
-      show(group, rod(5, V(), bell.sub(p)), lamp);
+      show(group, rod(6, V(), bell.clone().sub(p)), lamp);
+      const routes = new T.Group();
+      this.routes.set(key as Room, routes);
+      this.group.add(routes);
+      for (const { color, paths } of arrivals(key as Room, false)) {
+        const line = new T.MeshBasicMaterial({ color });
+        for (const { end, bounce } of paths) {
+          if (bounce) {
+            show(routes, rod(10, bell, bounce), line);
+            show(routes, bead(bounce, 52), line);
+          }
+          show(routes, rod(10, bounce ?? bell, end), line);
+        }
+      }
     }
     b.flush(this.group);
   }
-  select(room: Room) {
-    for (const [n, p] of this.pointers) p.visible = n === room;
+  select(room: Room, paths: boolean) {
+    if (!this.pointers.size) this.build();
+    for (const [n, p] of this.pointers) p.visible = n === room && !paths;
+    for (const [n, p] of this.routes) p.visible = n === room && paths;
   }
 }
