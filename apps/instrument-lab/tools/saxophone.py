@@ -134,34 +134,71 @@ def embouchure(note, t):
     weight = (note.rise + (note.fall-note.rise)*ramp(u) - 56) / 32
     attack = 1-ramp((t-a-7)/19)
     lead = 1-ramp((t-a-13)/22)
-    if group == "A":
-        # Breath already behind the tongue. In the answer allow a few
-        # cycles of vibration to get clear of the release transient.
+    if group in ("A", "I"):
+        # A little air behind the tongue. Give the answer a longer
+        # impulse and let the A flat ring. On the return in I the
+        # upper notes form more quickly and need a different touch.
+        push = 1-ramp((t-a-6)/20)
+        arc = math.sin(math.pi*u)
         if k == 68:
-            p = 1295 if a == 5429 else 1269
-            return p*(1.013-.061*u), 503, .41, "middle"
-        p = {5231: 1598, 5834: 1562, 6436: 1682, 7051: 1602}[a]
-        return p*(1+.073*attack-.101*u), 581, .366, "a-short-mid"
-    if group == "I":
+            if a == 5429:
+                return 1320*(1+.049*push-.057*u), 523-7*push, .41-.014*push, "middle"
+            return 1311*(1+.057*push+.014*arc-.066*u), 517+6*push, .435-.043*push, "middle"
+        if k == 72:
+            p = {5231: 1874, 5834: 1797, 6436: 1912, 7051: 1833}[a]
+            return p*(1+.119*push+.011*arc-.084*u), 590+3*push, .511+.084*push, "a-short-mid"
         if k == 71:
-            return 1356+41*attack, 566, .32, "middle"
-        p = (2212 if a in (21800, 22963) else 2175) * (1+.15*weight+.034*lead)
-        return p*(.77-.09*u), 512+13*weight, .417, "middle"
+            p = 1364 if a == 22007 else 1357
+            return p*(1+.082*push-.081*u), 550-2*push, .435+.011*push, "middle"
+        p = {21800: 1991, 22380: 1958, 22963: 1976, 23582: 1925}[a]
+        return p*(1+.059*push+.024*arc-.082*u), 602-8*push, .464-.041*push, "middle"
     if group == "J":
         return long_line(note, t, u)
     if a == 16858:
-        # Support the tip before the last palm key opens. Unload the
-        # initial impulse while the upper regime is still growing.
-        push = 1-ramp((t-a+5)/11)
-        support = 2.65+.049*push if a-55 <= t < note.off else 2.5
-        return 4108*(1+.224*push-.011*u), 454+21*push, support, "high"
+        # Ease the tongue away before opening the last palm key.
+        push = 1-ramp((t-a+1)/16)
+        p = 3860*(1+.081*push+.051*math.sin(math.pi*u)-.022*u)
+        return p, 438-6*push, 2.630+.062*push, "high"
+    if a in (17250, 17639):
+        # Carry the air through the three calls as the grip relaxes.
+        push = 1-ramp((t-a+3)/19)
+        if a == 17250:
+            p = 2650*(1+.17*push+.048*math.sin(math.pi*u))
+            return p, 397+6*push, 2.35-.049*push, "high"
+        p = 3155*(1+.018*push+.073*math.sin(math.pi*u)-.01*u)
+        return p, 492+24*push, 2.148-.088*push, "high"
+    if group == "G":
+        # After the palm notes, three slurs across two octaves. Move
+        # from the middle posture to a lower one through the turn.
+        push = 1-ramp((t-a-5)/21)
+        arc = math.sin(math.pi*u)
+        if a == 18043:
+            p = 1642*(1+.128*push+.039*arc-.052*u)
+            return p, 524+23*push, .503-.031*push, "middle"
+        if a == 18248:
+            return 1771-49*u, 531, .677, "middle"
+        if a == 18342:
+            return 1729+23*u, 541, .463, "middle"
+        if a == 18404:
+            return 1619*(1+.011*push+.014*arc-.021*u), 604, .56, "middle"
+        if a == 18539:
+            return 1810+14*push-17*u, 520, .691, "b-short-low"
+        if a == 18620:
+            return 1780*(1+.038*push-.026*u), 602, .548, "middle"
+        if a == 18819:
+            return 1648*(1+.155*push-.038*u+.012*arc), 618, .294, "low"
+        if a == 19020:
+            return 1738-39*u, 522, .687, "b-short-low"
+        if a == 19139:
+            return 1781+63*push, 591, .307, "low"
     if a == 19220:
         push = 1-ramp((t-a-5)/21)
-        p = 1914*(1+.045*push)*(1-.022*u)
-        return p, 481-4*push, 1.018+.031*push, "high"
+        p = 1987*(1+.093*push+.021*math.sin(math.pi*u)-.036*u)
+        return p, 501-14*push, .987+.041*push, "high"
     if a == 19609:
-        p = 1904*(1+.063*attack)*(1-.063*u)
-        return p, 492+3*attack, .878-.011*attack, "high"
+        push = 1-ramp((t-a-5)/21)
+        p = 1906*(1+.047*push-.058*u)
+        return p, 503+6*push, .905-.018*push, "high"
     if a in (36250, 36351):
         # Keep the air going through the break. These are arrivals from
         # another regime, and need a different grip from isolated attacks.
@@ -182,9 +219,9 @@ def embouchure(note, t):
     support += push*brace
     # A held note across the break starts on the low vowel. Under a
     # shorter touch in the descending runs the player changes grip.
-    if a in (12540, 18819):
+    if a == 12540:
         p = (1649-48*u) * (1+.156*(1-ramp((t-a-3)/21)))
-        return p*(1.021-.02*u if a == 12540 else 1.), 618, .294, "low"
+        return p*(1.021-.02*u), 618, .294, "low"
     if a in (33057, 35416):
         onset = 1-ramp((t-a-10)/28)
         return 1735*(1+.19*onset-.03*u), 632+16*onset, .404-.051*onset, "a-short-mid"
@@ -195,9 +232,22 @@ def embouchure(note, t):
         return p*(1+.121*(1-ramp((t-a-8)/18))-.024*u), 503, .441, "middle"
     if a == 14103:
         return 1324*(1+.109*attack-.038*u), 544-4*attack, .14+.04*attack, "low"
-    if group in "BE":
-        p *= {9451: .991, 9631: .970, 9834: 1.0145, 10215: 1.013,
-              14321: .97, 14502: .990}.get(a, 1.)
+    if group == "B":
+        # Two E flats in relief, then carry the breath forward on
+        # the way up to the turn. The first G needs air promptly.
+        ratio, fall, gap, grip = {
+            9451: (1.01082, .091172, -10, .009),
+            9631: (.96612, 0., -3, .01),
+            9834: (1.026674, .0557975, -7, -.014),
+            10040: (1.029, .058, 2, 0.),
+            10215: (1.009961, .043559, -3, -.031),
+            10408: (1.058, .05, 18, 0.),
+            10602: (1.069, -.03, 5, .055),
+            10776: (1.014, .044, 12, .022),
+        }[a]
+        return p*(ratio-fall*u), h+gap, support+grip, air
+    if group == "E":
+        p *= {14321: .97, 14502: .990}.get(a, 1.)
     if group == "D":
         if k == 76:
             p *= .906-.0235*u
@@ -215,22 +265,27 @@ def embouchure(note, t):
             return (1356+58*u)*swell, 514, .052, "a-short-mid"
         if a == 13930:
             p *= .988
-    if group == "G":
-        if a == 18043:
-            p *= .983+.026*math.sin(math.pi*1.5*u)
-        if k == 76:
-            h += 12
-            support += .022
-        if a == 19139:
-            return 1779+68*attack, 591, .307, "low"
-        p *= {17639: 1.033, 18248: .953, 18342: 1.055, 18404: .989,
-              18539: .978, 18620: 1.075, 19020: .932}.get(a, 1.)
     if group == "H":
         if a == 19985:
-            p *= .960364-.022402*u
-            h += 9
-            support += .03
-        p *= {20561: .918, 20743: .969, 21338: 1.051}.get(a, 1.)
+            p *= (.960364-.022402*u)*(1.025-.026*u)
+            h += 11
+            support += .048
+        if a == 20561:
+            p *= .918
+        if a == 20743:
+            p *= .969*(1.064-.061*u)
+            h += 6
+            support += .033
+        if a == 20946:
+            p *= 1.081-.091*u
+            h -= 6
+            support += .025
+        if a == 21142:
+            p *= 1.068-.06*u
+            h += 8
+        if a == 21338:
+            p *= 1.051*(1.024-.017*u)
+            h += 5
     if group == "K":
         if k in (79, 76):
             p *= .967-.018*ramp(u)
@@ -452,9 +507,22 @@ def gestures(gold=False, vents=True, start=ORIGIN, end=LIMIT):
         if pressed and after and not slur:
             d = after.on-t
             if after.on == 16858:
-                force = .329 if d > 55 else .240*(1-ramp((16-d)/8))
+                force = .329
+            elif after.on in (17250, 17639) and d <= 55:
+                force = (.34 if after.on == 17250 else .322)*(1-ramp((16-d)/8))
+            elif after.stroke == "slap" and d <= 55:
+                if after.on == 5231:
+                    force = .313
+                if after.on == 6641:
+                    force = .301
+                if after.group == "I" and after.key == 75:
+                    force = .288
             elif after.stroke != "slap" and 0 < d < 18:
                 force *= .05+.95*ramp((d-9)/9)
+        # An unusually gradual withdrawal into the highest note. The
+        # last few millinewtons overlap the start of the air gesture.
+        if 16858-55 <= t < 16858-5:
+            force = .249*(1-ramp((t-16858+20)/14))
         if pressed and (not before or not after or after.on - before.off > 246):
             gap = min(t-before.off-82 if before else 500, after.on-t-65 if after else 500)
             if gap > 0:
@@ -463,10 +531,15 @@ def gestures(gold=False, vents=True, start=ORIGIN, end=LIMIT):
         mask = CHART[fingers.key]
         if before and after and before.off+156 < t < after.on-205 and after.on-before.off > 800:
             mask = CHART[71]  # release both stacks and the octave key
-        if 16858-50 <= t < 16858+14:
+        if 16858-50 <= t < 16858+11:
             # Start with the high F fingering and add the F sharp palm key.
             mask = CHART[87]
+        if 22007-56 <= t < 22053 or 23192-56 <= t < 23241:
+            # Add the side C key for the short written C sharps.
+            mask |= 1 << 9
         port, lift = 24, 1.
+        if 17639-55 <= t < 17737:
+            port, lift = 4, .249
         if 40744-55 <= t < 40982:
             # Bring down the E flat after the lowest note by shading
             # the open chimney under the right middle finger.

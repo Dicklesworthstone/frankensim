@@ -5,19 +5,19 @@
 # not measured finger movements. Concert MIDI, written a tone higher on B♭.
 # on_ms	off_ms	pitch	touch	effort	end_effort	figure
 # A · two dry answers. A tiny puff follows the tongue in the louder second group.
-5231	5271	72	slap	42	25	A
-5429	5461	68	slap	37	21	A
-5834	5861	72	slap	34	18	A
-6436	6493	72	slap	53	34	A
-6641	6710	68	slap	56	35	A
-7051	7090	72	slap	40	20	A
+5231	5296	72	slap	42	25	A
+5429	5474	68	slap	37	21	A
+5834	5881	72	slap	34	18	A
+6436	6517	72	slap	53	34	A
+6641	6697	68	slap	56	35	A
+7051	7111	72	slap	40	20	A
 # B · two separate E flats, not a tie. A little air between the last steps.
-9451	9529	63	dot	55	54	B
+9451	9517	63	dot	55	54	B
 9631	9697	63	dot	49	47	B
-9834	9940	65	tongue	58	53	B
-10040	10110	67	dot	48	44	B
-10215	10286	68	dot	54	52	B
-10408	10495	70	dot	61	56	B
+9834	9927	65	tongue	58	53	B
+10040	10105	67	dot	48	44	B
+10215	10279	68	dot	54	52	B
+10408	10484	70	dot	61	56	B
 10602	10679	72	dot	62	54	B
 10776	10877	75	dot	63	57	B
 # C · the turn is in one breath. A palm-key octave, then a very fast curl.
@@ -57,8 +57,8 @@
 16658	16738	77	dot	61	57	F
 # G · let the piano answer in the gaps. Keep the octave vent open across the drop.
 16858	16948	88	dot	70	59	G
-17250	17349	87	dot	70	63	G
-17639	17737	86	dot	71	62	G
+17250	17373	87	dot	70	63	G
+17639	17733	86	dot	71	62	G
 18043	18248	74	tongue	63	41	G
 18248	18342	76	slur	39	42	G
 18342	18404	74	slur	42	45	G
@@ -69,22 +69,22 @@
 19020	19139	76	slur	45	47	G
 19139	19220	72	slur	51	61	G
 # H · second game of three high notes. Snap down to the first octave.
-19220	19310	83	slur	67	54	H
-19609	19695	82	dot	54	48	H
+19220	19326	83	slur	67	54	H
+19609	19686	82	dot	54	48	H
 19985	20074	81	dot	67	62	H
 20368	20435	68	dot	59	53	H
-20561	20642	76	dot	55	48	H
-20743	20828	67	dot	66	62	H
-20946	21018	77	dot	62	58	H
-21142	21241	66	dot	72	67	H
-21338	21438	78	dot	68	64	H
+20561	20636	76	dot	55	48	H
+20743	20823	67	dot	66	62	H
+20946	21012	77	dot	62	58	H
+21142	21233	66	dot	72	67	H
+21338	21435	78	dot	68	64	H
 # I · return to the dry attack, a minor third higher.
-21800	21858	75	slap	65	31	I
-22007	22048	71	slap	52	25	I
-22380	22445	75	slap	61	35	I
-22963	23020	75	slap	62	32	I
-23192	23232	71	slap	53	28	I
-23582	23644	75	slap	59	31	I
+21800	21860	75	slap	65	31	I
+22007	22051	71	slap	52	25	I
+22380	22439	75	slap	61	35	I
+22963	23036	75	slap	62	32	I
+23192	23237	71	slap	53	28	I
+23582	23639	75	slap	59	31	I
 # J · the long arc. Grow into the D. On the repeated B let the second note float away.
 26434	26834	83	soft	30	69	J
 26834	27249	84	slur	66	79	J

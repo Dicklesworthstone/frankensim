@@ -58,6 +58,8 @@ hear with **Vents shut**.
    varying pressure across the onset threshold, first alone and then in
    context. A lower pressure can sustain a note once it has started.
    In the quietest strokes the reed barely touches the facing.
+   The dry strokes in A and I last 44 to 81 ms. Listen to the longer
+   C at the start of the second group, then to the quick A♭ after it.
 2. The shared respiratory model uses the two lung volumes, recoil,
    glottal flow, yielding tract and jaw. It starts with a full breath.
    The two bite loads on the touch card use group averages from
@@ -96,6 +98,9 @@ hear with **Vents shut**.
    and side keys use the pressure solver's finite pad travel. Hinge
    compliance and incidental clatter are omitted. Guards, engraving
    and pearl inlays are visual details.
+   In the high calls the player opens the last palm key a little late,
+   then shades the high E key on the third call. In I the player adds
+   the side C key on the two short written C♯s.
    Fingers can rise clear of the pearl between notes. The last descent
    uses partial strokes of the two low keys. On the way back to E♭
    the right middle finger shades the open E key to ease the pitch
