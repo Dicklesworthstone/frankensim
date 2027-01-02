@@ -373,7 +373,7 @@ impl Returns {
     fn valid(self) -> bool {
         [self.front, self.rear]
             .into_iter()
-            .all(|[length, gain]| (0.3..=1.).contains(&length) && (0.0..=1.).contains(&gain))
+            .all(|[length, gain]| length > 0. && length <= 1. && (0.0..=1.).contains(&gain))
             && self.front[1] + self.rear[1] <= 1.
     }
 
@@ -689,6 +689,18 @@ impl Wire {
             w.far.immerse(fluid).map_err(io::Error::other)?;
         }
         Ok(())
+    }
+
+    // A high stop can be close to the end on a slow line and still
+    // leave a long resolved path. Check the actual round trip from the
+    // far contact, in samples, for both transverse motion and twist.
+    fn resolves_stop(&self, ratio: f64) -> bool {
+        let flight = self.guide.as_ref().map_or(self.inner.delay(), |(_, t)| *t);
+        let back = 2. * (self.full * ratio - self.short - flight);
+        (2. ..900.).contains(&back)
+            && self.twist.as_ref().is_none_or(|t| {
+                (1. ..900.).contains(&(ratio * t.full - t.short - 2. * t.inner.delay()))
+            })
     }
 
     fn outside(&self, ratio: f64, reflection: f64) -> [f64; 2] {
@@ -1540,29 +1552,36 @@ fn main() -> io::Result<()> {
             )
         })
         .collect();
-    if cyclic {
+    if cyclic || body.fingers.is_some() {
         // Interpolation stays between the two endpoint lengths. Check
         // both possible rays before spending a single sample on a draw.
         let track = body.contact.iter().flat_map(|track| track.iter());
         let farthest = track.fold(0_f64, |a, &x| a.max(x));
-        for (i, s) in strings[..4].iter_mut().enumerate() {
-            s.place(farthest, 0.);
-            let Some(t) = &mut s.twist else { continue };
+        for i in 0..4 {
             let mut ratio = 1.0_f64;
             for (frame, (_, c)) in controls.iter().enumerate() {
-                if !(0.3..=1.).contains(&c[i][0]) {
-                    return Err(io::Error::other("invalid torsion return distance"));
+                if !(c[i][0] > 0. && c[i][0] <= 1.) {
+                    return Err(io::Error::other("invalid return distance"));
                 }
                 ratio = ratio.min(c[i][0]);
                 if let Some(paths) = &body.fingers {
                     let p = paths[frame][i];
-                    for [length, gain] in [p.front, p.rear] {
-                        if gain > 0. {
-                            ratio = ratio.min(length);
-                        }
-                    }
+                    // A seated board can reactivate a zero-gain ray.
+                    ratio = ratio.min(p.front[0]).min(p.rear[0]);
                 }
             }
+            for k in [i, i + 4] {
+                strings[k].place(farthest, 0.);
+                if !strings[k].resolves_stop(ratio) {
+                    return Err(io::Error::other(format!("unresolved return on port {k}")));
+                }
+            }
+            if !cyclic {
+                continue;
+            }
+            let Some(t) = &mut strings[i].twist else {
+                continue;
+            };
             let shortest = ratio * t.full - t.short - 2. * t.inner.delay();
             t.cycles = Some(
                 cycle_loss::CycleLoss::new(t.full, rows[i][9], shortest)
@@ -2348,6 +2367,26 @@ fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_stop_resolution_follows_the_transit_from_the_far_contact() {
+        // At c=100 m/s and L=0.4 m a quarter length leaves 0.06 m
+        // less half the contact separation, or >50 samples at 48 kHz.
+        let row = [0.4, 40., 0.004, 0., 0., 0., 0.04, 2000., 0.3, 30.];
+        let mut wire = Wire::new(row, [16000., 1., 0.61], 0.1, [0.012, 0.003]);
+        let high = Returns {
+            front: [0.25, 1.],
+            rear: [1., 0.],
+        };
+        assert!(high.valid() && wire.resolves_stop(high.front[0]));
+        assert!(!wire.resolves_stop(0.105)); // inside the ribbon
+        assert!(!wire.resolves_stop(0.12)); // unresolved twist only
+        wire.twist = None;
+        assert!(wire.resolves_stop(0.12));
+        wire.travel(row, [0., 0.06]);
+        wire.place(0.06, 0.);
+        assert!(!wire.resolves_stop(0.25));
+    }
 
     #[test]
     fn g3_trill_keeps_the_lower_stop_at_its_own_delay_both_ways() {
