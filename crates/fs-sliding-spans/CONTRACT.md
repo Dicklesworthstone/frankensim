@@ -447,6 +447,14 @@ a return goal measured from its held end. Fractional zero-based lanes
 lie between adjacent contact planes. The arm uses its ordinary velocity,
 effort and crossing limits. The next press cancels the goal, even if the
 arm has yet to reach it. Neither input places the contact directly.
+After pickup, `reserve(m)` optionally requests enough band for a
+separate draw. If the alternating direction runs short, start towards
+the longer end. The hand estimates its cruising speed from the current
+requested bearing per lane, with the same moment ceiling and velocity
+servo. Turn within 0.5 mm of a travel limit to avoid stalling against
+the braking law. Actual travel depends on traction, posture and effort.
+The request persists until sleep or `reserve(-1)`, which restores
+alternation with only braking room and the unit bearing estimate.
 The optional `follow()` before playing keeps an existing draw moving
 across a slur and lets the departing line unload against the band.
 The geometrical overlap is a smoothstep from the two-contact plane

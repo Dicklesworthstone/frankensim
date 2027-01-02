@@ -135,6 +135,9 @@ struct Arm {
     toward_handle: f64,
     // Unloaded return to an intended spot on the band and roll plane.
     retake: Option<[f64; 2]>,
+    // Travel requested for a separate stroke. None preserves the
+    // alternating short-horizon plan of the original continuous player.
+    reserve: Option<f64>,
     direction: f64,
     elbow: f64,
     shoulder: f64,
@@ -175,6 +178,7 @@ impl Arm {
             forecast_travel: 0.,
             toward_handle: 0.,
             retake: None,
+            reserve: None,
             direction: -1.,
             elbow: 0.,
             shoulder: 0.,
@@ -267,6 +271,11 @@ impl Arm {
             let reserve = match self.attack {
                 Attack::Staccato => self.attack.length(),
                 Attack::Portato => draw * 0.16,
+                Attack::Detache | Attack::Martele => self
+                    .reserve
+                    .unwrap_or(0.)
+                    .min(self.length)
+                    .max(0.5 * draw * 0.054),
                 _ => 0.5 * draw * 0.054,
             };
             if room < reserve + 0.008 {
@@ -280,7 +289,10 @@ impl Arm {
                 self.length = self.length.min((room - 0.008).max(0.));
             }
             self.reverse = false;
-        } else if self.reverse || self.direction * (self.position - self.centre) >= self.travel {
+        } else if self.reverse
+            || self.direction * (self.position - self.centre)
+                >= self.travel - if self.reserve.is_some() { 0.0005 } else { 0. }
+        {
             self.phase = 0.;
             self.direction = if self.position < 0.22 {
                 1.
@@ -558,6 +570,30 @@ impl Player {
         arm.reverse = false;
         arm.attack = Attack::Detache;
         true
+    }
+
+    pub fn reserve(&mut self, distance_m: f64) -> bool {
+        if !self.enabled || self.arm.toward_handle == 0. {
+            return false;
+        }
+        if distance_m == -1. {
+            self.arm.reserve = None;
+        } else if (0. ..=2. * self.arm.travel).contains(&distance_m) {
+            self.arm.reserve = Some(distance_m);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    // Plan around the requested bearing as well as the lever arm.
+    // Actual forces, acceleration and turns still come from the hand.
+    pub fn planned_bearing(&self, effort: f64) -> f64 {
+        if self.arm.reserve.is_some() {
+            effort
+        } else {
+            1.
+        }
     }
 
     // Opposite impulse at the grip, summed over strings and the eight
@@ -1594,5 +1630,28 @@ fn g3_all_four_dampers_clear_for_the_next_reach() {
         advance(&mut h, 100);
         assert_eq!(h.contact_weights(), [0., 0., 1., 0.]);
         assert_eq!(h.sounding(), 4);
+
+        // Wipe towards the longer end on a short band. The natural
+        // alternating direction has only 39 mm left at the free end.
+        let mut s = Player::new(&frame);
+        s.enabled = true;
+        assert!(!s.reserve(0.19));
+        s.pickup(from_handle);
+        assert!(!s.reserve(f64::NAN) && !s.reserve(0.37));
+        assert!(s.reserve(0.19));
+        assert_eq!(s.planned_bearing(0.6), 0.6);
+        s.arm.position = if from_handle { 0.406 } else { 0.124 };
+        s.arm.direction = s.arm.toward_handle;
+        s.attack = Attack::Detache;
+        s.request(0, 0., true, false, Stroke::Separate);
+        advance(&mut s, 9600);
+        assert!((0.24..0.30).contains(&s.arm.from_handle()));
+        // A load can halt the hand just inside its travel limit.
+        s.arm.position = if from_handle { 0.0851 } else { 0.4449 };
+        s.arm.speed = 0.;
+        advance(&mut s, 1000);
+        assert!(s.arm.from_handle() > 0.095);
+        assert!(s.reserve(-1.));
+        assert_eq!(s.planned_bearing(0.6), 1.);
     }
 }

@@ -367,7 +367,8 @@ impl LiveControl {
                     let g = self.player.gesture[i];
                     if g.load > 0. {
                         drag[i] = s.z * s.ratio * self.system.assembly.wires[i].propagation[0]
-                            / g.station;
+                            / g.station
+                            * self.player.planned_bearing(self.pressure * self.bearing[i]);
                     }
                 }
                 stroke = stroke.min(hand.cruise(self.player.gesture[0].position, drag));
@@ -1188,6 +1189,14 @@ pub extern "C" fn retake(distance_m: f64, lane: f64) -> bool {
         v.as_mut()
             .is_some_and(|v| v.player.retake(distance_m, lane))
     })
+}
+
+/// Request travel (m) on separate draws. The arm chooses the longer
+/// direction when the next turn would run out of room. A value of -1
+/// restores the usual alternating strokes and unit bearing estimate.
+#[unsafe(no_mangle)]
+pub extern "C" fn reserve(distance_m: f64) -> bool {
+    ENGINE.with_borrow_mut(|v| v.as_mut().is_some_and(|v| v.player.reserve(distance_m)))
 }
 
 /// Carry motion through a slur. Keep a receding contact available to

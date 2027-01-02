@@ -53,6 +53,7 @@ fn command(op: &str, args: &[f64]) -> bool {
         ("travel", [limit, near, gap]) => travel(*limit, *near, *gap),
         ("approach", [origin]) => approach(*origin),
         ("retake", [distance, lane]) => retake(*distance, *lane),
+        ("reserve", [distance]) => reserve(*distance),
         ("station", [distance]) => station(*distance),
         ("follow", []) => follow(),
         ("aim", [origin]) => aim(*origin),
