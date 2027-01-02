@@ -550,6 +550,10 @@ that faces the drummer. That side is a choice: on the far side the drummer
 would have to fold over the kit. One stroke solved at six places round that
 circle kept every octave from 125 Hz to 8 kHz within 5 dB.
 
+A live hand has no score to read ahead. It is drawn over its last stroke for
+1.5 s and then goes back to the snare, or to its kettle, in 0.7 s. Both times
+are choices and change no sound.
+
 The playable splash is the model that the notes of the recorded kit name, an
 8-inch Paiste PST 5. A test [weighed one](https://www.bonedo.de/artikel/einzelansicht/paiste-pst5-medium-becken-2014er-version-test.html)
 at 155 g and gives its alloy as 92 % copper and 8 % tin. No thickness was

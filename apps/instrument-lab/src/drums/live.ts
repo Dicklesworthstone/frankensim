@@ -5,7 +5,7 @@ import {createLiveAudioContext,LIVE_BASE_URL} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
-import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,flankingPads,hasHeads,headTensions,heardFromAbove,holdLoad,kettleRange,kitSettings,nearRide,restPosition,secondPad,steadyLimit,strayed,strainerOf,StrokeClock,technique,threeFingers,fingersOnly,wristSeconds,type Attack,type Contact,type Damping,type Drum,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
+import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,flankingPads,goingHome,hasHeads,headTensions,heardFromAbove,holdLoad,kettleRange,kitSettings,nearRide,restPosition,secondPad,steadyLimit,strayed,strainerOf,StrokeClock,technique,threeFingers,fingersOnly,wristSeconds,type Attack,type Contact,type Damping,type Drum,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
 import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {surfaceMap} from "./surface";
@@ -918,7 +918,7 @@ export class LiveSet{
   }
   get moving(){
     const frame=this.mix?.frame()??0;
-    return frame-(this.hits.at(-1)?.frame??-Infinity)<.6*48000||[...this.lanes.values(),...this.leaving.values()].some(l=>!l.asleep||l.pending.length)
+    return frame-(this.hits.at(-1)?.frame??-Infinity)<(goingHome.wait+goingHome.way+.1)*48000||[...this.lanes.values(),...this.leaving.values()].some(l=>!l.asleep||l.pending.length)
       ||[...this.forces.values(),...this.wrists.values()].some(p=>p.last&&frame<=p.last.frame+p.last.span);
   }
   dispose(){

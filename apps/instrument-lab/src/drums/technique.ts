@@ -245,6 +245,8 @@ export const steadyLimit=choice.restForceN;
 export const handLoad=(s:Station)=>s==="bongos"?choice.thumbForceN:steadyLimit;
 export const holdLoad=(s:Station)=>s==="timpani"?choice.timpaniGrip.holdN:handLoad(s);
 export const wristSeconds=.001*choice.posture.wristApproachMs;
+/** A live hand knows of no stroke to come. It waits this long over its last one, then goes home in this time [s]. */
+export const goingHome={wait:1.5,way:.7};
 export type Damping="both"|"left"|"right";
 const pairs={bongos:["bongo-macho","bongo-hembra"],timpani:["kettle-high","kettle-low"]} as const;
 

@@ -6,7 +6,7 @@ import {mallet,stick,type DrumSet,type Piece} from "./set";
 import {RATE,clamp,type Stroke,type Take} from "./trace";
 import {goldPadPlace,padPlace,type LiveSet,type Station} from "./live";
 import {pressBoard,rehearse,type Launch,type Load} from "../anatomy/impactDrive";
-import {driveOf,restingHand,wristSeconds,type Vessel} from "./technique";
+import {goingHome,driveOf,restingHand,wristSeconds,type Vessel} from "./technique";
 import controller from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
 
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z),UP=v(0,1,0);
@@ -64,6 +64,8 @@ const LIP={out:.0066,up:.0146,shaft:.0071};
 /** A stick on its way to the hoop: the direction of the radius it will lie along, how steeply it rises there, and how
  *  much of that is reached. */
 type Laid={way:T.Vector3;rise:number;share:number};
+/** Where a hand goes when it has nothing to play. */
+type Rest=Pick<Stroke,"piece"|"x"|"y">&{limb:Side;rim?:undefined;others?:undefined};
 
 /** The way from a tip to the butt of its stick. The arm comes from beside the body, the stick lies across the
  *  palm and points 20 degrees further inwards; the hand keeps its height and the tip rises above it before a stroke. */
@@ -217,7 +219,7 @@ export class Sticks{
   /** How a stick lies when tip and hoop are struck in one blow. The solve puts the shaft on the hoop along the radius
    *  through its tip. So near the centre that radius may point anywhere, at the player's body too: the shaft then lies
    *  out to its own hand's side, from the same tip over the same hoop. */
-  private across(now:Blow,next:Blow,share:number):Laid|undefined{
+  private across(now:Blow,next:Blow|Rest,share:number):Laid|undefined{
     const s=now.rim===undefined?next:now;
     if(s.rim===undefined)return;
     const face=this.set.faces[s.piece],hoop=face.radius+LIP.out,hand=s.limb==="left"?-1:1;
@@ -262,12 +264,13 @@ export class Sticks{
     for(const side of sides){
       const list=this.paths[side];
       const [piece,x,y,wait]=rests[this.station][side],r=this.set.faces[piece].radius;
-      const idle={piece,x:x*r,y:y*r,limb:side};
+      const idle:Rest={piece,x:x*r,y:y*r,limb:side};
       const h=list.length?this.height(list,t,take,wait):undefined;
-      const now=h?.a??h?.b,next=h?.b??h?.a;
-      const share=h?.share??0,up=h?.y??wait;
+      const up=h?.y??wait;
       // Wait for the last pad to lift before the hand returns to rest.
       const last=h?.a?.others?.at(-1)??h?.a,after=t-(last?.t??-1);
+      const home=live&&last&&!h?.b?smooth((after-goingHome.wait)/goingHome.way):0;
+      const now=h?.a??h?.b,next=home?idle:h?.b??h?.a,share=home||(h?.share??0);
       const free=smooth(Math.min(after-(take?take.meta.touch_frames/RATE:.004),(h?.b?.t??Infinity)-t)/wristSeconds);
       if(this.station==="bongos"){
         const skin=side==="left"?"bongo-macho":"bongo-hembra";

@@ -9,7 +9,7 @@ import {Lingering,airTones,skinTones,tonesOver} from "../src/drums/air";
 import {Sticks,rehearsal} from "../src/drums/sticks";
 import {Player} from "../src/drums/player";
 import {rehearse} from "../src/anatomy/impactDrive";
-import {driveOf} from "../src/drums/technique";
+import {goingHome,driveOf} from "../src/drums/technique";
 import controller from "../../../data/instruments/descriptions/drums/controller.json";
 import geometry from "../src/drums/geometry.json";
 import {compareLoads,matchedBands,mismatch,toneOf} from "../src/drums/tone";
@@ -574,4 +574,21 @@ test("two sticks that roll at one far place keep their hands apart",()=>{
     // A closed hand is about 95 mm broad.
     assert.ok(apart>.14&&before<.095,`${apart} ${before}`);
   }finally{posture.extendOutDeg=now;}
+});
+
+test("a live hand with nothing more to play goes home, and stays over the last stroke until then",()=>{
+  const set=bareSet(),sticks=new Sticks(set),r=set.faces.ride.radius;
+  const at=(t:number,strokes:number[])=>{
+    const hits=strokes.map(s=>({piece:"ride" as const,x:-.37*r,y:-.47*r,v:2.5,frame:Math.round(s*RATE),repeat:false,limb:"right" as const,launch:rehearse(driveOf("ride","right"),2.5)}));
+    sticks.follow({station:"kit",soundingFrame:Math.round(t*RATE),hits,handPlaces:{},handAt:()=>0,loadOn:()=>0} as unknown as LiveSet);
+    return sticks.hands.right!.tip.clone();
+  };
+  const home=at(0,[]),over=at(2,[1]);
+  assert.ok(over.distanceTo(home)>.5,"the ride is far from the snare");
+  assert.ok(at(1+goingHome.wait,[1]).distanceTo(over)<1e-6);
+  assert.ok(at(1.01+goingHome.wait+goingHome.way,[1]).distanceTo(home)<1e-3);
+  // No jump on the way, and a stroke that is already known keeps the hand where it is needed.
+  let last=over;
+  for(let t=1+goingHome.wait;t<1+goingHome.wait+goingHome.way;t+=1/60){const now=at(t,[1]);assert.ok(now.distanceTo(last)<.06,`${t}`);last=now;}
+  assert.ok(at(4,[1,4.02]).distanceTo(over)<.12);
 });
