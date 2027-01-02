@@ -76,6 +76,10 @@ hear with **Vents shut**.
    same mode. Rest gap, effective area, participating mass, damping,
    impact, tip skew and lip support are estimates on the description
    card. The blade loaded by tissue has a nominal frequency of 1,950 Hz.
+   On the highest note, written F♯, the player moves the support
+   point almost 1.7 mm toward the tip beyond the firm bite. The
+   estimated extra travel ends at 1.8 mm. Shortening the free span
+   changes both the bending stiffness and the area exposed to pressure.
    The changing pitch of the instrument comes from this interaction with
    the air column. No desired frequency reaches the solver.
 4. The acoustic path is 714.45 mm long, including a 44 mm chamber of
@@ -93,9 +97,11 @@ hear with **Vents shut**.
    compliance and incidental clatter are omitted. Guards, engraving
    and pearl inlays are visual details.
    Fingers can rise clear of the pearl between notes. The last descent
-   uses partial strokes of the two low keys. The 3D hands follow the
-   physical touches. Knuckles, joint angles, skin, tendons and the
-   standing pose are reconstructed around them. The sounding boundary
+   uses partial strokes of the two low keys. On the way back to E♭
+   the right middle finger shades the open E key to ease the pitch
+   down. The 3D hands follow the physical touches. Knuckles, joint
+   angles, skin, tendons and the standing pose are reconstructed
+   around them. The sounding boundary
    uses fingertip loads and jaw and tongue contact.
 6. Twenty-four port flows, the bell and intake excite a one-way room
    calculation. Each source has separate direct and reflected paths to
@@ -162,13 +168,16 @@ the chimneys. Cup angles follow the calculated open fractions. The
 player controls the articulation even if the selected view is far from
 the keys.
 
-The mechanism overview is sampled every 8 ms. Bore shows instantaneous
-signed pressure at 77 sections on those frames. Do not infer pitch or
-wave speed from apparent motion between these snapshots. Inspecting a
-reed attack loads individual audio-rate samples. **Air** is a direct,
-free-field view of the retarded source sum on the instrument's middle
+The mechanism overview is sampled every 8 ms. **Bore** shows instantaneous
+signed pressure at 77 sections or flow, power and wall motion between
+those sections. Do not infer pitch or wave speed from apparent motion
+between these snapshots. In **Reed**, compare the opening and jet with
+the pressure loop and contact forces, one audio sample at a time.
+**Air** shows the sum of delayed waves on the instrument's middle
 plane, from outlet flows at 16 kHz. It leaves out reflections and the
-local three-dimensional jet. **Spectrum** works on the audio at the
+local three-dimensional jet. Select **Breath** then **Find an intake**
+to see the much smaller pressure from the corners of the mouth on
+its own scale. **Spectrum** works on the audio at the
 chosen seat. At 1/25 and 1/400 speed the sound pauses. The step arrows
 move by one 48 kHz frame.
 
@@ -217,7 +226,9 @@ replay. Listening comparisons use the supplied recording, including
 the first and last gestures and the intervals between phrases.
 
 The pressure, support and jaw in J carry a continuous vibrato across
-the finger changes, with the air arriving slightly behind the jaw.
+the finger changes. The jaw leads, the air follows and the depth of
+the motion builds toward the D. The second B has its own swell and
+a longer release.
 The recording's piano, hall, microphone placement and mastering affect
 the comparison. Listen for the bite of the palm E and the balance of
 the last E flats in particular.
