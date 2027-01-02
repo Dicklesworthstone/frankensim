@@ -523,6 +523,9 @@ impl Player {
             return false;
         }
         self.goal = origin_m;
+        // Restart the idle clock for the next light touch, never the
+        // old pressure envelope. The player asked to move a free hand.
+        self.last_load = [0.; 4];
         self.idle_steps = 0;
         self.fingers = [UP; 4];
         true
@@ -1116,27 +1119,30 @@ impl Player {
         self.arm.roll += roll;
         // Unload the old pad before it can travel to another string or
         // a detached stop. Until then the old string still feels it.
-        let mut lift = 0u8;
+        let mut departing = 0u8;
+        let mut waiting = false;
         for (i, &id) in self.touch.iter().enumerate() {
             if id != UP
-                && self.digits[id].body.force > 0.
                 && (self.fingers[i] != id
                     || (!self.connected[i] && (self.stops[i] - self.target[i]).abs() > 0.0005))
             {
-                lift |= 1 << id;
+                // A pad already clear must stay released while another
+                // finishes lifting. Regripping it here can trap the hand.
+                departing |= 1 << id;
+                waiting |= self.digits[id].body.force > 0.;
             }
         }
-        if lift == 0 {
+        if !waiting {
             self.anchor += (self.goal - self.anchor).clamp(-DT * 1.45, DT * 1.45);
             self.touch = self.fingers;
         }
         let mut used = 0;
-        let mut ready = self.focus != 0 && lift == 0;
+        let mut ready = self.focus != 0 && !waiting;
         for (i, &id) in self.touch.iter().enumerate() {
             if id == UP {
                 continue;
             }
-            if lift != 0 {
+            if waiting {
                 if used & (1 << id) == 0 {
                     let d = &mut self.digits[id];
                     if release > 0. && d.body.force > 0. {
@@ -1145,7 +1151,7 @@ impl Player {
                         let load = self.last_load[id] * release;
                         d.body.touch(d.wire, d.gap, load, d.pads, DT);
                     } else {
-                        let effort = if lift & (1 << id) != 0 {
+                        let effort = if departing & (1 << id) != 0 {
                             0.
                         } else {
                             self.firmness
@@ -1466,4 +1472,53 @@ impl Player {
         }
         Some(())
     }
+}
+
+#[test]
+fn g3_all_four_dampers_clear_for_the_next_reach() {
+    // Lightly hold four tensioned lines against a guide, then shift
+    // the palm by 150 mm and press the outermost line.
+    let mut card = vec![
+        4., 1.06, 0.0123, 0.0075, 0.31, 1.85e-4, 1210., 12., 0.53, 0.016, 0.00375, 1100., 47.5,
+        200., 9e9, 1.146e6, 20., 96.,
+    ];
+    for t in [275., 338., 329., 315.] {
+        card.extend([
+            1.06, t, 0.016, 0.0006, 0., 0., 0.102, 0., 0., 0., 0., 0.177, 0., 0., 0.999, 0.999,
+            0.995, 0.13,
+        ]);
+    }
+    card.extend([800., 4., 0.4, 0., 0., 0., 0.5, 0., 0., 0.]);
+    let (mut frame, _) = Assembly::read(&card, true).unwrap();
+    frame.supports.travel = Some(super::assembly::Travel {
+        limit: 38.,
+        near_m: 0.021,
+        clearance_m: 0.085,
+    });
+    let mut p = Player::new(&frame);
+    p.enabled = true;
+    p.recruit();
+    p.rest = Some((7200, 0.22));
+    p.release = Some((2400, 700));
+    p.trail = Some((0.74, 4560));
+    let advance = |p: &mut Player, steps| {
+        for _ in 0..steps {
+            p.step(0.2, 1., 40., false).unwrap();
+        }
+    };
+    assert!(p.approach(0.495) && p.aim(0.495));
+    p.request(2, 12., true, false, Stroke::Separate);
+    advance(&mut p, 6000);
+    assert_eq!(p.sounding(), 4);
+    p.request(2, 0., false, false, Stroke::Standard);
+    advance(&mut p, 12000);
+    assert!(p.gesture.iter().all(|g| (g.pad_force - 0.22).abs() < 0.001));
+    assert!(p.approach(0.645));
+    advance(&mut p, 2200);
+    assert_eq!(p.anchor, 0.645);
+    assert!(p.gesture.iter().all(|g| g.pad_force == 0.));
+    assert!(p.aim(0.645));
+    p.request(3, 22., true, false, Stroke::Separate);
+    advance(&mut p, 1200);
+    assert_eq!(p.sounding(), 8);
 }

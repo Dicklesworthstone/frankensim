@@ -425,7 +425,10 @@ speaking length with the ribbon at the limits of its allowed travel.
 Reject the whole change on an unresolved return. The capped station
 leaves the given distance from the centre of the ribbon to the stop.
 `approach(m)` issues a new palm goal only during a rest or on open
-lanes. `brush(i, m_per_s, hook_m)` drives a passing pad on a free line
+lanes. It cancels the last hold. Pads unload at their physical rates.
+The palm waits for all departing pads to clear. An early release stays
+unloaded while its neighbours lift (G3 four-line damping test).
+`brush(i, m_per_s, hook_m)` drives a passing pad on a free line
 at the current contact section. Its reaction reaches both transverse
 planes. The arm supporting the pad is prescribed. Neither contact
 determines a note onset or pitch in the radiated sound.
