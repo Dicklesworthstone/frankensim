@@ -29,7 +29,8 @@ test("one feasible sounding length for each key, two only within reach",()=>{
     const [[lane,fret]]=p.strings;
     assert.equal(fret+tuning[lane],note);
     assert(fret>=0&&fret<=38);
-    assert(p.station>=.021&&p.station<=.135);
+    assert(p.station>=.014&&p.station<=.102*2**(-fret/24));
+    assert(1.06*2**(-fret/12)-p.station>=.091-1e-12);
   }
   const {send,events}=play();
   send(0,0x90,27,100);
@@ -51,7 +52,10 @@ test("a bend below A uses E, continuously varying controls keep the stroke",()=>
   send(3407,0xa0,45,115);
   assert(events.at(-1).strings[0][2]>1);
   send(3507,0xb0,74,127);
-  assert(events.at(-1).station>=.021&&events.at(-1).station<.024);
+  assert(events.at(-1).station>=.014&&events.at(-1).station<.016);
+  send(3510,0xb0,74,0);
+  const a=events.at(-1);
+  assert(Math.abs(a.station-.102*2**(-a.strings[0][1]/24))<1e-12);
   send(4406,0xb0,11,0);
   assert(events.at(-1).control&&events.at(-1).draw[0]===0);
   send(4411,0x80,45,0);
@@ -108,6 +112,20 @@ packaged("a rapid pair of strokes survives irregular callbacks and a control dur
   const single=render(events.slice(0,2),n,[128]);
   const active=(x,y)=>x.some((v,i)=>Math.abs(v-y[i])>.05);
   assert(active(a.subarray(3*n,4*n),single.subarray(3*n,4*n)));
+});
+
+packaged("a bend of the returning note cannot swallow the grace note",()=>{
+  const {send,events}=play();
+  send(0,0x90,28,80);
+  send(11000,0x91,57,96);
+  send(11300,0x81,57,113);
+  send(11410,0xe0,127,127);
+  assert(events[2].restore&&events[3].slide);
+  const render=load("wood"),n=54000;
+  const a=render(events,n,[128]),b=render(events.slice(0,3),n,[128]);
+  // The wheel acts after the upper contact has spoken and released.
+  assert(a.every((v,i)=>i%n>=14500||v===b[i]));
+  assert(a.some((v,i)=>i%n>21000&&Math.abs(v-b[i])>.01));
 });
 
 packaged("two independent E pulls agree up to the touch, then diverge",()=>{

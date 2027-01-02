@@ -100,11 +100,15 @@ class RecitalDesk extends AudioWorkletProcessor {
       return true
     }
     if(this.next!==Infinity)this.clear()
-    if(g.control&&this.defer){
-      // The controller belongs to the key the player is returning to.
-      // Preserve the grace note's scheduled lift.
-      if(g.key===this.defer.key)Object.assign(this.defer,{draw:g.draw,strings:g.strings,
-        station:g.station,rate:g.rate,hz:g.hz,mask:g.mask})
+    if((g.control||g.adjust)&&this.defer){
+      // Even a bend across strings can belong to the key underneath
+      // a grace note. Change its destination, keeping its timing.
+      const later=this.defer
+      if(g.key===later.key){
+        if(later.mask!==g.mask||later.kind!==g.kind)later.join=later.slide=false
+        Object.assign(later,{draw:g.draw,strings:g.strings,kind:g.kind,
+          station:g.station,rate:g.rate,hz:g.hz,mask:g.mask})
+      }
       return true
     }
     if((!g.strings.length||g.restore)&&!g.now){
@@ -174,7 +178,7 @@ class RecitalDesk extends AudioWorkletProcessor {
       // or a cancel can interrupt a pending return immediately.
       while(this.queue.length && this.queue[0].at<=now&&this.clock>=this.resume){
         const g=this.queue[0]
-        if(!g.control&&!g.now&&g.type==="stroke"&&g.mask&&g.key===this.key&&
+        if(!g.control&&!g.adjust&&!g.now&&g.type==="stroke"&&g.mask&&g.key===this.key&&
            (this.defer||g.repeat)){
           if(this.clock<this.after)break
           this.clear()

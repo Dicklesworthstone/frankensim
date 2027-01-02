@@ -4,7 +4,7 @@ Velocity and CC 2/34	Effort = clamp to [0,1] of (breath, otherwise velocity/128)
 CC 11/43	Expression scales effort and minimum speed. Zero stops the arm.	UNCALIBRATED
 Release velocity	Ease off over up to 30 ms after release, less for a hard lift. Finish a brief stroke after the hand arrives.	UNCALIBRATED
 Channel and poly pressure	Increase that wire's requested bearing by up to 42 percent before sharing the arm load.	UNCALIBRATED
-CC 74	Move the draw from 135 mm off the bridge toward 21 mm through the slider setting at centre. Short stops leave clearance for the hair.	UNCALIBRATED
+CC 74	Sweep from the farthest playable distance to the bridge through the slider setting at centre. The open range is 102 to 14 mm. Short stops reduce the far end for the hand and the returning wave.	UNCALIBRATED
 CC 1/33	Add up to the full 4.9 mm wrist excursion, clipped at that travel. An open string has no stopping finger.	UNCALIBRATED
 CC 64	Hold at half pedal and above. Below half pedal reduce the release velocity in proportion to the pedal travel.	UNCALIBRATED
 CC 66	Catch only notes already held when the pedal engages.	UNCALIBRATED

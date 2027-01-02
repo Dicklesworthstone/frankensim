@@ -61,6 +61,7 @@ try{
     window.AudioContext=class extends Base{
       constructor(options){
         super(options);
+        window.context=this;
         const load=this.audioWorklet.addModule.bind(this.audioWorklet);
         this.audioWorklet.addModule=async(...args)=>{
           if(window.fail)throw Error("No audio module");
@@ -128,6 +129,17 @@ try{
   });
   assert.equal(capture[0],capture[1]*2);
   assert(capture[2]&&capture[3]&&capture[4]>.001);
+  // A controller or an OS audio interruption can suspend a live take.
+  // The demonstration needs an untouched mechanism, even after resume.
+  await tap("#record");await state("ready");
+  await p.keyboard.down("d");await sounding();await p.keyboard.up("d");
+  await p.evaluate(()=>window.context.suspend());
+  await state("resume");
+  assert(await p.locator("#record").isDisabled());
+  await tap("#start");await state("ready");
+  assert(await p.locator("#call").isDisabled());
+  await tap("#record");
+  await p.waitForSelector('#record[aria-pressed="false"]');
   await tap("#damp");await state("ready");await lead("Listen to the decay");
   await tap("#open");await state("ready");await lead("Listen to the decay");
   await tap("[data-take=gold]");await state("ready");

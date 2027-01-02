@@ -26,14 +26,20 @@ let rig:Stage|undefined,rest:Frame|undefined,lastFrame:Frame|undefined;
 let building:Promise<Stage>|undefined;
 let engine:State="idle",phrase=""; // name of the active demonstration
 let damped=false,waiting=false;
-let recording=false,stopAfter=false;
+let recording=false,stopAfter=false,played=false;
 function record(on:boolean){
   recording=on;
   active(button("record"),on);
   show("record",on?"Finish take":"Record · 60 s");
   button("record").disabled=on&&engine!=="ready";
   for(const b of items("[data-take],#open,#damp"))b.disabled=on;
-  button("call").disabled=on&&(engine!=="ready"||damped);
+  button("call").disabled=on&&(engine!=="ready"||damped||played);
+}
+function markPlayed(){
+  if(recording){
+    played=true;
+    button("call").disabled=true;
+  }
 }
 function save(idName:string,blob:Blob){
   const e=id<HTMLAnchorElement>(idName);
@@ -204,7 +210,7 @@ function update(pressed=false,release?:number,cancel=false,time?:number){
   show("lead",p?p.strings.map(([i,n])=>nameOf(tuning[i]!+n)).join(" + "):"Open strings");
   show("mode",p?p.strings.map(([i])=>names[i]).join(" + ")+" · "+(p.kind===7?"Pizzicato":"Arco"):"Front row · stereo");
   if(engine!=="ready")return;
-  if(p&&recording)button("call").disabled=true;
+  if(p)markPlayed();
   if(previous||p)sound.send(decision(p,previous,t,pressed,release,cancel),time);
   previous=p;
 }
@@ -245,6 +251,7 @@ const sound=desk({
       }else if(before!==next&&held.size)update(true);
     }else if(next==="loading")status.textContent="Mounting the strings…";
     else{
+      if(next==="resume"&&recording)record(true);
       if(next==="failed")record(false);
       releaseAll();
       draw();
@@ -275,6 +282,7 @@ button("record").onclick=()=>{
   if(recording){sound.finish();return;}
   releaseAll();
   stopAfter=false;
+  played=false;
   sound.start(material,damped,true,true);
   if(engine==="loading")record(true);
 };
@@ -296,7 +304,7 @@ for(const e of items(".examples button"))e.onclick=()=>{
   damped=e.id==="damp";
   demo(e.id);
   if(recording){
-    button("call").disabled=true;
+    markPlayed();
     sound.send({type:"call"});
     return;
   }

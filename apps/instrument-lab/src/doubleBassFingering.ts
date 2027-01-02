@@ -84,8 +84,13 @@ export function plan(keys:Map<string,Held>,t:Technique,before?:Plan):Plan|undefi
   const vibrato=clamp(t.vibrato+(g?.modulation??0));
   const strong=kind===7?1:lane<2?.59:lane===3&&fret===0?.98:.69+.19*(1-ratio);
   const weight=clamp(strong*t.weight,.5,1.5);
-  const normal=t.station*ratio**.61,move=clamp(g?.timbre??0,-1,1);
-  const station=clamp(normal+Math.abs(move)*((move>0?.021:.135)-normal),.021,.135);
+  // The shorter stop limits both the arm and the return leg. Allow
+  // 6 mm under the moving pad and 85 mm for the free span. The slider
+  // denotes the distance on an open string, then scales with reach.
+  const near=.014,open=.102,far=Math.min(open*Math.sqrt(ratio),1.06*ratio-.006-.085);
+  const normal=near+(far-near)*clamp((t.station-near)/(open-near));
+  const move=clamp(g?.timbre??0,-1,1);
+  const station=clamp(normal+Math.abs(move)*((move>0?near:far)-normal),near,far);
   const rate=trem?5+8*clamp((127*trem-1)/126):t.rate;
   const key=[lead.note,second?.note].join("/");
   return {lead,second,strings,mask,kind,key,station,rate,hz:t.hz,join:kind===0,
@@ -97,11 +102,12 @@ export function decision(p:Plan|undefined,before:Plan|undefined,technique:Techni
   const lift=release===undefined?0:Math.round(1440*(1-clamp(release)));
   if(!p)return {type:"stroke",key:"",mask:0,strings:[],now:cancel,release:lift};
   const {lead,second,...action}=p;
-  const same=before?.lead===lead&&before.second===second&&before.mask===p.mask&&before.kind===p.kind;
+  const held=before?.lead===lead&&before.second===second;
+  const same=held&&before.mask===p.mask&&before.kind===p.kind;
   const moved=same&&p.strings.some(([i,f],j)=>i!==before.strings[j]![0]||f!==before.strings[j]![1]);
-  const restore=!!before&&!pressed&&(before.lead!==lead||before.second!==second);
+  const restore=!!before&&!pressed&&!held;
   const repeat=!!before&&pressed&&!same&&p.key===before.key;
   const slide=moved||(!repeat&&technique.glide&&!!before&&before.mask===p.mask&&!same&&p.kind!==7);
   return {...action,type:"stroke",slide,join:!!before&&p.kind!==7&&!repeat&&(slide||p.join),
-    control:same&&!moved,restore,repeat,now:cancel&&restore,release:lift};
+    adjust:held&&!pressed,control:same&&!moved,restore,repeat,now:cancel&&restore,release:lift};
 }
