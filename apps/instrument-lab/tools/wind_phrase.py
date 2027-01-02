@@ -23,6 +23,43 @@ def velocity_head(speed_m_s, density_kg_m3):
     return .5*density_kg_m3*speed_m_s**2
 
 
+def open_tract(*, glottis=221e-6, contraction=.65):
+    """Length (m), effective throat and 45 nodal areas (m²).
+
+    Supply the open area in m² and the dimensionless contraction of
+    the stream. The default uses a sharp restriction. Keep the area
+    of the airway distinct from the smaller area of the moving jet.
+    """
+    import json
+    from pathlib import Path
+    import numpy as np
+
+    data = Path(__file__).resolve().parents[3] / "data"
+    # Story (2008), Table I. Borrow the open oral cavity of [ɑ].
+    # The speaker constricted the pharynx for speech. During a quick
+    # inspiration assume it opens at least as far as the mean male
+    # glottis measured by Scheinherr et al. (2015), Table 3.
+    path = data/"instruments/descriptions/voice/story2008-table-I-area-functions.tsv"
+    rows = csv.reader((line for line in path.read_text().splitlines()
+                       if line and not line.startswith("#")), delimiter="\t")
+    col = next(rows).index("ɑ")
+    if not (math.isfinite(glottis) and glottis > 0 and 0 < contraction <= 1):
+        raise ValueError("Invalid glottal opening or contraction")
+    section = [max(glottis, float(next(rows)[col])*1e-4) for _ in range(44)]
+    length = float(next(rows)[col])*.01*44
+    interior = [(a+b)/2 for a,b in zip(section, section[1:])]
+    profile = [section[0], *interior, section[-1]]
+    # The centre of the mouth is still set for playing. Taper the
+    # final centimetre to the two corners at the fully open jaw angle
+    # of OralSeal. This is a fixed acoustic approximation. The actual
+    # gaps and the pressure drop change throughout every breath.
+    card = json.loads((data/"anatomy/human/airway.json").read_text())
+    drop = card["mandible_lever_m"]*np.sin(.105)
+    corners = 2*card["corner_width_m"]*drop
+    profile[-4:] = np.linspace(profile[-4],corners,4)
+    return length, contraction*glottis, *profile
+
+
 def airway_parameters(card, throat_m2):
     """Two-compartment chest and oral dimensions in native SI order."""
     return [

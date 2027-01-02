@@ -1,0 +1,18 @@
+MIDI 1.0 input	Player action in instrument-lab/src/trombone/improvise.ts	Calibration
+Key 40–72, E2–C5	Aim the grip at a reachable position, choose a lip posture and raise the tongue. Use the most recent held key. Release it to return to the preceding held key. Report out-of-range keys.	UNCALIBRATED
+Velocity v/127	Scale expiratory effort from 0.63 to 1.275 in the middle and from 0.78 to 1.275 on E2–B♭2 and B4–C5. Fade to zero on a release. No change to microphone gain.	UNCALIBRATED
+Release velocity v/127	Allow 87 − 50v/127 ms for effort to fall. Leave time for the first tongue opening even on a tap. A zero-velocity strike releases the key.	UNCALIBRATED
+Pitch bend, RPN 0	Draw both legs of tube. Move to a different partial if the wheel runs off the slide. Limit the target to the keyboard range and the rail to 605 mm. Retune the lip resonance unless Same lips is active.	UNCALIBRATED
+MPE, RPN 6	Follow zone manager and member gestures via src/live/monophonicMidi.ts. Initially channel 1 manages 2–16 with bend ranges of ±2 and ±48 semitones respectively.	UNCALIBRATED
+Pressure	Multiply effort by 1 + 0.24p. Per-key pressure supersedes channel pressure for that key. Add the zone manager’s pressure for a member.	UNCALIBRATED
+CC1 + CC33	Add up to full vibrato depth (4.85 Hz) on the spring and breath, growing over 120 ms.	UNCALIBRATED
+CC2 + CC34	Multiply effort by breath fraction. Support a separate breath source. The latest strip controls touch and typing too.	UNCALIBRATED
+CC11 + CC43	Multiply effort by expression. Cap combined controller effort at 1.36 before the breath slider and at 1.38 after it, before articulation.	UNCALIBRATED
+CC64	At 64–127 hold released notes. Below 64 multiply release velocity by 1 − 2v/127.	UNCALIBRATED
+CC66	Hold keys down at the transition across 64.	UNCALIBRATED
+CC67	Reduce effort by up to 23%.	UNCALIBRATED
+CC68	At 64–127 carry the breath through changes within 43 ms of release. Different keys that overlap slur at any setting. Tongue repeated notes.	UNCALIBRATED
+CC74	Vary resting lip opening by about ±30% around 64. Limit the combined opening factor to 0.45–1.65.	UNCALIBRATED
+CC92	Vary breath effort at 6.2 Hz with depth up to 58%.	UNCALIBRATED
+CC120 + CC123	Release keys on this channel including held notes, and its member channels if it manages a zone.	UNCALIBRATED
+CC121	Reset controllers and release pedal holds on this channel. Keep physically held keys.	UNCALIBRATED

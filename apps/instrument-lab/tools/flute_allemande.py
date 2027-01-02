@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
-from wind_phrase import airway_parameters, free_breath, velocity_head
+from wind_phrase import airway_parameters, free_breath, open_tract, velocity_head
 
 ROOT = Path(__file__).resolve().parents[3]
 DATA = ROOT / "data/instruments"
@@ -1704,32 +1704,6 @@ def digest(path):
 
 
 BODY = ROOT / "data/anatomy/human/airway.json"
-
-
-def open_tract():
-    """Length (m), effective throat and 45 nodal areas (m²)."""
-    # Story (2008), Table I. Borrow the open oral cavity of [ɑ].
-    # The speaker constricted the pharynx for speech. During a quick
-    # inspiration assume it opens at least as far as the mean male
-    # glottis measured by Scheinherr et al. (2015), Table 3.
-    path = DATA/"descriptions/voice/story2008-table-I-area-functions.tsv"
-    rows = csv.reader((line for line in path.read_text().splitlines()
-                       if line and not line.startswith("#")), delimiter="\t")
-    col = next(rows).index("ɑ")
-    glottis = 221e-6
-    section = [max(glottis, float(next(rows)[col])*1e-4) for _ in range(44)]
-    length = float(next(rows)[col])*.01*44
-    interior = [(a+b)/2 for a,b in zip(section, section[1:])]
-    profile = [section[0], *interior, section[-1]]
-    # The centre of the mouth is still set for playing. Taper the
-    # final centimetre to the two corners at the fully open jaw angle
-    # of OralSeal. This is a fixed acoustic approximation. The actual
-    # gaps and the pressure drop change throughout every breath.
-    card = json.loads(BODY.read_text())
-    drop = card["mandible_lever_m"]*np.sin(.105)
-    corners = 2*card["corner_width_m"]*drop
-    profile[-4:] = np.linspace(profile[-4],corners,4)
-    return length, .65*glottis, *profile
 
 
 AIRWAY = open_tract()

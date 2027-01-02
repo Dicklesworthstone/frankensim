@@ -1,0 +1,74 @@
+{
+  "bore": "tenor-trombone.head",
+  "materials": {
+    "brass": "brass-cartridge-c26000-mil-hdbk-698a",
+    "gold": "gold-14k-px0314"
+  },
+  "wrap_m": {
+    "joint": 0.119,
+    "bowRadius": 0.043,
+    "grip": 0.175,
+    "fixedBrace": 0.111,
+    "outerRadius": 0.00769,
+    "outerGauge": 0.00026,
+    "braceRadius": 0.0058,
+    "braceGauge": 0.00055,
+    "stocking": 0.062,
+    "travel": 0.605,
+    "bellGauge": 0.00048,
+    "rimWire": 0.0028,
+    "tuningRadius": 0.070,
+    "bracesFromRim": [0.352, 0.481],
+    "braceRod": 0.0034
+  },
+  "fittings_m3": 0.0000046,
+  "loss": { "metal": 0.001, "mount": 0.1, "slide_Ns_m": 0.26 },
+  "grip": {
+    "wrist_m": [0.105, 0.145],
+    "projection": 0.70,
+    "angle_rad": 0.4,
+    "mass_kg": 0.34,
+    "rates_rad_s": [18, 24, 26],
+    "strength_N": 146,
+    "response_s": 0.009,
+    "clearance_m": 0.016,
+    "squeeze_N": 8.0,
+    "reach_m": [[0.0703, 0.0191], [0.0748, 0.0074], [0.0775, 0.0156]]
+  },
+  "body": [
+    "gas breath 1.1583167 140745.24 1.5905271e-5 0.71 1.3890475",
+    "gas boreEnd 1.193213 141138.71 1.5198877e-5 0.71 1.3929308",
+    "gas room 1.1944606 141750.04 1.5155879e-5 0.71 1.3989641",
+    "duct tract breath breath",
+    "at 0 0.00691",
+    "at 0.02 0.008921",
+    "at 0.04 0.013231",
+    "at 0.08 0.013820",
+    "at 0.11 0.010555",
+    "at 0.14 0.007569",
+    "at 0.165 0.007979",
+    "supply tract 0.005 8e-5 1e-6 1.2e-4 0.008"
+  ],
+  "lips": {
+    "width_m": 0.012,
+    "thickness_m": 0.0015,
+    "hinge_m": [0, 0.005],
+    "qOpen": 7.5,
+    "qClosed": 0.5,
+    "contact": 3,
+    "sag_m": 0.00064,
+    "power": 2
+  },
+  "inspiration": {
+    "glottis_m2": 0.000262,
+    "entryCoefficient": 1.375
+  },
+  "solver": {
+    "substeps": 2,
+    "headroom": 1.30,
+    "turbulence": 1973,
+    "intakeSeed": 7211,
+    "modalCutoff_Hz": 8000,
+    "bands": 448
+  }
+}
