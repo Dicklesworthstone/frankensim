@@ -2,11 +2,11 @@
 
 [Open the studio](https://frankensim.org/saxophone/)
 
-Listen to the first six strokes. The player holds a little air behind
-the tongue. On release the reed moves, but the note is over almost as
-soon as the oscillation begins. Jump ahead to **The long line** for
-the other extreme. After the climb, listen for the change of colour
-between two high Bs on the same fingering.
+Listen to the two groups of three strokes at the start. A quick,
+light A♭ slips in between two Cs. The next group opens on a longer
+C and this time the A♭ answers with an accent. Jump ahead to
+**The long line** for the other extreme. After the climb, listen
+for the change of colour between two high Bs on the same fingering.
 
 ## The solo
 
@@ -58,15 +58,15 @@ hear with **Vents shut**.
    varying pressure across the onset threshold, first alone and then in
    context. A lower pressure can sustain a note once it has started.
    In the quietest strokes the reed barely touches the facing.
-   The dry strokes in A and I last 55 to 95 ms. Listen to the longer
-   C at the start of the second group, then to the quick A♭ after it.
-   The player draws the tongue back further for these strokes. A short
-   push of air starts to fall away as the tongue moves. A second,
-   gentler push keeps the reed moving. The mark `slap` in the player
-   means that gesture. The contact is compressive, with no suction
-   model or assumption about how Mader produced the attack.
-   For the two short Bs the player partly opens the palm D key
-   while holding the side C key. Both the lifts and the pressure
+   The dry strokes in A and I have 55 to 95 ms on the score. In A
+   the player begins to ease the tongue load 9 ms before pulling
+   away. More load remains for the lower replies. The breath carries
+   the Cs through the middle of each note, then falls away. The mark
+   `slap` in the player means a quick tongue stroke. The contact is
+   compressive, with no suction model or assumption about how Mader
+   produced the attack. In the return at 16.76 s the player gives
+   the two short Bs a second push of air and partly opens the palm
+   D key while holding the side C key. Both the lifts and the pressure
    settle over time. Look for them in **Player** and **Bore**.
 2. The shared respiratory model uses the two lung volumes, recoil,
    glottal flow, yielding tract and jaw. It starts with a full breath.

@@ -148,25 +148,30 @@ def embouchure(note, t):
     attack = 1-ramp((t-a-7)/19)
     lead = 1-ramp((t-a-13)/22)
     if group in ("A", "I"):
-        # Open behind the tongue, then release the air in two stages.
-        # The first push is dying away before the reed starts. The
-        # little air that follows lets the column ring until the stop.
+        # Let the tongue launch the short stroke. Carry the pitch on
+        # the breath until halfway through, then get out of its way.
         push = 1-ramp((t-a+6)/13)
-        tail = 1-ramp((t-a-4)/20)
-        if k == 72:
-            p = {5231: 1699, 5834: 1573, 6436: 1752, 7051: 1627}[a]
-            p *= 1 + .228*push + .128*tail - .282*u
-            return p, 607-15*tail, .465-.031*tail, "a-short-mid"
-        if k == 68:
-            p = (1314 if a == 6641 else 1251)*(1+.231*push+.033*tail-.22*u)
-            return p, 527-7*tail, .444-.039*tail, "middle"
+        if group == "A":
+            tail = 1-ramp((t-a-3)/19)
+            if k == 72:
+                effort, gap = {
+                    5231: (1., 559), 5834: (.968, 568),
+                    6436: (1.013, 571), 7051: (.986, 570),
+                }[a]
+                p = 1825+80*push+17*tail-43*u-440*ramp((u-.5)/.5)+49*math.sin(math.pi*u)
+                return effort*p, gap-17*tail, .632-.062*tail, "a-short-mid"
+            p = 1242+217*push+53*tail-21*u-147*ramp((u-.47)/.52)
+            p *= 1.036 if a == 6641 else 1.012+.023*ramp((t-a-6)/17)
+            return p, 524-4*tail, .475-.023*tail, "middle"
         # Give the higher return a little longer on the breath.
         tail = 1-ramp((t-a-7)/24)
         if k == 71:
             p = (1623 if a == 22007 else 1589)*(1+.165*push+.122*tail-.099*u)
-            return p, 559+10*tail, .623+.068*tail, "b-long-mid"
+            p *= .985+.162*ramp((t-a-4)/20)
+            return p, 544+10*tail, .597+.068*tail, "b-long-mid"
         p = {21800: 1931, 22380: 1877, 22963: 1993, 23582: 1870}[a]
-        return p*(1+.172*push+.058*tail-.161*u), 595-11*tail, .503+.015*tail, "middle"
+        p *= (1+.172*push+.058*tail-.161*u)*(.964+.088*ramp((t-a-2)/19))
+        return p, 601-11*tail, .520+.015*tail, "middle"
     if group == "J":
         return long_line(note, t, u)
     if a == 16858:
@@ -612,8 +617,21 @@ def gestures(gold=False, vents=True, start=ORIGIN, end=LIMIT):
                 clearance *= ramp((gap-20)/25)
         # The poised tip withdraws under its own inertia. Give it room
         # for the dry strokes, then bring it back close for the stop.
-        if note.stroke == "slap" and -9 <= t-note.on < 19:
-            clearance += .00286*(1-ramp((t-note.on-4)/15))
+        if note.stroke == "slap":
+            # Release some of the load before leaving the reed. The
+            # lower replies take a firmer stroke than the surrounding Cs.
+            if note.group == "A":
+                low = note.key == 68
+                travel = .00216 if low else .00187
+                remaining = .52 if low else {5231: .16, 6436: .24}.get(note.on, .08)
+                lead = 9
+            else:
+                travel, remaining, lead = .00226, .36, 8
+            d = t-note.on
+            if -9-lead < d < -9:
+                force *= remaining+(1-remaining)*ramp((-9-d)/lead)
+            if -9 <= d < 19:
+                clearance += (travel-clearance)*(1-ramp((d-4)/15))
         if note.on in DESCENT and -55 <= t-note.on < 22:
             load, reach_m = DESCENT[note.on]
             if t < note.on-9:
@@ -632,7 +650,7 @@ def gestures(gold=False, vents=True, start=ORIGIN, end=LIMIT):
         port, lift = 24, 1.
         if 22007-55 <= t < 22066 or 23192-55 <= t < 23254:
             mask |= 1 << 6
-            port, lift = 6, .546
+            port, lift = 6, .59
         if 17639-55 <= t < 17737:
             port, lift = 4, .249
         if 40744-55 <= t < 40982:
