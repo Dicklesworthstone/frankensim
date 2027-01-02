@@ -188,24 +188,30 @@ def embouchure(note, t):
         push = 1-ramp((t-a-5)/21)
         arc = math.sin(math.pi*u)
         if a == 18043:
-            p = 1642*(1+.128*push+.039*arc-.052*u)
-            return p, 524+23*push, .503-.031*push, "middle"
-        if a == 18248:
-            return 1771-49*u, 531, .677, "middle"
-        if a == 18342:
-            return 1729+23*u, 541, .463, "middle"
-        if a == 18404:
-            return 1619*(1+.011*push+.014*arc-.021*u), 604, .56, "middle"
+            # Let the pressure dip, then lean into the turn on the
+            # same fingering. The tongue stays off the reed.
+            p = 1658*(1+.137*push-.016*u-.152*ramp((u-.252)/.254)+.183*ramp((u-.571)/.224))
+            return p, 536+12*push, .481-.005*arc, "middle"
+        if a == 18268:
+            return 1765-38*u, 529, .662, "middle"
+        if a == 18356:
+            return 1721+4*u, 537, .488, "middle"
+        if a == 18414:
+            return 1598+64*u, 598, .561, "middle"
         if a == 18539:
-            return 1810+14*push-17*u, 520, .691, "b-short-low"
-        if a == 18620:
-            return 1780*(1+.038*push-.026*u), 602, .548, "middle"
+            push = 1-ramp((t-a-5)/24)
+            return 1772+35*push-20*u, 526, .675, "middle"
+        if a == 18627:
+            push = 1-ramp((t-a-5)/23)
+            return 1817+63*push-43*u, 573, .507, "a-short-mid"
         if a == 18819:
-            return 1648*(1+.155*push-.038*u+.012*arc), 618, .294, "low"
-        if a == 19020:
-            return 1738-39*u, 522, .687, "b-short-low"
+            p = 1733*(1+.161*push-.108*u+.018*arc)
+            return p, 604-4*push, .354-.013*push+.027*u, "low"
+        if a == 19039:
+            return 1705+27*u, 531, .702-.017*u, "b-short-low"
         if a == 19139:
-            return 1781+63*push, 591, .307, "low"
+            push = 1-ramp((t-a-2)/21)
+            return 1791+107*push, 588, .399, "b-short-mid"
     if a == 19220:
         push = 1-ramp((t-a-5)/21)
         p = 1987*(1+.093*push+.021*math.sin(math.pi*u)-.036*u)
@@ -241,7 +247,12 @@ def embouchure(note, t):
         return p*(1.021-.02*u), 618, .294, "low"
     if a in (33057, 35416):
         onset = 1-ramp((t-a-10)/28)
-        return 1735*(1+.19*onset-.03*u), 632+16*onset, .404-.051*onset, "a-short-mid"
+        p = 1735*(1+.19*onset-.03*u)
+        if a == 33057:
+            p *= .974+.034*(1-ramp((t-a-5)/24))-.009*u
+            return p, 617+16*onset, .395-.051*onset, "a-short-mid"
+        p *= .988+.029*math.sin(math.pi*u)
+        return p, 624+16*onset, .396-.051*onset, "a-short-mid"
     if a in (14914, 20368, 36020, 43339, 44444, 44541):
         # Same B flat fingering, different response to the preceding air.
         p = {14914: 1321, 20368: 1354, 36020: 1314,
@@ -304,23 +315,34 @@ def embouchure(note, t):
             p *= 1.051*(1.024-.017*u)
             h += 5
     if group == "K":
+        # The first G falls away well before the turn to E. The
+        # second opens through its midpoint, followed by a fresh E.
         if k in (79, 76):
             p *= .967-.018*ramp(u)
+        arc = math.sin(math.pi*u)
+        push = 1-ramp((t-a-5)/24)
         if k == 79:
-            p *= 1.06-.069*u if a == 32447 else 1.047
+            if a == 32447:
+                p *= (1.06-.069*u)*(1.017-.163*ramp((u-.171)/.526))
+                return p, h-6+9*arc, support+.009, air
+            p *= 1.047*(1.027+.04*arc-.064*u)
+            return p, h-2+13*arc, support+.053*push, air
         if k == 76:
             if a == 32673:
-                p *= 1.073
-                support -= .121
-            else:
-                p *= .947
+                return p*1.073*(.965-.019*u), h+6, support-.106, air
+            return p*.947*(.989-.016*u), h+2, support+.003, air
         if k == 74:
-            p *= .955
+            if a == 32861:
+                return p*.955*(.976-.026*u), h-1, support+.018, air
+            return p*.955*(.976-.011*u), h+3, support-.003, air
         if k == 71:
-            p *= 1.064 if a == 33258 else 1.051
+            if a == 33258:
+                return p*1.064*(.981-.034*u), h-6, support+.004, air
+            return p*1.051*(.961-.03*u), h-8, support+.006, air
         if k == 67:
-            p *= 1.010 if a == 33459 else 1.003
-            h += 5
+            if a == 33459:
+                return p*1.010*(.959+.059*push), h+4, support+.014, air
+            return p*1.003*(.961+.072*push-.039*u), h, support+.014, air
     if group == "L":
         if a == 36418:
             return 1720, 486, .45, "middle"
@@ -507,9 +529,10 @@ def gestures(gold=False, vents=True, start=ORIGIN, end=LIMIT):
         new = after and (before is None or t >= max(before.off-3, after.on-lead)
                          or (slur and t >= after.on-lead))
         fingers = after if new else before
-        note = after if new and (not slur or t >= after.on-9) else before
-        if after and after.on == 19220 and t >= after.on-33:
-            note = after
+        # Prepare the embouchure while the fingers are in flight for
+        # the E to C and the following leap into the high register.
+        prepare = {19139: 27, 19220: 33}.get(after.on, 9) if slur else 0
+        note = after if new and (not slur or t >= after.on-prepare) else before
         assert note is not None
         p, h, support, air = embouchure(note, t)
         pressed = (before and t >= before.off - 1 and not slur) or before is None

@@ -262,6 +262,13 @@ pulse, vent travel, changes of stock, unforced sound and deterministic
 replay. Listening comparisons use the supplied recording, including
 the first and last gestures and the intervals between phrases.
 
+At 13 seconds in the recital, listen for the dip in the D before the
+turn in G. It comes from the breath. The tongue stays clear of the
+reed. At 14.1 seconds the fingers start back from E to C with the
+jaw following close behind. Compare the two answers in K at 27.4
+and 29.6 seconds. The first G gives way to a very soft slurred E.
+The next G holds its strength and the new E has its own attack.
+
 The pressure, support and jaw in J carry vibrato across the finger
 changes. The jaw leads, the air follows and the depth of the motion
 builds toward the D. The second B starts with a strong accent, then
