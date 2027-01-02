@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c1111">
+  <base href="/double-bass/">
+  <title>Play the double bass · FrankenSim</title>
+  <meta name="description" content="Bow two strings together, pull a low E and catch its ringing with a fingertip. Play a physical double bass in your browser using keys, touch or MIDI.">
+  <link rel="canonical" href="https://frankensim.org/double-bass/play/">
+  <link rel="icon" href="./favicon.svg">
+  <link rel="stylesheet" href="./src/doubleBass.css">
+  <link rel="stylesheet" href="./src/doubleBassPlay.css">
+</head>
+<body>
+  <header>
+    <a href="https://frankensim.org/#studios" class="brand"><svg viewBox="0 0 34 34" aria-hidden="true">
+      <path d="M2 17h4m3-6v12m4-19v26m4-21v16m4-19v22m4-16v10m3-5h4"/>
+    </svg>FrankenSim<span>All instruments</span></a>
+    <div class="rail">
+      <a class="sibling" href="./">← Martín recital</a><span class="tag" id="renderer">Preparing 3D</span>
+    </div>
+  </header>
+  <main>
+    <section class="title">
+      <div><div class="kicker">Play live &nbsp; / &nbsp; Bowed strings</div><h1>Double <em>bass</em></h1></div>
+      <div class="work">
+        <button id="start">Enable sound</button>
+        <span id="state" role="status">Hold a key to draw the bow</span>
+      </div>
+      <div class="switch" id="material" role="group" aria-label="Instrument">
+        <button data-take="wood" aria-pressed="true">Spruce &amp; maple</button>
+        <button data-take="gold" aria-pressed="false">14K gold</button>
+      </div>
+    </section>
+    <section class="studio">
+      <article class="viewport">
+        <div id="canvas">
+          <canvas id="stage" aria-label="Orbit the three-dimensional double bass" tabindex="0"></canvas>
+          <div class="fade"></div>
+          <div class="caption"><span id="mode">Front row · stereo</span><strong id="lead">Open strings</strong></div>
+          <div class="tools">
+            <button id="in" aria-label="Zoom in">+</button>
+            <button id="out" aria-label="Zoom out">−</button>
+            <button id="home" aria-label="Reset camera">⟲</button>
+          </div>
+          <div id="notice" role="status">Carving the bass…</div>
+          <div id="lenses" class="switch" role="group" aria-label="Camera">
+            <button data-lens="body" aria-pressed="true">Body</button><button data-lens="full">Full</button>
+            <button data-lens="fingers">Stops</button><button data-lens="frog">Grip</button><button data-lens="contact">Bow</button>
+          </div>
+        </div>
+      </article>
+      <aside>
+        <div class="overline">Playing hand
+          <select id="tissue" aria-label="Show player">
+            <option value="skin">Player</option><option value="tendons">Tendons</option><option value="bones">Bones</option><option value="off">Instrument alone</option>
+          </select>
+        </div>
+        <div class="choices">
+          <select id="stroke" aria-label="Stroke">
+            <option value="1">Détaché</option><option value="0">Legato</option>
+            <option value="2">Martelé</option><option value="3">Staccato</option>
+            <option value="4">Portato</option><option value="5">Tremolo</option>
+            <option value="7">Pizzicato</option>
+          </select>
+          <button id="slide" aria-pressed="false" title="Slide between stops on one string">Slide</button>
+          <button id="pair" aria-pressed="false" title="Try the newest two reachable notes together">Double stops</button>
+        </div>
+        <div id="motion">
+          <label>Draw<input type="range" id="bow" min="0" max="600" value="174"><output for="bow"></output></label>
+          <label>Weight<input type="range" id="weight" min="50" max="150" value="100"><output for="weight"></output></label>
+          <label>Distance<input type="range" id="station" min="21" max="135" value="91"><output for="station"></output></label>
+          <label>Vibrato<input type="range" id="vibrato" min="0" max="100" value="38"><output for="vibrato"></output></label>
+          <label>Rock<input type="range" id="hz" min="3.5" max="9" step="0.1" value="5.5"><output for="hz"></output></label>
+          <label>Reversals<input type="range" id="rate" min="5" max="13" step="0.1" value="8"><output for="rate"></output></label>
+        </div>
+        <div class="response">
+          <div class="overline"><span>Contact</span><span id="touch" class="tag">At rest</span></div>
+          <div id="loads" aria-label="Force by string"></div>
+          <div class="measure"><span id="speed">0 mm/s</span><span id="point">— mm</span><span id="heat">0.0 K</span></div>
+        </div>
+      </aside>
+      <div id="manual">
+        <div class="row">
+          <div class="octaves">
+            <button id="lower" aria-label="Lower octave">−</button><span id="range"></span>
+            <button id="higher" aria-label="Higher octave">+</button>
+          </div>
+          <div id="hint">Play with A S D F and the row above &nbsp;·&nbsp; Z / X shift the keys</div>
+          <button id="panic" title="Release the player’s hands (Esc)">Release <kbd>esc</kbd></button>
+        </div>
+        <div id="keyboard" role="group" aria-label="Play a note"></div>
+      </div>
+      <div class="midi-bar"><button id="midi">Connect MIDI</button><span id="ports">Keys and touch are available.</span>
+        <span id="device"></span>
+        <div id="take">
+          <a id="wav" download="double-bass.wav" hidden>WAV</a>
+          <a id="log" download="double-bass.json" hidden>Gestures</a>
+          <button id="record" aria-pressed="false" title="Start from rest, then save up to 60 seconds on this device">Record · 60 s</button>
+        </div>
+      </div>
+    </section>
+    <section class="study">
+      <div>
+        <div class="kicker">Play the experiment</div><h2>How long can low E ring?</h2>
+        <p>Pluck the open E with the same pull in both trials. Listen for the moment a fingertip settles on the string. The hand waits four seconds in the first trial and just 160 milliseconds in the second. The body and the hall can still ring after the string goes quiet.</p>
+        <div class="examples"><button id="open">Let it ring</button><button id="damp">Catch the string</button></div>
+      </div>
+      <div>
+        <div class="kicker">In the sonata</div><h2>Trade the opening call</h2>
+        <p>The player starts on open A, then reaches up the fingerboard. Watch the change of string in the bow view and try answering on a single stroke. Each demonstration starts the mechanism from rest.</p>
+        <div class="examples"><button id="call">Play the first call</button><a href="./">Hear the recital ↗</a></div>
+      </div>
+    </section>
+    <details>
+      <summary>Technique, tuning and MIDI</summary>
+      <p>The strings sound E1, B1, E2 and A2. Play concert pitches from E1 to B5. Hold a key until the stopped note speaks. Glide across the keys or hold two for a double stop. The player favours the newest reachable pair on neighbouring strings. A pluck uses a single finger. Staccato and martelé release the bow after a short stroke.</p>
+      <p>Draw and distance are the open-string requests. On a shorter length the player moves faster and nearer the bridge. Weight scales the requested force. Vibrato changes the wrist excursion, rock its frequency. Reversals sets the tremolo rate. The readings above the keys show contact force, bow speed, distance from bridge and the rise in rosin temperature.</p>
+      <p>Connect MIDI opens all available inputs, including new arrivals. Velocity or breath sets the draw, expression scales it. Aftertouch adds weight, CC 74 moves the bow and modulation adds vibrato. Bend slides the stop. Sustain, sostenuto and soft pedals, release velocity, CC 68 legato, CC 92 tremolo and MPE are supported. The ends of the fingerboard bound all bends.</p>
+      <p id="method"></p>
+      <p>Record starts a fresh instrument and takes up to one minute of the stereo output. Press Finish for a shorter take. Save the 48 kHz floating-point WAV and the timed gestures separately. Both stay on this device. Recording uses only the simulated front pair.</p>
+    </details>
+  </main>
+  <script type="module" src="./src/doubleBassPlay.ts"></script>
+</body>
+</html>

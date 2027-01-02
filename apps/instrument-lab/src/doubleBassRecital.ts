@@ -151,7 +151,7 @@ export function margin(t:Take,s:number,refresh:()=>void,report:(e:unknown)=>void
 export type Frame={
   time:number; hand:Float32Array; pose:Float32Array; meter:Float32Array;
   bits:number; edges:Uint16Array; step:number; primary:number; page:number;
-  record:Float32Array; gesture?:Gesture;
+  record:Float32Array; gesture?:Gesture; transfer?:number;
   preceding?:Float32Array; left?:Uint16Array; right?:Uint16Array;
 };
 

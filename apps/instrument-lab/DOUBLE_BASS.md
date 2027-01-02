@@ -25,6 +25,44 @@ describe the inputs, physical approximations and listening checks. The reference
 audio stays outside the repository and build. The only music input to the
 simulator is the [gesture score](../../data/instruments/phrases/martin-sonata.score).
 
+## Play it
+
+Open [Play live](https://frankensim.org/double-bass/play/), enable sound
+and hold A for low E. Play G at the same time with Double stops on. The
+arm rolls to a shared tangent and the two contact readings need not be
+equal. Z and X shift the keyboard by an octave. The full range is E1 to B5
+at concert pitch. MIDI uses the common input, gestures and held-key map
+in `src/live`. [MIDI controls](../../data/instruments/descriptions/double-bass/midi.tsv)
+are choices for the player. No pedal, pressure or other message controls a
+gain. Escape releases the hands. The instrument continues to ring.
+
+**Let it ring** and **Catch the string** start the same single open E
+from rest. After release, the spare fingers settle on all four strings
+at 0.22 N each, over 120 ms. One waits four seconds and the other
+160 ms. You can hear the touch itself and the room ringing after it.
+The selected release also applies to further manual playing. For stopped
+notes the last stop stays down for 800 or 40 ms before a 58 ms unload.
+**Play the first call** restores the longer release and runs five seconds
+of hand instructions from the opening of the performance.
+
+The moving mechanism, modal bank, contacts and hands run in the browser.
+The only pressure inputs are the front pair's eight unit-force responses
+per ear, computed offline. At 48 kHz the live convolution retains 2.5 s
+on wood and 9.25 s on gold, with less than three parts per million lost
+in squared pulse energy per path including float rounding. This bound
+applies to the impulse itself. A performance need not have that error.
+The worklet keeps the full mechanical solve for twelve seconds after the
+last key lifts. A fresh key restarts it if it was asleep.
+
+**Record** starts from rest. **Finish take** provides a stereo float WAV
+and a JSON log of received gestures on the same frame clock. Each sample
+word of 1.0 represents 2 Pa. The recorder sits after the pressure responses,
+before the output device. It cannot detect a device underrun. On this Mac
+the five-second opening on both bodies matched a separate Wasm replay
+and convolution to within 0.000001 relative RMS per channel. The local
+Chromium runs also showed that concurrent load can interrupt live output.
+Gold uses a larger audio buffer hint because the receiver tails are longer.
+
 ## Rebuild
 
 Use a fresh absolute `WORK` directory on a large volume. Run each expensive
@@ -41,6 +79,9 @@ timeout 1500 cargo -Zscript build --release --manifest-path tools/beam_elements.
   -Zunstable-options --artifact-dir "$WORK/bin"
 timeout 300 cargo build --manifest-path crates/fs-sliding-spans/Cargo.toml \
   --locked --release --example span_performance -Zunstable-options --artifact-dir "$WORK/bin"
+timeout 300 env RUSTFLAGS="-C target-feature=+simd128" cargo build --release \
+  --manifest-path crates/fs-sliding-spans/Cargo.toml --locked --lib \
+  --target wasm32-unknown-unknown -Zunstable-options --artifact-dir "$WORK/bin"
 timeout 2400 python3 -uB apps/instrument-lab/tools/tied_shell_scipy.py \
   data/instruments/geometry/double-bass-johannsson-shell/bass-h19-s2d.tsv \
   "$WORK/basis.bin" "$WORK/dry" \
@@ -69,6 +110,7 @@ timeout 3400 python3 -B double_bass_recital.py "$WORK/$kind" "$@" play \
   "$WORK/bin/span_performance" "$WORK/$kind-take"
 timeout 900 python3 -B double_bass_recital.py "$WORK/$kind" "$@" publish \
   "$WORK/$kind-take" "$WORK/$kind-pages"
+timeout 300 python3 -B double_bass_live.py "$WORK/$kind" "$WORK/$kind-live" "$@"
 timeout 2700 python3 -uB double_bass_fields.py "$WORK/$kind" project
 for field in contact body air; do
   timeout 2700 python3 -uB double_bass_fields.py "$WORK/$kind" "$field" \
@@ -82,12 +124,15 @@ After both runs, check the assembled systems and build only the new site.
 BASS_BODY="$WORK/wood/body.npz" BASS_ALLOY="$WORK/gold/body.npz" \
   timeout 120 python3 -B -m unittest test_double_bass test_modal_response test_perforated_shell
 cd ..
-timeout 150 node tools/build-double-bass.mjs "$WORK/site" "$WORK/wood-pages" "$WORK/gold-pages"
+timeout 210 node tools/build-double-bass.mjs "$WORK/site" "$WORK/wood-pages" "$WORK/gold-pages" \
+  --play "$WORK/bin/fs_sliding_spans.wasm" "$WORK/wood-live" "$WORK/gold-live"
+BASS_PLAY_SITE="$WORK/site" timeout 180 node --test tests/double-bass-live.test.mjs
 ```
 
 Serve `$WORK/site` from a static HTTP server on loopback. With Playwright
 available, set `URL` to its `/double-bass/` URL and run
 `timeout 240 node tests/double-bass-browser.mjs "$URL" chromium` and the same
-command ending in `webkit`. The tests route the audio output through a mute.
+command ending in `webkit`. Repeat with `tests/double-bass-play.mjs` using
+the same root address. The tests route the audio output through a mute.
 The isolated worker in `cloudflare/double-bass.jsonc` takes the site root as
 `--assets "$WORK/site"`. Only the site root belongs in the upload.

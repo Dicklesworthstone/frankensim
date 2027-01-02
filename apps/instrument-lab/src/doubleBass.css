@@ -258,3 +258,9 @@ summary::marker{color:var(--accent);font-size:14px}
   #lenses:empty{display:none}
 }
 #lenses:empty{display:none}
+
+.sibling{color:var(--mint);font-weight:600}
+@media(max-width:500px){
+ .rail .sibling{font-size:12px}
+ .rail:has(.sibling) #read{display:none}
+}

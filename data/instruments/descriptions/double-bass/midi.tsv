@@ -1,0 +1,16 @@
+message	physical_request	calibration
+Note on 28–83	Concert E1–B5. On E1 B1 E2 A2 prefer shortest shift, newest note. Double stops require adjacent wires and a reachable common palm.	UNCALIBRATED player choice
+Velocity and CC 2/34	Effort = clamp to [0,1] of (breath, otherwise velocity/128) times expression. At 64 the draw slider is the open-string speed. Interpolate from 43 mm/s (zero for breath) to that speed to 1.68 times it. Multiply bearing by 0.68 to 1.32.	UNCALIBRATED
+CC 11/43	Expression scales effort and minimum speed. Zero stops the arm.	UNCALIBRATED
+Release velocity	Ease off over up to 30 ms after release, less for a hard lift. Finish a brief stroke after the hand arrives.	UNCALIBRATED
+Channel and poly pressure	Increase that wire's requested bearing by up to 42 percent before sharing the arm load.	UNCALIBRATED
+CC 74	Move the draw from 135 mm off the bridge toward 21 mm through the slider setting at centre. Short stops leave clearance for the hair.	UNCALIBRATED
+CC 1/33	Add up to the full 4.9 mm wrist excursion, clipped at that travel. An open string has no stopping finger.	UNCALIBRATED
+CC 64	Hold at half pedal and above. Below half pedal reduce the release velocity in proportion to the pedal travel.	UNCALIBRATED
+CC 66	Catch only notes already held when the pedal engages.	UNCALIBRATED
+CC 67	Reduce requested bearing on the span by up to 35 percent.	UNCALIBRATED
+CC 68	Keep the bow moving between overlapping keys.	UNCALIBRATED
+CC 92	Select 5–13 alternating strokes per second above zero.	UNCALIBRATED
+Pitch bend and RPN 0	Slide the stopped finger. Cross onto a lower string when necessary. Clip at E1 and B5.	UNCALIBRATED
+MPE and RPN 6	Lower zone initially. Member bends (48 semitones initially), pressure and timbre apply to that key. Manager gestures apply across its zone. The leading key directs the shared bow.	UNCALIBRATED
+CC 120/123, disconnect	Release the affected channel, zone or port. Keep independent fingers held by another controller.	UNCALIBRATED

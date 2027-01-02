@@ -1,4 +1,4 @@
-// node tools/build-double-bass.mjs NEW_SITE WOOD [GOLD [DAMPED]]
+// node tools/build-double-bass.mjs NEW_SITE WOOD [GOLD [DAMPED]] [--play WASM WOOD_DESK GOLD_DESK]
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -9,6 +9,8 @@ import { build } from "vite";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const [site,...sources]=process.argv.slice(2);
+const interactive=sources.includes("--play")?sources.splice(sources.indexOf("--play")+1):null;
+if(interactive)assert.equal(sources.pop(),"--play");
 assert(site&&sources.length&&sources.length<=3,"Expected a fresh site path and solved pages");
 const outDir=resolve(site,"double-bass");
 mkdirSync(resolve(site),{recursive:true});
@@ -23,6 +25,16 @@ const shell=named("johannsson","pak",gzipSync(readFileSync(resolve(root,
   "../../data/instruments/geometry/double-bass-johannsson-shell/bass-h19-s2d.tsv"))));
 let common;
 const takes={};
+const input=[resolve(root,"double-bass.html")];
+const live={};
+if(interactive){
+  assert.equal(interactive.length,3);
+  assert(sources.length>=2);
+  const bytes=readFileSync(resolve(interactive[0]));
+  assert(WebAssembly.validate(bytes));
+  live.wasm=named("sliding-spans","wasm",bytes);
+  input.push(resolve(root,"double-bass-play.html"));
+}
 for(const [index,path] of sources.entries()){
   const key=["wood","gold","quiet"][index];
   const read=f=>readFileSync(resolve(path,f));
@@ -72,15 +84,37 @@ for(const [index,path] of sources.entries()){
     t.files.detail=m.tiles.map(([a,b],i)=>section("detail",i,(b-a)*80*4));
   }
   takes[key]=named(key,"json",Buffer.from(JSON.stringify(t)));
+  if(interactive&&index<2){
+    const get=f=>readFileSync(resolve(interactive[index+1],f));
+    const settings=get("setup.json"),setup=JSON.parse(settings),card=get("mechanics.card");
+    for(const field of ["rate","modes","scalePa","gold"])assert.equal(setup[field],t[field],field);
+    assert.equal(card.length,8*(18+4*18+10*t.modes));
+    assert(setup.frames>0&&setup.loss>=0&&setup.loss<3e-6);
+    assert.equal(setup.call.at(-1)[1],"end");
+    const ear=side=>{
+      const bins=get(side+".bin");
+      assert.equal(bins.length,8*4*setup.frames);
+      return named(key+"-"+side,"bin",bins);
+    };
+    live[key]={setup:named(key+"-setup","json",settings),card:named(key+"-model","bin",card),
+      left:ear("left"),right:ear("right")};
+  }
 }
 put("favicon.svg",readFileSync(resolve(root,"public/favicon.svg")));
 await build({
   root,publicDir:false,configFile:false,base:"./",
-  define:{__DB_RECITAL__:JSON.stringify({takes,shell})},
+  plugins:interactive?[]:[{name:"recital-only",transformIndexHtml(html){
+    return html.replace('<a class="sibling" href="./play/">Play live ↗</a>',"");
+  }}],
+  define:{__DB_RECITAL__:JSON.stringify({takes,shell}),__DB_LIVE__:JSON.stringify(live)},
   build:{outDir,emptyOutDir:false,target:"es2022",reportCompressedSize:false,
-    rollupOptions:{input:resolve(root,"double-bass.html")}}
+    rollupOptions:{input}}
 });
 put("index.html",readFileSync(resolve(outDir,"double-bass.html")));
+if(interactive){
+  mkdirSync(resolve(outDir,"play"));
+  put("play/index.html",readFileSync(resolve(outDir,"double-bass-play.html")));
+}
 writeFileSync(resolve(site,"_headers"),[
   "/double-bass/*",
   "  X-Content-Type-Options: nosniff",

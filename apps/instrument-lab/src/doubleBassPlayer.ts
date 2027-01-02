@@ -78,6 +78,7 @@ export function site(body:Body,lane:number,station:number){
 }
 
 function bowFinger(body:Body,f:Frame){
+  if(f.transfer!==undefined)return f.transfer;
   const notes=body.notes;
   if(!notes?.length)return 0;
   const i=findAt(notes,f.time,n=>n[0]);
