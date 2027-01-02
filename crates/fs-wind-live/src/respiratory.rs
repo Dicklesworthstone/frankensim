@@ -31,6 +31,7 @@ pub(super) struct Boundary {
     #[cfg(not(target_arch = "wasm32"))]
     inlet: Option<super::intake::Neck>,
     grip: Grip,
+    fixed_upper: bool,
     mouth: Pinch,
     tip_radius: f64,
     lungs: Thorax,
@@ -70,11 +71,17 @@ impl Boundary {
         let lever = adult.mandible_lever_m;
         let mouth = Pinch::new(lever, adult.tongue_rest_gap_m, grip.backing)?;
         let [rest, _, _, _, k, ..] = v.geometry.reed;
-        let free = rest + 0.5 * grip.arm * (grip.upper + grip.lower) / k;
+        let fixed_upper = v.geometry.recovery.is_none();
+        let free = if fixed_upper {
+            rest + grip.arm * grip.lower / k
+        } else {
+            rest + 0.5 * grip.arm * (grip.upper + grip.lower) / k
+        };
         let mut b = Self {
             #[cfg(not(target_arch = "wasm32"))]
             inlet: None,
             grip,
+            fixed_upper,
             mouth,
             // Approximate the transverse crown by a circular arc.
             tip_radius: adult.tongue_width_m / 2.,
@@ -145,6 +152,21 @@ impl Boundary {
         // interval. Tissue unloads first. The slower muscular brace catches
         // up with a sustained pressure. Blade pressure work stays in Reed.
         let brace = self.grip.seal_fraction * self.mouth.brace(dt, self.gauge_pa);
+        if self.fixed_upper {
+            // A single compliant flap against a hard stop. The upper
+            // reaction is borne by the housing. Lower lip travel follows
+            // the mode at its contact patch. Measure tongue retreat from
+            // the closed seat, where the requested static effort applies.
+            self.mouth.advance(
+                dt,
+                angle,
+                [grip.upper, demand + brace],
+                self.touch,
+                [0., 2. * surface, -self.mean],
+            );
+            self.opening = self.free - grip.arm * self.mouth.lower.force / self.k;
+            return;
+        }
         self.mouth.advance(
             dt,
             angle,
@@ -496,6 +518,18 @@ impl Performer {
         Some(Self {
             hands: super::keybank::KeyBank::new(v, keys),
             airway: Boundary::new(v, grip)?,
+            intake: super::intake::Intake::new(),
+            passage: Passage::new(v),
+        })
+    }
+
+    /// Upper teeth against the beak, lower lip on the moving flap.
+    /// The same contacts and floating key linkage as the streaming host.
+    pub fn keyed(v: &Voice, card: crate::profile::Description) -> Option<Self> {
+        let (hands, airway) = crate::profile::lever_player(v, card)?;
+        Some(Self {
+            hands,
+            airway,
             intake: super::intake::Intake::new(),
             passage: Passage::new(v),
         })

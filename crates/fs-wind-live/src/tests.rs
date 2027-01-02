@@ -800,6 +800,163 @@ fn paired_closure_and_continuity() {
 }
 
 #[test]
+fn curved_duct_short_open_chimneys() {
+    // G0. A small incident pulse must decay even with the shortest
+    // chimneys open, both at the concert and at the interactive clock.
+    let setup = profile::curved_setup(false);
+    let mut p = setup.description.lower(false);
+    p.set_rise(setup.pads);
+    let mut line = Column::new(&p, CELLS, DT, setup);
+    let mut maxima = [0.0_f64; 2];
+    let frames = SAMPLE_RATE / 5 * STEPS;
+    for i in 0..frames {
+        line.step(&[1.; HOLES], |_, _| Some(if i == 0 { 1e-10 } else { 0. }))
+            .unwrap();
+        let inlet = line.pressure(0).abs();
+        assert!(inlet < 1., "sample {i}, {inlet} Pa");
+        let max = &mut maxima[i * 2 / frames];
+        *max = max.max(inlet);
+    }
+    assert!(maxima[0] > 0. && maxima[1] < maxima[0] * 0.01, "{maxima:?}");
+}
+
+#[test]
+fn curved_duct_low_impedance_peaks() {
+    // Chen et al., Acoustics Australia 37 (2009), pp. 18–19, Fig. 3.
+    // Their measurement head loads the inlet with the equivalent volume
+    // of a compliant reed. Couple that compliance at the midpoint.
+    let setup = Setup {
+        room_air: true,
+        ..profile::curved_setup(false)
+    };
+    let p = setup.description.lower(false);
+    assert!((p.integrals(0., 0.044).0 - 2.25e-6).abs() < 1e-16);
+    for j in 0..=HOLES + 1 {
+        let (at, normal) = profile::outlet_pose(&p, j).unwrap();
+        assert!((normal.iter().map(|x| x * x).sum::<f64>() - 1.).abs() < 1e-12);
+        if j == HOLES {
+            // Bell points forward, 36° off the upward vertical.
+            assert!((normal[1] - 36_f64.to_radians().cos()).abs() < 1e-10);
+            assert!(at[0] > 0.1 && at[1] < -0.2);
+        } else if j == HOLES + 1 {
+            assert_eq!(at, [0.; 3]);
+        }
+    }
+    assert!(profile::outlet_pose(&p, HOLES + 2).is_none());
+    let face = p.reed[0] * p.reed[4] / p.reed[2];
+    let compliance = face * face / p.reed[4];
+    assert!((1.2e-6..=1.9e-6).contains(&(compliance * Gas::room().bulk)));
+    let gain = 2. * compliance / DT;
+    let mut line = Column::new(&p, CELLS, DT, setup);
+    let mut prev = 0.;
+    let mut history = Vec::new();
+    for n in 0..SAMPLE_RATE * STEPS / 5 {
+        let drive = if n == 0 { 1e-9 } else { 0. };
+        let at = line
+            .step(&[0.; HOLES], |free, z| {
+                Some((drive + gain * (prev - free)) / (1. + z * gain))
+            })
+            .unwrap();
+        prev = 2. * at - prev;
+        if n % STEPS == 0 {
+            assert!(
+                prev.is_finite() && prev.abs() < 10.,
+                "sample {n} pressure {prev}"
+            );
+            history.push(prev);
+        }
+    }
+    for measured in [207, 411, 606, 824, 1063, 1305] {
+        let observed = peak(&history, measured - 80, measured + 80);
+        eprintln!("{measured} Hz on the straight soprano, {observed} Hz on this curve");
+        assert!((observed - measured as f64).abs() < 0.06 * measured as f64);
+    }
+}
+
+#[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+#[test]
+fn curved_duct_attacks_replay_and_metal_swap() {
+    fn run(gold: bool, blow: bool) -> Vec<[f64; 5]> {
+        let setup = profile::curved_setup(gold);
+        let mut voice = profile::jacketed(setup).unwrap();
+        let mut body = Performer::keyed(&voice, setup.description).unwrap();
+        assert!(body.posture(0.00094, None, Some(0.025)));
+        voice.voice_to(Voicing::BLongLow);
+        let finger = 0xd00008;
+        assert_eq!(voice.gesture(1 << 24, 0., 0.00055, 0.), Err(Refusal::Pads));
+        let mut rows = Vec::new();
+        for f in 0..SAMPLE_RATE / 4 {
+            if f == 0 || f == 2400 {
+                let tongue = if f == 0 && blow { 0.26 } else { 0. };
+                let effort = if blow { 1890. } else { 0. };
+                voice.gesture(finger, effort, 0.000579, tongue).unwrap();
+                voice.lip_support(0.04).unwrap();
+                body.command(&voice);
+            }
+            let s = body.sample(&mut voice, |_, _, _| {}).unwrap();
+            let q = voice.lifts();
+            assert!((0.0..=1.).contains(&(q[0] + q[3])));
+            assert_eq!(q[15], q[16].min(q[17]).min(q[18]));
+            assert!(s.power[2] >= 0.);
+            rows.push([s.inlet, s.microphone, s.reed.gap, s.reed.tongue, q[3]]);
+        }
+        rows
+    }
+    let ordinary = run(false, true);
+    assert_eq!(ordinary, run(false, true));
+    let metal = run(true, true);
+    for k in [0, 1, 2, 4] {
+        assert!(ordinary.iter().zip(&metal).any(|(a, b)| a[k] != b[k]));
+    }
+    for rows in [ordinary, metal] {
+        // Positive opens the channel. The tongue pushes toward the seat.
+        assert!(rows[2000][3] < -0.01);
+        assert_eq!(rows[6000][3], 0.);
+        assert!(rows.last().unwrap()[4] > 0.98);
+        let tail: Vec<_> = rows[6000..].iter().map(|r| r[0]).collect();
+        let f = peak(&tail, 450, 620);
+        assert!(
+            (f - 523.25).abs() < 17. && amplitude(&tail, f) > 100.,
+            "{f} Hz"
+        );
+    }
+    // Even without blowing, the 21 µm jaw adjustment sweeps a small
+    // volume. After the gesture it decays below 20 µPa at both ports.
+    let quiet = run(false, false);
+    assert!(quiet.iter().any(|r| r[0] != 0.));
+    assert!(
+        quiet[6000..]
+            .iter()
+            .all(|r| r[0].abs() < 2e-5 && r[1].abs() < 2e-5)
+    );
+}
+
+#[test]
+fn curved_duct_leaf_work() {
+    // Constant clamp and no moving tongue. Sum all external midpoint
+    // work on the leaf. Compare against its independently reconstructed
+    // kinetic energy, including the intervals spent on the facing.
+    let mut voice = Voice::new(profile::curved_setup(false)).unwrap();
+    voice.gesture(0xd00008, 1910., 0.000579, 0.).unwrap();
+    let mass = voice.geometry.reed[3];
+    let (mut speed, mut work, mut throughput, mut contact) = (0., 0., 0., 0.);
+    for _ in 0..SAMPLE_RATE / 8 {
+        voice
+            .integrate::<true>(None, |_, reading, _| {
+                let v = reading.velocity;
+                work += DT * v * reading.resultant();
+                throughput += DT * (v * reading.pressure_force).abs();
+                contact += DT * (v * reading.contact).abs();
+                speed = 2. * v - speed;
+            })
+            .unwrap();
+    }
+    assert!(throughput > 1e-6 && contact > 1e-7);
+    let residual = (work - 0.5 * mass * speed * speed).abs() / throughput;
+    assert!(residual < 1e-9, "leaf work residual {residual}");
+}
+
+#[test]
 fn conical_branch_register() {
     // G2/G3. Independent 10 Hz fs-duct TMM spectra (passive-impedance/
     // oboe-g{4,5}.json). Test the first two peaks, including a negative

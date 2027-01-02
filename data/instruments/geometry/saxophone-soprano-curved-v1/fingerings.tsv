@@ -1,0 +1,35 @@
+# Concert MIDI, written pitch in B♭ treble, open ports (hexadecimal, bit 0 is the neck vent).
+# First register, two automatic vents, palm keys. No alternate right F♯ vent.
+56	B♭3	000000
+57	B3	800000
+58	C4	c00000
+59	C♯4	e00000
+60	D4	d00000
+61	E♭4	d80000
+62	E4	d40000
+63	F4	d60000
+64	F♯4	d50000
+65	G4	d78000
+66	G♯4	d7c000
+67	A4	d7a000
+68	B♭4	d7a800
+69	B4	d7ac00
+70	C5	d7a100
+71	C♯5	d7ad80
+72	D5	d00008
+73	E♭5	d80008
+74	E5	d40008
+75	F5	d60008
+76	F♯5	d50008
+77	G5	d78008
+78	G♯5	d7c008
+79	A5	d7a001
+80	B♭5	d7a801
+81	B5	d7ac01
+82	C6	d7a101
+83	C♯6	d7ad81
+84	D6	d7adc1
+85	E♭6	d7ade1
+86	E6	d7adf1
+87	F6	d7adf5
+88	F♯6	d7adf7

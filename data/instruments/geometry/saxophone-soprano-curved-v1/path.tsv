@@ -1,0 +1,9 @@
+# Piecewise circular centre line. Distance from tip in mm and angle from down towards front in degrees.
+# part	s_mm	degrees
+tip	0	63
+tenon	61	63
+neck	122	0
+body	464.17	0
+bow	577.63	180
+return	645	180
+rim	714.45	144

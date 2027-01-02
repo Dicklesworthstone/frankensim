@@ -3,6 +3,15 @@
 use fs_biomech::vibration::THIGH_SKIN;
 use std::f64::consts::PI;
 
+mod flared;
+#[cfg(not(target_arch = "wasm32"))]
+pub use flared::jacketed;
+#[cfg(all(
+    feature = "fine-grid",
+    any(test, not(target_arch = "wasm32"), not(feature = "direct-contact"))
+))]
+pub(crate) use flared::lever_player;
+pub use flared::{CURVED, CURVED_FOIL, CURVED_KEYS, curved_setup, outlet_pose};
 mod straight;
 #[cfg(feature = "fine-grid")]
 pub mod player;
@@ -448,6 +457,10 @@ fn numbers<const N: usize>(line: &str) -> [f64; N] {
 }
 
 impl Description {
+    pub(crate) fn single_flap(self) -> bool {
+        self.performance.starts_with("frankensim.flap-duct.v1")
+    }
+
     /// On an opposed valve, treat the indentation and impact coefficients
     /// as those of each edge against a rigid anvil. A single blade resting
     /// against a rigid lay is unchanged.
@@ -653,6 +666,9 @@ impl Description {
     }
 
     pub fn lower(self, use_card_pull: bool) -> Profile {
+        if self.single_flap() {
+            return flared::lower(self);
+        }
         if self.performance == DUDUK.performance {
             return straight::lower(self);
         }

@@ -711,3 +711,37 @@ loads, 128–137 are respiratory measurements and controls and 138–143 are
 actual vent openings. G0 checks air balance and tongue closure. G3 opens
 each vent in turn and G5 in the application replays the whole state.
 Results describe an estimated adult, with no subject-specific validation.
+
+## A single leaf on a flaring column
+
+`profile::curved_setup` loads a 24-port design. The mouthpiece preserves
+the specified volume and exit radius. The two airflow directions at a
+flap share the separated jet, skewed seat and transient air-column
+boundary. Positive leaf motion opens the slit. The upper bite goes to the
+fixed body and the lower lip changes the equilibrium opening. The
+floating lever splits one actuator stroke in proportion to a selector's
+travel. Bars move as far as the first common stop. These are rigid
+constraints on displacements, with no independent force or loss model at
+the joints. The metal experiment changes wall stock, key inertia and a
+webbed leaf through its section properties. Its mechanical feasibility
+and the acoustic contribution of ornamental hardware are unverified.
+
+`profile::jacketed` in the native player solves the radial ring response
+on the volume-equivalent section, starting after the mouthpiece.
+`valve_performance` takes frame counts, open masks, Pa, m, N, lip support,
+tract posture and optional tongue clearance in m. With `fine-grid`,
+`Performer::keyed` supplies nine contacts and the finite respiratory
+reservoir. The optional outlet stream in this configuration is 24 chimney
+flows, bell flow and inspiratory flow in m³/s, at 48 kHz. The coarse
+fixture without this feature lacks the respiratory channel and is only
+for diagnostic trials. The matching `valve_room` observer
+uses the same curved axis and gas outlets. A stereo pair reports Pa.
+Propagation is one-way. Each observation is independent of the choice
+of listener. These standalone examples bound work per input row (1 frame to 60 s) and
+per overlap-add block. The caller controls the run duration.
+
+The `curved_duct` tests exercise pulse decay, measured low-frequency
+impedance peaks, work on the leaf, stop geometry, unforced decay,
+replay and material sensitivity. The comparison to a measured straight
+soprano has a 6% envelope for those six peaks. No bound on playing pitch,
+level or timbre follows from that test.

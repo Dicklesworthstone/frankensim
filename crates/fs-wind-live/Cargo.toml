@@ -19,6 +19,10 @@ five-substeps = ["fine-grid"]
 direct-contact = ["fine-grid"]
 
 [[example]]
+name = "valve_room"
+required-features = ["fine-grid"]
+
+[[example]]
 name = "room_audition"
 required-features = ["fine-grid"]
 

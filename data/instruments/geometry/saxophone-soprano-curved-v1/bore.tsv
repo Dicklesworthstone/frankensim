@@ -1,0 +1,14 @@
+# Distance from the mouthpiece exit along the curved centre line, inside diameter.
+# Authored B♭ soprano. See README.md for the proportions and station derivation.
+# station	s_mm	diameter_mm
+cork	0	9.20
+tenon	17	9.20
+socket	117.49	15.15
+body	420.17	33.37
+bow	533.63	38.04
+bell	573.67	42.05
+bell	627.07	46.72
+flare	640.41	48.72
+flare	653.76	51.06
+flare	667.11	62.07
+rim	670.45	79.42

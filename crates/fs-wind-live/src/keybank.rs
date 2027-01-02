@@ -171,10 +171,59 @@ impl Button {
     }
 }
 
+/// Rigid linkages at the pad stops. One actuator drives opposite ends
+/// of a floating lever. A second button decides where it bears. Bars
+/// shared by several buttons stop at the first one they touch.
+#[derive(Clone, Copy)]
+pub(super) struct Relay {
+    pub rocker: [usize; 3], // drive, alternate outlet, selector
+    pub bars: &'static [(usize, &'static [usize])],
+}
+
+impl Relay {
+    fn command(self, pads: u32) -> u32 {
+        let [drive, alternate, _] = self.rocker;
+        pads | (((pads >> alternate) & 1) << drive)
+    }
+
+    fn transmit(self, lifts: &mut [f64]) {
+        let [drive, alternate, selector] = self.rocker;
+        let stroke = lifts[drive];
+        lifts[drive] = stroke * lifts[selector];
+        lifts[alternate] = stroke - lifts[drive];
+        for &(out, contacts) in self.bars {
+            lifts[out] = contacts.iter().map(|&i| lifts[i]).fold(1., f64::min);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn curved_duct_floating_relay() {
+    // A slotted beam operates two pneumatic exhausts. Similar triangles
+    // split a 3 mm stroke 1:3 with the bearing 1/4 along the span.
+    // A common stop under two independent rods meets the nearer rod.
+    let relay = Relay {
+        rocker: [0, 1, 2],
+        bars: &[(5, &[3, 4])],
+    };
+    assert_eq!(relay.command(2) & 1, 1);
+    assert_eq!(relay.command(4) & 1, 0);
+    for (bearing, first, second) in [(0., 0., 3.), (0.25, 0.75, 2.25), (1., 3., 0.)] {
+        let mut stops = [0.75, 1., bearing, 0.875, 0.375, 1.];
+        relay.transmit(&mut stops);
+        assert_eq!(
+            stops,
+            [first / 4., second / 4., bearing, 0.875, 0.375, 0.375]
+        );
+    }
+}
+
 pub(super) struct KeyBank<const N: usize> {
     keys: [Button; N],
     mask: u32,
     phase: usize,
+    relay: Option<Relay>,
 }
 
 impl<const N: usize> KeyBank<N> {
@@ -189,10 +238,25 @@ impl<const N: usize> KeyBank<N> {
             keys,
             mask,
             phase: 0,
+            relay: None,
         }
     }
 
+    pub fn link(mut self, relay: Relay, kg: f64) -> Self {
+        assert!(kg.is_finite() && kg > 0.);
+        for b in &mut self.keys {
+            b.press.lever.slider_kg = kg;
+        }
+        self.mask |= 1 << relay.rocker[1];
+        for &(out, _) in relay.bars {
+            self.mask |= 1 << out;
+        }
+        self.relay = Some(relay);
+        self
+    }
+
     pub fn command(&mut self, pads: u32, shade: Option<(usize, f64)>, strength: f64) {
+        let pads = self.relay.map_or(pads, |r| r.command(pads));
         for b in &mut self.keys {
             let lift = b.wanted(pads, shade);
             let down = b.depression(lift);
@@ -212,6 +276,7 @@ impl<const N: usize> KeyBank<N> {
     /// Which fingers these pads leave with nothing to press.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn free(&self, pads: u32, shade: Option<(usize, f64)>) -> [bool; N] {
+        let pads = self.relay.map_or(pads, |r| r.command(pads));
         std::array::from_fn(|i| {
             let b = &self.keys[i];
             b.depression(b.wanted(pads, shade)) == 0.
@@ -233,6 +298,9 @@ impl<const N: usize> KeyBank<N> {
         self.phase += 1;
         for b in &mut self.keys {
             voice.lifts[b.port] = b.sample(self.phase);
+        }
+        if let Some(relay) = self.relay {
+            relay.transmit(&mut voice.lifts);
         }
         self.phase %= STRIDE;
     }

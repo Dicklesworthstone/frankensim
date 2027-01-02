@@ -1,0 +1,177 @@
+//! Drive a flared column through a single leaf. Continuous controls in,
+//! receiver and mechanism probes out. No target pitch or audio input.
+//! Rows: frames, open-port mask (decimal), breath Pa, rest gap m, tongue N,
+//! lip support (fraction of the short-clamp excursion). Stream f32 LE.
+use fs_wind_live::{CELLS, SAMPLE_RATE, Voice, profile};
+use std::fs::File;
+use std::io::{self, BufRead, BufWriter, Write};
+
+fn emit(out: &mut impl Write, vals: impl IntoIterator<Item = f64>) -> io::Result<()> {
+    for v in vals {
+        let value = v as f32;
+        if !value.is_finite() {
+            return Err(io::Error::other("nonfinite probe"));
+        }
+        out.write_all(&value.to_le_bytes())?;
+    }
+    Ok(())
+}
+
+fn main() -> io::Result<()> {
+    let mut gold = false;
+    let mut rigid = false;
+    let mut fixture = false;
+    let mut field = None;
+    let mut flux = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--field" | "--flux" => {
+                let path = args
+                    .next()
+                    .ok_or_else(|| io::Error::other("missing output file"))?;
+                let writer = Some(BufWriter::new(File::create_new(path)?));
+                if arg == "--field" {
+                    field = writer;
+                } else {
+                    flux = writer;
+                }
+            }
+            "--gold" => gold = true,
+            "--rigid" => rigid = true,
+            "--fixture" => fixture = true,
+            _ => return Err(io::Error::other(format!("unknown option {arg}"))),
+        }
+    }
+    let setup = profile::curved_setup(gold);
+    use fs_wind_live::Voicing::{AShortLow, BLongLow, BShortHigh};
+    let mut voice = if rigid {
+        Voice::new(setup).ok()
+    } else {
+        profile::jacketed(setup)
+    }
+    .expect("flared geometry");
+    #[cfg(feature = "fine-grid")]
+    let mut player = (!fixture)
+        .then(|| fs_wind_live::Performer::keyed(&voice, setup.description).expect("contacts"));
+    #[cfg(not(feature = "fine-grid"))]
+    assert!(fixture, "the contact player needs fine-grid");
+    let mut out = BufWriter::new(io::stdout().lock());
+    if flux.is_some() {
+        voice.observe_outlets();
+    }
+    let mut frame = 0_u64;
+    for line in io::stdin().lock().lines() {
+        let row = line?;
+        let fields: Vec<_> = row.split_whitespace().collect();
+        let [count, mask, pressure, opening, tongue, support, extra @ ..] = fields.as_slice()
+        else {
+            return Err(io::Error::other(format!(
+                "invalid gesture at {frame}: {row}"
+            )));
+        };
+        let count = count.parse::<usize>().map_err(io::Error::other)?;
+        if !(1..=60 * SAMPLE_RATE).contains(&count) {
+            return Err(io::Error::other(format!(
+                "gesture duration at {frame}: {count} frames"
+            )));
+        }
+        let read = |s: &str| s.parse::<f64>().map_err(io::Error::other);
+        let support = read(support)?;
+        voice
+            .gesture(
+                mask.parse().map_err(io::Error::other)?,
+                read(pressure)?,
+                read(opening)?,
+                read(tongue)?,
+            )
+            .and_then(|()| voice.lip_support(support))
+            .map_err(|e| io::Error::other(format!("frame {frame} {e:?}: {row}")))?;
+        let (extra, ready) = if let [_, gap] = extra {
+            (&extra[..1], read(gap)?)
+        } else {
+            (extra, 0.0018)
+        };
+        match extra {
+            [] => (),
+            ["low"] => voice.voice_to(AShortLow),
+            ["middle"] => voice.voice_to(BLongLow),
+            ["high"] => voice.voice_to(BShortHigh),
+            _ => return Err(io::Error::other(format!("voicing at {frame}: {row}"))),
+        }
+        #[cfg(feature = "fine-grid")]
+        if let Some(p) = &mut player {
+            if !p.posture(ready, None, Some(0.025)) {
+                return Err(io::Error::other(format!("tongue clearance at {frame}")));
+            }
+            p.command(&voice);
+        }
+        for _ in 0..count {
+            #[cfg(feature = "fine-grid")]
+            let sample = match &mut player {
+                Some(p) => p.sample(&mut voice, |_, _, _| {}),
+                None => voice.sample(),
+            };
+            #[cfg(not(feature = "fine-grid"))]
+            let sample = voice.sample();
+            let s = sample.map_err(|e| io::Error::other(format!("frame {frame} {e:?}: {row}")))?;
+            let r = s.reed;
+            emit(
+                &mut out,
+                [
+                    s.microphone,
+                    s.broadside,
+                    s.spot.0,
+                    s.bell_pressure[0],
+                    s.inlet,
+                    s.mouth,
+                    s.breath,
+                    r.gap,
+                    r.velocity,
+                    r.jet,
+                    r.swept,
+                    r.tongue,
+                    r.contact,
+                    s.power[0],
+                    s.power[1],
+                    s.power[2],
+                ],
+            )?;
+            if let Some(file) = &mut flux {
+                let mut sources = [0.; profile::HOLES + 1];
+                voice.sources(&mut sources);
+                emit(file, sources)?;
+                #[cfg(feature = "fine-grid")]
+                emit(file, [player.as_ref().map_or(0., |p| p.corner_source())])?;
+            }
+            if let Some(file) = &mut field
+                && frame.is_multiple_of((SAMPLE_RATE / 500) as u64)
+            {
+                // 24 aperture fractions and 61 contact probes. Respiratory
+                // recoil, 77 pressure nodes, 76 axial flows and the motion
+                // of the wall at the same sections (all SI).
+                emit(file, *voice.lifts())?;
+                #[cfg(feature = "fine-grid")]
+                if let Some(p) = &player {
+                    emit(file, p.observe(&voice).map(f64::from))?;
+                    emit(file, p.respiration(&voice).map(f64::from))?;
+                }
+                let step = CELLS / 76;
+                emit(file, (0..=76).map(|i| voice.pressure(i * step)))?;
+                emit(file, (0..76).map(|i| voice.axial_flow(i * step + step / 2)))?;
+                emit(
+                    file,
+                    (0..76).map(|i| voice.wall_motion(i * step + step / 2).unwrap_or_default()[0]),
+                )?;
+            }
+            frame += 1;
+        }
+    }
+    if let Some(mut f) = field {
+        f.flush()?;
+    }
+    if let Some(mut f) = flux {
+        f.flush()?;
+    }
+    out.flush()
+}

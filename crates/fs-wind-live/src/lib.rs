@@ -277,8 +277,8 @@ impl Voice {
     fn build<const FULL: bool>(setup: Setup) -> Result<Self, Refusal> {
         // These options describe a facing, a pullable barrel, or an
         // exterior kernel whose time grid cannot admit sub-mm outlets.
-        if setup.description.paired()
-            && (RESOLUTION < 2
+        if (setup.description.paired() || setup.description.single_flap())
+            && ((setup.description.paired() && RESOLUTION < 2)
                 || setup.barrel_pull
                 || setup.tapered_chamber
                 || setup.tapered_reed

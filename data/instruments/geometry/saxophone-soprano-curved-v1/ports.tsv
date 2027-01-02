@@ -1,0 +1,27 @@
+# Port number is the bit position in the open mask, starting at the left of each row here.
+# s runs from the cork, positive towards the bell. Angle from the front around the local bore.
+# id	s_mm	diameter_mm	height_mm	pad_diameter_mm	angle_deg	name
+0	25.00	1.85	6.0	5	180	Neck vent
+1	124.00	9.01	1.33	13.5	342	High F♯
+2	134.68	9.01	2.90	13.5	49	Palm F
+3	135.90	1.98	6.0	5	181	Body vent
+4	146.29	8.88	1.33	13.5	307	High E
+5	156.32	8.91	1.33	13.5	24	Palm E♭
+6	169.62	8.81	1.00	13.5	64	Palm D
+7	177.76	6.41	1.33	10	339	C♯
+8	194.38	12.95	1.33	18	12	B
+9	206.89	13.28	1.33	18	301	Side C
+10	216.64	10.08	1.33	15	12	Bis B♭
+11	239.90	13.21	1.33	18	12	A
+12	243.93	13.28	1.33	18	293	Side B♭
+13	261.82	15.68	1.33	20	12	G
+14	288.52	17.02	1.33	21	291	G♯
+15	314.21	15.68	1.33	20	352	F♯
+16	336.61	15.75	1.33	20	352	F
+17	370.01	19.82	1.33	24	352	E
+18	397.27	23.63	0.67	27	352	D
+19	438.49	21.96	1.33	26	233	Low E♭
+20	448.70	19.02	1.33	23	121	Low C
+21	515.84	19.82	1.33	24	68	Low C♯
+22	540.67	26.76	1.33	32	86	Low B
+23	578.14	25.63	1.33	32	86	Low B♭
