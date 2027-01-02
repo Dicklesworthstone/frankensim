@@ -615,3 +615,46 @@ test("MPE manager, member RPN, 14-bit expression, timbre, soft pedal and channel
   assert.equal(hits[2].speed,base.speed);assert.equal(hits[2].u,base.u);
   m(0xb1,2,60);m(0x91,38,100);assert.ok(hits[3].speed<base.speed/2);
 });
+
+test("Strokes keep the hand's rhythm on a device that takes its sound in large steps",()=>{
+  for(const step of [128,480,512,960]){
+    const clock=new StrokeClock();
+    const sounding=ms=>Math.ceil((Math.floor(ms*48/step)+1)*step/128)*128;
+    let last,worst=0,most=0;
+    for(let i=0;i<400;i++){
+      // Two hands together, 90 to 127 ms after the pair before, each read 0.5 to 2.5 ms after it happened.
+      const t=1000+i*107+i*i%19,now=t+.5+i*7%21/10;
+      const first=clock.at(sounding(now)+1024,now,t),second=clock.at(sounding(now+.4)+1024,now+.4,t+.3);
+      assert.ok(first>=sounding(now)+1024);
+      const from=first/48-t;
+      if(i>20){
+        worst=Math.max(worst,Math.abs(from-last),Math.abs(second/48-t-.3-from));
+        most=Math.max(most,first-sounding(now)-1024);
+      }
+      last=from;
+    }
+    assert.ok(worst<.1,`${step} frames: ${worst} ms`);
+    assert.ok(most<=step+512,`${step} frames: ${most} frames of lead`);
+  }
+});
+
+test("The hi-hat's force keeps up with a pedal that reports its way, and a switch keeps its own time",()=>{
+  for(const every of [1,2,5,10]){
+    const path=new Bearing(80,2048);
+    const p=technique("kit",{thumb:{piece:"bongo-macho",u:0,v:0,speed:2,limb:"thumb"},available:()=>true,firm:()=>4,
+      clock:t=>Math.round((t??0)*48),launch:()=>{},load:(_,n,s,frame)=>path.set(n,s,frame,0),show:()=>{}});
+    const pedal=p.input("1","Pads");
+    const send=(ms,share)=>pedal.accept(decodeMidiExpression([0xb0,4,Math.round(127*share)]),ms);
+    send(0,.5);send(500,1);
+    const top=path.at(900*48);
+    // The foot rises in 60 ms, rests, and comes down in 40.
+    for(let t=0;t<=60;t+=every)send(1000+t,1-t/60);
+    assert.ok(path.at(1075*48)<.02*top,`${every} ms: ${path.at(1075*48)} N are left`);
+    for(let t=0;t<=40;t+=every)send(1500+t,t/40);
+    assert.ok(path.at(1555*48)>.98*top,`${every} ms: ${path.at(1555*48)} N`);
+    // One report alone is a switch.
+    send(3000,0);
+    assert.ok(path.at(3060*48)>.4*top);
+    assert.equal(path.at(3121*48),0);
+  }
+});

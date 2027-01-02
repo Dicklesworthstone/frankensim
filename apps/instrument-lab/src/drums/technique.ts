@@ -220,21 +220,40 @@ const clamp=(n:number,a=0,b=1)=>Math.min(b,Math.max(a,n));
 const opposite=(side:Limb)=>side==="foot"?"foot":side==="right"?"left":"right";
 const rate=48000;
 /** Convert DOM event times to one shared 48 kHz timeline. The context
- * clock advances in quanta, even between two messages from one pad hit.
- * Keep the offset while it fits within two quanta of the intended lead.
+ * clock advances in the steps in which the device takes its sound: 128
+ * frames on one, 480 or 960 on another, even between two messages from
+ * one pad hit. Keep the offset while it fits within two quanta of the
+ * intended lead, counted from the front of the device's step.
  * Re-anchor after a suspension, a change of lead or a late delivery. */
 export class StrokeClock{
   private offset=NaN;
+  private best=-Infinity;
+  private before=-Infinity;
+  private since=0;
+  private seen=0;
+  /** Read the clock. Returns how many frames it stands behind the
+   * furthest it has run ahead of the event clock in the last seconds. */
+  see(horizon:number,now:number){
+    const lead=horizon-now*rate/1000;
+    // No device takes 25 ms at a time: the sound stood still.
+    if(Math.max(this.best,this.before)-lead>1200)this.best=this.before=lead;
+    if(now-this.since>2000&&this.seen>=16){
+      this.before=this.best;this.best=lead;this.since=now;this.seen=0;
+    }
+    this.best=Math.max(this.best,lead);this.seen++;
+    return Math.round(Math.max(this.best,this.before)-lead);
+  }
   at(horizon:number,now:number,stamp?:number){
     // AudioContext.currentTime is in seconds. Converting it back to
     // samples can leave a boundary just below its integer frame.
     horizon=Math.round(horizon);
+    const behind=Math.max(0,this.see(horizon,now)-128);
     const target=horizon+256;
     if(!stamp||!Number.isFinite(stamp)||stamp>now)return target;
     const tick=Math.round(stamp*rate/1000);
     const mapped=tick+this.offset;
-    if(mapped>=horizon&&mapped<=target+256)return mapped;
-    const frame=target-Math.round(Math.min(5,now-stamp)*rate/1000);
+    if(mapped>=horizon&&mapped<=target+behind+256)return mapped;
+    const frame=target+behind-Math.round(Math.min(5,now-stamp)*rate/1000);
     this.offset=frame-tick;
     return frame;
   }
@@ -362,6 +381,7 @@ export function technique(station:Station,actions:Actions){
   const pressure=new Map<Voice,number>(),foot=new Map<string,number>();
   const thumbs=new Set<string>(),lifts=new Map<Voice,number>(),firstHand=new Map<string,Limb>();
   let manual=station==="kit"?hat:0,resting=false;
+  let trodden=-Infinity,pace=HIHAT_TRANSITION_SECONDS;
   let lastLeft=-Infinity,lastRight=-Infinity;
   function player(input:Attack,frame:number):Limb{
     if(input.limb)return input.limb;
@@ -432,7 +452,7 @@ export function technique(station:Station,actions:Actions){
   }
 
   const midiPad=(key:Held)=>midiKey(station,key.note,actions);
-  function loads(frame:number){
+  function loads(frame:number,foot_s=HIHAT_TRANSITION_SECONDS){
     const next=new Map<Voice,number>();
     if(station==="kit")next.set("hihat",Array.from(foot.values()).at(-1)??manual);
     else for(const p of pairs[station]){
@@ -453,7 +473,7 @@ export function technique(station:Station,actions:Actions){
       const release=lifts.get(p);
       const lower=station!=="timpani"?choice.bearMs:
         resting&&value===holdLoad(station)?choice.timpaniGrip.settleMs:choice.lowerMs;
-      const ramp=p==="hihat"?HIHAT_TRANSITION_SECONDS:value>(pressure.get(p)??0)?lower/1000:
+      const ramp=p==="hihat"?foot_s:value>(pressure.get(p)??0)?lower/1000:
         release===undefined?.015:(a+(b-a)*release)/1000;
       pressure.set(p,value);
       actions.load(p,value,ramp,frame);
@@ -508,8 +528,13 @@ export function technique(station:Station,actions:Actions){
         }
         port.accept(m,stamp);
         if(station==="kit"&&m.kind==="cc"){
-          if(m.controller===4||m.controller===36)pedal(prefix+m.channel,hat*port.foot(m.channel));
-          loads(actions.clock(stamp));
+          if(m.controller===4||m.controller===36){
+            pedal(prefix+m.channel,hat*port.foot(m.channel));
+            // A pedal that reports its way is followed at the pace of its reports. The two
+            // halves of one fine position come together.
+            if(stamp-trodden>2){pace=clamp((stamp-trodden)/1000,.005,HIHAT_TRANSITION_SECONDS);trodden=stamp;}
+            loads(actions.clock(stamp),pace);
+          }else loads(actions.clock(stamp));
         }
       },
       reset(){

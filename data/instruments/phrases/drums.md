@@ -515,7 +515,9 @@ the speakers. It writes its samples into memory that the browser's sound
 thread reads, so drawing the picture cannot hold the sound up. A browser that
 does not share memory gets the same samples as messages. The page counts
 every sample that comes too late and then lets the drums work further ahead,
-up to 43 milliseconds. Where a cymbal is solved at under twice the speed it
+up to 43 milliseconds. The step waits for the end of a chord. Lead that was
+needed only while drums were still being built is given back in the next pause.
+Where a cymbal is solved at under twice the speed it
 sounds at, they all start at 43 milliseconds: with 21 its first stroke lost
 about 20 milliseconds of sound on a busy Mac, in most of the trials.
 
@@ -549,6 +551,16 @@ The ride's key and its MIDI notes strike it at 0.6 of its radius, on the side
 that faces the drummer. That side is a choice: on the far side the drummer
 would have to fold over the kit. One stroke solved at six places round that
 circle kept every octave from 125 Hz to 8 kHz within 5 dB.
+
+A sound device takes its samples in steps, which can be 3 milliseconds long or
+10 and more, and the page's clock moves in the same steps. A stroke is
+therefore timed from the moment of the key, the touch or the MIDI message, and
+from the front of the device's step. On a simulated clock with steps of 10
+milliseconds, fewer than 1 stroke in 200 falls more than 2 milliseconds off the
+rhythm of the hand. The price is 3 to 5 milliseconds more delay there.
+
+A pedal that reports its position is followed from one report to the next. A
+pedal that only switches, and the O key, move the foot in 0.12 s.
 
 A live hand has no score to read ahead. A stick or mallet is drawn over
 its last stroke for 4 s, a slow bar, and then goes back to the snare, or to its

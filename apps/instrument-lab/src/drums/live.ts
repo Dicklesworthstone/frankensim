@@ -178,8 +178,16 @@ export class LiveSet{
   authorized=false;
   private timer=0;
   private ahead=AHEAD;
-  private readonly clock=new StrokeClock();
+  private clock=new StrokeClock();
   private gapTimer=0;
+  private aheadTimer=0;
+  private settleTimer=0;
+  /** The look-ahead asked for, and the least this device has needed while nothing was being built. */
+  private wanted=AHEAD;
+  private least=AHEAD;
+  private building=0;
+  private struck=-1e9;
+  private stalled?:()=>void;
   private scoring=new Set<Voice>();
   private readonly player:ReturnType<typeof technique>;
   private readonly forces=new Map<Voice,Bearing>();
@@ -403,7 +411,7 @@ export class LiveSet{
       this.onTiming?.();
       // Buy just the missed lead, in whole audio quanta. Do not
       // change the grid, integration clock, impact speeds or gain.
-      this.lookAhead(Math.min(MAX_AHEAD,this.ahead+128*Math.ceil(lost/128)));
+      this.lookAhead(Math.min(MAX_AHEAD,this.ahead+128*Math.ceil(lost/128)),!this.building);
       this.change();clearTimeout(this.gapTimer);
       this.gapTimer=window.setTimeout(()=>this.change(),GAP_SHOWN_MS+50);
     });
@@ -605,6 +613,11 @@ export class LiveSet{
     }catch(e){w.terminate();throw e;}
   }
   private async prepare(mix:LiveMix,voices:Voice[],arriving=engine){
+    this.building++;
+    try{await this.assemble(mix,voices,arriving);}
+    finally{this.building--;this.settle();}
+  }
+  private async assemble(mix:LiveMix,voices:Voice[],arriving:typeof engine){
     const compiled=await arriving;
     if(this.closed)return;
     this.compiled=compiled;
@@ -676,14 +689,37 @@ export class LiveSet{
     l.ready=ready;
     // Where a plate is solved at under twice real time its first stroke loses about 20 ms of sound, and the look-ahead
     // then grows to the most allowed. Such a device starts there, so that the first stroke is whole as well.
-    if(inner&&(ready.realtime??TAKES_OVER_AT)<TAKES_OVER_AT)this.lookAhead(MAX_AHEAD);
+    if(inner&&(ready.realtime??TAKES_OVER_AT)<TAKES_OVER_AT)this.lookAhead(MAX_AHEAD,true);
     if(this.ahead!==AHEAD)l.lane.ahead(this.ahead);
   }
   /** Every drum looks equally far ahead, so that a chord stays together. */
-  private lookAhead(frames:number){
-    if(frames<=this.ahead)return;
-    this.ahead=frames;
-    for(const l of this.lanes.values())if(l.ready)l.lane.ahead(frames);
+  private lookAhead(frames:number,stays:boolean){
+    if(stays)this.least=Math.max(this.least,frames);
+    if(frames<=this.wanted)return;
+    this.wanted=frames;this.reach();
+  }
+  /** The step never falls between two strokes of one chord. */
+  private reach(){
+    clearTimeout(this.aheadTimer);
+    if(this.closed)return;
+    const wait=40-(performance.now()-this.struck);
+    if(wait>0){this.aheadTimer=window.setTimeout(()=>this.reach(),wait+1);return;}
+    this.ahead=this.wanted;
+    for(const l of this.lanes.values())if(l.ready)l.lane.ahead(this.ahead);
+  }
+  /** Sound lost while drums were being built says nothing about playing them: go back once, in a pause. */
+  private settle(){
+    clearTimeout(this.settleTimer);
+    if(this.closed||this.building||this.least>=this.wanted)return;
+    if(this.player.rolling||performance.now()-this.struck<1000){this.settleTimer=window.setTimeout(()=>this.settle(),500);return;}
+    clearTimeout(this.aheadTimer);
+    this.wanted=this.least;
+    for(const l of this.lanes.values())if(l.ready)l.lane.ahead(this.least);
+    // What is already computed further ahead has to sound first.
+    this.settleTimer=window.setTimeout(()=>{
+      if(this.wanted!==this.least)return;
+      this.ahead=this.least;this.clock=new StrokeClock();
+    },60);
   }
   /** One model of a piece in a worker of its own, with everything it reports. */
   private lane(mix:LiveMix,piece:Voice,light:boolean):Lane{
@@ -698,7 +734,8 @@ export class LiveSet{
       lane.onField=f=>{
         // Fields can arrive ahead of the sound. Do not show the impact
         // until the audio clock reaches it. Bound the queue in a hidden tab.
-        if(l.pending.length>=8)l.pending.shift();
+        // Keep the next ones due: a moving pedal sends more than are shown.
+        if(l.pending.length>=8)l.pending.splice(4,1);
         l.pending.push(f);
         if(f.frame>0)l.asleep=false; // frame zero shows the preload without waking the lane
         if(f.force>0)for(let i=this.hits.length-1;i>=0;i--){
@@ -789,8 +826,20 @@ export class LiveSet{
     // What is kept is the stroke as it fell, so that a repeat of it is the same stroke.
     const input=meant.exact&&!score?meant:{...strayed(meant,r.radius,!!score),exact:true};
     const {piece,u,v,limb,frame}=input;
-    // A phone call or another program can stop the sound; the next stroke brings it back.
-    if(this.context?.state!=="running")void this.context?.resume().catch(()=>{});
+    // A phone call or another program can stop the sound; the next stroke brings it back. Of the
+    // strokes made while it stands still only the newest is played, or they would all sound at once.
+    const c=this.context;
+    if(c&&c.state!=="running"&&!score){
+      const when=performance.now();
+      this.stalled=()=>{if(performance.now()-when<1000)this.launch({...input,frame:this.frame()},undefined,three);};
+      // Not every touch may start the sound, so every stroke asks.
+      void c.resume().catch(()=>{}).then(()=>{
+        if(c.state!=="running")return;
+        const last=this.stalled;this.stalled=undefined;last?.();
+      });
+      return;
+    }
+    if(!score){this.struck=performance.now();this.stalled=undefined;}
     const drive=driveOf(piece,limb,input.twoPads);
     const kind=drive==="finger"&&three&&r.strikers?.includes("tip")?"triple":drive;
     const launch=prepare(kind,effort(kind,input.speed));
@@ -928,7 +977,7 @@ export class LiveSet{
     this.clearTrial?.();
     this.clearPhrase?.();
     this.stopReplay?.();
-    this.closed=true;this.onTiming=undefined;clearTimeout(this.timer);clearTimeout(this.gapTimer);this.midi?.ports.dispose();this.player.reset();
+    this.closed=true;this.onTiming=undefined;clearTimeout(this.timer);clearTimeout(this.gapTimer);clearTimeout(this.aheadTimer);clearTimeout(this.settleTimer);this.midi?.ports.dispose();this.player.reset();
     for(const l of [...this.lanes.values(),...this.leaving.values()])l.lane.dispose();
     for(const lane of this.coming.values())lane.dispose();
     this.mix?.dispose();void this.context?.close();

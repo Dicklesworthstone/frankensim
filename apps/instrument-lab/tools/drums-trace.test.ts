@@ -632,3 +632,89 @@ test("the page draws until the hands are home, and a fast pedal leaves the other
   const ride=pads.kit.find(p=>p.key==="r")!;
   assert.ok(ride.v<-.3&&ride.u<0,"the ride's key strikes the side that faces the stool");
 });
+
+/** A kit without sound or workers, on a clock that the test moves. */
+function still(){
+  const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop),world=globalThis as unknown as Record<string,unknown>;
+  const usual={window:world.window,clearTimeout:world.clearTimeout};
+  let now=10000,next=1;
+  const timers=new Map<number,{at:number;run:()=>void}>(),asked:number[]=[],struck:{x:number;frame:number}[]=[];
+  world.window={setTimeout:(run:()=>void,ms:number)=>{timers.set(next,{at:now+ms,run});return next++;}};
+  world.clearTimeout=(id:number)=>{timers.delete(id);};
+  performance.now=()=>now;
+  const open=kit as unknown as {mix:{frame():number};lanes:Map<string,unknown>;ahead:number;context:{state:string;resume():Promise<void>};
+    frame(t?:number):number;launch(c:object):void;lookAhead(n:number,stays:boolean):void;settle():void};
+  open.mix={frame:()=>Math.round(now*48)};
+  open.lanes.set("snare",{ready:{radius:.17},lane:{ahead:(n:number)=>asked.push(n),strike:(x:number,_y:number,_v:number,frame:number)=>struck.push({x,frame})}});
+  return {kit,open,asked,struck,
+    strike:(u:number)=>open.launch({piece:"snare",u,v:0,speed:3,limb:"right",exact:true,frame:open.frame(now)}),
+    wait(ms:number){
+      const end=now+ms;
+      for(;;){
+        const due=[...timers].filter(([,t])=>t.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];
+        if(!due)break;
+        timers.delete(due[0]);now=Math.max(now,due[1].at);due[1].run();
+      }
+      now=end;
+    },
+    done(){
+      delete (performance as unknown as {now?:unknown}).now;
+      world.clearTimeout=usual.clearTimeout;
+      if(usual.window===undefined)delete world.window;else world.window=usual.window;
+    }};
+}
+
+test("a longer look-ahead waits for the end of a chord, and one that only a build needed goes back in a pause",()=>{
+  const s=still();
+  try{
+    s.strike(.1);
+    s.open.lookAhead(2048,false);
+    s.wait(.4);s.strike(.2);
+    assert.ok(Math.abs(s.struck[1]!.frame-s.struck[0]!.frame)<48,"the chord stays together");
+    assert.equal(s.open.ahead,1024);
+    s.wait(45);
+    assert.equal(s.open.ahead,2048);
+    assert.deepEqual(s.asked,[2048]);
+    s.open.settle();
+    s.wait(600);
+    assert.equal(s.open.ahead,2048,"not while somebody plays");
+    s.wait(1100);
+    assert.equal(s.open.ahead,1024);
+    assert.deepEqual(s.asked,[2048,1024]);
+    // What a device needs while nothing is built stays.
+    s.open.lookAhead(1536,true);s.open.lookAhead(2048,false);s.open.settle();s.wait(3000);
+    assert.equal(s.open.ahead,1536);
+    s.open.settle();s.wait(3000);
+    assert.equal(s.open.ahead,1536);
+    // Sound lost while it goes back: the drums work as far ahead as the strokes are placed.
+    s.open.lookAhead(2048,false);s.wait(50);s.open.settle();s.wait(30);
+    assert.equal(s.asked.at(-1),1536);
+    s.open.lookAhead(2048,true);s.wait(100);
+    assert.equal(s.open.ahead,2048);
+    assert.equal(s.asked.at(-1),2048);
+  }finally{s.done();}
+});
+
+test("of the strokes made while the sound stands still only the newest is played",async()=>{
+  const s=still();
+  try{
+    let go=()=>{};
+    s.open.context={state:"suspended",resume:()=>new Promise<void>(done=>{go=done;})};
+    let asks=0;
+    s.open.context.resume=()=>{asks++;return new Promise<void>(done=>{go=done;});};
+    for(const u of [.1,.2,.3,.4]){s.strike(u);s.wait(150);}
+    assert.equal(asks,4,"every stroke asks for the sound");
+    assert.equal(s.struck.length,0);
+    s.open.context.state="running";go();
+    for(let i=0;i<4;i++)await Promise.resolve();
+    assert.equal(s.struck.length,1);
+    assert.ok(Math.abs(s.struck[0]!.x-.4*.17)<1e-9);
+    s.strike(.5);
+    assert.equal(s.struck.length,2);
+    // Nobody waits for a stroke made long before.
+    s.open.context.state="interrupted";s.strike(.6);s.wait(5000);
+    s.open.context.state="running";go();
+    for(let i=0;i<4;i++)await Promise.resolve();
+    assert.equal(s.struck.length,2);
+  }finally{s.done();}
+});
