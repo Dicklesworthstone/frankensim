@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0c1518">
+  <title>Trombone · Marcello’s Sonata No. 3 in A minor | FrankenSim</title>
+  <meta name="description" content="Follow the slide through all four movements of Marcello’s Sonata in A minor. Hear a simulated tenor trombone from four seats and play the same score in 14K gold.">
+  <link rel="canonical" href="https://frankensim.org/trombone/">
+  <link rel="icon" href="./favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="FrankenSim">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:title" content="Trombone · Marcello’s Sonata No. 3 in A minor">
+  <meta property="og:description" content="A full recital on a simulated B-flat tenor. Follow the breath, watch the slide and hear how the bell sings in brass and 14K gold.">
+  <meta property="og:url" content="https://frankensim.org/trombone/">
+  <meta property="og:image" content="https://frankensim.org/trombone/trombone.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:alt" content="A brass tenor trombone over a ribbon of pressure waves computed during the opening A of Marcello’s sonata.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Trombone · Marcello’s Sonata No. 3 in A minor">
+  <meta name="twitter:description" content="Follow the slide, step through a lip closure and hear a B-flat tenor in brass and 14K gold.">
+  <meta name="twitter:image" content="https://frankensim.org/trombone/twitter.jpg">
+  <meta name="twitter:image:alt" content="A brass trombone and the air pressure inside it during the first note of Marcello’s sonata.">
+</head>
+<body>
+<main>
+  <header class="top">
+    <a class="brand" href="https://frankensim.org/#studios" target="_top">
+      <svg viewBox="0 0 40 30" width="34" aria-hidden="true"><path d="M1 15 Q10 -12 20 15 T39 15 M1 15 Q10 42 20 15 T39 15 M1 15 H39" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+      <b>FrankenSim</b><span>All instruments</span>
+    </a>
+    <nav><a id="guideLink" href="#guide">Listening guide</a><a href="#method">How it works ↗</a></nav>
+  </header>
+  <div class="heading">
+    <h1>Trombone<span>.</span></h1>
+    <div id="composer"><div class="kicker">Benedetto Marcello <i></i> Op. 1, No. 3</div><h2>Sonata in <em>A minor</em></h2></div>
+    <div id="liveTitle" hidden><div class="kicker">B♭ tenor <i></i> E2 to C5</div><h2>Play <em>live</em></h2></div>
+    <button id="practice" class="feature" aria-pressed="false" disabled>
+      <svg viewBox="0 0 56 36" width="48" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.4"><path d="M3 11H49A6 6 0 0 1 49 23H3M11 10V24M27 10V24"/><path d="M18 4H40M37 1L40 4L37 7"/></g></svg>
+      <span><small>Live · Keys &amp; MIDI</small><strong>Play it yourself</strong></span><b>↗</b>
+    </button>
+  </div>
+  <div id="settings">
+    <nav id="parts" aria-label="Movements"></nav>
+    <div id="connect" hidden>
+      <button id="midi">Connect MIDI</button><span id="ports" role="status"></span>
+    </div>
+    <div class="timber">
+      <label class="seat"><span>Hear from</span> <select id="seat" aria-label="Listening seat"></select></label>
+      <button id="swap" aria-pressed="false" title="Switch instruments at the same instant"><small>Au</small><span>Try 14K gold</span> <b>⇄</b></button>
+    </div>
+  </div>
+  <article id="studio" aria-label="Trombone studio">
+    <section id="desk" aria-label="Play live" hidden>
+      <div id="underhand">
+        <button id="startLive">Enable audio</button>
+        <output id="held">Press a key</output>
+        <span id="tuner" title="Frequency estimated from the cup pressure"></span>
+        <div id="stopsLine">
+          <input id="manual" type="range" min="0" max="605" step=".1" value="0" aria-label="Hand slide extension in millimetres">
+          <div aria-hidden="true"></div>
+        </div>
+        <output id="reach"></output>
+        <button id="auto" aria-pressed="true" title="Let the player choose the nearest position">Auto slide</button>
+        <button id="keep" aria-pressed="false" title="Keep a note under the hand, or start B♭3">Hold note</button>
+        <button id="quiet" title="Release all keys (Esc)">All off</button>
+      </div>
+      <div id="keyboard" role="group" aria-label="Trombone, E2 to C5. Hold or slide across the keys."></div>
+      <div id="gestures">
+        <label>Breath <input id="air" type="range" min="0" max="130" value="100"></label>
+        <label>Tension <input id="tension" type="range" min="80" max="120" value="100"></label>
+        <label>Opening <input id="width" type="range" min="45" max="165" value="100"></label>
+        <label>Vibrato <input id="sway" type="range" min="0" max="100" value="0"></label>
+        <button id="fixed" aria-pressed="false" title="Keep lip tension constant as the slide moves">Same lips</button>
+        <button id="slur" aria-pressed="false" title="Leave the tongue clear between quick notes">Slur</button>
+        <button id="natural" title="Restore the player’s normal control settings">Reset</button>
+        <button id="freeze" aria-pressed="false">Freeze view</button>
+      </div>
+      <div id="capture" hidden>
+        <button id="earlier" aria-label="One sample earlier">−</button>
+        <input id="history" type="range" step="1" aria-label="Inspect the last four seconds of playing">
+        <button id="later" aria-label="One sample later">+</button>
+        <button id="scan">1/400×</button>
+      </div>
+      <div id="engine"><span id="action" role="status"></span><span id="load"></span></div>
+    </section>
+    <section class="control">
+      <button id="play" disabled><svg width="19" height="19" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M4 2L18 10L4 18Z"/></svg><span>Play</span></button>
+      <div id="timeline">
+        <canvas id="wave" aria-hidden="true"></canvas><div id="hand"></div>
+        <input id="scrub" type="range" min="0" max="293.895" step=".001" value="0" aria-label="Position in the sonata">
+      </div>
+      <div id="clock"><span id="elapsed">0:00</span> / 4:54</div>
+      <select id="speed" aria-label="Playback speed">
+        <optgroup label="With sound"><option value="1.5">1.5×</option><option value="1.25">1.25×</option><option value="1" selected>1×</option><option value=".75">¾×</option><option value=".5">½×</option><option value=".25">¼×</option></optgroup>
+        <optgroup label="Silent magnification"><option value=".05">1/20×</option><option value=".01">1/100×</option><option value=".0025">1/400×</option></optgroup>
+      </select>
+      <button id="loop" aria-pressed="false" title="Loop this bar, then this phrase, then release">↻ <span>Loop</span></button>
+    </section>
+    <section class="score">
+      <div class="row"><button id="prev" aria-label="Previous bar">‹</button><select id="bar" aria-label="Rehearsal bar"></select><button id="next" aria-label="Next bar">›</button></div>
+      <canvas id="staff" aria-label="Solo line at concert pitch. Select a note to seek."></canvas>
+      <div class="score-note"><strong id="pitch">–</strong><span id="position"></span></div>
+      <button id="inspect" aria-expanded="false">Slow motion <b>⌄</b></button>
+    </section>
+    <section id="steps" hidden>
+      <label>Step <select id="quantum"><option value="1">1 sample</option><option value="4">4 samples</option><option value="48">1 ms</option><option value="480">10 ms</option><option value="4800">100 ms</option></select></label>
+      <div class="row"><button id="back" aria-label="Step back">−</button><button id="forward" aria-label="Step forward">+</button></div>
+      <output id="tick"></output>
+      <button id="attack">Attack</button><button id="middle">Mid-note</button>
+      <button id="close">Next lip closure</button><button id="slow">1/400× silent</button>
+    </section>
+    <section id="deck">
+      <div class="visual">
+        <nav id="views" aria-label="View"></nav>
+        <div id="scene">
+          <div class="theatre" aria-hidden="true"></div>
+          <canvas id="horn" tabindex="0" aria-label="Trombone. Drag to orbit, Shift-drag to pan, pinch to zoom. Use arrow keys, plus, minus and Home."></canvas>
+          <canvas id="still" hidden aria-hidden="true"></canvas>
+          <canvas id="front" aria-hidden="true"></canvas>
+          <div id="brace" title="Drag the hand brace to move the slide" aria-hidden="true" hidden></div>
+          <span id="renderer"></span>
+          <button id="call1" class="tag" hidden><b></b><span></span></button>
+          <button id="call2" class="tag" hidden><b></b><span></span></button>
+          <div id="tap" class="tag" hidden><b></b><span></span></div>
+          <div id="tools">
+            <button id="pop" title="Expand studio" aria-label="Expand studio" aria-pressed="false"><svg width="17" height="17" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 7V2H7M11 2H16V7M2 11V16H7M16 11V16H11" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
+            <button id="plus" title="Zoom in" aria-label="Zoom in">+</button>
+            <button id="minus" title="Zoom out" aria-label="Zoom out">−</button>
+            <button id="reset" title="Reset camera" aria-label="Reset camera">↺</button>
+          </div>
+          <nav id="shots" aria-label="Camera"></nav>
+          <div id="busy" role="status">Opening the score…</div>
+        </div>
+        <div id="lens"></div>
+        <div id="hint"></div>
+      </div>
+      <aside id="scope">
+        <nav id="panels" aria-label="Instrument probes"></nav>
+        <div id="gauges"></div>
+        <div id="scopes"></div>
+        <div class="footnote"><span id="probeRate"></span><span id="moment"></span></div>
+      </aside>
+    </section>
+    <div id="notice" hidden role="alert"></div>
+  </article>
+  <section id="guide">
+    <div class="kicker">Listening guide</div>
+    <h2>Four movements, <em>one voice.</em></h2>
+    <div class="reader">
+      <div><label for="phrase">Jump to a phrase</label><select id="phrase"></select></div>
+      <div><div id="phraseTitle"></div><p id="phraseText"></p></div>
+      <button id="repeat">↻ Repeat phrase</button>
+    </div>
+    <div id="stops"></div>
+    <div id="studies">
+      <button id="study" aria-pressed="false">One note, two positions ↗</button>
+      <button id="gripStudy">50 ms at the slide brace ↗</button>
+    </div>
+  </section>
+  <section id="playGuide" hidden>
+    <div class="kicker">Playing guide</div>
+    <h2>Find the <em>resonance.</em></h2>
+    <div class="method-copy">
+      <div><h3>Your first glissando</h3><p>Press Hold note for a B♭. Open Slide and drag the brace, or use the slider above the keys. The player adjusts lip tension to follow. Try Same lips to keep tension fixed and hear where a new resonance takes over.</p></div>
+      <div><h3>Two ways to play D</h3><p>Open Two positions and try each stop. Each button asks the player for the same D4 with a different reach. Compare the travel, the harmonic at the cup and the colour at the bell. Auto slide returns the choice to the player.</p></div>
+      <div><h3>Play a line</h3><p>Use the printed keys or touch. Overlap two notes to slur. Release one to play the other again. Connect MIDI listens on all channels, with breath, pressure, wheel, expression, pedals and MPE. Esc releases every key.</p></div>
+    </div>
+    <p id="resolution">Live playing takes one step per 48 kHz sample on 288 bore cells. The recital takes two on 576 cells. Both use the same solver, wall modes and room. Across all 33 keys at medium touch on each metal, the two grids agreed within 1.7 cents in settled pitch and 0.5 dB in outlet level. Attacks and register changes can differ.</p>
+    <p>Live playback leaves extra room for loud notes. Full scale is 32 Pa here and 16 Pa in the recital. The meters show the physical pressures in both.</p>
+    <p>Try a breath controller with touch or typing. Live keys use A = 440 Hz. Each asks for a hand position and lip setting. The tuner listens to pressure in the cup. Freeze the view to step through the last four seconds while the player continues.</p>
+  </section>
+  <section id="method">
+    <div class="kicker">Inside the simulation</div>
+    <h2>From breath to <em>brass.</em></h2>
+    <div class="method-copy">
+      <div><h3>The reading</h3><p>Benedetto Marcello wrote this sonata for cello and continuo. Hear the trombone line from <a href="https://www.youtube.com/watch?v=img8duUBFpc">Hakan Kilman and Thomas Preuss’s performance</a>, transcribed by ear and from the spectrum. Rehearsal bars mark this reading. The player aims for equal temperament at A = 440 Hz. The piano part is silent.</p></div>
+      <div><h3>The instrument</h3><p>A player takes a breath, sets lip tension, tongues the entrance and moves a straight B♭ tenor slide. Pressure waves push back on the lips. Every note comes from that feedback. The four seats hear different paths from the bell and from the player’s mouth.</p><p><a href="./method/" target="_blank" rel="noopener">How the simulation works ↗</a></p></div>
+      <div><h3>The gold test</h3><p>Use the gold button during a long note or a quick change of position. Both instruments follow the same orders with the same microphone calibration. The new alloy changes the stiffness of the flare and the inertia of the slide.</p><p id="material"></p></div>
+    </div>
+  </section>
+  <footer><a href="https://frankensim.org/#studios">← All instruments</a><span>FrankenSim &nbsp; / &nbsp; Brass</span><a href="#studio">Back to the score ↑</a></footer>
+</main>
+<script type="module" src="./src/trombone/main.ts"></script>
+</body>
+</html>

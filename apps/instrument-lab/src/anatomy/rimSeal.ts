@@ -12,6 +12,9 @@ const {smoothstep:step,lerp}=T.MathUtils;
 const bell=(x:number)=>exp(-x*x);
 /** The ring's face at x=0: free inside `inside`, bearing up to `outside`. `free` is the half width of the opening. */
 export type Ring={inside:number;outside:number;free:number;teeth:number;
+  /** Carry the cut face along the cheek for a wide cup. A fan from one
+   *  point can cross the outline twice where the skin folds over the rim. */
+  longSection?:boolean;
   /** Curved edges, as the solver has them: each closes in on the other by `sag` at the end of the slit, going as `power` of the distance from the middle. No sag: straight edges. */
   sag:number;power:number};
 /** Edge of the lips: how far they stand out through the ring and half the slit between them. Lengths in mm. */
@@ -40,14 +43,14 @@ function lip(parent:T.Group,up:1|-1,ring:Ring,finish:T.Material){
   const mesh=new T.Mesh(g,finish);mesh.name=up>0?"Upper lip":"Lower lip";mesh.castShadow=mesh.receiveShadow=true;mesh.frustumCulled=false;parent.add(mesh);
 
   // The cut face: skin, fat, the ring muscle and the wet lining, all carried by the same outline.
-  const LAYERS=[1,.86,.60,.50],m=ROWS+1,cap=new T.BufferAttribute(new Float32Array(3*(LAYERS.length*m+1)),3).setUsage(T.DynamicDrawUsage),tones=new Float32Array(cap.array.length),fan:number[]=[];
-  const layer=[new T.Color(0xc77a68),new T.Color(0xf0b98d),new T.Color(0xb64e4b),new T.Color(0x98393c)];
+  const LAYERS=ring.longSection?[1,.86,.60,.50,0]:[1,.86,.60,.50],m=ROWS+1,cap=new T.BufferAttribute(new Float32Array(3*(LAYERS.length*m+1)),3).setUsage(T.DynamicDrawUsage),tones=new Float32Array(cap.array.length),fan:number[]=[];
+  const layer=[new T.Color(0xc77a68),new T.Color(0xf0b98d),new T.Color(0xb64e4b),new T.Color(0x98393c),new T.Color(0x802e37)];
   for(let j=0;j<LAYERS.length;j++)for(let k=0;k<m;k++){
     layer[j]!.toArray(tones,3*(j*m+k));
     if(k===m-1)continue;
     // Both sections face the viewer, though the lower outline runs the other way round.
     const p=j*m+k,[a,b]=up>0?[p,p+1]:[p+1,p];
-    if(j<LAYERS.length-1)fan.push(a,b,a+m,b,b+m,a+m);else fan.push(a,b,LAYERS.length*m);
+    if(j<LAYERS.length-1)fan.push(a,b,a+m,b,b+m,a+m);else if(!ring.longSection)fan.push(a,b,LAYERS.length*m);
   }
   layer[3]!.toArray(tones,3*LAYERS.length*m);
   const flat=new T.BufferGeometry();flat.setAttribute("position",cap);flat.setAttribute("color",new T.BufferAttribute(tones,3));
@@ -55,6 +58,11 @@ function lip(parent:T.Group,up:1|-1,ring:Ring,finish:T.Material){
   const cutFace=new T.Mesh(flat,finish);cutFace.name=mesh.name+", section";cutFace.receiveShadow=true;cutFace.frustumCulled=false;parent.add(cutFace);
 
   const back=-ring.teeth,tone=new T.Color(),top=30;
+  // At the chin and nose the section merges into the rest of the face.
+  if(ring.longSection)for(let l=0;l<LAYERS.length;l++)for(let k=0;k<m;k++){
+    const end=step(Math.abs(k/ROWS-.5),.33,.5);
+    tone.copy(layer[l]!).lerp(new T.Color(0xcc856e),end).toArray(tones,3*(l*m+k));
+  }
   const px=new Float64Array(ROWS+1),py=new Float64Array(ROWS+1);
   // Stations along the outline. Fine at the free edge, coarse on the skin.
   const share=Array.from({length:ROWS+1},(_,k)=>k/ROWS);
@@ -103,7 +111,7 @@ function lip(parent:T.Group,up:1|-1,ring:Ring,finish:T.Material){
           tone.toArray(rgb,3*id);
         }
         if(!j)for(let l=0;l<LAYERS.length;l++){
-          const cx=back+3.0,cy=8.4,r=LAYERS[l]!;
+          const cx=back+3.0,cy=ring.longSection?max(6.6,y):8.4,r=LAYERS[l]!;
           cap.setXYZ(l*m+k,lerp(cx,px[k]!-.31*fall,r),lerp(up*cy-jaw*step(cy,3,16),up*y-fall,r),0);
         }
       }

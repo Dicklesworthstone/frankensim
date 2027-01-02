@@ -11,7 +11,8 @@ const TURN=0,READ=1,FRAME=2,LATE=3,WRITTEN=4,STATE=5,HEAD=8;
 const FRAMES=8192;
 const HOLD=0,PLAY=1,DRAIN=2,CLOSED=3;
 
-export const ringMemory=()=>new SharedArrayBuffer(4*(HEAD+FRAMES));
+/** A second plane, when requested, shares the first plane's sample clock. */
+export const ringMemory=(channels:1|2=1)=>new SharedArrayBuffer(4*(HEAD+FRAMES*channels));
 /** End the reader for good. */
 export const closeRing=(memory:SharedArrayBuffer)=>{Atomics.store(new Int32Array(memory,0,HEAD),STATE,CLOSED);};
 
@@ -24,9 +25,11 @@ export class RingWriter{
   play(){Atomics.store(this.head,STATE,PLAY);}
   /** Play what is left. Silence after it is no fault. */
   drain(){Atomics.store(this.head,STATE,DRAIN);}
-  write(sound:Float32Array){
+  write(sound:Float32Array,second?:Float32Array){
+    if((this.samples.length===2*FRAMES)!==!!second||second&&second.length!==sound.length)throw Error("Shared audio channel mismatch");
     const at=Atomics.load(this.head,WRITTEN);
     for(let i=0;i<sound.length;i++)this.samples[at+i&FRAMES-1]=sound[i]!;
+    if(second)for(let i=0;i<sound.length;i++)this.samples[FRAMES+(at+i&FRAMES-1)]=second[i]!;
     Atomics.store(this.head,WRITTEN,at+sound.length|0);
   }
   /** `waiting`: frames not played yet. `played`: frames played since `hold`, the last of them just before the context's frame `at`.
@@ -50,11 +53,15 @@ export class RingReader{
   private readonly head:Int32Array;private readonly samples:Float32Array;
   constructor(memory:SharedArrayBuffer){this.head=new Int32Array(memory,0,HEAD);this.samples=new Float32Array(memory,4*HEAD);}
   /** Fill `out`, which sounds from the context's frame `frame` on. False when the ring is closed. */
-  pull(out:Float32Array,frame:number){
+  pull(out:Float32Array,frame:number,second?:Float32Array){
     const state=Atomics.load(this.head,STATE);if(state===CLOSED)return false;
     const read=Atomics.load(this.head,READ),n=state===HOLD?0:Math.min(out.length,Atomics.load(this.head,WRITTEN)-read|0);
     for(let i=0;i<n;i++)out[i]=this.samples[read+i&FRAMES-1]!;
     out.fill(0,n);
+    if(second){
+      for(let i=0;i<n;i++)second[i]=this.samples[FRAMES+(read+i&FRAMES-1)]!;
+      second.fill(0,n);
+    }
     Atomics.add(this.head,TURN,1);
     Atomics.store(this.head,READ,read+n|0);Atomics.store(this.head,FRAME,frame+out.length|0);
     if(state===PLAY&&n<out.length)Atomics.add(this.head,LATE,1);

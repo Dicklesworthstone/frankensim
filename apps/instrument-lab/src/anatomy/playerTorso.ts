@@ -2,6 +2,7 @@
 // illustrative. No head or fabric dynamics enter a contact force.
 import * as T from "three";
 import {Surface} from "../celloHands";
+import {packedNormals} from "../packedNormals";
 import {thinHair,type Scalp} from "./hairline";
 import {shortHairs} from "./shortHairs";
 import {fold as ridge} from "./wornTrouser";
@@ -35,21 +36,26 @@ export type Seat={
   closeUp?:boolean;
   /** Lay the coat in the folds of a player who sits with both arms forward. By default it hangs almost smooth. */
   worn?:boolean;
+  /** The same fixed portrait, prepared away from the animation thread. */
+  portrait?:ReturnType<typeof castPortrait>;
 };
 type Shoulders={left:{shoulder:Vec;elbow:Vec};right:{shoulder:Vec;elbow:Vec}};
 
-function surface(parent:T.Group,name:string,p:number[],c:number[],faces:number[],roughness:number,normals?:number[]){
+type Values=number[]|Float32Array;
+function surface(parent:T.Group,name:string,p:Values,c:Values,faces:number[]|Uint32Array|Uint16Array,roughness:number,normals?:Values){
   const g=new T.BufferGeometry();
-  g.setAttribute("position",new T.Float32BufferAttribute(p,3));
-  g.setAttribute("color",new T.Float32BufferAttribute(c,3));
-  g.setIndex(faces);
-  if(normals)g.setAttribute("normal",new T.Float32BufferAttribute(normals,3));
-  else g.computeVertexNormals();
+  const attribute=(a:Values)=>new T.BufferAttribute(Array.isArray(a)?Float32Array.from(a):a,3);
+  g.setAttribute("position",attribute(p));
+  g.setAttribute("color",attribute(c));
+  g.setIndex(Array.isArray(faces)?faces:new T.BufferAttribute(faces,1));
+  if(normals)g.setAttribute("normal",attribute(normals));
+  const refresh=normals?undefined:packedNormals(g);
+  refresh?.();
   const m=new T.Mesh(g,new T.MeshStandardMaterial({vertexColors:true,roughness,side:T.DoubleSide}));
   m.castShadow=m.receiveShadow=true;
   m.name=name;
   parent.add(m);
-  return m;
+  return {mesh:m,refresh};
 }
 
 const WAIST=60;
@@ -73,19 +79,36 @@ function paintLips(color:T.Color,x:number,y:number,z:number){
   color.lerp(LIP.clone().multiplyScalar(shade*(z>189?.92:1)),inside);
 }
 
-function portrait(parent:T.Group,{jaw,crown,look,throat=-29,collar,hairline,closeUp}:Seat,frame:T.Matrix4){
+const chin=new V(.021,-.112,.151);
+function orientation({crown,look}:Seat){
   // Local left, posterior, superior. Fit the jaw patch, then rotate
   // about that point rather than about the centre of the head.
   const up=crown.clone().normalize(),left=up.clone().cross(look).normalize();
   const back=up.clone().cross(left);
-  const rows=study.trimEnd().split("\n");
+  return new T.Matrix4().makeBasis(left,back,up);
+}
+
+/** Send the source once from the owning page. Worker builds can discard
+ * the inline study and need neither a second fetch nor the scene graph. */
+export function portraitInput(seat:Seat){
+  const {jaw,throat,collar,hairline,closeUp}=seat;
+  const {right,front,up,origin}=shoulders(seat);
+  const frame=new T.Matrix4().makeBasis(right,front,up).setPosition(origin);
+  return {source:study,jaw:jaw.toArray(),rotation:orientation(seat).toArray(),
+    frame:frame.toArray(),throat,collar,hairline,closeUp};
+}
+
+/** Pure geometry, shared by the synchronous and background paths. */
+export function castPortrait(input:ReturnType<typeof portraitInput>){
+  const {source,throat=-29,collar,hairline,closeUp}=input;
+  const jaw=new V().fromArray(input.jaw),frame=new T.Matrix4().fromArray(input.frame);
+  const rotation=new T.Matrix4().fromArray(input.rotation),up=new V().setFromMatrixColumn(rotation,2);
+  const rows=source.trimEnd().split("\n");
   const cells:string[][]=[],data=(i:number)=>cells[i]??=rows[i]!.split("\t");
   const start=rows.findIndex(r=>r.startsWith("vertices\t"))+1;
   const end=start+Number(data(start-1)[1]);
   const p:number[]=[],c:number[]=[],faces:number[]=[],wash:number[]=[];
   const color=new T.Color();
-  const chin=new V(.021,-.112,.151);
-  const rotation=new T.Matrix4().makeBasis(left,back,up);
   const neckFrame=frame.clone().invert(),point=new V();
   for(let i=start;i<end;i++){
     const [x,y,z,rgb]=data(i);
@@ -194,24 +217,41 @@ function portrait(parent:T.Group,{jaw,crown,look,throat=-29,collar,hairline,clos
       short=shortHairs(p,c,normals,faces,ears,scalp as Scalp,brow,up);
     }
   }
-  const face=surface(parent,"Portrait",p,c,faces,.59,normals);
+  const floats=(a:number[])=>Float32Array.from(a);
+  const index=(a:number[])=>a.some(x=>x>=65535)?Uint32Array.from(a):Uint16Array.from(a);
+  return {p:floats(p),c:floats(c),faces:index(faces),wash:floats(wash),normals:normals&&floats(normals),
+    short:short&&{p:floats(short.p),n:floats(short.n),c:floats(short.c),faces:index(short.faces)}};
+}
+
+function portrait(parent:T.Group,seat:Seat){
+  const {p,c,faces,wash,normals,short}=seat.portrait??castPortrait(portraitInput(seat));
+  const {mesh:face}=surface(parent,"Portrait",p,c,faces,.59,normals);
   if(short){
     // A child of the face, so that it is hidden with it.
-    const hairs=surface(face as unknown as T.Group,"Short hairs",short.p,short.c,short.faces,.5,short.n);
+    const {mesh:hairs}=surface(face as unknown as T.Group,"Short hairs",short.p,short.c,short.faces,.5,short.n);
     hairs.castShadow=false;
   }
   const head=new T.BufferGeometry();
   for(const key of ["position","normal"])head.setAttribute(key,face.geometry.getAttribute(key));
   head.setIndex(face.geometry.index);
-  head.setAttribute("color",new T.Float32BufferAttribute(wash,4));
+  head.setAttribute("color",new T.BufferAttribute(wash,4));
   const outline=new T.Mesh(head,new T.MeshStandardMaterial({
     roughness:.84,vertexColors:true,alphaTest:.11
   }));
   outline.name="Jaw and head contour";
   parent.add(outline);
+  const {jaw}=seat,rotation=orientation(seat);
   const landmark=(x:number,y:number,z:number)=>
     new V(x,y,z).multiplyScalar(.001).sub(chin).applyMatrix4(rotation).add(jaw);
   return {face,outline,landmark};
+}
+
+function shoulders(seat:Seat){
+  const right=seat.right.clone().sub(seat.left).normalize();
+  const front=seat.up.clone().cross(right).normalize();
+  const up=right.clone().cross(front);
+  const origin=seat.left.clone().lerp(seat.right,.5);
+  return {right,front,up,origin};
 }
 
 export function playerTorso(parent:T.Group,seat:Seat){
@@ -220,11 +260,8 @@ export function playerTorso(parent:T.Group,seat:Seat){
   root.name="Shoulder study";
   // Cut flat panels in the chest frame, in mm. A raised shoulder lifts
   // the outside of the jacket but leaves the collar on the neck.
-  const right=seat.right.clone().sub(seat.left).normalize();
-  const front=seat.up.clone().cross(right).normalize();
-  const up=right.clone().cross(front);
-  const origin=seat.left.clone().lerp(seat.right,.5);
-  const {face,outline,landmark}=portrait(root,seat,new T.Matrix4().makeBasis(right,front,up).setPosition(origin));
+  const {right,front,up,origin}=shoulders(seat);
+  const {face,outline,landmark}=portrait(root,seat);
   const drawStudy=girdle(root,origin,right,front,up,seat.up,landmark,seat.column);
   let dress:ReturnType<typeof tailor>|undefined;
   return (pose?:Shoulders,layer:"skin"|"bones"|"tendons"="skin")=>{
@@ -533,7 +570,7 @@ function tailor(root:T.Group,seat:Seat,origin:Vec,right:Vec,front:Vec,up:Vec){
     const x=2*v-1,h=2*u-1;
     vertex(collar+5+12*x,124+6*(1-x*x)-3*h*h,87+14*h,0x111c21);
   });
-  const jacket=surface(root,"Evening coat",p,c,faces,seat.collar?.95:.73);
+  const {mesh:jacket,refresh}=surface(root,"Evening coat",p,c,faces,seat.collar?.95:.73);
   const attr=jacket.geometry.getAttribute("position");
   const dl=new V(),dr=new V();
   return (pose?:Shoulders)=>{
@@ -550,6 +587,6 @@ function tailor(root:T.Group,seat:Seat,origin:Vec,right:Vec,front:Vec,up:Vec){
       attr.setXYZ(i,point.x,point.y,point.z);
     }
     attr.needsUpdate=true;
-    jacket.geometry.computeVertexNormals();
+    refresh!();
   };
 }

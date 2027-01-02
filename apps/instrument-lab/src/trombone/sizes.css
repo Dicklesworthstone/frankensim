@@ -1,0 +1,204 @@
+#lens canvas{width:20px;flex:auto;height:35px;min-width:0}
+#lens span{font:11px var(--mono);color:var(--faded);white-space:nowrap}
+#lens #distance{color:var(--amber);min-width:75px;text-align:right}
+#lens #deflection{margin-left:auto;color:var(--amber)}
+#mode{max-width:154px}
+#swap[aria-busy=true]{cursor:progress}
+#inspect[aria-expanded=true]{background:#2e534e}
+#inspect[aria-expanded=true] b{transform:rotate(180deg)}
+#views{overflow-x:auto;scrollbar-width:thin}
+#views button{flex:1 0 auto}
+#beam{width:50px;flex:auto;accent-color:var(--teal)}
+#lens #hz{min-width:64px;text-align:right;color:var(--amber)}
+#scene.flat{background:linear-gradient(145deg,#182934,#07131c)}
+#scene.flat :is(#renderer,#horn,#still,#shots,.theatre,#plus,#minus,#reset){visibility:hidden}
+#scene.flat #front{pointer-events:auto;cursor:crosshair;touch-action:pan-y}
+#scene.flat #tools{display:block}
+#scene.flat #tools button:not(#pop){display:none}
+@media(max-width:1330px){
+  #views{display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}
+  #views button{padding:0 3px}
+}
+@media(min-width:1540px){:root{font-size:15px}}
+@media(max-width:1230px){
+  main{width:96%}
+  #studio{--rail:320px}
+  .heading{gap:25px}
+  #parts button{padding:0 9px}
+  .score-note{min-width:95px;gap:5px}
+  .seat span{display:none}
+  .trace select{font-size:17px}
+  .feature{gap:10px}
+  #tools{grid-template-columns:repeat(4,1fr)}
+  #scene{flex-basis:407px}
+  #lens{min-height:55px}
+  #hint{min-height:70px}
+}
+@media(max-width:1040px){
+  .feature{padding:10px 14px}
+  .feature strong{font-size:13px}
+  .feature svg,.seat span{display:none}
+  #parts button,#views button{padding:0 7px;font-size:12px;gap:6px}
+  #swap{min-width:198px;font-size:12px;padding:0 9px;gap:7px}
+  #views button{flex:1 0 auto}
+  #settings{gap:3px}
+  .control,.score{gap:10px;padding:0 12px}
+  #studio{--rail:303px}
+  #scopes,#gauges,.footnote{margin-inline:13px}
+  #play{min-width:92px}
+  #shots{right:auto;max-width:calc(100% - 24px)}
+  #shots button{flex:none}
+  #panels{padding-inline:4px}
+  #panels button{padding:0 5px;font-size:12px}
+  .trace select{font-size:16px}
+  .trace output{font-size:11px}
+  .kicker{font-size:10px;letter-spacing:.1em}
+  #lens{gap:8px;flex-wrap:wrap}
+}
+@media(max-width:900px){
+  .heading{gap:18px}
+  .feature{padding:9px 11px;white-space:normal}
+  .feature small{font-size:9.5px}
+  .feature strong{font-size:12px}
+  .feature b{display:none}
+  .top{height:49px}
+  #deck{display:block}
+  #scene{flex-basis:clamp(365px,54vw,460px)}
+  #scope{border-top:1px solid var(--thin);border-left:none}
+  #scopes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:1fr;gap:12px}
+  .trace header{flex-wrap:wrap}
+  .trace select{max-width:100%}
+  .trace canvas{height:84px}
+  #gauges{padding:6px 0}
+  #gauges>div{display:flex;gap:10px;align-items:center}
+  #gauges>div+div{justify-content:end}
+  #gauges br{display:none}
+  #gauges strong{font-size:16px}
+  #settings,.timber{gap:2px}
+  #parts,.timber{flex-wrap:wrap}
+  #parts{gap:0}
+  #parts button{padding:0 5px;gap:4px}
+  #swap{min-width:160px;height:36px}
+  #swap small{display:none}
+  .seat select{max-width:141px;margin:0 4px;height:36px;font-size:12px}
+  #stops,.method-copy{gap:12px}
+  #hint{min-height:58px}
+  #views button{font-size:13px}
+  #panels button{font-size:13px}
+  .expanded #scene{flex-basis:54vh}
+  .reader{flex-wrap:wrap;gap:12px}
+  .reader>div:nth-child(2){order:3;flex-basis:100%}
+}
+@media(max-width:760px){
+  #views button{padding:0 2px}
+  .top nav{gap:12px}
+  .brand{gap:6px}
+  .brand span{display:none}
+  .heading{display:grid;grid-template-columns:1fr auto;gap:10px 8px;padding:18px 0}
+  .heading h1{grid-column:1/-1}
+  .heading .kicker i{width:10px}
+  .feature b{display:inline}
+  #settings{flex-direction:column;align-items:stretch;gap:6px}
+  #studio{scroll-margin-top:45px}
+  #parts{justify-content:space-between}
+  #parts button{flex:auto;font-size:13px;padding:0 6px;min-height:34px}
+  .timber{justify-content:space-between;gap:9px}
+  .timber>*{flex:1}
+  .seat select,#swap{max-width:none;margin:0;width:100%}
+  #clock{font-size:0}
+  #play{min-width:80px;min-height:37px;font-size:14px;padding:0 8px}
+  #speed,#loop{min-width:0;width:68px;font-size:12px;padding-inline:4px}
+  #loop{gap:3px}
+  .control{height:55px;gap:8px}
+  .score{gap:6px;padding-inline:9px}
+  #bar{width:82px;padding:0 5px}
+  .score-note{min-width:38px}
+  #position{display:none}
+  #inspect{padding:0 8px}
+  #scopes{grid-template-columns:1fr;grid-template-rows:repeat(3,1fr);gap:0}
+  .trace select{font-size:20px}
+  .trace output{font-size:13px}
+  #stops,.method-copy{grid-template-columns:1fr}
+  .method-copy{gap:20px}
+  #steps{padding:9px;gap:7px}
+  #steps button{font-size:12px;padding:0 8px}
+  #tool,#tools{gap:5px}
+  footer span{display:none}
+}
+@media(max-width:540px){
+  :root{font-size:13px}
+  main{width:100%}
+  .top,.heading,#settings,#guide,#method,footer{margin-inline:13px}
+  .top{height:45px}
+  .top nav{gap:10px}
+  .top nav a{font-size:11px}
+  .brand b{font-size:15px}
+  .brand svg{width:26px}
+  h1{font-size:clamp(48px,13vw,61px)}
+  .heading{padding:13px 0;gap:10px 5px}
+  .heading h2{font-size:clamp(19px,5.5vw,25px)}
+  .heading .kicker{font-size:clamp(8px,2.25vw,10px);gap:5px;letter-spacing:.06em}
+  .heading .kicker i{width:7px}
+  .feature{max-width:136px;padding:6px 8px;gap:4px}
+  .feature strong{font-size:11px}
+  .feature b{font-size:14px}
+  .feature small{font-size:8.5px;letter-spacing:.03em}
+  #parts{gap:1px}
+  #parts button{padding-inline:4px;font-size:12px;min-height:33px}
+  #swap{min-width:154px;gap:4px;font-size:11.5px;height:35px;padding:0 4px}
+  .seat select{font-size:11.5px;padding:0 4px}
+  #studio{border-radius:0;border-inline:0;scroll-margin-top:38px}
+  #settings{margin-bottom:9px}
+  .control{padding:0 9px;gap:8px}
+  #play{min-width:72px;padding:0 5px;gap:4px}
+  #play svg{width:14px}
+  #timeline{height:35px}
+  #clock span{font-size:11px}
+  #speed{width:55px;font-size:11px}
+  #loop{width:54px;font-size:11px}
+  .score{height:68px}
+  .row{gap:3px}
+  .row button{width:28px}
+  .score .row{display:grid;grid-template-columns:repeat(2,33px)}
+  .score .row button,#bar{width:100%;height:28px;min-height:28px}
+  #bar{grid-area:1/1/2/3;font-size:11px}
+  #inspect{font-size:11px;white-space:normal;width:57px;min-height:38px;padding:0 5px}
+  #inspect b{display:none}
+  #pitch{font-size:15px;width:33px}
+  .score-note{min-width:30px}
+  #views{padding:5px 6px;gap:0;scrollbar-width:none}
+  #views button{padding:0 1px;font-size:clamp(10px,2.82vw,12px);letter-spacing:-.25px;white-space:normal}
+  #scene{flex-basis:clamp(316px,83vw,391px)}
+  #tools{right:9px;top:8px}
+  #tools button{width:32px;min-height:32px}
+  #renderer{font-size:9px;top:12px;left:9px;max-width:calc(100% - 165px)}
+  #shots{left:9px;bottom:9px}
+  #shots button{padding:0 9px}
+  #lens{padding:8px 10px;min-height:51px}
+  #lens button,#lens select{font-size:11px;min-height:32px;padding:0 6px}
+  #lens span{font-size:10px}
+  #hint{padding:10px 12px;min-height:73px;font-size:12px}
+  #hint:has(button){padding-block:8px}
+  #hint button{margin-bottom:3px}
+  #gauges span,#gauges strong span{font-size:11px}
+  #gauges>div{gap:5px}
+  #gauges strong{font-size:15px}
+  .reader{padding:14px}
+  #guide,#method{padding-top:28px}
+  #steps output{font-size:10px}
+  #steps select{font-size:11px}
+}
+@media(max-width:365px){
+  #views button{font-size:10px;padding:0 1px;letter-spacing:-.42px}
+  .feature{max-width:110px}
+  .feature b,.brand svg,#parts b{display:none}
+  #parts button{font-size:11px}
+  #gauges>div{display:block}
+  #gauges span{display:block}
+  #gauges strong span{display:inline}
+  .top,.heading,#settings{margin-inline:9px}
+  #swap{min-width:144px}
+  #clock{display:none}
+  .control{gap:6px}
+  #lens #studyValue{display:none}
+}

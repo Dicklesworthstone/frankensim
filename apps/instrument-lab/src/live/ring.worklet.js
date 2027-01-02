@@ -1,7 +1,7 @@
-// Plays one channel exactly as an engine wrote it into shared memory (ring.ts): no gain, no limiter, no fade.
+// Plays one or two channels exactly as the engine wrote them into shared memory (ring.ts).
 import {RingReader} from "./ring.ts";
 
 registerProcessor("fs-ring-sink",class extends AudioWorkletProcessor{
   constructor(options){super();this.ring=new RingReader(options.processorOptions.memory);}
-  process(_inputs,outputs){return this.ring.pull(outputs[0][0],currentFrame);}
+  process(_inputs,outputs){return this.ring.pull(outputs[0][0],currentFrame,outputs[0][1]);}
 });

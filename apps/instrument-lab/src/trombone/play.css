@@ -1,0 +1,106 @@
+.live :is(#parts,#composer,#guide,.control,.score,#steps){display:none}
+#connect,#underhand,#gestures,#capture,#engine{display:flex;align-items:center;gap:10px;min-width:0}
+#ports,#engine{font:11.5px/1.4 var(--mono);color:var(--faded);overflow-wrap:anywhere}
+#midi,#auto,#freeze{color:var(--teal)}
+#playGuide{padding:46px 2px 10px}
+#playGuide h2{font-size:clamp(30px,2.5vw,43px);margin:10px 0 22px}
+#resolution{max-width:930px;color:var(--faded);line-height:1.65;margin:1.5rem 0}
+#studies{display:flex;flex-wrap:wrap;margin-top:18px;gap:10px}
+#studies button{color:var(--teal)}
+#desk{
+  background:linear-gradient(125deg,#16272a,#132125);
+  border-bottom:1px solid var(--thin);padding:10px 15px 7px;
+}
+#desk button:not(#keyboard button){min-height:32px;padding:0 10px;font-size:12px}
+#startLive{color:#32230f;border-color:#ffdfa8;background:linear-gradient(100deg,#efa855,var(--amber))}
+#underhand output,#tuner{font:13px var(--mono);color:var(--amber);min-width:65px}
+#tuner{min-width:74px;color:var(--teal)}
+#underhand #held{
+  font:640 18px var(--serif);white-space:nowrap;max-width:21vw;min-width:84px;overflow:hidden;text-overflow:ellipsis;
+}
+#stopsLine{flex:1;min-width:90px;line-height:0;margin-inline:5px}
+#desk input[type=range]{width:100%;margin:0;accent-color:var(--teal);touch-action:none}
+#desk input#manual{accent-color:var(--amber)}
+#stopsLine div{height:11px;position:relative;margin-inline:8px;color:var(--faded);font:10px/1 var(--mono)}
+#stopsLine i{font-style:normal;position:absolute;top:0;transform:translateX(-50%)}
+#keyboard{
+  touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;
+  position:relative;margin:11px 0;height:94px;border-radius:6px;
+  background:#091215;box-shadow:0 2px 0 #23373a,0 0 0 3px #0e1719;
+}
+#keyboard button{
+  position:absolute;top:0;left:calc(var(--place)*100%/var(--white));min-height:0;padding:0;gap:2px;
+  border-radius:2px 2px 5px 5px;color:#3c3930;touch-action:none;font:12px/1.1 var(--mono);
+  flex-flow:column;justify-content:flex-end;padding-bottom:6px;transition:background 45ms;
+}
+#keyboard .white{
+  width:calc(100%/var(--white) - 1.5px);height:100%;background:linear-gradient(#bebbad,#eeeade 32%,#fcf6e9);
+  box-shadow:inset 0 -3px #a69b8c, inset 0 -4px #eeebe0;
+}
+#keyboard .black{
+  width:calc(66%/var(--white));height:58%;transform:translateX(-50%);z-index:1;color:#fef5dd;
+  background:linear-gradient(#121a1e,#273236 83%,#111b20 90%);box-shadow:0 3px 4px #101b204a,inset 0 -4px #0c1011;
+}
+#keyboard b{font:11px/1 var(--mono);opacity:.72}
+#keyboard button:focus-visible{z-index:2;outline:2px solid #6ebac3;outline-offset:-2px}
+#keyboard button[aria-pressed=true]{background:linear-gradient(#67b3aa,#afe3d4);color:#213431}
+#keyboard button.topNote{background:linear-gradient(#c58330,#ffcb80);color:#302311;box-shadow:inset 0 -2px #a46930}
+#gestures{padding:0 0 6px}
+#gestures label{
+  display:flex;flex:1;min-width:0;gap:10px;align-items:center;font-size:12px;font-weight:600;color:var(--faded);
+}
+#gestures input{flex:1}
+#engine{justify-content:space-between;min-height:18px}
+#engine #load{text-align:right}
+#capture{padding:0 0 6px}
+#capture input{flex:1}
+#scan{min-width:80px}
+@media(max-width:1080px){
+  #desk{padding:9px}
+  #underhand,#gestures{gap:6px}
+  #gestures label{display:block;font-size:11px}
+  #gestures input{display:block}
+  #underhand #held{font-size:16px}
+  #keyboard b{font-size:10px}
+}
+@media(max-width:760px){
+  .live .heading{padding-block:10px}
+  .live .heading h1{grid-column:auto}
+  .live #liveTitle{display:none}
+  #connect{justify-content:space-between}
+  #underhand{display:grid;grid-template-columns:auto minmax(0,1fr) repeat(3,auto)}
+  #underhand #held{grid-column:1;min-width:0;max-width:18vw}
+  #startLive:not([hidden])~#held{display:none}
+  #stopsLine{grid-row:2;grid-column:1/5}
+  #underhand #reach{grid-row:2;grid-column:5;font-size:12px}
+  #underhand #tuner{font-size:12px;min-width:0}
+  #gestures{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+  #keyboard{height:86px}
+  #engine,#ports{font-size:10px}
+  #keyboard{height:148px}
+  #keyboard button{left:calc(var(--short)*100%/var(--keys));top:calc(var(--row)*51%)}
+  #keyboard .white{height:49%;width:calc(100%/var(--keys) - 1.5px)}
+  #keyboard .black{height:28%;width:calc(69%/var(--keys))}
+  #desk button:not(#keyboard button){padding-inline:6px;font-size:11.5px}
+}
+@media(max-width:540px){
+  #playGuide{margin-inline:13px;padding-top:28px}
+  #keyboard b{font-size:9px}
+  #keyboard .black{width:calc(73%/var(--keys))}
+  #keyboard button{font-size:10px}
+  #keyboard{height:142px;margin-block:8px}
+  #underhand{gap:5px}
+  #underhand #held{font-size:13px;max-width:46px}
+  #underhand #tuner,#underhand #reach{font-size:10.5px}
+  #underhand #reach{min-width:53px}
+  #desk button:not(#keyboard button){padding-inline:5px;font-size:11px}
+  #desk{padding:7px 8px}
+  #engine{flex-wrap:wrap;gap:2px}
+  #engine #load{text-align:left}
+}
+@media(max-width:389px){
+  .live .heading h1{font-size:13vw}
+  #desk button:not(#keyboard button){font-size:10px;padding-inline:3px}
+  #underhand #tuner{font-size:9px}
+  #keyboard b{font-size:8px}
+}

@@ -15,7 +15,7 @@ const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
 const {sin,cos,hypot,max,min,abs}=Math;
 // Radius of each distal pad, and how thick the flesh is on the palm side of the first two links.
 const pulp=nails.digits.map(n=>n.jointWidth*.4);
-export {pulp as pads,thumb as opposing};
+export {pulp as pads,thumb as opposing,finger as curled};
 const FIRST=9,MIDDLE=7.6;
 // Knuckles (the thumb's root for ray 0) from the wrist: columns 5, 6 and 7 of the card are across, up and
 // along, the last from a line 78 mm in front of the wrist.
@@ -53,12 +53,24 @@ function finger(d:number,knuckle:number,middle:number,splay:number,support?:V):R
 }
 
 /** A finger whose pad centre reaches a point, its two outer joints bending together [mm]. */
-export function reaching(d:number,pad:V,support?:V):Ray{
+export function reaching(d:number,pad:V,support?:V,fold:"forward"|"under"="forward"):Ray{
   const m=links[d]!,to=pad.clone().sub(roots[d]!),run=hypot(to.x,to.y),far=hypot(run,to.z);
   const chain=(b:number)=>[m[0]!+m[1]!*cos(b)+m[2]!*cos(1.67*b),m[1]!*sin(b)+m[2]!*sin(1.67*b)] as const;
   let lo=0,hi=1.9;
   for(let i=0;i<40;i++){const b=(lo+hi)/2,[x,z]=chain(b);if(hypot(x,z)>far)lo=b;else hi=b;}
   const [x,z]=chain(lo);
+  if(fold==="under"){
+    // A grip can carry a fingertip directly under its knuckle and
+    // back towards the wrist. Keep the bend in the palmar direction
+    // through that pole. A splay angle from (x,y) flips by π there.
+    const bend=Math.atan2(hypot(to.x,to.z),to.y)-Math.atan2(z,x);
+    const ray=finger(d,bend,lo,0,support);
+    const pivot=ray.joints[0],along=v(0,1,0),roll=Math.atan2(-to.x,-to.z);
+    for(const p of ray.joints.slice(1))p.sub(pivot).applyAxisAngle(along,roll).add(pivot);
+    ray.across.applyAxisAngle(along,roll);
+    if(!support)ray.normal.applyAxisAngle(along,roll);
+    return ray;
+  }
   return finger(d,Math.atan2(-to.z,run)-Math.atan2(z,x),lo,Math.atan2(to.x,to.y),support);
 }
 
@@ -110,9 +122,14 @@ function thumb(point:V,press:V):Ray{
 
 /** Palm down on a shaft that crosses the palm from between thumb and forefinger to the heel of the hand,
  *  `crossing` radians from the hand's own direction. `along` points out past the thumb, and `outline` is read that way. */
-export function holdShaft(radius:number,crossing=.80,outline?:Shaft["outline"]):Grasp{
+export function palmShaft(radius:number,crossing=.80,outline?:Shaft["outline"]):Shaft{
   const along=v(-sin(crossing),cos(crossing),.03).normalize();
-  const shaft:Shaft={at:v(-33,97,-27-radius),along,radius,outline};
+  return{at:v(-33,97,-27-radius),along,radius,outline};
+}
+
+/** Close all five digits over the shaft. */
+export function holdShaft(radius:number,crossing=.80,outline?:Shaft["outline"]):Grasp{
+  const shaft=palmShaft(radius,crossing,outline),{along}=shaft;
   // The thumb presses from the palm's side, across from the forefinger's first joint.
   const press=v(cos(crossing),sin(crossing),.12).normalize(),station=shaft.at.clone().addScaledVector(along,2);
   const rays=[thumb(station.addScaledVector(press,-girth(shaft,2)),press),...[1,2,3,4].map(d=>curl(d,rod(shaft),[0,.02,-.02,-.07,-.13][d]!))];
