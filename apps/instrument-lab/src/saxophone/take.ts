@@ -8,7 +8,7 @@ export type Page={data:Int16Array;rows:number;scale:number[];first:number};
 export type Trace=Page|{rows:number;first:number;sample:(k:number,i:number)=>number};
 type Manifest={
   kind:Kind;audio:Record<Seat,string>;peaks:number[];pa:number;
-  overview:Format;tip:Format;air:Format;tongue:number[];lay:number[];
+  overview:Format;tip:Format;air:Format;tongue:number[];lay:number[];closures?:number[];
 };
 export type Take={manifest:Manifest;overview:Page};
 const sets=new Map<Kind,Promise<Take>>();

@@ -1,9 +1,9 @@
 import * as T from "three";
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 import {Vector3 as V} from "three";
-import {axis, radius, ports, rad, tau, length, skin, clamp, digits} from "./card";
+import {axis, radius, ports, rad, tau, length, skin, clamp, digits, skew, width, tipGauge, deflection} from "./card";
 import {sheet, socket} from "./shell";
-import {nameplate, pearl} from "./finish";
+import {nameplate, pearl, cutCane} from "./finish";
 
 // Bake all the turned, cast and bent pieces of a rigid assembly together.
 // A pad and its ferrule, arm, pearl and screw move about a common pivot.
@@ -45,34 +45,50 @@ class Parts{
 
 const point=(p:V,d:V,s:number)=>p.clone().addScaledVector(d,s);
 
+// Local dimensions of the facing, mm. Reconstruct the single bending
+// mode between the rail and the first strap. The tip ordinate is measured
+// from the hard stop, positive towards the player's lower lip.
+const span=24,table=-4.72;
+export const tipSeat=-4;
+const mode=(s:number)=>deflection(clamp(1-s/span));
+const faceAt=(s:number)=>table+(tipSeat-table)*mode(s);
+
 function head(j:Parts,black:Mat,metal:Mat,trim:Mat,cork:Mat){
   const f=axis(0),{t,n}=f,side=f.normal(Math.PI/2);
   const pos:number[]=[],uv:number[]=[],index:number[]=[];
   // Flatten the inferior face of the beak onto the table. The air
   // chamber is visualised in section using its volume-equivalent taper.
-  const contour=[
-    [0,5.15,-4,-2.5],[.55,5.4,-4.3,-1.9],[6,5.85,-4.5,.08],
-    [13,6.45,-4.72,3.1],[20,7.27,-4.72,6.9],[24,7.79,-4.72,7.77],
-    [30,8.1,-4.72,8.1],[39,8.3,-4.72,8.3],[42,8.3,-4.72,8.3],
-    [44,8.1,-5.2,8.1],[45,8,-7.8,8],[50,7.72,-7.7,7.72],[50.55,7.43,-7.43,7.43]
-  ];
+  const profile=new T.CatmullRomCurve3([
+    new V(0,5.15,-2.78),new V(.04,5.23,-2.59),new V(.19,5.31,-2.43),
+    new V(.65,5.39,-2.18),new V(6,5.85,.08),new V(13,6.45,3.1),
+    new V(20,7.27,6.9),new V(24,7.79,7.77)
+  ]);
+  const contour=profile.getPoints(64).map(({x:s,y:r,z:h})=>
+    // A slight relief behind the tip keeps the moving blade free.
+    [s,r,faceAt(s)+.075*Math.sin(Math.PI*s/span),h]);
+  contour.push([30,8.1,table,8.1],[39,8.3,table,8.3],[42,8.3,table,8.3],
+    [44,8.1,-5.2,8.1],[45,8,-7.8,8],[50,7.72,-7.7,7.72],[50.55,7.43,-7.43,7.43]);
+  const count=96;
   for(const [i,[s,r,lower,high]] of contour.entries()){
-    for(let k=0;k<=48;k++){
-      const az=k*tau/48,c=Math.cos(az);
-      const y=Math.max(lower!,c>0?Math.max(high!-r!,lower!)+c*Math.min(high!-lower!,r!):high!-r!+c*r!);
+    for(let k=0;k<count;k++){
+      const az=k*tau/count,c=Math.cos(az);
+      const y=Math.max(lower!,c>0?high!+(c-1)*Math.min(high!-lower!,r!):high!+(c-1)*r!);
       const p=point(new V(),t,s!).addScaledVector(side,r!*Math.sin(az)).addScaledVector(n,y);
-      pos.push(p.x,p.y,p.z);uv.push(k/48,s!/51);
-      const a=i*49+k;
-      if(i*k)index.push(a-50,a-49,a,a,a-1,a-50);
+      pos.push(p.x,p.y,p.z);uv.push(k/count,s!/51);
+      const a=i*count+k,b=i*count+(k+1)%count;
+      if(i)index.push(a-count,b-count,b,b,a,a-count);
     }
   }
+  // Weld the highlight over the spine, but preserve the sharp front edge.
+  const start=pos.length/3;
+  pos.push(...pos.slice(0,count*3),...n.clone().multiplyScalar(-3.45).toArray());
+  uv.push(...uv.slice(0,count*2),.5,0);
+  for(let k=0;k<count;k++)index.push(start+count,start+(k+1)%count,start+k);
   const g=new T.BufferGeometry();
   g.setIndex(index);
   g.setAttribute("position",new T.Float32BufferAttribute(pos,3));
-  g.setAttribute("uv",new T.Float32BufferAttribute(uv,2));g.computeVertexNormals();j.push(black,g);
-  // The cut end has the same flattened cross-section as the beak.
-  for(let k=1;k<48;k++)index.push(0,k,k+1);
-  g.setIndex(index);g.computeVertexNormals();
+  g.setAttribute("uv",new T.Float32BufferAttribute(uv,2));
+  g.computeVertexNormals();j.push(black,g);
   j.rod(black,point(new V(),t,49.6),point(new V(),t,50.58),7.55,7.44,36);
   j.rod(cork,point(new V(),t,50.5),point(new V(),t,60.6),6.02,5.92,36);
   for(const s of [25,38]){
@@ -100,6 +116,52 @@ function head(j:Parts,black:Mat,metal:Mat,trim:Mat,cork:Mat){
   for(const sign of [-1,1])j.rod(metal,axis(25).o.addScaledVector(side,sign*9.47),
     axis(38).o.addScaledVector(side,sign*9.91),.84);
   for(const s of [44.4,46.2,49.7])j.ring(trim,axis(s).o,t,s===49.7?7.74:7.99,.29);
+}
+
+// Duplicate the edge vertices so a narrow end face can catch the light
+// without rounding the two machined surfaces. In the local basis x runs
+// down the beak, y points towards the upper teeth, z across the opening.
+function flexure(parent:T.Group,stock:Mat){
+  const xyz:number[]=[],tri:number[]=[],uv:number[]=[],layers:number[]=[];
+  const cols=40,rows=24;
+  function strip(nx:number,ny:number,coords:(i:number,j:number)=>[number,number,number]){
+    for(let j=0;j<=ny;j++)for(let i=0;i<=nx;i++){
+      const [s,w,h]=coords(i,j),k=layers.length;
+      const r=width/2+.15+.69*s/span-.14*Math.abs(w)**16*Math.max(0,1-s)**2;
+      xyz.push(s,0,w*r);uv.push(s/span,.5+.5*w);layers.push(h);
+      if(i<nx&&j<ny)tri.push(k,k+1,k+1+nx,k+1,k+2+nx,k+1+nx);
+    }
+  }
+  for(const h of [0,1]){
+    const sign=1-2*h;
+    strip(cols,rows,(i,j)=>[span*j/rows,sign*(2*i/cols-1),h]);
+    strip(1,rows,(i,j)=>[span*j/rows,sign,h+sign*i]);
+  }
+  strip(1,cols,(i,j)=>[0,2*j/cols-1,i]);
+  const blade=new T.BufferGeometry(),pos=new T.Float32BufferAttribute(xyz,3);
+  blade.setIndex(tri);
+  blade.setAttribute("position",pos.setUsage(T.DynamicDrawUsage));
+  blade.setAttribute("uv",new T.Float32BufferAttribute(uv,2));
+  const mesh=new T.Mesh(blade,stock),{t,n}=axis(0);
+  mesh.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(t,n,new V(0,0,1)));
+  mesh.name="Reed";parent.add(mesh);
+  const shape=layers.map((h,i)=>{
+    const s=pos.getX(i),z=pos.getZ(i);
+    const belly=1-.35*(z/5.84)**2*Math.sin(Math.PI*s/span);
+    return {h,d:mode(s),face:faceAt(s),tilt:skew*clamp(2*z/width,-1,1),taper:belly*(s/span)**1.52};
+  });
+  let lastGap=NaN,lastGauge=NaN;
+  return function bend(gap:number,gauge:number){
+    if(gap===lastGap&&gauge===lastGauge)return;
+    lastGap=gap;lastGauge=gauge;
+    for(let i=0;i<shape.length;i++){
+      const {h,d,face,tilt,taper}=shape[i]!;
+      const thickness=gauge+(1.79-gauge)*taper;
+      pos.setY(i,face-d*Math.max(0,gap+tilt)-h*thickness);
+    }
+    pos.needsUpdate=true;
+    blade.computeVertexNormals();
+  };
 }
 
 // Curved, enamelled cartouche fitted along the return, just before the flare.
@@ -148,12 +210,12 @@ export function buildInstrument(){
   const brass=standard(0xffc66b,.218,.97),key=standard(0xffda8b,.18,.97),
     nickel=standard(0xe7e1ca,.235),trim=standard(0xffecb1,.19),
     black=standard(0x15111a,.245,.085),pad=standard(0x89492a,.68,.03),felt=standard(0x231819,.74,0),
-    cane=standard(0xf0c278,.38,.04),cork=standard(0xb87a46,.8,0),
+    cane=cutCane(),cork=standard(0xb87a46,.8,0),
     inner=standard(0xc88a3d,.39,.86),inlay=pearl();
   inner.vertexColors=true;
   const dark=standard(0x683613,.38,.9);
   for(const m of [key,black,inner,brass])m.side=T.DoubleSide;
-  const finishes=[brass,key,nickel,trim,inner,cane,dark].map(m=>({m,base:m.color.clone(),metal:m.metalness}));
+  const finishes=[brass,key,nickel,trim,inner,dark].map(m=>({m,base:m.color.clone(),metal:m.metalness}));
   const fixed=new Parts(),beak=new Parts();
   head(beak,black,key,trim,cork);
   beak.fit(bill);
@@ -344,26 +406,14 @@ export function buildInstrument(){
     return {i,pivot,housing,arm,cross,shaft,y};
   });
   fixed.fit(hardware);
-  const reed=new T.Group();
-  // A short flexible cantilever. Its tip angle follows the sampled gap.
-  const f=axis(0),z=new V(0,0,1),at=(s:number,h:number)=>point(axis(s).o,f.n,h);
-  reed.position.copy(at(24,-4.78));
-  const leaf=new Parts();
-  const outline=new T.Shape();
-  outline.moveTo(-5.6,-23.8);outline.quadraticCurveTo(0,-24.2,5.6,-23.8);
-  outline.lineTo(5.84,0);outline.lineTo(-5.84,0);outline.closePath();
-  const blade=new T.ExtrudeGeometry(outline,{depth:1,bevelEnabled:false,curveSegments:14});
-  const xyz=blade.getAttribute("position");
-  for(let i=0;i<xyz.count;i++){
-    const u=xyz.getY(i),w=xyz.getX(i),gauge=.12+1.64*(1+u/24)**1.52;
-    const p=f.t.clone().multiplyScalar(u).addScaledVector(z,w).addScaledVector(f.n,-xyz.getZ(i)*gauge);
-    xyz.setXYZ(i,p.x,p.y,p.z);
-  }
-  blade.computeVertexNormals();
-  reed.add(new T.Mesh(blade,cane));
-  const heel=new T.BoxGeometry(11.68,19,1.79);
-  heel.applyMatrix4(new T.Matrix4().makeBasis(z,f.t,f.n)).translate(...at(33.4,-5.655).toArray());
-  leaf.push(cane,heel);leaf.fit(bill);bill.add(reed);
+  const leaf=new T.Group(),bend=flexure(leaf,cane);
+  bill.add(leaf);
+  const f=axis(0),z=new V(0,0,1);
+  const heel=new T.BoxGeometry(19,1.79,11.68);
+  heel.applyMatrix4(new T.Matrix4().makeBasis(f.t,f.n,z))
+    .translate(...point(axis(span+9.5).o,f.n,table-1.79/2).toArray());
+  leaf.add(new T.Mesh(heel,cane));
+  let gauge=tipGauge(false),underside=0;
   group.traverse(o=>{if(o instanceof T.Mesh){o.castShadow=true;o.receiveShadow=true;}});
   const touches=touchPoints.map(v=>v.clone());
   const buttons=digits.map(id=>({at:touches[id]!,normal:new V()}));
@@ -391,9 +441,12 @@ export function buildInstrument(){
       b.at.copy(m.arm).applyQuaternion(q).add(m.pivot);
       b.normal.copy(m.y).applyQuaternion(q);
     }
-    reed.quaternion.setFromAxisAngle(z,Math.atan2(.78-1000*gap,24));
+    underside=gauge+Math.max(0,1000*gap);
+    bend(1000*gap,gauge);
   }
   function material(gold:boolean){
+    gauge=tipGauge(gold);
+    for(const obj of leaf.children)if(obj instanceof T.Mesh)obj.material=gold?key:cane;
     for(const {m,base,metal} of finishes){
       m.color.copy(base);m.metalness=metal;
       if(gold){m.color.lerp(new T.Color(0xffb768),m===inner?.41:.88);m.metalness=.985;}
@@ -401,5 +454,5 @@ export function buildInstrument(){
     black.color.setHex(gold?0xffb968:0x15111a);
     black.metalness=gold?.95:.085;
   }
-  return {group,hardware,body,bill,moving,touches,buttons,rest,pose,material};
+  return {group,hardware,body,bill,moving,touches,buttons,rest,pose,material,get underside(){return underside;}};
 }

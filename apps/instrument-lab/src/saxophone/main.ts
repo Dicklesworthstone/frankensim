@@ -3,8 +3,8 @@ import {icon} from "./icons";
 import {timelineKeys} from "../handling";
 import {stage,type Frame,type Study} from "./stage";
 import {playhead,duration,SR,samples,at,probes,read,versions,type Take,type Kind,type Seat} from "./take";
-import {fields,type View} from "./views";
-import {digits,ports,score,noteAt,nameOf,clamp,lastBefore} from "./card";
+import {fields,aperture,type View} from "./views";
+import {digits,ports,score,noteAt,nameOf,clamp,lastBefore,slit,skew} from "./card";
 import {context,heading,ribbon,signals,time} from "./charts";
 import {liveConsole} from "./live";
 import type {Stream} from "./stream";
@@ -81,13 +81,19 @@ function jump(next:boolean){
   go(n?.start??(next?0:score.at(-1)!.start));
 }
 function step(n:number){stop();go(position()+n/SR);}
-function frame(next:Frame){lens.value=next;model?.frame(next);changed();}
+const tipView=()=>view==="portrait"&&lens.value==="tip";
+function frame(next:Frame){
+  lens.value=next;
+  $("readout").hidden=!tipView();
+  model?.frame(next);changed();
+}
 function switchTo(next:View){
   if(next==="air"||next==="reed")retry();
   selected=-1;view=next;
   live.setField(next==="air");
   const flat=next!=="portrait"&&next!=="bore"&&next!=="player";
   lens.parentElement!.hidden=next==="player";
+  lens.querySelector<HTMLOptionElement>('[value="tip"]')!.hidden=next!=="portrait";
   $("study").hidden=inside.hidden=next!=="player";
   $("readout").hidden=next!=="player";
   pose();
@@ -180,7 +186,11 @@ function display(data:Take|Stream,t:number,now:number,running:boolean){
   write($("hz"),midi?(440*Math.pow(2,(midi-69)/12)).toFixed(1)+" Hz":recital?"Breath":"Play a key");
   write($("written"),midi?"Written "+nameOf(midi+2):recital?"Between notes":"A♭3 – E6");
   write($("breath"),(row[320]!*.001).toFixed(2)+" kPa");
-  write($("gap"),!fine?"…":opening>0?(1000*opening).toFixed(3)+" mm":"Closed");
+  write($("gap"),!fine?"…":1000*opening<=-skew?"Closed":Math.max(0,1000*opening).toFixed(3)+" mm");
+  if(tipView()){
+    const {area,span}=slit(1000*opening);
+    write($("readout"),fine?"Slit "+area.toFixed(3)+" mm² · "+span.toFixed(2)+" mm open":"Loading reed samples…");
+  }
   for(const [j,b] of pads.entries()){
     const open=j===6?row[0]!+row[3]!:row[digits[j]!]!;
     b.style.backgroundColor="rgba(130,222,196,"+clamp(1-open).toFixed(2)+")";
@@ -197,12 +207,17 @@ function display(data:Take|Stream,t:number,now:number,running:boolean){
   }
   field?.prepare(view,row,!recital);
   if(recital&&dirty)write(inspectText,view==="air"&&field?.active.air===3?"Find an intake":
+    tipView()?(data.manifest.closures?.length?"Next tip closure":"Next reed contact"):
     view==="reed"?(field?.active.reed===2?"Next tongue contact":"Next reed contact"):"Inspect an attack");
   if(view==="portrait"||view==="bore"||view==="player")
     model?.draw(row,opening,(recital?data.manifest.kind:data.kind)==="gold",running);
   const air=view==="air"?(recital?outlets.get(data,t,next):data.air):undefined;
   field?.draw(view,row,t,data,fine,air,player.buffer);
   const overlay=canvas("overlay");
+  if(tipView()){
+    if(fine)aperture(overlay,1000*opening);
+    else context(overlay);
+  }
   if(view==="player"){
     write($("readout"),study(row));
     write($("hint"),angle.value==="chest"?"Total lung volume, air exchange and diaphragm travel.":
@@ -224,8 +239,9 @@ function display(data:Take|Stream,t:number,now:number,running:boolean){
     if(view==="player")return;
     write($("hint"),p.label+" · "+(Math.max(1,p.r/2)*row[selected]!).toFixed(2)+" mm lift");
   }else if(dirty){
-    if(view==="portrait")context(overlay);
+    if(view==="portrait"&&!tipView())context(overlay);
     write($("hint"),view==="bore"&&field?field.hint():
+      tipView()?"One edge shuts first. At centre closure, air can still pass on the other side.":
       view==="spectrum"?"Drag in the plot to measure a frequency. Tap a band to reset.":
       view==="air"?"Compare the direct waves from the holes and the bell.":
       view==="reed"&&recital?"Step one sample with the two arrows beside speed.":"");
@@ -328,9 +344,10 @@ button("inspect").onclick=()=>{
     if(first>=0){go((first+8)/125);speed(.04);}
     return;
   }
-  if(view==="reed"&&data){
+  if((view==="reed"||tipView())&&data){
     const frame=Math.round(position()*SR);
-    const events=field?.active.reed===2?data.manifest.tongue:data.manifest.lay;
+    const {closures,tongue,lay}=data.manifest;
+    const events=tipView()?(closures?.length?closures:lay):field?.active.reed===2?tongue:lay;
     const next=events.find(i=>i>frame)??events[0];
     if(next!==undefined){go(next/SR);speed(.0025);return;}
   }

@@ -1,6 +1,6 @@
 import * as T from "three";
 import {pressureLines,peakFrequency} from "../pressureSpectrum";
-import {axis,radius,ports,length,tau,clamp} from "./card";
+import {axis,radius,ports,length,tau,clamp,deflection,skew,slit,width} from "./card";
 import {read,SR,duration,type Take,type Trace} from "./take";
 import type {Stream} from "./stream";
 import {context} from "./charts";
@@ -26,6 +26,27 @@ function title(g:Pen,w:number,h:number,name:string,right:string,sub:string){
   text(g,12,fs+38,sub,muted,w>430?11:9);
 }
 
+// A micrometre of difference across the width is hard to see in the
+// perspective view. Read the open interval against millimetre ticks.
+export function aperture(canvas:HTMLCanvasElement,gap:number){
+  const {g,w,h}=context(canvas),open=slit(gap).span/width;
+  const x=Math.max(24,(w-348)/2),r=w-x,y=h-(h<380?44:54),join=r-(r-x)*open;
+  g.fillStyle="#061519e6";g.beginPath();g.roundRect(x-12,y-21,r-x+24,49,10);g.fill();
+  const um=(d:number)=>Math.max(0,1000*d).toFixed(0)+" µm";
+  text(g,x,y-4,um(gap-skew),gap>skew?aqua:gold);
+  text(g,w/2,y-4,(100*open).toFixed(0)+"% open",paper,11,"center");
+  text(g,r,y-4,um(gap+skew),gap>-skew?aqua:gold,11,"right");
+  g.fillStyle=gold;g.fillRect(x,y+5,join-x,4);
+  g.fillStyle=aqua;g.fillRect(join,y+5,r-join,4);
+  for(let k=0;k<=width;k++){
+    const u=x+(r-x)*k/width;
+    rule(g,k%5?muted:paper,u,y+12,u,y+(k%5?15:19));
+  }
+  if(open>0&&open<1){
+    g.fillStyle=paper;g.beginPath();g.arc(join,y+7,4,0,tau);g.fill();
+  }
+}
+
 function valve(g:Pen,w:number,h:number,row:Float32Array,p:Trace,t:number,goldBody:boolean,mode:number){
   const travel=1000*row[321]!,tongue=-row[325]!,lay=row[326]!,gap=Math.max(0,travel);
   const contact=tongue>.001?"Tongue contact":lay>.001?"On the lay":"Open";
@@ -45,7 +66,7 @@ function valve(g:Pen,w:number,h:number,row:Float32Array,p:Trace,t:number,goldBod
   g.closePath();g.fill();g.stroke();
   g.fillStyle=body;g.beginPath();g.moveTo(w*.58,y);g.lineTo(table,y);
   g.lineTo(table,y-h*.034);g.quadraticCurveTo(w*.61,y-h*.036,w*.58,y);g.fill();g.stroke();
-  const d=(x:number)=>{const u=clamp((table-x)/(table-tip));return y+mx*u*u*(3-u)*.5;};
+  const d=(x:number)=>y+mx*deflection(clamp((table-x)/(table-tip)));
   g.fillStyle=goldBody?"#ffd579":"#dbad6d";
   g.beginPath();g.moveTo(tip,d(tip));
   for(let i=0;i<=60;i++){

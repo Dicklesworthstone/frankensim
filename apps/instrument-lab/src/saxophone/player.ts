@@ -5,7 +5,7 @@ import {Surface} from "../celloHands";
 import {armPose} from "../anatomy/arm.js";
 import {suitSleeve} from "../anatomy/graspingArm";
 import {axis,rad} from "./card";
-import type {buildInstrument} from "./instrument";
+import {tipSeat,type buildInstrument} from "./instrument";
 
 // The shared grip is measured in mm down the straight run of the horn,
 // to the player's left, and forwards. Wrist positions and knuckle spreads
@@ -60,7 +60,7 @@ export function musician(model:Horn){
     const stance={mouth,away,top,droop:27*rad,bow:.192};
     body??=standingPlayer(root,stance,[world(palms[0]!.wrist),world(palms[1]!.wrist)],[shaft,shaft],
       (x,z)=>Math.abs(z)<6.55?Math.max(1.8,4.72+x*.154):0,
-      {tip:top.clone().multiplyScalar(-4),under:top.clone().negate(),half:.51});
+      {tip:top.clone().multiplyScalar(tipSeat),under:top.clone().negate(),half:0});
     body.root.visible=false;
   }
   function pose(row:Float32Array,section:boolean,whole:boolean){
@@ -70,7 +70,7 @@ export function musician(model:Horn){
       body.root.visible=whole;
       // Before the live solver's first packet, show its initial resting pose.
       if(whole)body.pose(row[79]?[1e6*row[79]!,1e6*row[80]!,1e3*row[81]!]:[1800,2200,52],
-        section,[1e3*row[70]!,row[72]!,1e3*row[85]!]);
+        section,[model.underside+1e3*row[70]!,row[72]!,1e3*row[85]!]);
     }
   }
   return {root,assemble,pose};

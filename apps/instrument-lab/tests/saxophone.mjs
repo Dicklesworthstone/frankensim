@@ -119,6 +119,27 @@ export async function exercise(page, url) {
   assert.equal(new Set(intakes).size, 5);
   await click("[data-view=portrait]");
   await click("#restart");
+  await page.locator("#rate").selectOption("1");
+  await settle();
+  const frame=page.locator("#frame"),slit=page.locator("#readout");
+  await frame.selectOption("tip");
+  await draw();
+  assert.match(await slit.textContent(),/6\.000 mm² · 10\.00 mm open/);
+  await click("#inspect");
+  const closing=await value();
+  assert(closing>0&&closing<48000);
+  assert.equal(await frame.inputValue(),"tip");
+  assert.equal(await page.locator("#rate").inputValue(),".0025");
+  // The centre has just closed. The high side is still passing air.
+  const width=async()=>parseFloat((await slit.textContent()).split(" · ")[1]);
+  assert((await width())>0&&(await width())<=5);
+  await click("#stepback");
+  assert((await width())>=5);
+  await click("#step");
+  assert.equal(await value(),closing);
+  await click("#home");
+  assert(!(await slit.isVisible()));
+  await click("#restart");
   await click("#inspect");
   assert.equal(await page.locator("#rate").inputValue(), ".0025");
   const contact = await value();

@@ -119,6 +119,15 @@ hear with **Vents shut**.
 
 ## Reading the fields
 
+* Choose **Reed tip** in the **Instrument** camera menu, then **Next
+  tip closure**. Each jump stops where the centre first shuts. One
+  edge leads the other by 60 µm in this model. The strip shows the
+  open width in green, at 1 mm per tick, with a gap reading at
+  each end. At zero centre height a triangular opening of 0.075 mm²
+  can pass air. Step through the next few samples to see it narrow or
+  reopen. The tip area excludes the side channels. The 3D reed uses
+  the calculated displacement at the edge and a cantilever shape
+  back to the clamp. The visible taper and grain are illustrative.
 * In **Reed**, stop on an attack and use the sample arrows. The gap and
   jet share the last two scales shown below their plot. In **Contact**,
   the two traces are tongue and facing load. The pressure loop plots tip

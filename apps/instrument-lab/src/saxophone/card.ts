@@ -6,16 +6,30 @@ import bore from "../../../../data/instruments/geometry/saxophone-soprano-curved
 import holes from "../../../../data/instruments/geometry/saxophone-soprano-curved-v1/ports.tsv?raw";
 import keys from "../../../../data/instruments/geometry/saxophone-soprano-curved-v1/fingerings.tsv?raw";
 import notes from "../../../../data/instruments/phrases/saxophone-mercutio.tsv?raw";
+import reed from "../../../../data/instruments/descriptions/saxophone/soprano.tsv?raw";
 
 const rows=(text:string)=>text.trim().split(/\r?\n/).filter(s=>s&&!s.startsWith("#")).map(s=>s.split("\t"));
 export const rad=Math.PI/180, tau=2*Math.PI;
 const turns=rows(path).map(r=>({end:Number(r[1]),a:Number(r[2])*rad}));
-const neck=44;
+const stock=rows(reed);
+const value=(name:string,i:number)=>Number(stock.find(r=>r[0]===name)![i]);
+const neck=1e3*value("chamber",2);
 export const sections=rows(bore).map(r=>({s:neck+Number(r[1]),r:Number(r[2])/2}));
 export const length=turns.at(-1)!.end;
-export const skin=.55;
+export const skin=1e3*value("wall",1);
 const throat=sections[0]!.r;
-const apex=(Math.sqrt(12*2250/(Math.PI*neck)-3*throat*throat)-throat)/2;
+const apex=(Math.sqrt(12e9*value("chamber",1)/(Math.PI*neck)-3*throat*throat)-throat)/2;
+
+// The slit has a skew edge. Height h is the signed centre reading, in mm.
+// Integrate the open trapezoid (or the remaining triangle) as in Slit::straight.
+const gauge=1e3*value("seat",3),web=value("webbed",1);
+export const skew=1e3*value("seat",4),width=1e3*value("mode",2);
+export const tipGauge=(gold:boolean)=>gold?web*gauge:gauge;
+export function slit(h:number){
+  const fraction=clamp((h+skew)/(2*skew));
+  return {span:width*fraction,area:width*(h>=skew?h:fraction*fraction*skew)};
+}
+export const deflection=(u:number)=>u*u*(3-u)*.5;
 
 export function radius(s:number){
   let u=0,r=apex;

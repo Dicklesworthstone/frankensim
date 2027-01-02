@@ -95,6 +95,10 @@ def pack(out, src, kind):
         on = signal > .001
         starts = np.flatnonzero(~on[:-1] & on[1:]) + 1
         take[label] = starts.tolist()
+    # The centre can close after the first contact with the facing.
+    # Keep the audio sample of the crossing even on very short strokes.
+    open_centre = raw[:, 7] > 0
+    take["closures"] = (np.flatnonzero(open_centre[:-1] & ~open_centre[1:]) + 1).tolist()
     (out / "take.json").write_text(json.dumps(take, separators=(",", ":"), allow_nan=False))
     print(kind, sum(p.stat().st_size for p in out.iterdir()) // 1024, "KiB", flush=True)
 

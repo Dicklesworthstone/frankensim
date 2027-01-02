@@ -18,6 +18,7 @@ const [nativeRenderer]=Object.values(import.meta.glob<Factory>("../../../../../f
 const frames={
   portrait:[98,-235,0,534,32,17,5],
   head:[42,-28,0,117,12,-14,-12],
+  tip:[-.46,-3.92,0,14,-72,25,-8],
   neck:[72,-100,0,244,-42,11,-8],
   upper:[86,-199,0,188,48,14,7],
   lower:[103,-339,0,172,38,17,4],
@@ -187,7 +188,7 @@ export function stage(canvas:HTMLCanvasElement,label:HTMLElement,wake:()=>void,s
       if(study&&digit===-1)continue;
       const q=project(study?model.buttons[digit]!.at:model.touches[p.id]!);
       const d=Math.hypot(q.x+rect.x-e.clientX,q.y+rect.y-e.clientY);
-      if(d<near){near=d;best=p.id;}
+      if(q.z>=-1&&q.z<=1&&d<near){near=d;best=p.id;}
     }
     if(best>=0)select(best);
   });

@@ -59,6 +59,24 @@ export function nameplate(){
   return new T.MeshStandardMaterial({map,roughness:.32,metalness:.58});
 }
 
+// Cut cane has long parallel fibres with a few darker bundles. Draw
+// these into a mipmapped texture so the end grain survives a close-up
+// without aliasing in the full portrait.
+export function cutCane(){
+  const map=texture(512,256,c=>{
+    const d=c.createImageData(512,256);
+    for(let y=0;y<256;y++)for(let x=0;x<512;x++){
+      const t=x/512,v=y+.65*Math.sin(3*t+.08*y)+.23*Math.cos(8*t+.8*y);
+      const strand=.5+.5*Math.sin(1.38*v+.82*Math.sin(2.71*v)+.23*Math.sin(21*t+v));
+      const fine=.5+.5*Math.sin(.19*v+.84*Math.cos(.37*v)+t);
+      const f=strand**4*(.25+.48*fine)+.16*fine+.06*Math.cos(8*v+3*x)+.11*(1-t);
+      d.data.set([255-59*f,241-93*f,201-112*f,255],4*(y*512+x));
+    }
+    c.putImageData(d,0,0);
+  });
+  return new T.MeshStandardMaterial({map,color:0xffe7b8,roughness:.46});
+}
+
 export function pearl(){
   const map=texture(192,192,c=>{
     const d=c.createImageData(192,192);
