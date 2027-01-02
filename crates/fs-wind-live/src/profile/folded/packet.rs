@@ -4,10 +4,13 @@
 use super::*;
 use crate::{BLOCK, CELLS, Receiver, SAMPLE_RATE, STEPS};
 use std::cell::RefCell;
+#[path = "../../receiver/field.rs"]
+mod field;
 
 const PROBES: usize = 259;
 const TIP: usize = 16;
 const EXTRA: usize = BLOCK + PROBES;
+const EARS: usize = EXTRA + BLOCK * TIP;
 const WINDOW: usize = SAMPLE_RATE / 240;
 
 struct Player {
@@ -15,6 +18,9 @@ struct Player {
     hands: KeyBank<10>,
     lungs: Boundary,
     packet: Vec<f32>,
+    room: Option<field::Field<25>>,
+    impulses: Vec<f32>,
+    started: bool,
     work: [[f64; 4]; WINDOW],
     cursor: usize,
 }
@@ -30,7 +36,7 @@ impl Player {
         voice.receiver.active = Receiver::direct(&voice.geometry, [6.80, 5.54, 1.38], |i| {
             route.source(&voice.geometry, i)
         })?;
-        let mut packet = vec![0.; EXTRA + BLOCK * TIP];
+        let mut packet = vec![0.; EARS + 2 * BLOCK];
         packet[..6]
             .copy_from_slice(&[SAMPLE_RATE, BLOCK, CELLS, STEPS, PROBES, TIP].map(|x| x as f32));
         Some(Self {
@@ -38,6 +44,9 @@ impl Player {
             hands,
             lungs,
             packet,
+            room: None,
+            impulses: Vec::new(),
+            started: false,
             work: [[0.; 4]; WINDOW],
             cursor: 0,
         })
@@ -47,6 +56,7 @@ impl Player {
         if !(1..=BLOCK).contains(&frames) {
             return None;
         }
+        self.started = true;
         let v = &mut self.voice;
         for i in 0..frames {
             self.hands.advance(v);
@@ -58,6 +68,17 @@ impl Player {
                 return None;
             }
             self.packet[i] = pa;
+            if let Some(room) = &mut self.room {
+                let mut out = [0.; 25];
+                v.sources(&mut out);
+                let [l, r] = room.receive(&out);
+                if !l.is_finite() || !r.is_finite() {
+                    v.failed = true;
+                    return None;
+                }
+                self.packet[EARS + i] = l;
+                self.packet[EARS + BLOCK + i] = r;
+            }
             let at = EXTRA + i * TIP;
             self.packet[at..at + TIP].copy_from_slice(&tip);
             let [a, b, c] = s.power;
@@ -95,6 +116,41 @@ pub extern "C" fn init(metal: bool) -> *const f32 {
         *slot = Player::new(metal);
         slot.as_ref()
             .map_or(std::ptr::null(), |p| p.packet.as_ptr())
+    })
+}
+
+/// Allocate the two ears' responses from the room observer. Before
+/// the first tick only, and all 25 sources at each ear, in that order.
+#[cfg_attr(target_arch = "wasm32", unsafe(export_name = "folded_paths"))]
+pub extern "C" fn paths(frames: usize) -> *mut f32 {
+    PLAYER
+        .with_borrow_mut(|slot| {
+            let p = slot.as_mut()?;
+            if !(257..=62400).contains(&frames) || p.room.is_some() || p.started {
+                return None;
+            }
+            p.impulses = vec![0.; 50 * frames];
+            Some(p.impulses.as_mut_ptr())
+        })
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Freeze the image paths before the first sample. On success the
+/// last two blocks of the packet hold left, then right pressure (Pa).
+#[cfg_attr(target_arch = "wasm32", unsafe(export_name = "folded_listen"))]
+pub extern "C" fn listen() -> bool {
+    PLAYER.with_borrow_mut(|slot| {
+        let Some(p) = slot.as_mut() else { return false };
+        if p.room.is_some() || p.started {
+            return false;
+        }
+        let Some(room) = field::Field::new(&p.impulses) else {
+            return false;
+        };
+        p.voice.observe_outlets();
+        p.impulses = Vec::new();
+        p.room = Some(room);
+        true
     })
 }
 
@@ -179,6 +235,48 @@ fn closed_short_branches_decay_after_an_impulse() {
             );
         }
     }
+}
+
+#[test]
+fn room_flights_are_frozen_before_first_sample() {
+    assert!(!init(false).is_null());
+    assert!(paths(256).is_null() && paths(62401).is_null());
+    assert!(!listen());
+    assert!(!paths(512).is_null());
+    PLAYER.with_borrow_mut(|slot| {
+        let h = &mut slot.as_mut().unwrap().impulses;
+        h[255] = 0.1;
+    });
+    assert!(!listen());
+    PLAYER.with_borrow_mut(|slot| {
+        let h = &mut slot.as_mut().unwrap().impulses;
+        h[255] = 0.;
+        for i in 0..25 {
+            h[512 * i + 290] = 0.42;
+            h[512 * (i + 25) + 297] = 0.42;
+        }
+    });
+    assert!(listen());
+    assert!(!listen() && paths(512).is_null());
+    assert!(pose(14674435, 4439., 0.000441, 0.434, 0., 1.));
+    let mut ears = [vec![], vec![]];
+    for n in [83, 1, 128, 49].into_iter().cycle().take(80) {
+        assert!(!span(n).is_null());
+        PLAYER.with_borrow(|slot| {
+            let block = &slot.as_ref().unwrap().packet;
+            for (ear, pressure) in ears.iter_mut().enumerate() {
+                let start = EARS + ear * BLOCK;
+                pressure.extend_from_slice(&block[start..start + n]);
+            }
+        });
+    }
+    assert!(ears[0].iter().any(|p| p.abs() > 0.001));
+    for (l, r) in ears[0].iter().zip(ears[1].iter().skip(7)) {
+        assert!((l - r).abs() < 2e-6);
+    }
+    assert!(!init(true).is_null());
+    assert!(!span(1).is_null());
+    assert!(paths(512).is_null() && !listen());
 }
 
 #[test]

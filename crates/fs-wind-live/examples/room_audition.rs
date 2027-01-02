@@ -1,6 +1,7 @@
 //! One-way audition of bandlimited volume sources. No microphone input.
 //! Usage: room_audition club|lined|recital|stand|direct|left|right|cross|balcony IN.dbr.flux NEW.f32 [--intake]
 //! Or room_audition near-l|near-r|seat-l|seat-r|loft-l|loft-r IN.flux NEW.f32 --folded
+//! Use seat-l|seat-r --paths NEW.f32 --folded for the 25 instrument impulse responses.
 #![deny(unsafe_code)]
 // Reuse the standalone radix-2 plan without importing the native executor.
 #[path = "../../fs-fft/src/toroidal_conv2d.rs"]
@@ -52,13 +53,23 @@ fn main() -> io::Result<()> {
         ));
     }
     let channels = PORTS + usize::from(intake) + usize::from(folded);
-    let mut input = File::open(&args[2])?;
-    let bytes = input.metadata()?.len() as usize;
-    if bytes == 0 || !bytes.is_multiple_of(channels * 4 * SAMPLE_RATE) {
-        return Err(io::Error::other(format!(
-            "expected whole seconds of {channels} interleaved 48 kHz fluxes"
-        )));
-    }
+    let mut impulses = if folded && args[1].starts_with("seat-") && args[2] == "--paths" {
+        Some(io::BufWriter::new(File::create_new(&args[3])?))
+    } else {
+        None
+    };
+    let fluxes = if impulses.is_none() {
+        let input = File::open(&args[2])?;
+        let bytes = input.metadata()?.len() as usize;
+        if bytes == 0 || !bytes.is_multiple_of(channels * 4 * SAMPLE_RATE) {
+            return Err(io::Error::other(format!(
+                "expected whole seconds of {channels} interleaved 48 kHz fluxes"
+            )));
+        }
+        Some((input, bytes))
+    } else {
+        None
+    };
     let mut room = RoomSpec::small_club();
     room.scatter_sigma = 0.;
     match args[1].as_str() {
@@ -144,6 +155,9 @@ fn main() -> io::Result<()> {
     let plan = Radix2Plan::new(N);
     let mut paths = Vec::new();
     for i in 0..channels {
+        if i > p.ports && impulses.is_some() {
+            break;
+        }
         let position_m = if let Some(route) = &route {
             route.source(&p, i)
         } else {
@@ -174,9 +188,19 @@ fn main() -> io::Result<()> {
                 *slot += v;
             }
         }
+        if let Some(sink) = &mut impulses {
+            for v in &path.real[..(room.ir_seconds * SAMPLE_RATE as f64) as usize] {
+                sink.write_all(&(*v as f32).to_le_bytes())?;
+            }
+            continue;
+        }
         path.forward(&plan);
         paths.push(path);
     }
+    if let Some(mut sink) = impulses {
+        return sink.flush();
+    }
+    let (mut input, bytes) = fluxes.expect("flux input");
     let mut out = io::BufWriter::new(File::create_new(&args[3])?);
     let mut buffer = vec![0; BLOCK * channels * 4];
     let mut previous = [0.; PORTS + 2];
