@@ -54,6 +54,10 @@ hear with **Vents shut**.
    number is a relative instruction to the player. It has no direct
    conversion to a sound level. The hand leads a slur, spring returns
    take time and the lip starts to move before a difficult leap.
+   The attacks in the two runs and the repeated As were rehearsed by
+   varying pressure across the onset threshold, first alone and then in
+   context. A lower pressure can sustain a note once it has started.
+   In the quietest strokes the reed barely touches the facing.
 2. The shared respiratory model uses the two lung volumes, recoil,
    glottal flow, yielding tract and jaw. It starts with a full breath.
    The two bite loads on the touch card use group averages from
@@ -62,6 +66,10 @@ hear with **Vents shut**.
    aperture. In **Reed**, contact with the facing and contact with the
    tongue are separate loads. Below zero travel the facing is compressed.
    The drawing enlarges the opening so that the movement is visible.
+   The player changes between nine vocal tract postures and takes five
+   breaths through the corners of the mouth. The pressure and the
+   opening are commands. The air drawn depends on available lung
+   volume, the resistance of the opening and the time before closure.
 3. The air pressure acts on the reed. The single vibrating mode changes
    the slit area, the flow of the separating jet and the volume swept by
    the blade. The pressure returning from the bore acts back on that
@@ -84,6 +92,11 @@ hear with **Vents shut**.
    and side keys use the pressure solver's finite pad travel. Hinge
    compliance and incidental clatter are omitted. Guards, engraving
    and pearl inlays are visual details.
+   Fingers can rise clear of the pearl between notes. The last descent
+   uses partial strokes of the two low keys. The 3D hands follow the
+   physical touches. Knuckles, joint angles, skin, tendons and the
+   standing pose are reconstructed around them. The sounding boundary
+   uses fingertip loads and jaw and tongue contact.
 6. Twenty-four port flows, the bell and intake excite a one-way room
    calculation. Each source has separate direct and reflected paths to
    each ear, up to seven reflections. The room is an authored salon
@@ -92,6 +105,35 @@ hear with **Vents shut**.
    paths. Stereo FLAC stores pressure at **5 Pa full scale** for all
    materials and seats. There is no added recording, sample library,
    equaliser, compressor or per-take loudness match.
+
+## Reading the fields
+
+* In **Reed**, stop on an attack and use the sample arrows. The gap and
+  jet share the last two scales shown below their plot. In **Contact**,
+  the two traces are tongue and facing load. The pressure loop plots tip
+  displacement against the instantaneous pressure drop in the 12 ms
+  window. Gold marks the recent past. The dot is the current sample.
+  The contact buttons step to the next crossing of 1 mN in the selected
+  load at 48 kHz.
+* **Bore** shows 77 stations and the 76 sections between them. The
+  strip reads from reed to bell. The signed peak has the largest
+  magnitude in that snapshot. Colours and arrow lengths use a
+  logarithmic scale to show the weak field near the bell. The power
+  estimate multiplies section flow by mean pressure at the two ends.
+  Wall arrows enlarge radial motion. The recital samples these fields
+  every 8 ms, so successive frames do not resolve an acoustic period.
+* **Air** sums direct monopole pressures at retarded times in the
+  plane of the bend. It uses a three-sample aperture at 16 kHz and
+  limits the inverse distance at 46 mm. This gives a view of interference
+  away from the sources. Reflections and outlet directivity belong to
+  the stereo room calculation. Select **Breath** and **Find an intake**
+  to move to a point 64 ms into the next draw through the open lips.
+  The intake map uses ±2 mPa where the other maps use ±2 Pa.
+  This change of scale applies only to the display.
+* **Spectrum** uses a 2,048-sample Hann window on the left microphone.
+  Select a range for a closer look and drag on the waterfall or the
+  current spectrum to measure a frequency. The marker follows the
+  strongest peak by default. The selected band changes only the plot.
 
 ## Two experiments
 
@@ -143,7 +185,7 @@ The WebAssembly build uses 152 cells, three internal steps per 48 kHz
 frame, a rigid wall, a finite breath and a single direct microphone
 1.38 m in front of the inlet and 11 cm below it. Each stroke starts
 from the current air, finger and reed state. The geometry and fingertip
-contacts are those of the seated player. The live player cannot know
+contacts are those of the standing player. The live player cannot know
 the next note. Its preparation times, pressure, lip support and
 partial key strokes in `liveDriver.ts` are separate playing choices.
 For example the high written F♯ from rest lets the tongue go just
@@ -174,10 +216,11 @@ pulse, vent travel, changes of stock, unforced sound and deterministic
 replay. Listening comparisons use the supplied recording, including
 the first and last gestures and the intervals between phrases.
 
-This first reading has a brighter edge on upper attacks and less
-variation in the sustained phrase than the recorded soloist. The
-recording's piano, hall, microphone placement and mastering inevitably
-affect the comparison.
+The pressure, support and jaw in J carry a continuous vibrato across
+the finger changes, with the air arriving slightly behind the jaw.
+The recording's piano, hall, microphone placement and mastering affect
+the comparison. Listen for the bite of the palm E and the balance of
+the last E flats in particular.
 
 ## Reproducing the studio
 

@@ -58,6 +58,12 @@ header{height:clamp(62px,8svh,86px);border-bottom:1px solid var(--line);font-siz
 #inside{color:var(--fog);font-size:12px;height:28px;min-width:50px;border-radius:18px}
 #inside[aria-pressed=true]{background:#163d38;color:var(--aqua)}
 #inside:hover{color:var(--gold)}
+#camera #meter{max-width:102px;padding-left:13px;color:var(--aqua)}
+#layers{position:absolute;bottom:10px;display:flex;gap:2px;align-items:center;padding:3px;
+  border:1px solid var(--line);border-radius:24px;background:#071417e6;z-index:2}
+#layers button{padding:8px 12px;border-radius:20px;font-size:12px;color:var(--fog)}
+#layers button:hover{color:var(--gold)}
+#layers button[aria-pressed=true]{background:#1a3535;color:var(--aqua)}
 #piece{width:clamp(302px,25.6vw,438px);position:relative;pointer-events:none}
 #piece>*{pointer-events:auto}
 .cap{display:flex;align-items:center;gap:10px;font-size:10.5px;letter-spacing:1.85px;text-transform:uppercase;font-weight:620;color:var(--fog)}
@@ -151,8 +157,10 @@ footer span{display:flex;gap:6px;align-items:center}
 #modes[hidden]+#about{margin-left:auto}
 #camera .choice{background:none;border:0;border-right:1px solid var(--line);border-radius:0}
 main:is([data-view=reed],[data-view=spectrum],[data-view=air]) #viewport :is(#camera,#scene,#reticle,.recital-film){visibility:hidden}
-main:is([data-view=reed],[data-view=spectrum],[data-view=air]) #overlay{top:9%;height:89%;width:94%}
+main:is([data-view=reed],[data-view=spectrum],[data-view=air]) #overlay{top:max(9%,42px);height:calc(91% - 58px);width:94%}
+main[data-view=spectrum] #overlay{pointer-events:auto;cursor:crosshair}
 #overlay{left:auto}
+main[data-view=bore] #viewport :is(#scene,.recital-film){height:calc(85% - 70px)}
 #keys button[aria-pressed=true]{outline:1px solid var(--gold);outline-offset:2px}
 #keys button:nth-child(7){touch-action:manipulation}
 #traces canvas{border-bottom:1px solid #c3e2d61a}
@@ -248,7 +256,13 @@ main:is([data-view=reed],[data-view=spectrum],[data-view=air]) #overlay{top:9%;h
   #status{position:static;grid-column:1/-1;font-size:10.5px;line-height:18px}
   #viewport{height:clamp(355px,49svh,575px);order:2;flex:1 0 clamp(355px,49svh,575px)}
   #viewport #scene,#viewport #overlay,#viewport .recital-film{top:11%;height:77%;left:0;width:100%}
-  main:is([data-view=reed],[data-view=spectrum],[data-view=air]) #viewport #overlay{width:94%;top:10%;left:3%;height:89%}
+  main:is([data-view=reed],[data-view=spectrum],[data-view=air]) #viewport #overlay{width:94%;top:35px;left:3%;height:calc(100% - 80px)}
+  main[data-view=bore] #viewport :is(#scene,.recital-film){height:calc(77% - 60px)}
+  #layers{bottom:3px}
+  #layers button{padding:8px clamp(8px,2.5vw,13px);font-size:11px}
+  main[data-view=bore] #camera #frame{padding-left:8px;max-width:99px}
+  main[data-view=bore] #camera #meter{padding-left:8px;max-width:86px}
+  main[data-view=bore] #camera .choice i:first-child{display:none}
   #reticle{width:min(76vw,37svh)}
   #views{top:2px;gap:clamp(7px,3vw,20px)}
   #views button{height:32px;font-size:12px}
@@ -296,6 +310,10 @@ main:is([data-view=reed],[data-view=spectrum],[data-view=air]) #overlay{top:9%;h
   #camera #inside~.icon{width:30px}
   #traces>div{font-size:10px}
   #play{width:102px;font-size:12px}
+  #piece h2{font-size:clamp(10.5px,3.35vw,12px)}
+  #current{gap:6px}
+  #current>div,#hz{white-space:nowrap;font-size:10px}
+  #current strong{font-size:33px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 

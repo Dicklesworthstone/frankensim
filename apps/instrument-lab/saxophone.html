@@ -48,7 +48,12 @@
         <button data-view="air">Air</button>
         <button data-view="spectrum">Spectrum</button>
       </div>
+      <div id="layers" role="group" aria-label="Display options" hidden></div>
       <div id="camera">
+        <label class="choice" id="variable" hidden><select id="meter" aria-label="Bore measurement">
+          <option value="pressure">Pressure</option><option value="flow">Flow</option>
+          <option value="power">Power</option><option value="wall">Wall</option>
+        </select><i data-icon="chevron"></i></label>
         <label class="choice"><i data-icon="focus"></i><select id="frame" aria-label="Camera framing">
           <option value="portrait">Full view</option><option value="head">Mouthpiece</option><option value="neck">Octave vents</option>
           <option value="upper">Upper keys</option><option value="lower">Lower keys</option>
@@ -113,7 +118,7 @@
         <div><label>Reed opening</label><output id="gap"></output></div>
         <canvas id="opening" aria-label="Reed opening in millimetres"></canvas>
       </div>
-      <button id="inspect">Inspect an attack <i data-icon="arrow"></i></button>
+      <button id="inspect"><span>Inspect an attack</span> <i data-icon="arrow"></i></button>
       <div id="hint"></div>
     </aside>
   </section>
@@ -160,6 +165,8 @@
   <p>Turn the instrument, tap a pad or choose <strong>Inspect an attack</strong> to slow a contact down. Try sealing the octave vents on the high notes. The player makes the same gestures in that take.</p>
   <p><strong>Mercutio</strong> from Sergei Prokofiev’s <i>Romeo and Juliet</i>, Op. 64. A reading of the solo line from Andreas Mader’s arrangement for saxophone and piano. The clock starts just before the first saxophone entry.</p>
   <p>All five stereo signals come from the simulated outlets. The score shows concert pitches at A440 and the written notes for B♭. The Spectrum view shows what actually sounded.</p>
+  <p>In <strong>Reed</strong>, follow the gap and jet, the pressure loop or the instant the tongue and facing touch the reed. <strong>Bore</strong> colours the column by pressure, flow, acoustic power or movement of the tube wall. The arrows show direction. The recital saves a snapshot every 8 ms. Power uses the local pressure times the volume flow.</p>
+  <p><strong>Air</strong> maps direct sound in the plane of the bore. Switch between the open holes and the bell to see interference. In <strong>Spectrum</strong>, select a frequency range or touch the plot to measure a line. These controls change the picture while you hear the complete signal.</p>
   <p>The curved design draws on published measurements. The player’s gestures are estimates. Gold is a physical experiment with a thin hollow reed.</p>
   <p>Choose <strong>Player</strong> for nine moving contacts. Tap a key to measure fingertip force, flexor tension and travel. <strong>Inside</strong> reveals the joints and tendons. Use the camera menu to follow the mouth and chest. The hand and body poses illustrate the simulated contacts and breathing. The lower thumb rests on a fixed hook.</p>
   <p><strong>Play live</strong> uses a 152-cell rigid column, a direct receiver and the same fingers, tongue and air supply. The recital uses 304 cells, moving walls and stereo acoustics. Both solve a single voice. Hold two keys to slur. Adjust breath, jaw or vibrato as you play.</p>

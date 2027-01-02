@@ -66,6 +66,18 @@ export async function exercise(page, url) {
       await read("Lower lip");
       await page.locator("#angle").selectOption("chest");
       await read("mL/s");
+    } else if (id === "bore") {
+      for (const variable of ["flow", "power", "wall", "pressure"]) {
+        await page.locator("#meter").selectOption(variable);
+        await draw();
+        assert.equal(await page.locator("#meter").inputValue(), variable);
+      }
+    } else if (id !== "portrait") {
+      const layers = page.locator("#layers button");
+      await layers.last().click();
+      await draw();
+      assert.equal(await layers.last().getAttribute("aria-pressed"), "true");
+      await layers.first().click();
     }
   }
   assert((await value()) > start);
@@ -96,10 +108,25 @@ export async function exercise(page, url) {
   assert.equal(await page.locator("#loop span").textContent(), "Figure");
   await click("#restart");
   assert.equal(await page.locator("#loop").getAttribute("aria-pressed"), "false");
+  await click("[data-view=air]");
+  await click("#layers button:last-child");
+  const intakes = [];
+  for (let i = 0; i < 6; i++) {
+    await click("#inspect");
+    intakes.push(await value());
+  }
+  assert.equal(intakes[0], intakes[5]);
+  assert.equal(new Set(intakes).size, 5);
+  await click("[data-view=portrait]");
+  await click("#restart");
   await click("#inspect");
   assert.equal(await page.locator("#rate").inputValue(), ".0025");
   const contact = await value();
   assert(contact > 0 && contact < 48000);
+  await click("#layers button:last-child");
+  await click("#inspect");
+  assert((await value()) > contact);
+  await seek(contact);
   await click("#play");
   await page.waitForTimeout(220);
   assert((await value()) > contact);
@@ -223,6 +250,8 @@ export async function exerciseLive(page,url) {
     await click("[data-view="+v+"]");
     await note("D4");
     if(v==="player")await page.waitForFunction(()=>document.querySelector("#readout").textContent.includes("contact"));
+    if(v==="bore")assert(await page.locator("#meter option[value=wall]").isDisabled());
+    if(v==="air")assert.equal(await page.locator("#layers button").count(),3);
   }
   await page.keyboard.press("Escape");
   await up("v");

@@ -26,12 +26,14 @@ function title(g:Pen,w:number,h:number,name:string,right:string,sub:string){
   text(g,12,fs+38,sub,muted,w>430?11:9);
 }
 
-function valve(g:Pen,w:number,h:number,row:Float32Array,p:Trace|undefined,t:number,goldBody:boolean){
+function valve(g:Pen,w:number,h:number,row:Float32Array,p:Trace,t:number,goldBody:boolean,mode:number){
   const travel=1000*row[321]!,tongue=-row[325]!,lay=row[326]!,gap=Math.max(0,travel);
   const contact=tongue>.001?"Tongue contact":lay>.001?"On the lay":"Open";
-  title(g,w,h,"Reed contact",contact,"Longitudinal section  /  gap enlarged 12×");
-  const mouth=w*.37,tip=w*.26,table=w*.87,y=h*.36,scale=Math.min(h/390,w/510);
-  const mx=gap*12*(table-tip)/24;
+  const mouth=w*.37,tip=w*.26,table=w*.87,y=h*.34+(h<330?9:0),scale=Math.min(h/452,w/520);
+  // Keep the vertical magnification fixed as the blade moves.
+  const gain=Math.max(1,Math.min(12,Math.floor(.11*h*24/(.8*(table-tip)))));
+  title(g,w,h,"Reed contact",contact,(h<360?"":"Longitudinal section  /  ")+"Gap enlarged "+gain+"×");
+  const mx=gap*gain*(table-tip)/24;
   const body=g.createLinearGradient(0,y-h*.15,0,y);
   body.addColorStop(0,goldBody?"#f4c379":"#647376");body.addColorStop(.5,goldBody?"#8a5328":"#18252d");
   body.addColorStop(1,goldBody?"#e6ab58":"#253338");
@@ -77,31 +79,88 @@ function valve(g:Pen,w:number,h:number,row:Float32Array,p:Trace|undefined,t:numb
     }
     g.restore();
   }
-  const fs=w<430?9:11;
+  const fs=w<430||h<325?9:11;
   text(g,tip,y-24*scale,gap.toFixed(3)+" mm",aqua,fs,"right");
-  text(g,table-6,y-h*.18,"Bore →",aqua,fs,"right");
+  if(h>340)text(g,table-6,y-h*.18,"Bore →",aqua,fs,"right");
   text(g,lip+2,d(lip)+41*scale,"Lip",paper,fs,"center");
   text(g,tip-10,v+30*scale,"Tongue",paper,fs,"right");
   text(g,table,y+29*scale,goldBody?"Foil":"Cane",gold,fs,"right");
-  const y0=h*.62,y1=h*.87;
-  text(g,12,y0-8,"Clearance",gold,fs);
-  text(g,w*.5,y0-8,"Jet  "+(flow*1e6).toFixed(1)+" mL/s",aqua,fs,"center");
-  text(g,w-12,y0-8,"Tip "+(lay*1000).toFixed(1)+" mN",paper,fs,"right");
-  for(let k=0;k<=4;k++)rule(g,grid,12,y0+(y1-y0)*k/4,w-12,y0+(y1-y0)*k/4);
-  if(!p){text(g,w/2,(y0+y1)/2,"Loading valve samples…",muted,11,"center");return;}
-  const sample=Math.round(t*SR);
+  const y0=h*.625+6,y1=h-30;
+  const sample=clamp(Math.round(t*SR),p.first,p.first+p.rows-1);
   const lo=clamp(sample-288,p.first,p.first+p.rows-577);
   const x=(i:number)=>12+(w-24)*i/576;
-  for(const [col,color,unit] of [[3,gold,.0007],[5,aqua,.00023]] as const){
-    g.beginPath();g.lineWidth=1.35;g.strokeStyle=color;
-    for(let i=0;i<577;i++)g.lineTo(x(i),y1-(y1-y0)*clamp(read(p,col,lo+i)/unit,-.18,1));
-    g.stroke();
+  const marker=(a:number,b:number)=>{
+    g.beginPath();g.arc(a,b,3.5,0,tau);g.fillStyle=paper;g.fill();
+    g.strokeStyle="#08232b";g.lineWidth=1;g.stroke();
+  };
+  if(mode===1){
+    // Phase portrait of the pressure difference acting on the same leaf.
+    const delta=(i:number)=>read(p,1,i)-read(p,0,i);
+    const X=(i:number)=>35+(w-70)*clamp((delta(i)+2000)/12000);
+    const Y=(i:number)=>y1-(y1-y0)*clamp((read(p,3,i)+.0001)/.0009);
+    text(g,12,y0-8,"Gap (mm)",gold,fs);
+    text(g,w-12,y0-8,"Mouth − bore  "+(delta(sample)/1000).toFixed(2)+" kPa",aqua,fs,"right");
+    for(let j=0;j<5;j++){
+      const at=35+j*(w-70)/4;
+      rule(g,grid,at,y0,at,y1);
+      rule(g,grid,30,y0+(y1-y0)*j/4,w-30,y0+(y1-y0)*j/4);
+    }
+    const zero=35+(w-70)/6;
+    rule(g,"#d0f3ef70",zero,y0,zero,y1);
+    rule(g,"#efcca466",31,y1-(y1-y0)/9,w-31,y1-(y1-y0)/9);
+    text(g,5,y0+4,"0.8",muted,9);
+    text(g,5,y1-(y1-y0)/9+3,"0",muted,9);
+    text(g,35,h-12,"−2",muted,fs);
+    text(g,w-35,h-12,"+10",muted,fs,"right");
+    text(g,w/2,h-12,"Pressure drop (kPa)",muted,fs,"center");
+    // Each coloured stroke is half a millisecond. Dim the future.
+    for(let j=0;j<576;j+=24){
+      g.beginPath();
+      g.lineWidth=1.45;g.strokeStyle=lo+j<sample?gold:aqua;
+      g.globalAlpha=lo+j<sample ? .34+.66*clamp(1-(sample-lo-j)/384):.28;
+      for(let i=lo+j;i<=lo+j+24;i++)g.lineTo(X(i),Y(i));
+      g.stroke();
+    }
+    g.globalAlpha=1;marker(X(sample),Y(sample));return;
   }
-  rule(g,"#f2eadaaa",x(sample-lo),y0,x(sample-lo),y1+7);
-  text(g,12,h-13,"12 ms  ·  576 samples",muted,fs);
-  text(g,w-12,h-13,"Frame "+sample.toLocaleString(),paper,fs,"right");
+  const contacts=mode===2;
+  text(g,12,y0-8,contacts?"Tongue "+(tongue*1000).toFixed(0)+" mN":"Gap",gold,fs);
+  text(g,w-12,y0-8,contacts?"Facing "+(lay*1000).toFixed(1)+" mN":"Jet "+(flow*1e6).toFixed(1)+" mL/s",aqua,fs,"right");
+  for(let k=0;k<=4;k++)rule(g,grid,12,y0+(y1-y0)*k/4,w-12,y0+(y1-y0)*k/4);
+  const series=contacts?[[7,gold,-.55],[8,aqua,.20]] as const:[[3,gold,.00076],[5,aqua,.00016]] as const;
+  for(const [col,color,unit] of series){
+    const Y=(i:number)=>y1-(y1-y0)*clamp(read(p,col,i)/unit,-.16,1);
+    g.beginPath();g.lineWidth=1.4;g.strokeStyle=color;
+    for(let i=0;i<=576;i++)g.lineTo(x(i),Y(lo+i));
+    g.stroke();
+    marker(x(sample-lo),Y(sample));
+  }
+  rule(g,"#f2eadaaa",x(sample-lo),y0,x(sample-lo),y1+5);
+  text(g,12,h-7,contacts?"550 / 200 mN":"0.76 mm / 160 mL/s",muted,fs);
+  text(g,w-12,h-7,"12 ms · #"+sample.toLocaleString(),paper,fs,"right");
 }
 
+
+const quantities=[
+  {title:"Bore pressure",unit:"Pa",limit:3000,scale:1,places:0},
+  {title:"Axial flow",unit:"mL/s",limit:500,scale:1e6,places:1},
+  {title:"Acoustic power",unit:"mW",limit:250,scale:1000,places:1},
+  {title:"Wall motion",unit:"nm",limit:2,scale:1e9,places:3},
+];
+// Nodal pressures straddle each of the 76 exported sections. Sample
+// both on the same snapshot for the pressure × volume-flow estimate.
+function measure(row:Float32Array,mode:number,values:Float32Array){
+  const scale=quantities[mode]!.scale;
+  for(let i=0;i<values.length;i++){
+    const j=Math.min(i,75),q=row[166+j]!;
+    const a=mode===0?row[89+i]!:mode===1?q:
+      mode===2?q*(row[89+j]!+row[90+j]!)*.5:row[242+j]!;
+    values[i]=scale*a;
+  }
+}
+function magnitude(x:number,limit:number){
+  return clamp(Math.log1p(Math.abs(x)*100/limit)/Math.log(101));
+}
 function column(model:Model){
   const positions:number[]=[],colors=new Float32Array(305*32*3),faces:number[]=[];
   for(let i=0;i<=304;i++){
@@ -120,22 +179,24 @@ function column(model:Model){
   model.model.group.add(mesh);mesh.visible=false;
   const low=new T.Color("#267dc9"),high=new T.Color("#f79f44"),zero=new T.Color("#20585e");
   const pole=new T.Color(),c=new T.Color(),leaf=new T.Color("#fff8d7");
-  return (row:Float32Array,active:boolean)=>{
+  const lighting=Array.from({length:32},(_,i)=>.34+.66*Math.abs(Math.sin(tau*i/32+.4)));
+  return (values:Float32Array,active:boolean,mode:number)=>{
     if(mesh.visible!==active){
       mesh.visible=active;
       for(const o of [model.model.hardware,model.model.body,model.model.bill])o.visible=!active;
       model.refresh();
     }
     if(!active)return;
+    const {limit}=quantities[mode]!;
     for(let i=0;i<=304;i++){
-      const k=Math.min(75,i>>2),f=i/4-k;
-      const p=row[k+89]!*(1-f)+row[k+90]!*f;
-      const z=Math.log1p(Math.abs(p)/30)/Math.log1p(3000/30);
-      pole.copy(zero).lerp(p<0?low:high,clamp(z)).lerp(leaf,clamp((z-.8)*2));
+      const station=clamp(i/4-(mode ? .5 : 0),0,76);
+      const k=Math.min(75,Math.floor(station)),f=station-k;
+      const p=values[k]!*(1-f)+values[k+1]!*f;
+      const z=magnitude(p,limit);
+      pole.copy(zero).lerp(p<0?low:high,z).lerp(leaf,clamp((z-.8)*2));
       for(let j=0;j<32;j++){
-        const a=tau*j/32;
-        c.copy(pole).multiplyScalar(.34+.66*Math.abs(Math.sin(a+.4)));
-        if(i%4===0)c.multiplyScalar(.81);
+        c.copy(pole).multiplyScalar(lighting[j]!);
+        if(i%4===(mode?2:0))c.multiplyScalar(.81);
         shade.setXYZ(i*32+j,c.r,c.g,c.b);
       }
     }
@@ -143,25 +204,87 @@ function column(model:Model){
   };
 }
 
-function bore(g:Pen,w:number,h:number,r:Float32Array,model:Model){
-  const x=w>485?12:4;
-  text(g,x,29,"Bore pressure",paper,Math.min(23,w*.049));
-  const key=g.createLinearGradient(x,0,x+108,0);
+function arrow(g:Pen,x:number,y:number,u:number,v:number,px:number,color:string){
+  const d=Math.hypot(u,v);
+  if(d<.1||px<3)return;
+  u/=d;v/=d;
+  const a=x+px*u,b=y+px*v,h=Math.min(4,px*.39);
+  g.strokeStyle=color;g.lineWidth=1.4;g.beginPath();g.moveTo(x,y);g.lineTo(a,b);
+  g.lineTo(a-h*(u+.7*v),b-h*(v-.7*u));g.moveTo(a,b);
+  g.lineTo(a-h*(u-.7*v),b-h*(v+.7*u));g.stroke();
+}
+
+const stations=Array.from({length:76},(_,i)=>{
+  const s=(i+.5)*length/76,f=axis(s);
+  return {f,edges:[f.point(0),f.point(Math.PI)]};
+});
+function bore(g:Pen,w:number,h:number,r:Float32Array,model:Model,mode:number,values:Float32Array,live:boolean){
+  const {unit,title,limit,places}=quantities[mode]!;
+  const x=w>485?12:5,small=w<430||h<340,fs=small?9:11;
+  text(g,x,24,title,paper,Math.min(23,w*.045));
+  const key=g.createLinearGradient(x,0,x+106,0);
   key.addColorStop(0,"#479fed");key.addColorStop(.5,"#285d5b");key.addColorStop(1,"#ffb04d");
-  g.fillStyle=key;g.fillRect(x,44,108,4);
-  text(g,x,66,"−3    0    3 kPa",muted,10);
-  for(const id of [0,3,8,13,18,23,24]){
-    const p=ports[id],s=p?.s??length,op=p?r[id]!:1,q=model.project(axis(s).o);
-    if(q.y<16||q.y>h-22)continue;
-    const left=id===0||id===8||id===13||id===18;
-    const side=left?-1:1,dy=left?11:-11;
-    const x=q.x+Math.min(107,w*.191)*side;
-    g.fillStyle=op>.05?aqua:"#efca91";g.beginPath();g.arc(q.x,q.y,3,0,tau);g.fill();
-    rule(g,"#cffbff6a",q.x,q.y,x,q.y+dy);
-    text(g,x+4*side,q.y+dy,(p?.label??"Bell"),op>.05?aqua:gold,11,left?"right":"left");
-    text(g,x+4*side,q.y+dy+15,r[89+Math.round(s*76/length)]!.toFixed(0)+" Pa",muted,10,left?"right":"left");
+  g.fillStyle=key;g.fillRect(x,34,106,4);
+  const extent=mode?String(limit):"3";
+  text(g,x,53,"−"+extent+"   0   +"+extent+" "+(mode?unit:"kPa"),muted,10);
+  const plotH=small?31:49,base=h-plotH-19;
+  if(mode){
+    g.save();g.shadowColor="#021c23";g.shadowBlur=2;
+    let ax=-90,ay=-90;
+    for(const [i,{f,edges}] of stations.entries()){
+      const q=model.project(f.o),m=values[i]!,sign=Math.sign(m),n=magnitude(m,limit);
+      if(q.y>base||q.y<8||q.z>1||Math.hypot(q.x-ax,q.y-ay)<(small?17:24)||n<.06)continue;
+      ax=q.x;ay=q.y;
+      const color=m>0?"#fff2ac":"#a7f5ff";
+      if(mode===3){
+        for(const edge of edges){
+          const v=model.project(edge),dx=v.x-q.x,dy=v.y-q.y,d=Math.hypot(dx,dy);
+          if(d<.1)continue;
+          const len=(small?17:33)*n;
+          const start=m<0?len/d:0;
+          arrow(g,v.x+start*dx,v.y+start*dy,dx*sign,dy*sign,len,color);
+        }
+      }else{
+        const p=model.project(f.o.clone().addScaledVector(f.t,5));
+        arrow(g,q.x,q.y,(p.x-q.x)*sign,(p.y-q.y)*sign,(small?14:21)*n,color);
+      }
+    }
+    g.restore();
   }
-  text(g,10,h-12,"77 sections  /  8 ms snapshots",muted,w<420?9:11);
+  // Keep the labels clear of each other even in the bow close-up.
+  const used:number[][]=[[],[]];
+  for(const id of [24,0,3,13,18,8,23]){
+    const p=ports[id],s=p?.s??length,open=!p||r[id]!>.05,q=model.project(axis(s).o);
+    if(q.z>1||q.x<2||q.x>w-2||q.y<8||q.y>base-6)continue;
+    const left=q.x>w*.64||q.x>w*.36&&[0,8,13,18].includes(id);
+    const side=left?-1:1,dy=left?10:-10,label=Math.min(small?66:88,w*.23);
+    const end=clamp(q.x+Math.min(103,w*.145)*side,label,w-label);
+    const y=clamp(q.y+dy,14,base-21),taken=used[left?0:1]!;
+    g.fillStyle=open?aqua:gold;g.beginPath();g.arc(q.x,q.y,2.6,0,tau);g.fill();
+    if(taken.some(t=>Math.abs(t-y)<(small?29:35))||Math.abs(end-q.x)<12||left&&y<70)continue;
+    taken.push(y);
+    rule(g,"#cffbff88",q.x,q.y,end,y);
+    const i=mode?Math.min(75,Math.floor(s*76/length)):Math.round(s*76/length);
+    const v=values[i]!;
+    const value=(Math.abs(v)<.5*10**-places?0:v).toFixed(places);
+    text(g,end+4*side,y,p?.label??"Bell",open?aqua:gold,fs,left?"right":"left");
+    text(g,end+4*side,y+fs+3,value+" "+unit,muted,fs,left?"right":"left");
+  }
+  const left=12,right=w-12,zero=base+plotH*.5,count=mode?76:77;
+  g.fillStyle="#061418c7";g.fillRect(left,base,right-left,plotH);
+  rule(g,grid,left,zero,right,zero);
+  let peak=0;
+  for(let i=0;i<count;i++){
+    const a=values[i]!;
+    if(Math.abs(a)>Math.abs(peak))peak=a;
+    const pos=left+(right-left)*(i+(mode ? .5 : 0))/76;
+    const y=zero-Math.sign(a)*magnitude(a,limit)*plotH*.46;
+    rule(g,a<0?"#6bc5ff":"#fcc281",pos,zero,pos,y);
+    g.fillStyle=a<0?"#93d9ff":"#ffdfac";g.fillRect(pos-1,y-1,2,2);
+  }
+  text(g,left,h-5,"Reed",muted,fs);
+  text(g,right,h-5,"Bell",muted,fs,"right");
+  text(g,w/2,h-5,count+" pts · "+(live?"live":"8 ms")+" · peak "+peak.toFixed(places)+" "+unit,paper,fs,"center");
 }
 
 // Direct monopole component in the plane through the bow, with the same
@@ -185,10 +308,15 @@ function radiation(){
     }
   }
   const trace=new Float32Array(26*127);
-  return function draw(g:Pen,W:number,H:number,t:number,p:Trace){
+  return function draw(g:Pen,W:number,H:number,t:number,p:Trace,mode:number){
     const live="sample" in p,n=live?25:26;
+    const first=mode===2?24:mode===3?25:0;
+    const end=mode===1?24:mode===2?25:n;
+    // A separate, labelled colour scale reveals a much weaker source.
+    // This has no connection to the receiver or either audio path.
+    const unit=mode===3?1000:1;
     const index=live?p.first+p.rows-2:96+Math.min(SR*duration/3-1,Math.floor(t*16000));
-    for(let j=0;j<n;j++){
+    for(let j=first;j<end;j++){
       for(let q=0;q<127;q++){
         const value=read(p,j,index-q+1)-read(p,j,index-q-1);
         trace[127*j+q]=value*8000;
@@ -196,59 +324,72 @@ function radiation(){
     }
     for(let i=0;i<count;i++){
       let pressure=0;
-      for(let j=0;j<n;j++){
+      for(let j=first;j<end;j++){
         const k=26*i+j,m=127*j+delay[k]!,a=trace[m]!;
         pressure+=weight[k]!*(a+fraction[k]!*(trace[m+1]!-a));
       }
       const hot=pressure>0;
-      const z=clamp(Math.log1p(Math.abs(pressure)*9)/3);
+      const z=clamp(Math.log1p(Math.abs(pressure)*unit*10)/Math.log(21));
       img.data[4*i]=12+z*(hot?241:41);
       img.data[4*i+1]=27+z*(hot?156:164);
       img.data[4*i+2]=30+z*(hot?56:196);
       img.data[4*i+3]=255;
     }
     ctx.putImageData(img,0,0);
-    const d=Math.min(W-24,(H-118)*w/h),r=d/w,a=(W-d)*.5,b=80;
-    title(g,W,H,"In the air","16 kHz","Direct sound  /  "+n+" outlets  /  mid-plane");
+    const b=H<390?58:77;
+    const d=Math.min(W-24,(H-b-28)*w/h),r=d/w,a=(W-d)*.5;
+    const label=[n+" outlets","24 tone holes","Bell alone","Intake"][mode]!;
+    const range=mode===3?"±2 mPa":"±2 Pa";
+    title(g,W,H,"In the air",range,label+"  /  mid-plane  /  16 kHz");
     g.drawImage(grid,a,b,d,h*r);
     g.save();g.translate(a-left*r/step,b+top*r/step);g.scale(r/step,-r/step);
     g.beginPath();
     for(let i=0;i<=120;i++){
       const {o}=axis(i*length/120);g.lineTo(o.x,o.y);
     }
-    g.lineWidth=5;g.strokeStyle="#fdf6e1a1";g.stroke();
-    for(const q of sources.slice(0,n)){
-      g.fillStyle="#fff2c7";g.beginPath();g.arc(q.x,q.y,7,0,tau);g.fill();
+    g.lineWidth=1/r*step;g.strokeStyle="#fdf6e1aa";g.stroke();
+    for(let j=first;j<end;j++){
+      const q=sources[j]!;
+      const size=Math.min(1,Math.abs(trace[127*j]!)*unit/.8);
+      g.fillStyle=trace[127*j]!>0?"#ffce78":"#96eeff";
+      g.beginPath();g.arc(q.x,q.y,(1.5+size*3)*step/r,0,tau);g.fill();
+      if(j>=24){g.lineWidth=step/r;g.strokeStyle=paper;g.stroke();}
     }
     g.restore();
     rule(g,paper,a+10,b+h*r-16,a+10+r*500/step,b+h*r-16);
     text(g,a+10,b+h*r-23,"0.5 m",paper);
-    text(g,a,b+h*r+23,"Rarefaction",aqua);
-    text(g,a+d,b+h*r+23,"Compression",gold,11,"right");
+    text(g,a,b+h*r+20,"Rarefaction",aqua,d<210?9:11);
+    text(g,a+d,b+h*r+20,"Compression",gold,d<210?9:11,"right");
   };
 }
 
+const bands=[
+  [120,10000,150,300,600,1200,2400,4800,9600],
+  [120,700,150,200,300,400,500,600],
+  [620,2500,700,900,1200,1600,2000,2400],
+  [2100,10000,2400,3200,4800,6400,9600],
+] as const;
 function spectrum(){
   const size=2048,stride=384,width=304,height=280;
   const lines=pressureLines(size,520,5*32768/32767);
   const sheet=document.createElement("canvas");sheet.width=width;sheet.height=height;
   const brush=sheet.getContext("2d")!,image=brush.createImageData(width,height);
-  let source:AudioBuffer|Stream|undefined;
+  let source:AudioBuffer|Stream|undefined,band=-1;
   const colors=[[9,23,29],[17,49,62],[28,97,115],[80,180,161],[236,183,93],[255,241,196]];
   const palette=Array.from({length:256},(_,j)=>{
     const f=j/51,k=Math.min(4,Math.floor(f));
     return colors[k]!.map((a,i)=>a+(colors[k+1]![i]!-a)*(f-k));
   });
   const cache=new Map<number,Uint8ClampedArray>();
-  return function draw(g:Pen,w:number,h:number,t:number,audio:AudioBuffer|Stream){
-    if(source!==audio){cache.clear();source=audio;}
+  return function draw(g:Pen,w:number,h:number,t:number,audio:AudioBuffer|Stream,mode:number,cursor:number|undefined){
+    if(source!==audio||band!==mode){cache.clear();source=audio;band=mode;}
     const live="frame" in audio;
     const rate=live?SR:audio.sampleRate,y=live?audio.audio:audio.getChannelData(0),bin=rate/size;
     const baseFrame=live?audio.frame-y.length:0;
     const mid=live?Math.floor((audio.frame-size/2)/stride):Math.round(t*rate/stride);
     const first=mid-(live?width-1:width/2);
     const col=(n:number)=>lines(y,n-size/2-baseFrame);
-    const low=120,high=10000;
+    const [low,high,...ticks]=bands[mode]!;
     const freq=(v:number)=>low*(high/low)**v;
     const sample=(s:Float32Array,hz:number)=>{
       const k=hz/bin,i=Math.floor(k);return (s[i]??0)*(1+i-k)+(s[i+1]??0)*(k-i);
@@ -274,12 +415,20 @@ function spectrum(){
       }
     }
     brush.putImageData(image,0,0);
-    const s=col(live?audio.frame-size/2:Math.round(t*rate)),peak=peakFrequency(s,bin,6,Math.floor(high/bin),.0004);
-    title(g,w,h,"Spectrum",peak?peak.toFixed(1)+" Hz":"Rest",(live?"Direct":"Left microphone")+"  /  strongest peak  /  2,048 samples");
-    const x=48,ww=w-64,base=h*.68,top=80,hh=base-top;
+    const s=col(live?audio.frame-size/2:Math.round(t*rate));
+    const peak=peakFrequency(s,bin,Math.ceil(low/bin),Math.floor(high/bin),.0004);
+    const pick=cursor===undefined?peak:freq(cursor);
+    const value=pick?sample(s,pick):0;
+    const legend=cursor===undefined?"Peak":"Probe";
+    const sub=(live?"Direct":"Left mic")+"  /  "+legend+"  /  "+(value*1000).toFixed(2)+" mPa";
+    title(g,w,h,"Spectrum",pick?pick.toFixed(1)+" Hz":"Rest",sub);
+    const x=48,ww=w-64,base=h*.68,top=h<390?63:80,hh=base-top;
     g.drawImage(sheet,x,top,ww,hh);
-    for(const f of [150,300,600,1200,2400,4800,9600]){
+    let prev=Infinity;
+    for(const f of ticks){
       const y=base-hh*Math.log(f/low)/Math.log(high/low);
+      if(prev-y<12)continue;
+      prev=y;
       text(g,x-6,y+3,f>=1000?(f/1000)+"k":String(f),muted,10,"right");rule(g,grid,x,y,x+ww,y);
     }
     const marker=x+ww*(live?1:.5);
@@ -288,39 +437,97 @@ function spectrum(){
     text(g,marker,base+20,"Now",gold,11,live?"right":"center");
     if(!live)text(g,x+ww,base+20,"Future",muted,11,"right");
     g.beginPath();
-    const y0=h-23,y1=base+34;
+    const y0=h-23,y1=base+(h<340?26:34);
     for(let i=0;i<ww;i++){
       const db=clamp(1+Math.log10(1e-7+sample(s,freq(i/ww)))/4);
       g.lineTo(x+i,y0-db*(y0-y1));
     }
     g.strokeStyle=gold;g.lineWidth=1.35;g.stroke();
     text(g,x-7,y1+4,"1 Pa",muted,10,"right");text(g,x-7,y0,"−80 dB",muted,10,"right");
-    text(g,x,h-5,"120 Hz",muted,10);text(g,x+ww,h-5,"10 kHz",muted,10,"right");
+    const hz=(f:number)=>f>=1000?(f/1000)+" kHz":f+" Hz";
+    text(g,x,h-5,hz(low),muted,10);text(g,x+ww,h-5,hz(high),muted,10,"right");
+    if(pick){
+      const v=clamp(Math.log(pick/low)/Math.log(high/low)),cx=x+ww*v;
+      const cy=y0-clamp(1+Math.log10(1e-7+value)/4)*(y0-y1);
+      g.fillStyle=paper;g.beginPath();g.arc(cx,cy,3.5,0,tau);g.fill();
+      if(cursor!==undefined){
+        rule(g,"#adffe8bf",cx,y1,cx,y0);
+        rule(g,"#adffe8bf",x,base-v*hh,x+ww,base-v*hh);
+      }
+    }
   };
 }
 
 export function fields(model:Model,canvas:HTMLCanvasElement,wake:()=>void,error:(e:unknown)=>void){
   const color=column(model);
+  const layers=document.getElementById("layers")!;
+  const selector=document.getElementById("meter") as HTMLSelectElement;
+  const variable=document.getElementById("variable")!;
+  const wall=selector.options[3]!;
+  const values=new Float32Array(77);
+  const active={portrait:0,player:0,reed:0,bore:0,air:0,spectrum:0};
+  let cursor:number|undefined;
+  selector.onchange=wake;
+  function probe(e:PointerEvent){
+    const box=canvas.getBoundingClientRect();
+    const x=e.clientX-box.x,y=e.clientY-box.y;
+    const top=box.height<390?63:80,bottom=box.height*.68;
+    if(x<48||x>box.width-16||y<top)cursor=undefined;
+    else cursor=clamp(y>bottom?(x-48)/(box.width-64):(bottom-y)/(bottom-top));
+    wake();
+  }
+  canvas.onpointerdown=e=>{
+    if(e.isPrimary){canvas.setPointerCapture(e.pointerId);probe(e);}
+  };
+  canvas.onpointermove=e=>{if(canvas.hasPointerCapture(e.pointerId))probe(e);};
+  function controls(view:View,live:boolean){
+    wall.disabled=live;
+    if(live&&wall.selected)selector.selectedIndex=0;
+    variable.hidden=view!=="bore";
+    const labels=view==="reed"?["Gap & jet","Pressure loop","Contact"]:
+      view==="air"?["All outlets","Holes","Bell",...(live?[]:["Breath"])]:
+      view==="spectrum"?["Full","Low","Middle","High"]:[];
+    layers.hidden=!labels.length;
+    cursor=undefined;
+    if(active[view]>=labels.length)active[view]=0;
+    layers.replaceChildren(...labels.map((label,i)=>{
+      const button=document.createElement("button");
+      button.textContent=label;
+      button.setAttribute("aria-pressed",String(active[view]===i));
+      button.onclick=()=>{
+        active[view]=i;cursor=undefined;
+        for(const b of layers.children)b.setAttribute("aria-pressed",String(b===button));
+        wake();
+      };
+      return button;
+    }));
+  }
   let panel:ReturnType<typeof spectrum>|undefined,plot:ReturnType<typeof radiation>|undefined;
   let current="",air:Page|undefined,last="",probes=0;
-  function draw(view:View,row:Float32Array,t:number,data:Take|Stream,tip:Trace|undefined,buffer?:AudioBuffer){
-    color(row,view==="bore");
+  function prepare(view:View,row:Float32Array,live:boolean){
     const planes=view==="reed"||view==="air"||view==="spectrum";
-    if(last!==view){
+    const id=view+String(live);
+    if(last!==id){
       document.querySelector("main")!.dataset.view=view;
       model.model.group.visible=!planes;
-      model.refresh();last=view;
+      controls(view,live);
+      model.refresh();last=id;
     }
+    if(view==="bore")measure(row,selector.selectedIndex,values);
+    color(values,view==="bore",selector.selectedIndex);
+  }
+  function draw(view:View,row:Float32Array,t:number,data:Take|Stream,tip:Trace|undefined,buffer?:AudioBuffer){
     if(view==="portrait"||view==="player")return;
     const {g,w,h}=context(canvas);
     if(view==="reed"){
-      if(tip)valve(g,w,h,row,tip,t,("kind" in data?data.kind:data.manifest.kind)==="gold");
+      if(tip)valve(g,w,h,row,tip,t,("kind" in data?data.kind:data.manifest.kind)==="gold",active.reed);
       else text(g,w/2,h/2,"Loading reed samples…",muted,11,"center");
     }
-    if(view==="bore")bore(g,w,h,row,model);
-    if(view==="spectrum")(panel??=spectrum())(g,w,h,t,"kind" in data?data:buffer!);
+    if(view==="bore")bore(g,w,h,row,model,selector.selectedIndex,values,"kind" in data);
+    if(view==="spectrum"&&("kind" in data||buffer))
+      (panel??=spectrum())(g,w,h,t,"kind" in data?data:buffer!,active.spectrum,cursor);
     if(view==="air"){
-      if("kind" in data){(plot??=radiation())(g,w,h,t,data.air);return;}
+      if("kind" in data){(plot??=radiation())(g,w,h,t,data.air,active.air);return;}
       const i=clamp(Math.floor(t),0,duration-1),id=data.manifest.kind+i;
       if(id!==current){
         const version=++probes;
@@ -329,9 +536,17 @@ export function fields(model:Model,canvas:HTMLCanvasElement,wake:()=>void,error:
           if(probes===version){air=next;wake();}
         },e=>{if(probes===version)error(e);});
       }
-      if(air)(plot??=radiation())(g,w,h,t,air);
+      if(air)(plot??=radiation())(g,w,h,t,air,active.air);
       else text(g,w/2,h/2,"Loading outlet flows…",muted,11,"center");
     }
   }
-  return draw;
+  function hint(){
+    return [
+      "Blue marks rarefaction, amber compression.",
+      "The arrows follow the air. Amber flows toward the bell.",
+      "Pressure × flow. Blue carries energy back toward the reed.",
+      "Radial motion in nanometres. Amber points outwards.",
+    ][selector.selectedIndex]!;
+  }
+  return {prepare,draw,hint,active};
 }

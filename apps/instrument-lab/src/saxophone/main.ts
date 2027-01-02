@@ -112,6 +112,7 @@ const pads=[...digits.slice(0,6),0].map(id=>{
 });
 const notes=$("phase").querySelector("span")!;
 const playText=$("play").querySelector("span")!,playIcon=$("play").querySelector("i")!;
+const inspectText=$("inspect").querySelector("span")!;
 const name=$("figure");
 const figure=document.createElement("b"),phrase=document.createElement("span");
 name.append(figure,phrase);
@@ -192,9 +193,12 @@ function display(data:Take|Stream,t:number,now:number,running:boolean){
     ribbon(canvas("ribbon"),data,position(),player.looping);
     previous=data;lastRibbon=position();
   }
-  field?.(view,row,t,data,fine,player.buffer);
+  field?.prepare(view,row,!recital);
+  if(recital&&dirty)write(inspectText,view==="air"&&field?.active.air===3?"Find an intake":
+    view==="reed"?(field?.active.reed===2?"Next tongue contact":"Next reed contact"):"Inspect an attack");
   if(view==="portrait"||view==="bore"||view==="player")
     model?.draw(row,opening,(recital?data.manifest.kind:data.kind)==="gold",running);
+  field?.draw(view,row,t,data,fine,player.buffer);
   const overlay=canvas("overlay");
   if(view==="player"){
     write($("readout"),study(row));
@@ -218,7 +222,10 @@ function display(data:Take|Stream,t:number,now:number,running:boolean){
     write($("hint"),p.label+" · "+(Math.max(1,p.r/2)*row[selected]!).toFixed(2)+" mm lift");
   }else if(dirty){
     if(view==="portrait")context(overlay);
-    write($("hint"),view==="bore"?"Blue marks rarefaction, amber compression.":view==="reed"&&recital?"Step one sample with the two arrows beside speed.":"");
+    write($("hint"),view==="bore"&&field?field.hint():
+      view==="spectrum"?"Drag in the plot to measure a frequency. Tap a band to reset.":
+      view==="air"?"Compare the direct waves from the holes and the bell.":
+      view==="reed"&&recital?"Step one sample with the two arrows beside speed.":"");
   }
 }
 
@@ -304,6 +311,26 @@ button("minus").onclick=()=>model?.move(1/1.26,0,0);
 button("inspect").onclick=()=>{
   stop();
   if(!tip)ref="";
+  const data=player.set;
+  if(view==="air"&&field?.active.air===3&&data){
+    // Find the next actual inspiration in the respiratory probes.
+    const p=data.overview,from=Math.floor(position()*125);
+    let first=-1;
+    const drawing=(i:number)=>read(p,85,i)>0&&read(p,86,i)<-1e-6;
+    for(let i=1;i<p.rows;i++){
+      if(!drawing(i)||drawing(i-1))continue;
+      if(first<0)first=i;
+      if(i>from){first=i;break;}
+    }
+    if(first>=0){go((first+8)/125);speed(.04);}
+    return;
+  }
+  if(view==="reed"&&data){
+    const frame=Math.round(position()*SR);
+    const events=field?.active.reed===2?data.manifest.tongue:data.manifest.lay;
+    const next=events.find(i=>i>frame)??events[0];
+    if(next!==undefined){go(next/SR);speed(.0025);return;}
+  }
   const n=score.find(n=>n.start>position()+.001)??score[0]!;
   const sample=player.set?.manifest.lay.find(i=>i>=SR*n.start&&i<SR*n.end);
   go((sample??SR*n.start)/SR);
