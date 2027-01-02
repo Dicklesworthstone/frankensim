@@ -14,7 +14,7 @@ button,a,.choice{display:inline-flex;justify-content:center;align-items:center;g
 button{font-weight:520}
 button:hover,a:hover{color:var(--gold)}
 button:disabled,select:disabled{opacity:.4;cursor:default}
-:focus-visible,.choice:focus-within,#timeline:focus-within{outline:2px solid var(--aqua);outline-offset:4px}
+:focus-visible,.choice:has(select:focus-visible),#timeline:has(#seek:focus-visible){outline:2px solid var(--aqua);outline-offset:4px}
 select:focus-visible{outline:none}
 a{text-decoration:none;color:inherit}
 i[data-icon]{display:inline-flex;align-items:center;justify-content:center;flex:none;pointer-events:none}
@@ -146,12 +146,21 @@ output{font-family:var(--mono)}
 #figure select{position:absolute;inset:0;opacity:0;padding:0}
 #figure i:last-child{right:3px}
 #figure:hover,#figure:hover i{color:var(--gold)}
+#notation{margin-left:auto;height:30px;padding:0 23px 0 10px;font-size:12px;gap:7px;color:#bcd0cc;flex:none}
+#notation i:first-child{position:static;font-size:14px;color:inherit}
+#notation i:last-child{right:7px;font-size:10px;color:inherit}
+#notation select{position:absolute;inset:0;opacity:0;padding:0}
+#notation:is([data-part],:hover){border-color:#f5ce8d66;color:var(--gold)}
+#notation+#loop{margin-left:0}
 #timeline{position:relative;height:clamp(85px,11.5svh,154px);margin-top:8px}
 #timeline canvas,#timeline input{width:100%;height:100%;position:absolute;inset:0}
 #seek{cursor:pointer;opacity:0;margin:0}
 #cursor{position:absolute;left:0;top:4%;bottom:22%;width:1px;background:var(--gold);box-shadow:0 0 9px #f3c680;pointer-events:none}
 #cursor::before{content:"";position:absolute;left:-4px;top:-3px;border-top:7px solid var(--gold);border-inline:4.5px solid transparent}
-#hover{position:absolute;bottom:100%;color:#fff4e0;background:#1e302ffc;transform:translateX(-50%);padding:5px 9px;font-size:11px;border-radius:5px}
+#timeline[data-part] #cursor{top:auto;bottom:0;height:12px}
+#timeline[data-part] #seek{top:auto;height:16px}
+#timeline[data-part] #ribbon{cursor:pointer;touch-action:pan-y}
+#hover{position:absolute;bottom:100%;color:#fff4e0;background:#1e302ffc;transform:translateX(-50%);padding:5px 9px;font-size:11px;border-radius:5px;pointer-events:none;white-space:nowrap}
 footer{justify-content:space-between;padding-block:11px 14px;color:#89a2a3;background:#060f11ad;font-size:11.5px}
 footer span{display:flex;gap:6px;align-items:center}
 #renderer{position:absolute;left:50%;transform:translateX(-50%)}
@@ -313,17 +322,30 @@ main[data-view=bore] #viewport :is(#scene,.recital-film){height:calc(85% - 70px)
   footer>span:first-child{display:none}
   #renderer{position:static;transform:none}
 }
-@media(max-width:550px){
+@media(max-width:880px){
+  #notation{padding:0 18px 0 5px}
+  #notation span{display:none}
+  #notation i:last-child{right:3px}
+  #notation[data-part] i:first-child{display:none}
+  #notation[data-part]::before{content:attr(data-key);width:17px;text-align:center;font-size:13px;font-weight:600}
+}
+@media(max-width:590px){
   #figure{border:0;padding:0 18px 0 5px;min-width:32px}
   #figure span{display:none}
   #figure i:last-child{font-size:9px;right:2px}
 }
-@media(max-width:410px){
+@media(max-width:450px){
   #position{font-size:10.5px;gap:3px}
   #time{font-size:12px}
 }
-@media(max-width:369px){
+@media(max-width:414px){
   #position{font-size:0;gap:0}
+  #notation{padding:0 6px;border:0;background:none}
+  #notation i:last-child{display:none}
+}
+@media(max-width:355px){
+  #bar .icon{width:24px}
+  #speed select{width:57px;font-size:10.5px;padding-right:15px}
 }
 @media(max-width:380px){
   #modes button{font-size:10px;padding:6px 7px}

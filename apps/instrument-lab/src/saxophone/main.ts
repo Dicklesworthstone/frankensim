@@ -4,8 +4,9 @@ import {timelineKeys} from "../handling";
 import {stage,type Frame,type Study} from "./stage";
 import {playhead,duration,SR,samples,at,probes,read,versions,figures,figureAt,type Take,type Kind,type Seat} from "./take";
 import {fields,aperture,type View} from "./views";
-import {digits,ports,score,noteAt,nameOf,clamp,lastBefore,slit,skew} from "./card";
+import {digits,ports,score,noteAt,nameOf,writtenName,clamp,lastBefore,slit,skew} from "./card";
 import {context,titles,ribbon,signals,time} from "./charts";
+import {part,nearest} from "./part";
 import {liveConsole} from "./live";
 import type {Stream} from "./stream";
 
@@ -137,6 +138,18 @@ picker.onchange=()=>{
   picker.selectedIndex=0; // Allow a second jump to the same figure.
   if(target)go(target.from,true);
 };
+const notation=$<HTMLSelectElement>("part"),strip=canvas("ribbon");
+let heads:ReturnType<typeof part>=[];
+function scoreMode(){
+  const enabled=notation.value!=="wave";
+  $("timeline").toggleAttribute("data-part",enabled);
+  $("notation").toggleAttribute("data-part",enabled);
+  $("notation").dataset.key=notation.value==="written"?"B♭":"C";
+  write($("notation").querySelector("span")!,enabled?notation.value==="written"?"B♭ part":"Concert":"Score");
+  strip.setAttribute("aria-label",enabled?"Saxophone part. Use Previous and Next to select a note.":"Waveform and concert pitches");
+  heads=[];$("hover").hidden=true;changed();
+}
+notation.onchange=scoreMode;
 const inlet=probes("tip",changed,show),outlets=probes("air",changed,show);
 const column=probes("column",changed,show);
 function retry(){
@@ -199,8 +212,8 @@ function display(data:Take|Stream,t:number,now:number,running:boolean){
   write($("note"),midi?nameOf(midi):"—");
   write($("hz"),midi?(440*Math.pow(2,(midi-69)/12)).toFixed(1)+" Hz":
     !recital?"Play a key":cue?"Next "+nameOf(cue.midi):"Release");
-  write($("written"),midi?"Written "+nameOf(midi+2):!recital?"A♭3 – E6":!cue?"Room decay":
-    rate<.1?((cue.start-t)*1000).toFixed(1)+" ms to entry":"Written "+nameOf(cue.midi+2));
+  write($("written"),midi?"Written "+writtenName(midi):!recital?"A♭3 – E6":!cue?"Room decay":
+    rate<.1?((cue.start-t)*1000).toFixed(1)+" ms to entry":"Written "+writtenName(cue.midi));
   write($("breath"),(row[320]!*.001).toFixed(2)+" kPa");
   write($("gap"),!fine?"…":1000*opening<=-skew?"Closed":Math.max(0,1000*opening).toFixed(3)+" mm");
   if(tipView()){
@@ -217,9 +230,16 @@ function display(data:Take|Stream,t:number,now:number,running:boolean){
     signals(canvas("pressure"),canvas("opening"),data,t,fine);
     lastTick=now;
   }
-  if(recital&&(dirty||previous!==data||!running&&lastRibbon!==position()||Math.abs(position()-lastRibbon)>.065)){
-    ribbon(canvas("ribbon"),data,position(),player.looping);
-    previous=data;lastRibbon=position();
+  const stamp=recital?position():0,staff=notation.value!=="wave";
+  if(recital&&(dirty||previous!==data||(!running&&lastRibbon!==stamp)||
+      (staff?noteAt(stamp)!==noteAt(lastRibbon)||figureAt(stamp)!==figureAt(lastRibbon):Math.abs(stamp-lastRibbon)>.065))){
+    if(staff){
+      const page=heads[0]?.event;
+      heads=part(strip,stamp,notation.value==="written",player.looping);
+      if(page!==heads[0]?.event)$("hover").hidden=true;
+    }
+    else ribbon(strip,data,stamp,player.looping);
+    previous=data;lastRibbon=stamp;
   }
   field?.prepare(view,row,!recital);
   if(recital&&dirty)write(inspectText,view==="air"&&field?.active.air===3?"Find an intake":
@@ -403,6 +423,19 @@ seek.onpointermove=e=>{
   h.hidden=false;write(h,time(t)+(n?" · "+nameOf(n.midi):""));h.style.left=clamp(x,52,rect.width-52)+"px";
 };
 seek.onpointerleave=()=>{$("hover").hidden=true;};
+strip.onclick=e=>{
+  const n=nearest(heads,e.offsetX);
+  if(n)go(n.start,true);
+};
+strip.onpointermove=e=>{
+  if(e.pointerType==="touch")return;
+  const n=nearest(heads,e.offsetX);
+  if(!n)return;
+  const h=$("hover");
+  write(h,time(n.start)+" · "+nameOf(n.midi)+" · Written "+writtenName(n.midi));
+  h.style.left=clamp(e.offsetX,92,strip.clientWidth-92)+"px";h.hidden=false;
+};
+strip.onpointerleave=()=>{$("hover").hidden=true;};
 button("about").onclick=button("method").onclick=()=>{
   live.allOff();$<HTMLDialogElement>("details").showModal();
 };
@@ -424,11 +457,12 @@ try{
 catch(e){console.warn(e);write($("renderer"),"3D unavailable · pressure traces only");}
 // The listening guide links to a figure and, optionally, its most
 // useful view. A direct visit always starts paused.
-const [cue,focus]=location.hash.slice(1).split("/");
+const [cue,focus,notationMode]=location.hash.slice(1).split("/");
 const entry=figures.find(f=>cue==="figure-"+f.group);
 if(entry){
   go(entry.from);
+  if(notationMode==="written"||notationMode==="concert")notation.value=notationMode;
   for(const b of document.querySelectorAll<HTMLButtonElement>("button[data-view]"))
     if(b.dataset.view===focus)b.click();
 }
-changed();
+scoreMode();

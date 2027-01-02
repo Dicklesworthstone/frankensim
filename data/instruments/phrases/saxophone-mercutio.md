@@ -33,11 +33,11 @@ in the overlapping passages are readings subject to that uncertainty.
 | Figure | Listen for | Try this |
 |---|---|---|
 | [A](https://frankensim.org/saxophone/#figure-A) | Two groups of dry strokes | Inspect an attack and step the reed forward |
-| [B–F](https://frankensim.org/saxophone/#figure-B/player) | Two climbs, with different turns at the top | Watch the thumb hand the lift from one vent to the other |
+| [B–F](https://frankensim.org/saxophone/#figure-B/player/written) | Two climbs, with different turns at the top | Watch the thumb hand the lift from one vent to the other |
 | [G–I](https://frankensim.org/saxophone/#figure-G/bore) | High calls, a fast leap, then the dry strokes again | Compare normal and sealed vents |
-| [J](https://frankensim.org/saxophone/#figure-J/reed) | A long arch, then two separate high Bs | Look at the pressure and the distance from reed to facing |
+| [J](https://frankensim.org/saxophone/#figure-J/reed/concert) | A long arch, then two separate high Bs | Look at the pressure and the distance from reed to facing |
 | [K–L](https://frankensim.org/saxophone/#figure-K/spectrum) | Two answers and a wide slur | Compare the keys and the back of the room |
-| [M](https://frankensim.org/saxophone/#figure-M) | A descent through the big pads to the bottom of the horn | Frame the bell and watch the lower cups |
+| [M](https://frankensim.org/saxophone/#figure-M/portrait/written) | A descent through the big pads to the bottom of the horn | Frame the bell and watch the lower cups |
 | [N–O](https://frankensim.org/saxophone/#figure-N/air) | Light repeated notes and a final climb | Follow the articulation in the time trace |
 
 Select the letter above the waveform to jump to any figure. Press
@@ -47,11 +47,24 @@ loop to the next passage you want to hear. The loop borrows up to
 sharing short gaps equally. At the slur from G into H both meet at
 the same score sample. The room can still carry sound over that point.
 
-The note label is what the player reads, expressed at concert pitch
-and a tone higher for the player of a B♭ instrument. The little notes
-over the front-row waveform are the score. Spectrum measures the
-stereo take at the selected seat. A difference is particularly easy to
-hear with **Vents shut**.
+Use the music notes above the waveform to follow the part. In J,
+for example, the first B5 sounds while the saxophonist reads C♯6.
+Choose **Written for B♭** or **Concert pitch**, then tap a note to
+cue its attack or use the previous and next buttons. Changing the
+notation keeps your place. The strip under the staff still seeks
+through the full performance.
+
+This is a listening transcription. The recording supplies pitches,
+timing and articulation by ear. We leave metre and bar numbers open.
+The vertical lines mark the lettered figures. Accidentals apply to
+that octave until cancelled or until the next figure. A dot means
+a short stroke, a diamond the dry tongue action in A and I, and
+an arc a slur. Space between notes makes room for accidentals and
+shortens long waits. The line after a head indicates the fraction
+of the interval held. The waveform gives the time scale.
+The score and both note labels describe the intended line. Spectrum
+measures what sounded at the chosen seat. Try **Vents shut** to hear
+where they diverge.
 
 ## From breath to sound
 

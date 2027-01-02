@@ -72,6 +72,9 @@ export const score=rows(notes).map(([on,off,midi,stroke,from,to,group],index)=>(
 export type Event=typeof score[number];
 
 export const nameOf=(m:number)=>["C","D♭","D","E♭","E","F","F♯","G","A♭","A","B♭","B"][m%12]!+(Math.floor(m/12)-1);
+// Spell a major second above the concert note, including B to C♯
+// across the octave and F♯ to G♯.
+export const writtenName=(m:number)=>["D","E♭","E","F","F♯","G","G♯","A","B♭","B","C","C♯"][m%12]!+(Math.floor((m+2)/12)-1);
 export const clamp=(x:number,a=0,b=1)=>Math.min(b,Math.max(a,x));
 export function lastBefore(t:number){
   for(let i=score.length-1;i>=0;i--)if(score[i]!.start<=t)return score[i];

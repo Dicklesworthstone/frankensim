@@ -241,6 +241,22 @@ export async function exercise(page, url) {
   await draw();
   assert.equal(await value(),680640);
   assert.equal(await page.locator("#figure b").textContent(),"H");
+  // The first B in J is a written C sharp across the octave. Jump to
+  // its actual head on the one-figure mobile page while looping.
+  await page.setViewportSize({width:375,height:812});
+  await jump.selectOption("J");
+  await page.selectOption("#part","written");
+  await draw();
+  await page.locator("#ribbon").click({position:{x:55,y:23}});
+  await draw();
+  assert.equal(await value(),21394*48);
+  assert.equal(await page.locator("#written").textContent(),"Written C♯6");
+  await page.selectOption("#part","concert");
+  await draw();
+  assert.equal(await page.locator("#note").textContent(),"B5");
+  await page.selectOption("#part","wave");
+  assert.equal(await value(),21394*48);
+  assert.equal(await page.locator("#loop span").textContent(),"Figure");
   page.off("pageerror", noteError);
   assert.deepEqual(errors, []);
   return {firstDrawMs:Math.round(first), contact, paused};

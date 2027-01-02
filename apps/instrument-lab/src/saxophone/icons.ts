@@ -1,4 +1,5 @@
 const paths:Record<string,string>={
+  notes:"M8 16V5l12-2v11M8 9l12-2M8 16c0 4-7 5-7 2s7-5 7-2m12-2c0 4-7 5-7 2s7-5 7-2",
   play:"M6 4Q6 2 8 3L21 11Q22 12 21 13L8 21Q6 22 6 20Z",
   pause:"M5 4h5v16H5zM15 4h5v16h-5z",wave:"M2 10v4m4-8v12m4-15v18m4-14v10m4-12v14m4-9v4",
   piano:"M3 4h18q1 0 1 1v14q0 1-1 1H3q-1 0-1-1V5q0-1 1-1zM8.5 4v16M15.5 4v16M7 4v9h3V4m4 0v9h3V4",
