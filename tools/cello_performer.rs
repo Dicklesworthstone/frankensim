@@ -40,7 +40,8 @@ fn bearing(input: &mut impl Read, extended: bool) -> io::Result<Option<[f64; 2]>
 
 fn main() -> io::Result<()> {
     let mut names = std::env::args_os().skip(1).peekable();
-    let mut input = BufReader::new(File::open(names.next().expect("input"))?);
+    // A movement can produce several hundred MB in eight-byte fields.
+    let mut input = BufReader::with_capacity(1 << 20, File::open(names.next().expect("input"))?);
     let path = names.next().expect("output");
     let opposition = names.next_if(|key| key == "--opposition").is_some();
     let loaded = names.next_if(|key| key == "--return-loss").is_some();
@@ -81,7 +82,7 @@ fn main() -> io::Result<()> {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid finger card"))?;
         digits.push((digit, Motion::default()));
     }
-    let mut output = BufWriter::new(File::create_new(path)?);
+    let mut output = BufWriter::with_capacity(1 << 20, File::create_new(path)?);
     for frame in 0..frames as usize {
         for (i, (digit, state)) in digits.iter_mut().enumerate() {
             let [across, down, gap, action, tension, left, right, goal] = row(&mut input)?;

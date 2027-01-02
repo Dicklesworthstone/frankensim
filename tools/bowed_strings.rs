@@ -1267,10 +1267,16 @@ impl Grip {
     }
 }
 
+// At 96 kHz a single performance writes over 5 GB of bridge probes.
+// Coalesce those short records before handing them to the filesystem.
+fn probe_writer(path: String) -> io::Result<BufWriter<File>> {
+    Ok(BufWriter::with_capacity(1 << 20, File::create_new(path)?))
+}
+
 fn main() -> io::Result<()> {
     let mut args = env::args().skip(1).peekable();
     let input = File::open(args.next().expect("control file"))?;
-    let mut out = BufWriter::new(File::create_new(args.next().expect("probe file"))?);
+    let mut out = probe_writer(args.next().expect("probe file"))?;
     let mut bytes = Vec::new();
     input.take((160 << 20) + 1).read_to_end(&mut bytes)?;
     assert!(bytes.len() <= 160 << 20, "oversized control file");
@@ -1623,20 +1629,20 @@ fn main() -> io::Result<()> {
         let path = args.next().expect("contact probe file");
         let edges = if args.next_if(|a| a == "--edge-states").is_some() {
             let path = args.next().expect("edge history file");
-            Some(BufWriter::new(File::create_new(path)?))
+            Some(probe_writer(path)?)
         } else {
             None
         };
         let air = if args.next_if(|a| a == "--opening-pressure").is_some() {
             assert!(body.opening.is_some(), "no opening to record");
             let path = args.next().expect("opening pressure file");
-            Some(BufWriter::new(File::create_new(path)?))
+            Some(probe_writer(path)?)
         } else {
             None
         };
         assert!(args.next().is_none());
         Some(ContactHistory {
-            loads: BufWriter::new(File::create_new(path)?),
+            loads: probe_writer(path)?,
             edges,
             air,
         })
