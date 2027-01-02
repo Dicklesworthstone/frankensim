@@ -75,13 +75,19 @@ export function flex(vertices:T.Vector3[],faces:number[]){
   outline.frustumCulled=false;outline.renderOrder=5;mesh.add(outline);
   function update(f:Field,frame:number,gain:number,wire:boolean,coordinates?:Float32Array){
     if(f.meta.nodes!==count)throw Error("Bridge mesh mismatch");
+    return deform(f.bridge,f.meta.modes,
+      k=>coordinates?.[k]??decode(f.q[frame*f.meta.modes+k]!,f.meta.qscale[k]!),gain,wire);
+  }
+  // The bridge basis is common to packed and direct modal coordinates.
+  function deform(bridge:Float32Array,modes:number,coordinate:(k:number)=>number,gain:number,wire:boolean){
+    if(bridge.length!==modes*3*count)throw Error("Bridge basis mismatch");
     lines.visible=wire;
     delta.fill(0);
     const stride=3*count;
-    for(let k=0;k<f.meta.modes;k++){
-      const q=coordinates?.[k]??decode(f.q[frame*f.meta.modes+k]!,f.meta.qscale[k]!);
+    for(let k=0;k<modes;k++){
+      const q=coordinate(k);
       if(!q)continue;
-      for(let j=0;j<stride;j++)delta[j]=delta[j]!+q*f.bridge[stride*k+j]!;
+      for(let j=0;j<stride;j++)delta[j]=delta[j]!+q*bridge[stride*k+j]!;
     }
     for(let i=0;i<n;i++){
       const j=faces[i]!, p=vertices[j]!;
@@ -162,6 +168,6 @@ export function flex(vertices:T.Vector3[],faces:number[]){
       }
     }
   }
-  return {mesh,update,pick,thumbnail,directions,history,
+  return {mesh,update,deform,pick,thumbnail,directions,history,
     pinPeak(){selected=selected<0?peak:-1}};
 }

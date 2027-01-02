@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101616">
+  <title>Viola · Brahms, Sonata in F minor, Op. 120 No. 1 | FrankenSim</title>
+  <meta name="description" content="Follow the first movement in Brahms’s original viola part. Watch the bow, hands, wood and air of a physically simulated viola.">
+  <link rel="icon" href="./favicon.svg">
+</head>
+<body>
+<main>
+  <header>
+    <a href="https://frankensim.org/#studios" target="_top"><b>FrankenSim</b> <span> / &nbsp; All instruments</span></a>
+    <nav><a href="#guide">Listening guide</a><a href="#method">The instrument</a><button id="live" hidden>Play live · MIDI ↗</button></nav>
+  </header>
+  <section class="title" aria-label="Recital">
+    <h1>Viola<span>.</span></h1>
+    <div><div class="kicker">Johannes Brahms &nbsp; · &nbsp; Op. 120 No. 1</div>
+      <h2>Sonata in F minor <i>I. Allegro appassionato</i></h2>
+    </div>
+    <div class="variation"><button id="gold" hidden aria-pressed="false"><b>14K</b> Hear the gold viola</button>
+      <button id="damper" hidden aria-pressed="false">Damp the C string</button></div>
+  </section>
+
+  <article id="desk">
+    <section class="transport" aria-label="Recital playback">
+      <button id="play" disabled><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path fill="currentColor" d="M5 3v18l16-9Z"/></svg><span>Play</span></button>
+      <div class="timeline"><canvas id="wave" aria-hidden="true"></canvas><input id="seek" type="range" aria-label="Recital time" min="0" max="519" step="0.001" value="13.65"></div>
+      <div class="time"><span id="clock">0:13</span> <small>/ 8:39</small></div>
+      <select id="rate" aria-label="Playback speed"><option value=".25">¼×</option><option value=".5">½×</option><option value=".75">¾×</option><option selected value="1">1×</option></select>
+      <button id="loop" aria-pressed="false" title="Repeat this bar">Loop</button>
+      <select id="seat" aria-label="Listener"><option value="0">Stereo pair · 2.4 m</option></select>
+    </section>
+
+    <section class="folio" aria-label="Original sheet music">
+      <div class="measure">
+        <div><button id="prev" aria-label="Previous bar">‹</button><select id="bars" aria-label="Measure"></select><button id="next" aria-label="Next bar">›</button></div>
+        <button id="follow" aria-pressed="true">Follow score</button>
+      </div>
+      <button id="staff" aria-label="Simrock's viola part. Select a note to listen from there."><canvas id="paper"></canvas></button>
+      <button id="fullPage" title="Open full score" aria-label="View three score pages"><span>1895</span> Score ↗</button>
+    </section>
+    <div class="workspace">
+      <div class="column">
+        <nav id="views" aria-label="Explore the simulation">
+          <button aria-pressed="true" data-view="body">Viola</button>
+          <button data-view="player">Player</button>
+          <button data-view="modes">Modes</button>
+          <button data-view="bridge">Bridge</button>
+          <button data-view="inside">Cutaway</button>
+          <button data-view="strings">Strings</button>
+          <button data-view="air">Air</button>
+          <button data-view="spectrum">Spectrum</button>
+          <button id="expand" aria-pressed="false" aria-label="Expand viewer" title="Expand viewer">⛶</button>
+        </nav>
+        <div class="stage">
+          <canvas id="model" aria-label="Viola in three dimensions. Drag to orbit, scroll to zoom."></canvas>
+          <canvas id="diagram" hidden></canvas>
+          <div class="plate"><b>FrankenSim</b><small id="material">Cassavetti · 1727</small></div>
+          <div id="renderer"></div>
+          <div id="zoom"><button aria-label="Zoom in">+</button><button aria-label="Zoom out">−</button><button aria-label="Reset camera">↺</button></div>
+          <div id="options"></div>
+          <div id="loading" role="status">Preparing the viola…</div>
+        </div>
+        <div id="legend"></div>
+        <div id="inspect" hidden>
+          <button id="slow" aria-pressed="false" title="Silent slow motion at one four-hundredth speed">▷ 1/400×</button>
+          <div class="steps">
+            <button id="before" aria-label="Back one solver step">−</button>
+            <output id="micros"></output>
+            <button id="after" aria-label="Forward one solver step">+</button>
+          </div>
+          <button id="event" title="Seek to the next change of string">Crossing ↦</button>
+          <button id="hear" title="Listen to one second around this sample">Hear it</button>
+        </div>
+      </div>
+      <aside id="panel" aria-label="Measurements">
+        <div id="now"><div><small id="label">First entry</small><strong id="pitch">C4</strong></div><span id="contact"></span></div>
+        <div id="instruments"></div>
+      </aside>
+    </div>
+  </article>
+  <div class="credit"><span id="credit">Viola alone · piano interludes are silent.</span><span id="readout" role="status"></span></div>
+  <section id="guide" class="reading">
+    <div class="kicker">Listening guide</div><h2>Follow the viola line</h2>
+    <div id="chapters"></div>
+  </section>
+  <section id="method" class="reading">
+    <div class="kicker">The instrument</div><h2>From horsehair to the hall</h2>
+    <div class="explain">
+      <div><h3>The player</h3><p>The <a href="https://urresearch.rochester.edu/institutionalPublicationPublicView.action?institutionalItemVersionId=14719">1895 Simrock part</a> supplies the notes. Timing, the placement of swells and choices of register follow <a href="https://www.youtube.com/watch?v=7kp86U3_cR0">Luca Sanzò’s performance with Maurizio Paciariello</a>. The hand chooses where to stop each string. The other hand has 65 cm of hair for each stroke.</p></div>
+      <div><h3>The viola</h3><p>A 410.6 mm body based on the Cassavetti viola, with a reconstructed arch and thicknesses from a second instrument. Four wound strings twist and bend. Rosin grips and releases at two edges of the bow. Eight forces at the bridge drive the wooden shell and its enclosed air.</p></div>
+      <div><h3>The sound</h3><p>FrankenSim solves the performance from rest at 96,000 steps per second. The listeners are in a model of Mechanics Hall in Worcester. All the sound comes from the simulation. The original recording and the piano are absent from the playback.</p></div>
+    </div>
+    <details><summary>Reading the measurements</summary>
+      <p>The page shows a reconstruction of a viola, without a claim to reproduce the historic instrument. Arm orientation, the portrait, thumb placement, peg fittings and scroll detail are illustrative. The hand solver supplies the finger joints, contact loads and bow position. String thickness has a small screen-space minimum.</p>
+      <p>Each meter averages 10 ms of the performance. Signed power is positive into the body. The bridge and plate views reconstruct the twelve lowest coupled modes. Only motion is magnified. In slow motion, a single step advances the actual bow contact flags by 1/96,000 s. Other fast probes resolve groups of 16 steps. Switching views keeps the sound playing.</p>
+      <p>Use Space to play or pause and the arrow keys to skip five seconds. The player opens just before the first viola note. Return to bar 1 to include the opening rests.</p>
+    </details>
+  </section>
+  <footer><a href="https://frankensim.org/" target="_top">FrankenSim ↗</a><a href="#desk">Back to the viola ↑</a></footer>
+</main>
+<dialog id="score"><form method="dialog"><strong>Bratsche · Simrock, 1895</strong><button>Close ✕</button></form><div></div></dialog>
+<audio preload="metadata" crossorigin="anonymous"></audio>
+<script type="module" src="./src/viola/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+// wrangler deploy --config cloudflare/viola.jsonc --assets NEW_SITE
+{
+  "name": "frankensim-viola",
+  "main": "./viola.mjs",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "directory": "../dist/viola-site",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    { "pattern": "frankensim.org/viola", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/viola/*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/instrument-tests/viola", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/instrument-tests/viola/*", "zone_name": "frankensim.org" }
+  ]
+}
