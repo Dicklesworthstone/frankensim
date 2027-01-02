@@ -5,12 +5,12 @@
 # not measured finger movements. Concert MIDI, written a tone higher on B♭.
 # on_ms	off_ms	pitch	touch	effort	end_effort	figure
 # A · two dry answers. A tiny puff follows the tongue in the louder second group.
-5231	5296	72	slap	42	25	A
-5429	5474	68	slap	37	21	A
-5834	5881	72	slap	34	18	A
-6436	6517	72	slap	53	34	A
-6641	6697	68	slap	56	35	A
-7051	7111	72	slap	40	20	A
+5231	5308	72	slap	42	25	A
+5429	5484	68	slap	37	21	A
+5834	5897	72	slap	34	18	A
+6436	6531	72	slap	53	34	A
+6641	6704	68	slap	56	35	A
+7051	7126	72	slap	40	20	A
 # B · two separate E flats, not a tie. A little air between the last steps.
 9451	9517	63	dot	55	54	B
 9631	9697	63	dot	49	47	B
@@ -79,17 +79,17 @@
 21142	21233	66	dot	72	67	H
 21338	21435	78	dot	68	64	H
 # I · return to the dry attack, a minor third higher.
-21800	21860	75	slap	65	31	I
-22007	22051	71	slap	52	25	I
+21800	21864	75	slap	65	31	I
+22007	22063	71	slap	52	25	I
 22380	22439	75	slap	61	35	I
-22963	23036	75	slap	62	32	I
-23192	23237	71	slap	53	28	I
-23582	23639	75	slap	59	31	I
+22963	23044	75	slap	62	32	I
+23192	23252	71	slap	53	28	I
+23582	23648	75	slap	59	31	I
 # J · the long arc. Grow into the D. On the repeated B let the second note float away.
 26434	26834	83	soft	30	69	J
 26834	27249	84	slur	66	79	J
 27249	27927	86	slur	78	48	J
-28075	28412	83	tongue	62	53	J
+28075	28430	83	tongue	62	53	J
 28471	29640	83	tongue	72	26	J
 # K · two different decrescendos, the second more widely spaced.
 32447	32673	79	tongue	69	41	K
@@ -128,7 +128,7 @@
 39910	40003	60	dot	76	70	M
 40098	40196	58	dot	76	70	M
 40301	40464	56	tongue	76	64	M
-40744	40982	63	tongue	61	48	M
+40744	41005	63	tongue	61	48	M
 # N · the five strokes start almost under the breath. The pairs at the front are quick.
 42501	42557	69	soft	32	28	N
 42583	42648	69	dot	30	27	N
@@ -146,9 +146,9 @@
 44947	45041	69	dot	58	50	N
 45144	45203	69	dot	36	31	N
 # O · two quick doubles, then climb over the piano and cut away with the track.
-45340	45473	75	tongue	70	59	O
+45340	45508	75	tongue	70	59	O
 45664	45732	75	dot	68	63	O
-45750	45861	75	tongue	74	68	O
+45750	45887	75	tongue	74	68	O
 45935	46028	74	dot	51	47	O
 46129	46222	75	dot	69	62	O
 46351	46434	75	dot	63	58	O
@@ -156,6 +156,6 @@
 46808	46898	75	dot	71	68	O
 46917	47015	77	dot	72	67	O
 47120	47205	78	dot	77	70	O
-47311	47455	78	tongue	78	70	O
-47536	47639	75	dot	67	63	O
+47311	47492	78	tongue	78	70	O
+47536	47678	75	dot	67	63	O
 47742	47982	75	tongue	81	65	O

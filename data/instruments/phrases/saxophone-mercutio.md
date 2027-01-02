@@ -58,8 +58,16 @@ hear with **Vents shut**.
    varying pressure across the onset threshold, first alone and then in
    context. A lower pressure can sustain a note once it has started.
    In the quietest strokes the reed barely touches the facing.
-   The dry strokes in A and I last 44 to 81 ms. Listen to the longer
+   The dry strokes in A and I last 55 to 95 ms. Listen to the longer
    C at the start of the second group, then to the quick A♭ after it.
+   The player draws the tongue back further for these strokes. A short
+   push of air starts to fall away as the tongue moves. A second,
+   gentler push keeps the reed moving. The mark `slap` in the player
+   means that gesture. The contact is compressive, with no suction
+   model or assumption about how Mader produced the attack.
+   For the two short Bs the player partly opens the palm D key
+   while holding the side C key. Both the lifts and the pressure
+   settle over time. Look for them in **Player** and **Bore**.
 2. The shared respiratory model uses the two lung volumes, recoil,
    glottal flow, yielding tract and jaw. It starts with a full breath.
    The two bite loads on the touch card use group averages from
@@ -254,10 +262,13 @@ pulse, vent travel, changes of stock, unforced sound and deterministic
 replay. Listening comparisons use the supplied recording, including
 the first and last gestures and the intervals between phrases.
 
-The pressure, support and jaw in J carry a continuous vibrato across
-the finger changes. The jaw leads, the air follows and the depth of
-the motion builds toward the D. The second B has its own swell and
-a longer release.
+The pressure, support and jaw in J carry vibrato across the finger
+changes. The jaw leads, the air follows and the depth of the motion
+builds toward the D. The second B starts with a strong accent, then
+the pressure falls by about 500 Pa and the jaw keeps moving through
+the quiet tail. Compare with the last climb in O. There the player
+opens the jaw wider to let the air through on the three accents.
+
 The recording's piano, hall, microphone placement and mastering affect
 the comparison. Listen for the bite of the palm E and the balance of
 the last E flats in particular.
