@@ -80,23 +80,34 @@ class Surface {
       this.faces.push(a[j],a[k],b[k],a[j],b[k],b[j]);
     }
   }
-  // Taubin smoothing local to the palm and webs. Build the neighbourhood
-  // once. Leave the measured creases, nails and contact vertices alone.
+  // Each hand adds its triangles in order. Share their one-ring
+  // neighbourhoods between the palm, four webs and thumb. Only visit
+  // new faces when the second hand is appended. Set insertion order
+  // is also the order of the sums in both smoothing stencils.
+  neighbours(){
+    const f=this.faces,near=this.adjacent??=[];
+    for(let j=this.seen??0;j<f.length;j+=3){
+      const a=f[j],b=f[j+1],c=f[j+2];
+      (near[a]??=new Set()).add(b).add(c);
+      (near[b]??=new Set()).add(c).add(a);
+      (near[c]??=new Set()).add(a).add(b);
+    }
+    this.seen=f.length;
+    return near;
+  }
+  // Taubin smoothing local to the palm and webs. Leave the measured
+  // creases, nails and contact vertices alone.
   blend(start,end){
     if(this.faces){
-      const adjacent=Array.from({length:end-start},()=>new Set());
-      const f=this.faces;
-      for(let j=0;j<f.length;j+=3)for(let k=0;k<3;k++){
-        const r=adjacent[f[j+k]-start];
-        if(r)r.add(f[j+(k+1)%3]).add(f[j+(k+2)%3]);
-      }
+      const near=this.neighbours();
       this.stencil??=new Map();
       const arcs=[];
-      for(const a of adjacent){
-        arcs.push(a.size);
-        for(const i of a)arcs.push(i*3);
+      for(let k=start;k<end;k++){
+        const a=near[k];
+        arcs.push(a?.size??0);
+        if(a)for(const i of a)arcs.push(i*3);
       }
-      this.stencil.set(start,[new Uint32Array(arcs),new Float32Array(3*adjacent.length)]);
+      this.stencil.set(start,[new Uint32Array(arcs),new Float32Array(3*(end-start))]);
     }
     const [edges,next]=this.stencil.get(start),p=this.positions;
     const first=start*3;
@@ -125,17 +136,12 @@ class Surface {
   saddle(hand){
     const patch=this.webs[hand];
     if(this.faces){
-      const near=new Map(),f=this.faces;
-      for(let j=0;j<f.length;j+=3)for(let k=0;k<3;k++){
-        const i=f[j+k];
-        if(!near.has(i))near.set(i,new Set());
-        near.get(i).add(f[j+(k+1)%3]).add(f[j+(k+2)%3]);
-      }
+      const near=this.neighbours();
       const share=new Map(patch);
       let rim=[...share.keys()];
       for(const keep of [1,.85,.7,.58,.43]){
         const next=[];
-        for(const i of rim)for(const j of near.get(i))if(!share.has(j)){
+        for(const i of rim)for(const j of near[i])if(!share.has(j)){
           share.set(j,keep*share.get(i));
           next.push(j);
         }
@@ -143,7 +149,7 @@ class Surface {
       }
       const ids=[...share.keys()];
       this.webs[hand]={ids:ids.map(i=>3*i),gain:ids.map(i=>.6*share.get(i)),
-        arcs:ids.flatMap(i=>[near.get(i).size,...[...near.get(i)].map(j=>3*j)]),
+        arcs:ids.flatMap(i=>[near[i].size,...[...near[i]].map(j=>3*j)]),
         next:new Float32Array(3*ids.length)};
     }
     const {ids,gain,arcs,next}=this.webs[hand],p=this.positions;
@@ -167,7 +173,7 @@ class Surface {
         g.setAttribute("uv",new T.Float32BufferAttribute(this.uv,2));
         this.uv=null;
       }
-      this.faces=null;
+      this.faces=this.adjacent=null;
       for(const [attr,key] of [["position","positions"],["color","colours"]]){
         const a=new T.Float32BufferAttribute(this[key],attr==="color"?this.channels:3).setUsage(T.DynamicDrawUsage);
         g.setAttribute(attr,a);
