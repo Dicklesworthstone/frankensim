@@ -3,7 +3,7 @@ export const SR=48000,duration=44,samples=duration*SR;
 export type Kind="brass"|"gold"|"shut";
 export type Seat="front"|"bell"|"keys"|"house"|"direct";
 export const versions=import.meta.env.SAX_TAKES as Record<Kind,string>&{wasm?:string};
-type Format={files:string[];rows:number;step:number;scale:number[]};
+type Format={files:string[];rows:number;step:number;scale:number[];delta:0|2};
 export type Page={data:Int16Array;rows:number;scale:number[];first:number};
 type Manifest={
   kind:Kind;audio:Record<Seat,string>;peaks:number[];pa:number;
@@ -11,9 +11,12 @@ type Manifest={
 };
 export type Take={manifest:Manifest;overview:Page};
 const sets=new Map<Kind,Promise<Take>>();
+const manifests=new Map<Kind,Promise<Manifest>>();
 
 async function check(file:string,name:string){
-  const response=await fetch("./takes/"+file+"."+name);
+  const url="./takes/"+file+"."+name;
+  let response=await fetch(url);
+  if(response.status>=500)response=await fetch(url,{cache:"reload"});
   if(!response.ok)throw Error("Could not load the "+name+" recording data");
   const bytes=await response.arrayBuffer();
   const sum=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
@@ -24,18 +27,36 @@ async function check(file:string,name:string){
 export async function page(f:Format,i:number){
   const bytes=await check(f.files[i]!,"gzbin");
   const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-  const data=new Int16Array(await new Response(stream).arrayBuffer());
-  if(data.length!==f.rows*f.scale.length)throw Error("Incomplete physical probe data");
+  const planes=new Uint8Array(await new Response(stream).arrayBuffer());
+  const n=f.rows*f.scale.length;
+  if(planes.length!==2*n||(f.delta!==0&&f.delta!==2))throw Error("Incomplete physical probe data");
+  const data=new Int16Array(n);
+  for(let i=0;i<n;i++)data[i]=planes[i]!|(planes[i+n]!<<8);
+  // Invert the modular differences for each column independently.
+  for(let d=0;d<f.delta;d++){
+    for(let i=0;i<n;i+=f.rows){
+      for(let j=i+1;j<i+f.rows;j++)data[j]=data[j-1]!+data[j]!;
+    }
+  }
   return {data,scale:f.scale,first:i*f.step,rows:f.rows};
 }
 
-export function take(kind:Kind){
-  if(!sets.has(kind)){
-    const loading=check(versions[kind],"json").then(async bytes=>{
+function describe(kind:Kind){
+  if(!manifests.has(kind)){
+    const loading=check(versions[kind],"json").then(bytes=>{
       const manifest=JSON.parse(new TextDecoder().decode(bytes)) as Manifest;
       if(manifest.kind!==kind)throw Error("Wrong physical model");
-      return {manifest,overview:await page(manifest.overview,0)};
+      return manifest;
     });
+    manifests.set(kind,loading);loading.catch(()=>manifests.delete(kind));
+  }
+  return manifests.get(kind)!;
+}
+
+function take(manifest:Manifest){
+  const {kind}=manifest;
+  if(!sets.has(kind)){
+    const loading=page(manifest.overview,0).then(overview=>({manifest,overview}));
     sets.set(kind,loading);loading.catch(()=>sets.delete(kind));
   }
   return sets.get(kind)!;
@@ -93,9 +114,9 @@ export function playhead(changed:()=>void,error:(e:unknown)=>void){
     const id=++serial;
     waiting=true;changed();
     try{
-      const data=await take(kind);
+      const manifest=await describe(kind);
       if(serial!==id)return;
-      const sha=data.manifest.audio[next];
+      const sha=manifest.audio[next];
       if(!cache.has(sha)){
         const c=context();
         const recording=check(sha,"flac").then(bytes=>c.decodeAudioData(bytes)).then(decoded=>{
@@ -106,7 +127,7 @@ export function playhead(changed:()=>void,error:(e:unknown)=>void){
         cache.set(sha,recording);
         recording.catch(()=>cache.delete(sha));
       }
-      const buffer=await cache.get(sha)!;
+      const [buffer,data]=await Promise.all([cache.get(sha)!,take(manifest)]);
       if(id!==serial)return;
       stop();seat=next;target=buffer;selected=data;
       waiting=false;

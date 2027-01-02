@@ -65,13 +65,22 @@ def pack(out, src, kind):
         hashes = []
         padded = np.pad(array, ((lead, 1), (0, 0))) if lead else array
         rows = step + lead + int(bool(lead))
+        # Unsigned byte planes keep the rapidly changing least significant
+        # bits away from long runs of small signed changes. Consecutive
+        # samples of audio rate probes are much closer than the snapshots.
+        # Differences wrap modulo 2^16 and each page starts from zero.
+        order = 0 if name == "overview" else 2
         for j in range(len(array) // step):
             chunk = padded[j*step:j*step + rows]
             dest = out / f"{name}{j}.gzbin"
             packed = np.rint(chunk.T / scale[:, None]).astype("<i2")
-            dest.write_bytes(gzip.compress(packed.tobytes(), compresslevel=3, mtime=0))
+            for _ in range(order):
+                packed[:, 1:] = packed[:, 1:] - packed[:, :-1]
+            planes = packed.tobytes()
+            dest.write_bytes(gzip.compress(planes[::2] + planes[1::2], compresslevel=6, mtime=0))
             hashes.append(digest(dest))
-        take[name] = {"scale": scale.tolist(), "rows": rows, "step": step, "files": hashes}
+        take[name] = {"scale": scale.tolist(), "rows": rows, "step": step,
+                      "delta": order, "files": hashes}
 
     # Initial download covers hands, face, pressure, power and bore for
     # the whole piece, even during a long seek. The two macro views fetch
