@@ -1,0 +1,118 @@
+# W. A. Mozart • K.292 • Allegro • Fagotto, sounding pitch
+# Read from Mozarts Werke, Serie X No.14, Breitkopf & Härtel, 1881,
+# plate W.A.M. 292, pp. 1–2, IMSLP #78959. Only the first staff of each system.
+# Common time. Values in 32nds. t = triplet eighth, 0 = small note.
+# () slur, ~ tie to next, . detached, m upper mordent, tr trill.
+# Copy a written bar with =N. Bars 1–46 and 47–111 each repeat.
+# Bar<TAB>notes<TAB>printed dynamic (optional, one-based note index)
+1	Bb3:24 (D4:6 Bb3:2)
+2	F4:24 (D4:6 Bb3:2)
+3	G3:24 (Eb4:6 C4:2)
+4	(A3:6 Bb3:1 C4:1 Bb3:4) r:4 (C4:6 D4:1 Eb4:1 D4:4) r:4
+5	(Eb4:6 F4:1 G4:1 F4:4) r:4 Bb3:16~
+6	(Bb3:4 A3:4 G3:4 F3:4) Eb4:16~
+7	(Eb4:4 C4:4 C#4:4 D4:4) D3:16~
+8	(D3:4 C3:4 Eb3:4 G3:4) (B3:4 C4:4 Eb4:4 G4:4)
+9	(G4:4 F4:4) (Eb4:4m D4:4) (D4:4 C4:4) (Bb3:4m A3:4)
+10	(A3:0 Bb3:8) Bb2:4 r:4 r:8 r:4 F3:4
+11	Bb3:8 Bb3:12 (A3:4 Bb3:4 A3:4)
+12	(A3:0 Bb3:8) Bb3:12 C4:2 D4:2 C4:4 Bb3:4
+13	(B3:0 C4:8) C4:12 (B3:4 C4:4 B3:4)
+14	(B3:0 C4:8) C4:12 D4:2 Eb4:2 D4:4 C4:4
+15	(D4:12 Bb3:4) (Eb4:12 C4:4)
+16	(F4:12 D4:4) Bb3:8 r:4 D4:4
+17	(B3:4 C4:4) (D4:4 Eb4:4) (F#4:4 G4:4) (G3:4 C4:4)
+18	(Bb3:16 A3:8) r:8
+19	r:4 (F4:4 E4:4 F4:4) (C4:4 D4:4 Bb3:4 C4:4)
+20	A3:4. G3:4. A3:4. Bb3:4. C4:4. D4:4. E4:4. F4:4.
+21	(C#4:t D4:t) D4:t. (B3:t C4:t) C4:t. (A3:t Bb3:t) Bb3:t. (G#3:t A3:t) A3:t.
+22	(G3:t A3:t) F#3:t. (G3:t A3:t) F#3:t. G3:8 r:4 D4:4
+23	(B3:t C4:t) C4:t. (A3:t Bb3:t) Bb3:t. (G#3:t A3:t) A3:t. (F#3:t G3:t) G3:t.
+24	(F3:t G3:t) E3:t. (F3:t G3:t) E3:t. F3:8 r:4 C4:4
+25	(A3:t Bb3:t) Bb3:t. (G#3:t A3:t) A3:t. (F#3:t G3:t) G3:t. (E3:t F3:t) F3:t.
+26	E3:16 E4:12tr D4:2 E4:2
+27	F4:2 E4:2 D4:2 C4:2 Bb3:2 A3:2 G3:2 F3:2 (C#4:8 D4:4) r:4
+28	(Bb3:6 G3:2) (Bb3:6 G3:2) (F3:12 G3:2 E3:2)
+29	F3:8 r:8 r:16
+30	Bb3:24 (G3:6 E3:2)
+31	(C4:16 A3:8) r:4 F4:4
+32	(C#4:4 D4:4) Bb3:4. G3:4. F3:8 G3:8
+33	(G#3:16 A3:8) r:8
+34	=30
+35	=31
+36	(C#4:4 D4:4) Bb3:4. G3:4. F3:8 E3:8
+37	F3:2 G3:2 A3:2 Bb3:2 C4:2 A3:2 G3:2 F3:2 E3:2 F3:2 G3:2 A3:2 Bb3:8
+38	A3:2 G3:2 A3:2 Bb3:2 C4:2 A3:2 G3:2 F3:2 E3:2 F3:2 G3:2 A3:2 Bb3:8
+39	A3:4 F4:4 F3:4 F4:4 D3:4 F4:4 B2:4 F4:4
+40	C3:16 G3:16tr
+41	=37
+42	=38
+43	=39
+44	=40
+45	F3:4. (F4:4 D4:4 B3:4) C4:4. (G3:4 A3:4 Bb3:4)	6:p
+46	(Bb3:12 G3:4 A3:8) r:8
+47	(D4:12 B3:4 C4:8) r:8	1:f
+48	(F4:12 D4:4 Eb4:8) r:8	1:p
+49	r:4 (Eb4:4 D4:4 C4:4 Bb3:4 A3:4 D4:4 C4:4)	1:f
+50	(Bb3:2 C4:2 Bb3:2 A3:2) G3:4 D4:4 D4:8 r:8
+51	(C4:2 D4:2 C4:2 Bb3:2) (A3:2 Bb3:2 A3:2 G3:2) (F#3:8 G3:4 A3:4)
+52	(Bb3:2 C4:2 Bb3:2 A3:2) G3:4 D4:4 D4:8 r:8
+53	=51
+54	Bb3:4 D4:4 D4:8 r:4 C#4:4 C#4:8
+55	r:4 C4:4 C4:8 r:4 B3:4 B3:8
+56	(Bb3:16 A3:8 G3:8)	1:p
+57	F#3:16 F#4:12tr E4:2 F#4:2	1:f
+58	G4:2 F4:2 Eb4:2 D4:2 C4:2 Bb3:2 A3:2 G3:2 (D4:8 Eb4:4) r:4
+59	(C4:2 A3:6) (C4:2 A3:6) (G3:12 A3:2 F#3:2)
+60	G3:4. (G4:4 Eb4:4 C#4:4) D4:4. (A3:4 Bb3:4 B3:4)	6:p
+61	(C4:12 A3:4 Bb3:8) r:8
+62	(Eb4:12 C#4:4 D4:8) r:8
+63	(G3:0 G4:32)~
+64	G4:8 (F4:0 Eb4:8) (D4:0 C4:8) (Bb3:0 A3:8)
+65	=1
+66	=2
+67	=3
+68	=4
+69	=5
+70	=6
+71	=7
+72	=8
+73	=9
+74	(A3:0 Bb3:8) Bb2:8 r:8 r:4 F3:4
+75	=11
+76	=12
+77	=13
+78	=14
+79	=15
+80	=16
+81	=17
+82	=18
+83	r:4 (F4:4 E4:4 F4:4) (Eb4:4 F4:4 C4:4 Eb4:4)
+84	D4:4. Eb4:4. F4:4. Eb4:4. D4:4. C4:4. Bb3:4. Ab3:4.
+85	(F#3:t G3:t) G3:t. (G3:t B3:t) B3:t. (B3:t C4:t) C4:t. (C#4:t D4:t) D4:t.
+86	(Eb4:t F4:t) D4:t. (Eb4:t F4:t) D4:t. Eb4:8 r:4 G3:4
+87	(E3:t F3:t) F3:t. (F3:t A3:t) A3:t. (A3:t Bb3:t) Bb3:t. (B3:t C4:t) C4:t.
+88	(D4:t Eb4:t) C4:t. (D4:t Eb4:t) C4:t. D4:8 r:4 F3:4
+89	(D3:t Eb3:t) Eb3:t. (Eb3:t G3:t) G3:t. (G#3:t A3:t) A3:t. (A3:t Bb3:t) Bb3:t.
+90	(B3:t C4:t) C4:t. Eb4:16 Eb3:8	4:fp
+91	D3:8 F4:16 Ab3:8	2:fp
+92	G3:2 A3:2 Bb3:2 C4:2 D4:2 Eb4:2 F4:2 G4:2 (B3:8 C4:4) r:4
+93	(Eb4:6 C4:2) (Eb4:6 C4:2) (Bb3:12 C4:2 A3:2)
+94	Bb3:8 r:8 r:16
+95	Eb4:24 (C4:6 A3:2)
+96	(F4:16 D4:8) r:4 Bb3:4
+97	(F#4:4 G4:4) Eb4:4. C4:4. Bb3:8 C4:8
+98	(C#4:16 D4:8) r:8
+99	=95
+100	=96
+101	(F#4:4 G4:4) Eb4:4. C4:4. Bb3:8 A3:8
+102	Bb3:2 C4:2 D4:2 Eb4:2 F4:2 D4:2 C4:2 Bb3:2 A3:2 Bb3:2 C4:2 D4:2 Eb4:8
+103	D4:2 C4:2 D4:2 Eb4:2 F4:2 D4:2 C4:2 Bb3:2 A3:2 Bb3:2 C4:2 D4:2 Eb4:8
+104	D4:4 Bb3:4 F3:4 Bb3:4 D3:4 Bb3:4 Bb2:4 Bb3:4
+105	F2:16 C4:16tr
+106	=102
+107	=103
+108	=104
+109	=105
+110	Bb3:4 (E4:4 F4:4 E4:4) F4:4. (C4:4 D4:4 Eb4:4)	6:p
+111	(Eb4:12 C4:4 D4:8) r:8
