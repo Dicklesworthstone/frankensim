@@ -22,7 +22,6 @@ mod player;
 #[path = "../../fs-vfit/src/quadratic_loss.rs"]
 pub mod quadratic_loss;
 pub mod rebound;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod record;
 #[path = "../../fs-tribo/src/rosin_thermal/finite_memory.rs"]
 pub mod rosin;
@@ -711,6 +710,7 @@ thread_local! {
     static POSE:RefCell<[f32;48]>=const {RefCell::new([0.;48])};
     static LIMBS:RefCell<[f32;84]>=const {RefCell::new([0.;84])};
     static PLUCK:RefCell<[f32;24]>=const {RefCell::new([0.;24])};
+    static GAUGES:RefCell<[f32;81]>=const {RefCell::new([0.;81])};
     static CARD:RefCell<[f64;CAPACITY]>=const {RefCell::new([0.;CAPACITY])};
     static ENGINE:RefCell<Option<LiveControl>>=const {RefCell::new(None)};
     static BLOCK:RefCell<[f32;CHANNEL*8]>=const {RefCell::new([0.;CHANNEL*8])};
@@ -1408,6 +1408,39 @@ pub extern "C" fn trail(share: f64, frames: u32) -> bool {
         true
     })
 }
+/// Start the interactive release clock before the first load. Useful
+/// for moving an arm or accelerating an unloaded drive during a lead-in.
+/// A second call during the same run cannot postpone the release horizon.
+#[unsafe(no_mangle)]
+pub extern "C" fn pre_roll() -> bool {
+    ENGINE.with_borrow_mut(|engine| {
+        let Some(v) = engine.as_mut().filter(|v| !v.active) else {
+            return false;
+        };
+        v.tail = v.ring_frames.unwrap_or(96000);
+        v.active = true;
+        true
+    })
+}
+
+/// 80 instantaneous probes in the order of `Sample::meters`, followed
+/// by the two-bit states, all from the final 96 kHz step. No stepping.
+#[unsafe(no_mangle)]
+pub extern "C" fn gauges() -> *const f32 {
+    GAUGES.with_borrow_mut(|dst| {
+        ENGINE.with_borrow(|v| {
+            if let Some(v) = v.as_ref().filter(|v| v.active && v.system.step > 0) {
+                let s = record::read(v);
+                dst[..80].copy_from_slice(&s.meters());
+                dst[80] = record::states(&s.contact).into();
+            } else {
+                dst.fill(0.);
+            }
+        });
+        dst.as_ptr()
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn render(n: usize) -> bool {
     if n == 0 || n > FRAMES {
@@ -1451,6 +1484,9 @@ mod tests {
             assert!(!aim(0.8) && !aim(-0.5) && aim(0.4) && aim(-1.));
             assert!(!approach(0.8) && approach(0.4) && aim(0.4));
             assert!(draw(0.31, 0., 1.));
+            assert!(pre_roll() && !pre_roll() && render(83));
+            gauges();
+            GAUGES.with_borrow(|x| assert_eq!(x[80], 0.));
             melody(0, 27., false, false);
             assert!(!approach(0.) && !travel(26., 0.018, 0.08));
             for _ in 0..192 {
@@ -1464,9 +1500,15 @@ mod tests {
             let baseline = std::array::from_fn::<_, 8, _>(|i| record::channel(i).unwrap());
             assert!(baseline[0].iter().any(|v| v.abs() > 1e-6));
             let posture = record::posture();
+            gauges();
+            let snapshot = GAUGES.with_borrow(|x| *x);
             saved.restore();
             for k in 0..128 {
                 let (pair, forces) = record::frame().unwrap();
+                if k == 127 {
+                    assert_eq!(snapshot[..80], pair[1].meters());
+                    assert_eq!(snapshot[80], f32::from(record::states(&pair[1].contact)));
+                }
                 for s in pair {
                     assert!((s.contact[0].length_fraction - (-27_f64 / 12.).exp2()).abs() < 1e-4);
                     assert_eq!(record::states(&s.contact) >> 4, 0);

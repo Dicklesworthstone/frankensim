@@ -1,4 +1,4 @@
-//! Native, continuous acquisition on the worklet's thread-local engine.
+//! Continuous acquisition on the worklet's thread-local engine.
 //! One call is one 48 kHz frame. Never sleeps, rewinds or flushes during
 //! silence. The caller owns the frame budget and polls between frames.
 //! The band, arm, contacts and eight support channels step exactly as in
@@ -84,6 +84,31 @@ pub struct Sample {
 }
 
 impl Sample {
+    /// Four 16-value contact rows followed by eight support forces and
+    /// eight collocated velocities. Shared by live and continuous hosts.
+    #[must_use]
+    pub fn meters(&self) -> [f32; 80] {
+        let mut result = [0.; 80];
+        for (row, c) in result.chunks_exact_mut(16).zip(self.contact) {
+            let values = [
+                c.load_n,
+                c.traction_n,
+                c.slip_m_s,
+                c.finger_n,
+                c.velocity_m_s,
+                [c.rise_k, c.length_fraction],
+                [c.station_m, c.draw_m_s],
+                [c.draw_m, c.pressure_n],
+            ];
+            for (y, &x) in row.iter_mut().zip(values.as_flattened()) {
+                *y = x as f32;
+            }
+        }
+        result[64..72].copy_from_slice(&self.force_n.map(|x| x as f32));
+        result[72..].copy_from_slice(&self.velocity_m_s.map(|x| x as f32));
+        result
+    }
+
     /// Simultaneous powers in W. First the eight signed powers into the
     /// mount, then four tangential draw powers, four sliding losses and
     /// four passing-pad powers. The last group uses the mean velocity
@@ -124,6 +149,30 @@ fn g1_opposed_belt_pads_heat_even_at_zero_net_pull() {
     assert_eq!(s.power(), expected);
 }
 
+pub(super) fn read(v: &super::LiveControl) -> Sample {
+    let mut sample = Sample {
+        force_n: v.filter[(v.system.step - 1) & 15],
+        velocity_m_s: v.velocity,
+        ..Sample::default()
+    };
+    for (slot, s) in sample.contact.iter_mut().zip(&v.system.strings) {
+        *slot = Contact {
+            load_n: s.loads,
+            traction_n: s.shear,
+            slip_m_s: s.slip,
+            rise_k: s.rise(),
+            finger_n: s.outside,
+            velocity_m_s: s.moving(),
+            length_fraction: s.ratio,
+            station_m: s.contact,
+            draw_m_s: s.speed,
+            draw_m: s.position,
+            pressure_n: s.pressure,
+        };
+    }
+    sample
+}
+
 /// Returns the two steps and the same band-limited port forces (N)
 /// presented to the live receiver. Reinitialize after a failed solve.
 pub fn frame() -> Result<([Sample; 2], [f32; 8]), Invalid> {
@@ -138,22 +187,8 @@ pub fn frame() -> Result<([Sample; 2], [f32; 8]), Invalid> {
             if !v.sample() {
                 return Err(Invalid::Singular);
             }
-            sample.force_n = v.filter[(v.system.step - 1) & 15];
-            sample.velocity_m_s = v.velocity;
-            for (slot, s) in sample.contact.iter_mut().zip(&mut v.system.strings) {
-                *slot = Contact {
-                    load_n: s.loads,
-                    traction_n: s.shear,
-                    slip_m_s: s.slip,
-                    rise_k: s.rise(),
-                    finger_n: s.outside,
-                    velocity_m_s: s.moving(),
-                    length_fraction: s.ratio,
-                    station_m: s.contact,
-                    draw_m_s: s.speed,
-                    draw_m: s.position,
-                    pressure_n: s.pressure,
-                };
+            *sample = read(v);
+            for s in &mut v.system.strings {
                 s.reactions = [0.; 2];
             }
         }

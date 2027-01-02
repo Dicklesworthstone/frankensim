@@ -460,6 +460,12 @@ and support probes and returns the same eight filtered forces as an
 active frame of the live host. The continuous host keeps integrating
 in silence, including before the first stop and across long rests.
 Only the interactive host sleeps and resets at its release horizon.
+It can call `pre_roll()` while asleep to step an unloaded lead-in for
+up to that same horizon. The optional live `gauges()` reports the
+last mechanical step of an active block. First come the 80 f32s
+written by `record::Sample::meters` in the continuous host, then one
+exact f32 integer containing the 16 contact-state bits. All are zero
+before stepping and at sleep. The older segment means are unchanged.
 Use one host per thread. A checkpoint owns all moving state including
 flight lines and filter memory. It shares the read-only material law.
 Restoring replaces the thread's engine, leaving old observations in

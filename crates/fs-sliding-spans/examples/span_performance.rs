@@ -3,7 +3,7 @@
 //! Input times are absolute integer 48 kHz frames. Binary outputs are LE.
 //! Each forces row is 8 f32s at 48 kHz. Edges are one u16 at 96 kHz.
 //! Posture at 200 Hz is 48+84+24 f32s. Meters at 1 kHz and optional
-//! 96 kHz details are 80 f32s in the order given by `probes` below.
+//! 96 kHz details are 80 f32s in the order given by `record::Sample::meters`.
 //! Work is 20 f32 means of signed instantaneous W per complete millisecond.
 #![forbid(unsafe_code)]
 #[cfg(not(target_arch = "wasm32"))]
@@ -28,22 +28,7 @@ fn floats(file: &mut Output, values: &[f32]) -> Result<()> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn probes(file: &mut Output, s: &record::Sample) -> Result<()> {
-    for c in &s.contact {
-        for row in [
-            c.load_n,
-            c.traction_n,
-            c.slip_m_s,
-            c.finger_n,
-            c.velocity_m_s,
-            [c.rise_k, c.length_fraction],
-            [c.station_m, c.draw_m_s],
-            [c.draw_m, c.pressure_n],
-        ] {
-            floats(file, &row.map(|x| x as f32))?;
-        }
-    }
-    floats(file, &s.force_n.map(|x| x as f32))?;
-    floats(file, &s.velocity_m_s.map(|x| x as f32))
+    floats(file, &s.meters())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
