@@ -250,7 +250,7 @@ export async function stage(canvas:HTMLCanvasElement,still:HTMLCanvasElement,sta
     e.preventDefault();magnify(exp(-e.deltaY*(e.ctrlKey?.01:.0012)));
   },{passive:false});
   // Reached with the Tab key, the picture takes the arrows. After a click on it they still step through the piece.
-  canvas.addEventListener("blur",()=>{byPointer=false;});
+  canvas.addEventListener("blur",()=>{if(document.activeElement!==canvas)byPointer=false;});
   canvas.addEventListener("keydown",e=>{
     if(byPointer||e.ctrlKey||e.altKey||e.metaKey)return;
     const x=Number(e.key==="ArrowRight")-Number(e.key==="ArrowLeft"),y=Number(e.key==="ArrowUp")-Number(e.key==="ArrowDown");
