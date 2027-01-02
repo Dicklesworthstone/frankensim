@@ -1,0 +1,186 @@
+# Mercutio on a curved B♭ soprano
+
+[Open the studio](https://frankensim.org/saxophone/)
+
+Listen to the first six strokes. The player holds a little air behind
+the tongue. On release the reed moves, but the note is over almost as
+soon as the oscillation begins. Jump ahead to **The long line** for
+the other extreme. After the climb, listen for the change of colour
+between two high Bs on the same fingering.
+
+## The solo
+
+Sergei Prokofiev, *Romeo and Juliet*, Op. 64, No. 15a. The reference
+was the [Andreas Mader arrangement for saxophone and piano](https://www.youtube.com/watch?v=c52Uii1Ne8o)
+on *Walking the Dog*. This is a transcription by ear of the saxophone
+in the supplied recording. All the audio here is a new calculation.
+We keep the spaces where the piano answers. The studio clock starts
+5.040 s into the track, a fraction of a second before the first entry.
+The last second lets the room die away.
+
+Mader's [programme for the suite](https://www.andreas-mader.net/_files/ugd/118eb2_c90ca1ed1e514ae7a7a91c58dc035f08.pdf)
+specifies soprano. The curved shape is our own design. Neither an
+identification of his particular horn nor measurements of his gestures
+are available. The 140 entries in `saxophone-mercutio.tsv` give start
+and release in milliseconds on the recording clock, concert MIDI note,
+stroke, starting and finishing effort and a figure letter. Listen to
+the solo and look at groups of harmonics together to separate the two
+instruments. A single pitch tracker often follows the piano, misses a
+short stroke or jumps to a harmonic. The voice assignment and durations
+in the overlapping passages are readings subject to that uncertainty.
+
+| Figure | Listen for | Try this |
+|---|---|---|
+| A | Two groups of dry strokes | Inspect an attack and step the reed forward |
+| B–F | Two climbs, with different turns at the top | Watch the thumb hand the lift from one vent to the other |
+| G–I | High calls, a fast leap, then the dry strokes again | Compare normal and sealed vents |
+| J | A long arch, then two separate high Bs | Look at the pressure and the distance from reed to facing |
+| K–L | Two answers and a wide slur | Compare the keys and the back of the room |
+| M | A descent through the big pads to the bottom of the horn | Frame the bell and watch the lower cups |
+| N–O | Light repeated notes and a final climb | Follow the articulation in the time trace |
+
+The note label is what the player reads, expressed at concert pitch
+and a tone higher for the player of a B♭ instrument. The little notes
+over the front-row waveform are the score. Spectrum measures the
+stereo take at the selected seat. A difference is particularly easy to
+hear with **Vents shut**.
+
+## From breath to sound
+
+1. The player requests a pressure, resting aperture, lower-lip support,
+   tract posture, tongue effort and combination of keys every 2 ms.
+   The entries in `STOPS` in `tools/saxophone.py` are rehearsal choices
+   based on whether the column speaks and stays in register. An effort
+   number is a relative instruction to the player. It has no direct
+   conversion to a sound level. The hand leads a slur, spring returns
+   take time and the lip starts to move before a difficult leap.
+2. The shared respiratory model uses the two lung volumes, recoil,
+   glottal flow, yielding tract and jaw. It starts with a full breath.
+   The two bite loads on the touch card use group averages from
+   Clemente et al. The upper incisor bears on the mouthpiece, the
+   lower lip on the loaded mode of the blade. The tongue can seal the
+   aperture. In **Reed**, contact with the facing and contact with the
+   tongue are separate loads. Below zero travel the facing is compressed.
+   The drawing enlarges the opening so that the movement is visible.
+3. The air pressure acts on the reed. The single vibrating mode changes
+   the slit area, the flow of the separating jet and the volume swept by
+   the blade. The pressure returning from the bore acts back on that
+   same mode. Rest gap, effective area, participating mass, damping,
+   impact, tip skew and lip support are estimates on the description
+   card. The blade loaded by tissue has a nominal frequency of 1,950 Hz.
+   The changing pitch of the instrument comes from this interaction with
+   the air column. No desired frequency reaches the solver.
+4. The acoustic path is 714.45 mm long, including a 44 mm chamber of
+   2.25 cm³. A piecewise conical line of 304 cells advances six times per
+   48 kHz output frame. Along it are 24 finite branches, a rolled bell,
+   viscothermal losses and a radial wall response. The wave travels
+   along arc length. Exterior sound starts at the actual curved outlet
+   positions. This approximation misses bend scattering, transverse
+   modes and the full elastic modes of the metalwork.
+5. Six main finger contacts, two low-key contacts and the thumb have
+   separate tendon and spring dynamics. The thumb's stroke splits
+   between the neck and body vents as the left G key moves. A common
+   bar stops when the first linked lever reaches it. Remaining palm
+   and side keys use the pressure solver's finite pad travel. Hinge
+   compliance and incidental clatter are omitted. Guards, engraving
+   and pearl inlays are visual details.
+6. Twenty-four port flows, the bell and intake excite a one-way room
+   calculation. Each source has separate direct and reflected paths to
+   each ear, up to seven reflections. The room is an authored salon
+   8.6 × 12.7 × 5.7 m with a calculated Eyring time of 0.83 s. The
+   receiver pair is 17 cm apart. The dry front row retains only direct
+   paths. Stereo FLAC stores pressure at **5 Pa full scale** for all
+   materials and seats. There is no added recording, sample library,
+   equaliser, compressor or per-take loudness match.
+
+## Two experiments
+
+**14K gold** changes the sheet and moving key stock and replaces the
+cane with a hypothetical hollow blade. A solid leaf of the same gauge
+would have very different stiffness. Here the outside gauge is 60% of
+the cane gauge, with 2% of the width in longitudinal webs. If the
+outer and inner gauges in units of the original are H and h, the
+bending inertia ratio is H³ − 0.98 h³. Set that to the ratio of the wet
+cane and alloy moduli. Mass instead follows H − 0.98 h. The projected
+difference in inertia and loss acts on the loaded reed. The denser
+action gets a 4 ms earlier start. The room, seats, scale and score
+stay fixed. This is an acoustic thought experiment. A practical method
+of manufacturing and playing such a blade has yet to be established.
+
+**Vents shut** holds both small octave openings at zero with the
+ordinary breath, body and reed. Several high notes can start in a
+different register. The figure names still tell you where you are in
+the written line.
+
+## What the views measure
+
+The 3D model and room use the same curved centreline, bore stations and
+outlet card. The tube has a separate inside surface with openings under
+the chimneys. Cup angles follow the calculated open fractions. The
+player controls the articulation even if the selected view is far from
+the keys.
+
+The mechanism overview is sampled every 8 ms. Bore shows instantaneous
+signed pressure at 77 sections on those frames. Do not infer pitch or
+wave speed from apparent motion between these snapshots. Inspecting a
+reed attack loads individual audio-rate samples. **Air** is a direct,
+free-field view of the retarded source sum on the instrument's middle
+plane, from outlet flows at 16 kHz. It leaves out reflections and the
+local three-dimensional jet. **Spectrum** works on the audio at the
+chosen seat. At 1/25 and 1/400 speed the sound pauses. The step arrows
+move by one 48 kHz frame.
+
+## Evidence and limits
+
+[Design dimensions, measurements and impedance comparison](https://github.com/Dicklesworthstone/frankensim/blob/main/data/instruments/geometry/saxophone-soprano-curved-v1/README.md)
+include the measured straight soprano of Chen et al. and the McGill WIAT
+layout used for the starting dimensions. The six passive peaks check
+the length, compliance and lower resonances. They cannot establish
+playing intonation or perceptual equivalence. Other tests in
+`crates/fs-wind-live` check the work done on the reed, decay after a
+pulse, vent travel, changes of stock, unforced sound and deterministic
+replay. Listening comparisons use the supplied recording, including
+the first and last gestures and the intervals between phrases.
+
+This first reading has a brighter edge on upper attacks and less
+variation in the sustained phrase than the recorded soloist. The
+recording's piano, hall, microphone placement and mastering inevitably
+affect the comparison.
+
+## Reproducing the recital
+
+Run from the top level of FrankenSim with its pinned siblings and
+the instrument lab's build tools. Use an empty output location. The
+standalone Rust examples calculate the performance and the room. The
+Python tools describe the player and package the fields for the web.
+NumPy and the FLAC encoder are needed for export only.
+
+```sh
+set -eu
+out="$PWD/recital-output"
+app="$PWD/apps/instrument-lab"
+export CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+export CARGO_TARGET_DIR="$out/target"
+(cd crates/fs-wind-live && timeout 600 cargo build --locked --features fine-grid --example valve_performance --example valve_room)
+bin="$CARGO_TARGET_DIR/debug/examples"
+for k in brass gold shut
+do
+  case "$k" in
+    brass) set -- ;;
+    gold) set -- --gold ;;
+    shut) set -- --no-vents ;;
+  esac
+  timeout 480 python3 "$app/tools/saxophone.py" "$bin/valve_performance" "$out/$k" "$@"
+  for seat in front keys bell house direct
+  do
+    timeout 90 "$bin/valve_room" salon "$seat" "$out/$k/flux.f32" "$out/$k/salon-$seat.f32"
+  done
+done
+timeout 240 python3 "$app/tools/saxophone-pack.py" "$out/packed" "$out/brass" "$out/gold" "$out/shut"
+timeout 180 node "$app/tools/saxophone-build.mjs" "$out/site/saxophone" "$out/packed"
+```
+
+The packer checks the drive against the score and rejects overloads.
+The builder checks the files against the manifests. Only the three
+rendered takes, their probes and the studio's own resources go to the
+saxophone route.

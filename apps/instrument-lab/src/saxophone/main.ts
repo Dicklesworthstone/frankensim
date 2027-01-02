@@ -1,0 +1,240 @@
+import "./studio.css";
+import {icon} from "./icons";
+import {timelineKeys} from "../handling";
+import {stage,type Frame} from "./stage";
+import {playhead,duration,SR,samples,at,page,read,versions,type Take,type Kind,type Seat,type Page} from "./take";
+import {fields,type View} from "./views";
+import {digits,ports,score,noteAt,nameOf,clamp,lastBefore} from "./card";
+import {context,heading,ribbon,signals,time} from "./charts";
+
+const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
+const button=(id:string)=>$<HTMLButtonElement>(id);
+const canvas=(id:string)=>$<HTMLCanvasElement>(id);
+function write(el:HTMLElement,value:string){if(el.textContent!==value)el.textContent=value;}
+function show(e:unknown){console.warn(e);message=e instanceof Error?e.message:"Unable to load the take";wake();}
+let raf=0,lastTick=-1,lastRibbon=-1,dirty=true,selected=-1,pristine=true;
+let rate=1,clock=0,last=0,slow=false,loop=0,message="",view:View="portrait";
+let field:ReturnType<typeof fields>|undefined;
+let model:ReturnType<typeof stage>|undefined;
+let kind:Kind="brass",seat:Seat="front";
+let previous:Take|undefined;
+const row=new Float32Array(330);
+const seek=$<HTMLInputElement>("seek"),lens=$<HTMLSelectElement>("frame");
+const player=playhead(changed,show);
+function wake(){if(!raf)raf=requestAnimationFrame(tick);}
+function changed(){dirty=true;model?.refresh();wake();}
+function select(){
+  message="";
+  void player.select(kind,seat).then(()=>{
+    if(!player.loading&&player.set){
+      kind=player.set.manifest.kind;seat=player.seat;
+      $<HTMLSelectElement>("seat").value=seat;
+    }
+    changed();
+  });
+}
+function position(){return slow?clock:player.now();}
+function go(t:number){
+  pristine=false;
+  if(slow){clock=clamp(t,0,duration);last=performance.now();}
+  player.seek(t);
+  if(!player.looping)loop=0;
+  changed();
+}
+function stop(){
+  if(slow){slow=false;player.seek(clock);}
+  player.play(false);
+}
+function play(){
+  pristine=false;message="";
+  if(slow||player.wanted)stop();
+  else if(rate<.1){
+    slow=true;clock=player.now()>=duration?0:player.now();last=performance.now();wake();
+  }else player.play(true);
+  changed();
+}
+function speed(next:number){
+  const running=player.wanted||slow;
+  stop();rate=next;player.rate(rate<.1?1:rate);
+  $<HTMLSelectElement>("rate").value=String(rate).replace(/^0\./,".");
+  if(running)play();
+}
+function jump(next:boolean){
+  const t=position();
+  const n=next?score.find(n=>n.start>t+.006):lastBefore(t-.016);
+  go(n?.start??(next?0:score.at(-1)!.start));
+}
+function step(n:number){stop();go(position()+n/SR);}
+function frame(next:Frame){lens.value=next;model?.frame(next);changed();}
+function switchTo(next:View){
+  selected=-1;view=next;
+  const flat=next!=="portrait"&&next!=="bore";
+  $("camera").inert=flat;
+  $("scene").inert=flat;
+  $("renderer").inert=flat;
+  $("renderer").hidden=flat;
+  $("gestureHelp").hidden=flat;
+  for(const b of document.querySelectorAll<HTMLElement>("button[data-view]"))
+    b.setAttribute("aria-pressed",String(b.dataset.view===view));
+  if(view==="portrait"||view==="bore")frame("portrait");
+  changed();
+}
+function inspect(id:number){
+  if(view!=="portrait")switchTo("portrait");
+  selected=selected===id?-1:id;
+  if(selected>=0)frame(id===0||id===3?"neck":id<14?"upper":id<19?"lower":id<22?"bow":"bell");
+  else frame("portrait");
+  changed();
+}
+const pads=[...digits.slice(0,6),0].map(id=>{
+  const b=document.createElement("button");
+  b.title=ports[id]!.label+" · inspect";b.setAttribute("aria-label",b.title);
+  b.onclick=()=>inspect(id);$("keys").appendChild(b);return b;
+});
+const notes=$("phase").querySelector("span")!;
+const playText=$("play").querySelector("span")!,playIcon=$("play").querySelector("i")!;
+const name=$("figure");
+const figure=document.createElement("b"),phrase=document.createElement("span");
+name.append(figure,phrase);
+let tip:Page|undefined,ref="",serial=0;
+const cache=new Map<string,Page>();
+function details(data:Take,t:number){
+  const i=Math.min(duration-1,Math.floor(t)),key=data.manifest.kind+i;
+  if(key===ref)return;
+  ref=key;tip=cache.get(key);
+  const id=++serial;
+  if(tip)return;
+  void page(data.manifest.tip,i).then(p=>{
+    cache.set(key,p);if(cache.size>5)cache.delete(cache.keys().next().value!);
+    if(id===serial){tip=p;changed();}
+  }).catch(e=>{if(id===serial)show(e);});
+}
+
+function display(data:Take,t:number,now:number,running:boolean){
+  details(data,t);
+  at(row,data.overview,t);
+  const sample=clamp(Math.round(t*SR),0,samples-1);
+  if(tip)for(let k=0;k<9;k++)row[318+k]=read(tip,k,sample);
+  const opening=row[321]!;
+  const note=noteAt(t);
+  const [group,title]=heading(note,t);
+  write(figure,group);write(phrase,title);
+  write(notes,pristine?"Opening fingering":note?"Score · concert":"Rest");
+  write($("note"),note?nameOf(note.midi):"—");
+  write($("hz"),note?(440*Math.pow(2,(note.midi-69)/12)).toFixed(1)+" Hz":"Breath");
+  write($("written"),note?"Written "+nameOf(note.midi+2):"Between notes");
+  write($("breath"),(row[320]!*.001).toFixed(2)+" kPa");
+  write($("gap"),!tip?"…":opening>0?(1000*opening).toFixed(3)+" mm":"Closed");
+  for(const [j,b] of pads.entries()){
+    const open=j===6?row[0]!+row[3]!:row[digits[j]!]!;
+    b.style.backgroundColor="rgba(130,222,196,"+clamp(1-open).toFixed(2)+")";
+    b.style.borderColor=open<.5?"#82dec4":"";
+    b.setAttribute("aria-pressed",String(selected===(j===6?0:digits[j])));
+  }
+  if(dirty||now-lastTick>30){
+    signals(canvas("pressure"),canvas("opening"),data,t,tip);
+    lastTick=now;
+  }
+  if(dirty||previous!==data||!running&&lastRibbon!==position()||Math.abs(position()-lastRibbon)>.065){
+    ribbon(canvas("ribbon"),data,position(),player.looping);
+    previous=data;lastRibbon=position();
+  }
+  field?.(view,row,t,data,tip,player.buffer!);
+  if(view==="portrait"||view==="bore")model?.draw(row,opening,data.manifest.kind==="gold",running);
+  const overlay=canvas("overlay");
+  if(selected>=0&&model){
+    const p=ports[selected]!,q=model.project(model.model.touches[selected]!);
+    const {g,w,h}=context(overlay);
+    const left=q.x>w*.53,edge=q.x+(left?-1:1)*Math.min(w*.23,115);
+    const y=clamp(q.y-43,35,h-8);
+    g.strokeStyle="#9ee6d4";g.fillStyle="#a1f5df";g.lineWidth=1.4;
+    g.beginPath();g.arc(q.x,q.y,7,0,2*Math.PI);g.stroke();
+    g.beginPath();g.moveTo(q.x,q.y);g.lineTo(edge,y);g.lineTo(edge+(left?-70:70),y);g.stroke();
+    g.textAlign=left?"right":"left";g.font="600 13px Inter";g.fillText(p.label,edge,y-8);
+    write($("hint"),p.label+" · "+(Math.max(1,p.r/2)*row[selected]!).toFixed(2)+" mm lift");
+  }else if(dirty){
+    if(view==="portrait")context(overlay);
+    write($("hint"),view==="bore"?"Blue marks rarefaction, amber compression.":view==="reed"?"Step one sample with the two arrows beside speed.":"");
+  }
+}
+
+function tick(now:number){
+  raf=0;
+  if(slow){
+    clock+=Math.max(0,now-last)*rate*.001;last=now;
+    const region=player.looping;
+    if(region&&clock>=region[1])clock=region[0]+(clock-region[0])%(region[1]-region[0]);
+    if(clock>=duration){clock=duration;stop();}
+  }
+  const running=slow||player.playing,t=position(),set=player.set;
+  write($("status"),message||(player.loading?(set?"Changing take…":"Preparing the recital…"):
+    rate<.1?"Silent slow motion · "+Math.round(t*SR).toLocaleString()+" samples":""));
+  icon(playIcon,slow||player.wanted?"pause":"play");
+  write(playText,player.wanted||slow?"Pause":rate<.1?"Slow motion":t>=duration?"Replay":t>0?"Resume":"Play recital");
+  write($("time"),time(t));
+  seek.value=String(Math.round(SR*t));$("cursor").style.left=t*100/duration+"%";
+  for(const b of document.querySelectorAll<HTMLElement>("[data-kind]"))
+    b.setAttribute("aria-pressed",String(b.dataset.kind===(set?.manifest.kind??kind)));
+  button("loop").setAttribute("aria-pressed",String(loop!==0));
+  write(button("loop").querySelector("span")!,["Loop","Whole","Figure"][loop]!);
+  if(set)display(set,pristine?.216:t,now,running);
+  else model?.draw(row,.0006,false,false);
+  dirty=false;
+  if(running)wake();
+}
+button("play").onclick=play;
+for(const b of document.querySelectorAll<HTMLButtonElement>("[data-view]"))
+  b.onclick=()=>switchTo(b.dataset.view as View);
+$("modes").hidden=!versions.wasm;
+button("restart").onclick=()=>go(0);
+button("prev").onclick=()=>jump(false);button("next").onclick=()=>jump(true);
+button("step").onclick=()=>step(1);button("stepback").onclick=()=>step(-1);
+button("loop").onclick=()=>{
+  if(slow)player.seek(clock);
+  loop=(loop+1)%3;player.loop((["off","all","figure"] as const)[loop]!);
+  if(slow)clock=player.now();
+  button("loop").title=["Repeat everything","Repeat this figure","Turn looping off"][loop]!;
+};
+$("rate").onchange=e=>speed(+((e.target as HTMLSelectElement).value));
+$("seat").onchange=e=>{seat=(e.target as HTMLSelectElement).value as Seat;select();};
+for(const b of document.querySelectorAll<HTMLButtonElement>("[data-kind]")){
+  b.onclick=()=>{kind=b.dataset.kind as Kind;select();};
+}
+lens.onchange=()=>{selected=-1;frame(lens.value as Frame);};
+button("home").onclick=()=>{selected=-1;frame("portrait");};
+button("plus").onclick=()=>model?.move(1.26,0,0);
+button("minus").onclick=()=>model?.move(1/1.26,0,0);
+button("inspect").onclick=()=>{
+  stop();
+  if(!tip)ref="";
+  const n=score.find(n=>n.start>position()+.001)??score[0]!;
+  const sample=player.set?.manifest.lay.find(i=>i>=SR*n.start&&i<SR*n.end);
+  go((sample??SR*n.start)/SR);
+  switchTo("reed");speed(.0025);
+};
+timelineKeys(seek,SR,play);
+seek.oninput=()=>go(seek.valueAsNumber/SR);
+seek.onpointermove=e=>{
+  const rect=seek.getBoundingClientRect(),x=clamp(e.clientX-rect.x,0,rect.width);
+  const t=x*duration/rect.width,n=noteAt(t),h=$("hover");
+  h.hidden=false;write(h,time(t)+(n?" · "+nameOf(n.midi):""));h.style.left=clamp(x,52,rect.width-52)+"px";
+};
+seek.onpointerleave=()=>{$("hover").hidden=true;};
+button("about").onclick=button("method").onclick=()=>$<HTMLDialogElement>("details").showModal();
+button("screen").hidden=!document.fullscreenEnabled;
+button("screen").onclick=()=>void (document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()).catch(show);
+document.addEventListener("keydown",e=>{
+  if(e.ctrlKey||e.metaKey||e.altKey||e.defaultPrevented||$<HTMLDialogElement>("details").open)return;
+  if(e.target instanceof HTMLElement&&e.target.closest("input,select,button,a"))return;
+  if(e.key===" "){e.preventDefault();if(!e.repeat)play();}
+  else if(e.key==="ArrowRight"||e.key==="ArrowLeft"){e.preventDefault();jump(e.key==="ArrowRight");}
+});
+window.addEventListener("resize",changed);
+void document.fonts.ready.then(changed);
+select();
+try{
+  model=stage(canvas("scene"),$("renderer"),wake,inspect);
+  field=fields(model,canvas("overlay"),changed,show);
+}
+catch(e){console.warn(e);write($("renderer"),"3D unavailable · pressure traces only");}
+changed();

@@ -1,0 +1,161 @@
+# S. Prokofiev · Romeo and Juliet, Op. 64, No. 15a · Mercutio
+# Andreas Mader arrangement after Lidia Baich and Matthias Fletzberger.
+# Solo part by ear from the supplied Walking the Dog track, c52Uii1Ne8o.
+# The clock includes the piano introduction. Times and gestures are readings,
+# not measured finger movements. Concert MIDI, written a tone higher on B♭.
+# on_ms	off_ms	pitch	touch	effort	end_effort	figure
+# A · two dry answers. A tiny puff follows the tongue in the louder second group.
+5231	5271	72	slap	42	25	A
+5429	5461	68	slap	37	21	A
+5834	5861	72	slap	34	18	A
+6436	6493	72	slap	53	34	A
+6641	6710	68	slap	56	35	A
+7051	7090	72	slap	40	20	A
+# B · two separate E flats, not a tie. A little air between the last steps.
+9451	9529	63	dot	55	54	B
+9631	9697	63	dot	49	47	B
+9834	9940	65	tongue	58	53	B
+10040	10110	67	dot	48	44	B
+10215	10286	68	dot	54	52	B
+10408	10495	70	dot	61	56	B
+10602	10679	72	dot	62	54	B
+10776	10877	75	dot	63	57	B
+# C · the turn is in one breath. A palm-key octave, then a very fast curl.
+10974	11174	87	tongue	75	67	C
+11174	11238	84	slur	66	70	C
+11238	11313	87	slur	72	72	C
+11313	11384	83	slur	72	72	C
+11384	11489	82	slur	75	63	C
+11586	11675	80	dot	70	61	C
+11767	11837	79	dot	69	61	C
+11958	12022	77	dot	63	54	C
+# D · broaden the falling line. Leave space for the low piano notes.
+12148	12312	76	tongue	77	71	D
+12540	12688	72	tongue	78	68	D
+12908	13102	70	tongue	75	69	D
+13306	13496	65	tongue	68	58	D
+13636	13713	65	soft	44	40	D
+13713	13930	64	slur	43	48	D
+13930	14008	67	slur	52	57	D
+14008	14088	64	slur	58	58	D
+# E · start the next ascent earlier against the accompaniment. Wider tongue accents.
+14103	14199	63	tongue	72	63	E
+14321	14397	63	dot	64	59	E
+14502	14631	65	tongue	75	66	E
+14738	14796	67	dot	49	42	E
+14914	14990	68	dot	57	51	E
+15105	15178	70	dot	65	62	E
+15309	15393	72	dot	60	58	E
+15486	15586	75	dot	65	56	E
+# F · this time from below, C to E flat to C.
+15683	15890	84	tongue	69	66	F
+15890	15979	87	slur	67	73	F
+15979	16070	84	slur	73	70	F
+16070	16190	82	slur	71	66	F
+16270	16359	80	dot	68	59	F
+16477	16555	79	dot	65	57	F
+16658	16738	77	dot	61	57	F
+# G · let the piano answer in the gaps. Keep the octave vent open across the drop.
+16858	16948	88	dot	70	59	G
+17250	17349	87	dot	70	63	G
+17639	17737	86	dot	71	62	G
+18043	18248	74	tongue	63	41	G
+18248	18342	76	slur	39	42	G
+18342	18404	74	slur	42	45	G
+18404	18539	73	slur	45	47	G
+18539	18620	76	slur	48	51	G
+18620	18750	73	slur	51	48	G
+18819	19020	72	tongue	68	50	G
+19020	19139	76	slur	45	47	G
+19139	19220	72	slur	51	61	G
+# H · second game of three high notes. Snap down to the first octave.
+19220	19310	83	slur	67	54	H
+19609	19695	82	dot	54	48	H
+19985	20074	81	dot	67	62	H
+20368	20435	68	dot	59	53	H
+20561	20642	76	dot	55	48	H
+20743	20828	67	dot	66	62	H
+20946	21018	77	dot	62	58	H
+21142	21241	66	dot	72	67	H
+21338	21438	78	dot	68	64	H
+# I · return to the dry attack, a minor third higher.
+21800	21858	75	slap	65	31	I
+22007	22048	71	slap	52	25	I
+22380	22445	75	slap	61	35	I
+22963	23020	75	slap	62	32	I
+23192	23232	71	slap	53	28	I
+23582	23644	75	slap	59	31	I
+# J · the long arc. Grow into the D. On the repeated B let the second note float away.
+26434	26834	83	soft	30	69	J
+26834	27249	84	slur	66	79	J
+27249	27927	86	slur	78	48	J
+28075	28412	83	tongue	62	53	J
+28471	29640	83	tongue	72	26	J
+# K · two different decrescendos, the second more widely spaced.
+32447	32673	79	tongue	69	41	K
+32673	32744	76	slur	38	33	K
+32861	32936	74	dot	36	30	K
+33057	33148	72	dot	46	37	K
+33258	33320	71	dot	34	29	K
+33459	33535	67	dot	39	32	K
+34651	34827	79	tongue	74	58	K
+35033	35151	76	tongue	62	48	K
+35203	35285	74	dot	53	43	K
+35416	35496	72	dot	45	36	K
+35623	35698	71	dot	37	35	K
+35821	35906	67	dot	40	36	K
+# L · the turn into E flat, two vaulted arches with separated tips.
+36020	36250	68	tongue	69	57	L
+36250	36351	72	slur	56	59	L
+36351	36418	76	slur	61	59	L
+36418	36537	75	slur	62	60	L
+36644	36721	80	dot	55	51	L
+36825	36905	83	dot	59	54	L
+37019	37102	80	dot	61	57	L
+37196	37494	79	tongue	79	62	L
+37599	37712	75	tongue	67	54	L
+37808	37881	80	dot	59	54	L
+37993	38077	83	dot	66	62	L
+38183	38267	80	dot	71	64	L
+38377	38566	79	tongue	80	70	L
+# M · run through the low keys to the bell, then bring the E flat back up.
+38776	38863	63	dot	61	54	M
+38966	39046	67	dot	59	52	M
+39155	39238	63	dot	65	58	M
+39351	39434	65	dot	66	61	M
+39537	39622	63	dot	72	66	M
+39728	39806	61	dot	74	66	M
+39910	40003	60	dot	76	70	M
+40098	40196	58	dot	76	70	M
+40301	40464	56	tongue	76	64	M
+40744	40982	63	tongue	61	48	M
+# N · the five strokes start almost under the breath. The pairs at the front are quick.
+42501	42557	69	soft	32	28	N
+42583	42648	69	dot	30	27	N
+42780	42856	69	dot	35	30	N
+42952	43040	69	dot	40	36	N
+43154	43216	69	dot	28	24	N
+43339	43540	68	tongue	46	46	N
+43540	43621	69	slur	39	34	N
+43741	43822	69	dot	46	43	N
+43938	44022	69	dot	49	47	N
+44135	44373	69	tongue	59	54	N
+44444	44511	68	soft	40	41	N
+44541	44645	68	dot	55	49	N
+44766	44845	69	dot	54	53	N
+44947	45041	69	dot	58	50	N
+45144	45203	69	dot	36	31	N
+# O · two quick doubles, then climb over the piano and cut away with the track.
+45340	45473	75	tongue	70	59	O
+45664	45732	75	dot	68	63	O
+45750	45861	75	tongue	74	68	O
+45935	46028	74	dot	51	47	O
+46129	46222	75	dot	69	62	O
+46351	46434	75	dot	63	58	O
+46538	46688	75	tongue	74	66	O
+46808	46898	75	dot	71	68	O
+46917	47015	77	dot	72	67	O
+47120	47205	78	dot	77	70	O
+47311	47455	78	tongue	78	70	O
+47536	47639	75	dot	67	63	O
+47742	47982	75	tongue	81	65	O

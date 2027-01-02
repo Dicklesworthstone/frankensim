@@ -1,0 +1,148 @@
+import {clamp,score,lastBefore} from "./card";
+export const SR=48000,duration=44,samples=duration*SR;
+export type Kind="brass"|"gold"|"shut";
+export type Seat="front"|"bell"|"keys"|"house"|"direct";
+export const versions=import.meta.env.SAX_TAKES as Record<Kind,string>&{wasm?:string};
+type Format={files:string[];rows:number;step:number;scale:number[]};
+export type Page={data:Int16Array;rows:number;scale:number[];first:number};
+type Manifest={
+  kind:Kind;audio:Record<Seat,string>;peaks:number[];pa:number;
+  overview:Format;tip:Format;air:Format;tongue:number[];lay:number[];
+};
+export type Take={manifest:Manifest;overview:Page};
+const sets=new Map<Kind,Promise<Take>>();
+
+async function check(file:string,name:string){
+  const response=await fetch("./takes/"+file+"."+name);
+  if(!response.ok)throw Error("Could not load the "+name+" recording data");
+  const bytes=await response.arrayBuffer();
+  const sum=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
+  if(Array.from(sum,b=>b.toString(16).padStart(2,"0")).join("")!==file)
+    throw Error("The performance changed while loading. Reload the studio.");
+  return bytes;
+}
+export async function page(f:Format,i:number){
+  const bytes=await check(f.files[i]!,"gzbin");
+  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const data=new Int16Array(await new Response(stream).arrayBuffer());
+  if(data.length!==f.rows*f.scale.length)throw Error("Incomplete physical probe data");
+  return {data,scale:f.scale,first:i*f.step,rows:f.rows};
+}
+
+export function take(kind:Kind){
+  if(!sets.has(kind)){
+    const loading=check(versions[kind],"json").then(async bytes=>{
+      const manifest=JSON.parse(new TextDecoder().decode(bytes)) as Manifest;
+      if(manifest.kind!==kind)throw Error("Wrong physical model");
+      return {manifest,overview:await page(manifest.overview,0)};
+    });
+    sets.set(kind,loading);loading.catch(()=>sets.delete(kind));
+  }
+  return sets.get(kind)!;
+}
+
+export const read=(p:Page,k:number,i:number)=>
+  p.data[p.rows*k+clamp(i-p.first,0,p.rows-1)]!*p.scale[k]!;
+
+export function at(out:Float32Array,p:Page,t:number){
+  const x=clamp(t*125,0,p.rows-1),i=Math.floor(x),a=x-i;
+  for(let k=0;k<out.length;k++){
+    const first=read(p,k,i);
+    out[k]=k>=89&&k<318?first:first+a*(read(p,k,i+1)-first);
+  }
+  return out;
+}
+
+export function playhead(changed:()=>void,error:(e:unknown)=>void){
+  let engine:AudioContext|undefined;
+  let source:AudioBufferSourceNode|undefined;
+  let target:AudioBuffer|undefined;
+  const cache=new Map<string,Promise<AudioBuffer>>();
+  let index=0,started=0,speed=1,repeat=false,waiting=false,want=false,serial=0;
+  let selected:Take|undefined,seat:Seat="front";
+  let region:[number,number]=[0,duration];
+  const context=()=>engine??=new AudioContext({sampleRate:SR,latencyHint:"interactive"});
+  function now(){
+    if(!source)return index;
+    const t=index+Math.max(0,engine!.currentTime-started)*speed;
+    if(!repeat||t<region[1])return Math.min(duration,t);
+    return region[0]+(t-region[0])%(region[1]-region[0]);
+  }
+  function stop(){
+    index=now();
+    if(source){source.onended=null;source.stop();source.disconnect();source=undefined;}
+  }
+  function begin(){
+    if(!want||!target)return;
+    stop();
+    if(index>=duration)index=0;
+    if(repeat&&(index<region[0]||index>=region[1]))index=region[0];
+    const c=context();
+    const node=source=c.createBufferSource();
+    node.buffer=target;node.loop=repeat;node.loopStart=region[0];node.loopEnd=region[1];
+    node.playbackRate.value=speed;
+    node.connect(c.destination);
+    started=c.currentTime;
+    node.onended=()=>{
+      if(source!==node)return;
+      node.disconnect();source=undefined;want=false;index=duration;changed();
+    };
+    node.start(started,index);changed();
+  }
+  async function select(kind:Kind,next:Seat){
+    const id=++serial;
+    waiting=true;changed();
+    try{
+      const data=await take(kind);
+      if(serial!==id)return;
+      const sha=data.manifest.audio[next];
+      if(!cache.has(sha)){
+        const c=context();
+        const recording=check(sha,"flac").then(bytes=>c.decodeAudioData(bytes)).then(decoded=>{
+          if(Math.abs(decoded.duration-duration)>1/SR||decoded.numberOfChannels!==2)
+            throw Error("Incomplete stereo recording");
+          return decoded;
+        });
+        cache.set(sha,recording);
+        recording.catch(()=>cache.delete(sha));
+      }
+      const buffer=await cache.get(sha)!;
+      if(id!==serial)return;
+      stop();seat=next;target=buffer;selected=data;
+      waiting=false;
+      for(const key of cache.keys())if(cache.size>4&&key!==sha)cache.delete(key);
+      if(want)begin();
+    }catch(e){if(id===serial){waiting=false;if(!target)want=false;error(e);}}
+    finally{changed();}
+  }
+  function seek(t:number){
+    stop();
+    index=clamp(Math.round(t*SR),0,samples)/SR;
+    if(repeat&&(index<region[0]||index>=region[1]))repeat=false;
+    if(want)begin();changed();
+  }
+  function play(next=!want){
+    want=next;
+    if(want){
+      const c=context();
+      void c.resume().catch(e=>{stop();want=false;error(e);changed();});
+      if(!target&&!waiting)void select("brass","front");
+      begin();
+    }else stop();
+    changed();
+  }
+  function loop(selection:"off"|"all"|"figure"){
+    stop();
+    const g=lastBefore(index)?.group??"A";
+    const passage=score.filter(n=>n.group===g);
+    repeat=selection!=="off";
+    region=selection==="figure"?[Math.max(0,passage[0]!.start-.085),Math.min(duration,passage.at(-1)!.end+.1)]:[0,duration];
+    if(repeat&&(index<region[0]||index>=region[1]))index=region[0];
+    if(want)begin();changed();
+  }
+  return {select,context,now,seek,play,loop,
+    rate(r:number){stop();speed=r;if(want)begin();changed();},
+    get buffer(){return target;},get seat(){return seat;},get set(){return selected;},
+    get wanted(){return want;},get playing(){return !!source;},get loading(){return waiting;},
+    get looping(){return repeat?region:null;}};
+}

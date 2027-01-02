@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#081417">
+  <title>Mercutio · B♭ soprano saxophone — FrankenSim</title>
+  <meta name="description" content="Hear a curved soprano saxophone play Prokofiev’s Mercutio from five listening positions and follow its reed in slow motion.">
+  <link rel="canonical" href="https://frankensim.org/saxophone/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://frankensim.org/saxophone/">
+  <meta property="og:title" content="Mercutio · The soprano saxophone">
+  <meta property="og:description" content="A recital inside an instrument. Trace every note from the tip of the reed through a curved brass bore.">
+  <meta property="og:image" content="https://frankensim.org/saxophone/mercutio.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://frankensim.org/saxophone/mercutio.jpg">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 38 38'%3E%3Crect width='38' height='38' fill='%23071315' rx='9'/%3E%3Cpath d='M4 19h6l4-9 5 19 5-15 3 5h7' fill='none' stroke='%23f0c580' stroke-width='2.7'/%3E%3C/svg%3E">
+</head>
+<body>
+<main>
+  <header>
+    <a id="logo" href="/" aria-label="FrankenSim home">
+      <svg viewBox="0 0 40 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+        <path d="M2 19h5C11 19 11 6 15 6s4 21 8 21 4-13 8-13h7"/>
+        <path opacity=".52" d="M2 14h5c4 0 4 12 8 12s4-21 8-21 4 13 8 13h7"/>
+      </svg>FrankenSim
+    </a>
+    <span id="kicker">Instrument Lab</span>
+    <div id="modes" role="group" aria-label="Performance">
+      <button id="recital" aria-pressed="true"><i data-icon="wave"></i>Recital</button>
+      <button id="live" aria-pressed="false"><i data-icon="piano"></i>Play live</button>
+    </div>
+    <button class="icon" id="about" title="About the simulation" aria-label="About the simulation"><i data-icon="info"></i></button>
+    <button class="icon" id="screen" title="Full screen" aria-label="Full screen"><i data-icon="expand"></i></button>
+  </header>
+  <section id="stage">
+    <div id="viewport">
+      <div id="reticle" aria-hidden="true"><b></b><b></b><b></b><b></b></div>
+      <canvas id="scene" aria-label="Soprano saxophone. Drag to turn, scroll to zoom, shift-drag to pan, tap a key to inspect."></canvas>
+      <canvas id="overlay" aria-hidden="true"></canvas>
+      <div id="views" role="group" aria-label="View">
+        <button data-view="portrait" aria-pressed="true">Instrument</button>
+        <button data-view="reed">Reed</button>
+        <button data-view="bore">Bore</button>
+        <button data-view="air">Air</button>
+        <button data-view="spectrum">Spectrum</button>
+      </div>
+      <div id="camera">
+        <label class="choice"><i data-icon="focus"></i><select id="frame" aria-label="Camera framing">
+          <option value="portrait">Full view</option><option value="head">Mouthpiece</option><option value="neck">Octave vents</option>
+          <option value="upper">Upper keys</option><option value="lower">Lower keys</option>
+          <option value="bell">Bell</option><option value="bow">Bow</option>
+        </select><i data-icon="chevron"></i></label>
+        <button class="icon" id="minus" title="Zoom out" aria-label="Zoom out"><i data-icon="minus"></i></button>
+        <button class="icon" id="plus" title="Zoom in" aria-label="Zoom in"><i data-icon="plus"></i></button>
+        <button class="icon" id="home" title="Reset camera" aria-label="Reset camera"><i data-icon="reset"></i></button>
+      </div>
+      <div id="readout"></div>
+    </div>
+    <section id="piece" aria-label="Performance settings">
+      <div class="cap" id="instrument"><b></b>B♭ soprano saxophone</div>
+      <h1>Mercutio</h1>
+      <h2>Romeo and Juliet, Op. 64 <em>·</em> No. 15a</h2>
+      <div id="credit">Sergei Prokofiev <span>arr. Andreas Mader</span></div>
+      <div id="actions">
+        <button id="play"><i data-icon="play"></i><span>Play recital</span></button>
+        <button id="restart" class="icon" aria-label="Start over" title="Start over"><i data-icon="start"></i></button>
+      </div>
+      <section id="settings">
+        <div class="cap">Instrument</div>
+        <div id="finish" role="group" aria-label="Material and mechanism">
+          <button data-kind="brass" aria-pressed="true"><b></b>Brass</button>
+          <button data-kind="gold" aria-pressed="false"><b></b>14K gold</button>
+          <button data-kind="shut" aria-pressed="false">Vents shut</button>
+        </div>
+        <label class="cap" for="seat">Listening position</label>
+        <label class="choice" id="ear"><i data-icon="mic"></i><select id="seat">
+          <option value="front">Front row</option><option value="keys">Beside the keys</option>
+          <option value="bell">Near the bell</option><option value="house">Back of the room</option>
+          <option value="direct">Front row · dry</option>
+        </select><i data-icon="chevron"></i></label>
+      </section>
+      <div id="status" role="status"></div>
+    </section>
+    <aside id="probes">
+      <div class="cap" id="phase"><b></b><span>Opening fingering</span></div>
+      <div id="current"><strong id="note">C5</strong><div><div id="hz">523 Hz</div><span id="written">Written D5</span></div></div>
+      <div id="keys" role="group" aria-label="Inspect tone holes"></div>
+      <div id="legend"><span><b></b>Open</span><span><b></b>Closed</span></div>
+      <div id="traces">
+        <div><label>Breath pressure</label><output id="breath"></output></div>
+        <canvas id="pressure" aria-label="Player pressure in kilopascals"></canvas>
+        <div><label>Reed opening</label><output id="gap"></output></div>
+        <canvas id="opening" aria-label="Reed opening in millimetres"></canvas>
+      </div>
+      <button id="inspect">Inspect an attack <i data-icon="arrow"></i></button>
+      <div id="hint"></div>
+    </aside>
+  </section>
+  <section id="transport" aria-label="Performance timeline">
+    <div id="bar">
+      <div id="position"><output id="time">0:00.00</output><span>/</span>0:44</div>
+      <button id="prev" class="icon" title="Previous note" aria-label="Previous note"><i data-icon="prev"></i></button>
+      <button id="next" class="icon" title="Next note" aria-label="Next note"><i data-icon="next"></i></button>
+      <div id="figure"></div>
+      <button id="loop" title="Loop the whole piece" aria-pressed="false"><i data-icon="loop"></i><span>Loop</span></button>
+      <label class="choice" id="speed"><select id="rate" aria-label="Speed">
+        <option value="1">1×</option><option value=".75">¾×</option><option value=".5">½×</option>
+        <option value=".25">¼×</option><option value=".04">1/25×</option><option value=".0025">1/400×</option>
+      </select><i data-icon="chevron"></i></label>
+      <button id="stepback" title="One sample back" aria-label="One sample back" class="icon"><i data-icon="left"></i></button>
+      <button id="step" title="One sample forward" aria-label="One sample forward" class="icon"><i data-icon="right"></i></button>
+    </div>
+    <div id="timeline">
+      <canvas id="ribbon"></canvas><div id="cursor"></div><output id="hover" hidden></output>
+      <input id="seek" type="range" aria-label="Seek in Mercutio" min="0" max="2112000" step="1" value="0">
+    </div>
+  </section>
+  <footer><span id="gestureHelp"><i data-icon="rotate"></i> Drag to orbit <em>·</em> Scroll to zoom <em>·</em> Click a key</span>
+    <span id="renderer">Preparing instrument…</span>
+    <button id="method">How it works <i data-icon="arrow"></i></button>
+  </footer>
+</main>
+<dialog id="details">
+  <form method="dialog"><button class="icon" aria-label="Close"><i data-icon="close"></i></button></form>
+  <div class="cap">FrankenSim · Instrument Lab</div>
+  <h2>Inside the soprano</h2>
+  <p>Air from the player bends a single reed against the mouthpiece. The returning pressure wave opens it again. A conical bore, its 24 branches and the moving pads determine which oscillation survives.</p>
+  <p>Turn the instrument, tap a pad or choose <strong>Inspect an attack</strong> to slow a contact down. Try sealing the octave vents on the high notes. The player makes the same gestures in that take.</p>
+  <p><strong>Mercutio</strong> from Sergei Prokofiev’s <i>Romeo and Juliet</i>, Op. 64. A reading of the solo line from Andreas Mader’s arrangement for saxophone and piano. The clock starts just before the first saxophone entry.</p>
+  <p>All five stereo signals come from the simulated outlets. The score shows concert pitches at A440 and the written notes for B♭. The Spectrum view shows what actually sounded.</p>
+  <p>This first recital uses a curved design informed by published measurements. The player’s gestures are estimates. Gold is a physical experiment with a thin hollow reed.</p>
+  <a href="./method.md">Geometry, player and solver notes ↗</a>
+</dialog>
+<script type="module" src="./src/saxophone/main.ts"></script>
+</body>
+</html>
