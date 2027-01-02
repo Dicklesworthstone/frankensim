@@ -38,19 +38,37 @@ json("layout.json", { metal, start, end, rate: RATE, probes: PROBES, body: BODY,
   cells: hi - lo - 1, walls: sim.bands, stride: sim.every, grasp: sim.grasp });
 json("score.json", { notes: score.notes.map(({ phrase, ...n }, i) => ({ ...n, phrase: phrase.key, ...music.chosen[i] })),
   concertA: CONCERT_A, phrases: score.phrases });
-const file = name => openSync(join(directory, name), "wx");
+// One millisecond of probes is scattered over five files. Copy each
+// borrowed WASM view before the next call, then write in runs of up
+// to 1 MiB. The integration and sampling boundaries stay unchanged.
+function file(name) {
+  const fd = openSync(join(directory, name), "wx"), block = new Float32Array(1 << 18);
+  let used = 0;
+  function flush() {
+    const bytes = used * block.BYTES_PER_ELEMENT;
+    let done = 0;
+    while (done < bytes) {
+      const written = writeSync(fd, block, done, bytes - done);
+      if (!written) throw Error("Could not write " + name);
+      done += written;
+    }
+    used = 0;
+  }
+  return {
+    store(data) {
+      if (used + data.length > block.length) flush();
+      block.set(data, used);
+      used += data.length;
+    },
+    close() {
+      try { flush(); } finally { closeSync(fd); }
+    },
+  };
+}
 const raw = file("frames.f32"), body = file("gesture.f32"), seen = study ? null : file("seen.f32");
 const inlet = sim.x.intake ? file("intake.f32") : null;
 const gestures = new Float32Array(BODY + DRIVE + ORDER);
 const grasp = sim.grasp ? file("grasp.f32") : null;
-const store = (fd, data) => {
-  let done = 0;
-  while (done < data.byteLength) {
-    const written = writeSync(fd, data, done, data.byteLength - done);
-    if (!written) throw Error("Could not write a whole row");
-    done += written;
-  }
-};
 const began = performance.now();
 try {
   for (let i = start; i < end; i += ms) {
@@ -58,22 +76,18 @@ try {
     music.write((i + n) / RATE, n, row);
     const frames = sim.run(row);
     if (frames.length !== n * PROBES) throw Error("Missing frames at " + i / RATE);
-    store(raw, frames);
-    if (inlet !== null) store(inlet, sim.intake);
-    if (seen !== null) store(seen, sim.seen);
+    raw.store(frames);
+    inlet?.store(sim.intake);
+    seen?.store(sim.seen);
     const posture = sim.body;
-    if (grasp !== null) store(grasp, posture.subarray(BODY));
+    grasp?.store(posture.subarray(BODY));
     gestures.set(posture.subarray(0, BODY));
     gestures.set(sim.drive, BODY);
     gestures.set(row, BODY + DRIVE);
-    store(body, gestures);
+    body.store(gestures);
     if ((i - start + n) % (20 * RATE) === 0) console.log(metal, (i + n) / RATE, "s");
   }
 } finally {
-  closeSync(raw);
-  if (inlet !== null) closeSync(inlet);
-  if (grasp !== null) closeSync(grasp);
-  closeSync(body);
-  if (seen !== null) closeSync(seen);
+  for (const out of [raw, inlet, grasp, body, seen]) out?.close();
 }
 console.log(metal, (end - start) / RATE, "s in", ((performance.now() - began) / 1000).toFixed(2), "s");
