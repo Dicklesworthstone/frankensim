@@ -100,7 +100,8 @@ impl Player {
                 for j in 0..=76 {
                     row[89 + j] = v.pressure(j * step) as f32;
                     if j < 76 {
-                        row[166 + j] = v.axial_flow(j * step + step / 2) as f32;
+                        let mid = j * step + step / 2;
+                        row[166 + j] = (0.5 * (v.axial_flow(mid - 1) + v.axial_flow(mid))) as f32;
                     }
                 }
                 row[318..327].copy_from_slice(&tip);
@@ -225,6 +226,9 @@ fn spans_and_sensors_do_not_change_the_sound() {
                     let row = &p.packet[BLOCK..EXTRA];
                     assert_eq!(row[321], p.packet[EXTRA + (n - 1) * STRIDE + 3]);
                     assert_eq!(row[85], p.lungs.corner_probes()[1] as f32);
+                    let mid = CELLS / 152;
+                    let q = |i| p.voice.axial_flow(i);
+                    assert_eq!(row[166], ((q(mid - 1) + q(mid)) / 2.) as f32);
                     audio.extend_from_slice(&p.packet[..n]);
                 });
                 left -= n;

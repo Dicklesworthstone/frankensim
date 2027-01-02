@@ -4,7 +4,8 @@
 //! lip support (fraction of the short-clamp excursion). Optional suffixes
 //! in order: voicing, tongue clearance (m), port and fractional lift (24
 //! for none), inspiratory head (Pa) and corner area ratio, nine reach
-//! targets (m) in touch-card order. Stream f32 LE.
+//! targets (m) in touch-card order. Stream f32 LE. Optional --column
+//! writes the 229 duct readings at every 48 kHz output frame.
 use fs_wind_live::{CELLS, SAMPLE_RATE, Voice, profile};
 use std::fs::File;
 use std::io::{self, BufRead, BufWriter, Write};
@@ -20,22 +21,40 @@ fn emit(out: &mut impl Write, vals: impl IntoIterator<Item = f64>) -> io::Result
     Ok(())
 }
 
+// Same cross sections on both meshes. A section centre is a pressure
+// node, half a mesh edge from either of the staggered flow samples.
+fn column(voice: &Voice) -> impl Iterator<Item = f64> + '_ {
+    let step = CELLS / 76;
+    let centres = (0..76).map(move |i| i * step + step / 2);
+    (0..=76)
+        .map(move |i| voice.pressure(i * step))
+        .chain(
+            centres
+                .clone()
+                .map(|i| (voice.axial_flow(i - 1) + voice.axial_flow(i)) * 0.5),
+        )
+        .chain(centres.map(|i| voice.wall_motion(i).unwrap_or_default()[0]))
+}
+
 fn main() -> io::Result<()> {
     let mut gold = false;
     let mut rigid = false;
     let mut fixture = false;
     let mut field = None;
+    let mut detail = None;
     let mut flux = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--field" | "--flux" => {
+            "--field" | "--column" | "--flux" => {
                 let path = args
                     .next()
                     .ok_or_else(|| io::Error::other("missing output file"))?;
                 let writer = Some(BufWriter::new(File::create_new(path)?));
                 if arg == "--field" {
                     field = writer;
+                } else if arg == "--column" {
+                    detail = writer;
                 } else {
                     flux = writer;
                 }
@@ -197,13 +216,10 @@ fn main() -> io::Result<()> {
                         [p.corners()[1], flow.into(), recoil.into(), error.into()],
                     )?;
                 }
-                let step = CELLS / 76;
-                emit(file, (0..=76).map(|i| voice.pressure(i * step)))?;
-                emit(file, (0..76).map(|i| voice.axial_flow(i * step + step / 2)))?;
-                emit(
-                    file,
-                    (0..76).map(|i| voice.wall_motion(i * step + step / 2).unwrap_or_default()[0]),
-                )?;
+                emit(file, column(&voice))?;
+            }
+            if let Some(file) = &mut detail {
+                emit(file, column(&voice))?;
             }
             frame += 1;
         }
@@ -212,6 +228,9 @@ fn main() -> io::Result<()> {
         f.flush()?;
     }
     if let Some(mut f) = flux {
+        f.flush()?;
+    }
+    if let Some(mut f) = detail {
         f.flush()?;
     }
     out.flush()

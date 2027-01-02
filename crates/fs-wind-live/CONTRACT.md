@@ -745,6 +745,16 @@ Subsequent rows without the pair retain the last breathing command.
 In both the keyed field stream and the Wasm player, zero-based column
 85 tracks the height in m of one mouth corner.
 
+The optional `--column FILE` on `valve_performance` writes 229 little-endian
+f32 values after each 48 kHz frame. Pressures (77 Pa values) span the
+line from inlet to bell inclusive. The 76 axial flows (m³/s) and 76
+wall displacements (m) lie halfway between successive pressure stations.
+Rigid segments report zero displacement. Each flow is the mean of the
+two adjacent mesh faces, staggered half an internal step behind pressure.
+At a side branch the two flows need not coincide. Use the same centres
+in the 500 Hz field file and the interactive flow packet. These are
+instantaneous samples. They are not bandlimited for downsampling.
+
 The optional outlet stream in this configuration is 24 chimney
 flows, bell flow and inspiratory flow in m³/s, at 48 kHz. The coarse
 fixture without this feature lacks the respiratory channel and is only
