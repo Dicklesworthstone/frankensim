@@ -8,7 +8,7 @@
   "station_m": 0.102,
   "afterlength_m": 0.177,
   "clearance_slope": 0.0075,
-  "travel": [38, 0.021, 0.085],
+  "travel": [38, 0.014, 0.085],
   "tailpiece": {"length_m": 0.31, "volume_m3": 0.000185, "density_kg_m3": 1210},
   "bow": {
     "mass_kg": 0.134, "balance_m": 0.184, "moment_limit_nm": 1.42,

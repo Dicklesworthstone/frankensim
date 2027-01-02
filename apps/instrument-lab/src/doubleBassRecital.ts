@@ -6,7 +6,7 @@ export type Pass=[onset:number,lane:number,digit:number,gesture:"!"|"*",station:
 export type Note=[start:number, end:number, phrase:number, mark:string, stops:[lane:number, fret:number][]];
 export type Body=Pick<Assembly,"posture"|"nut"|"bridge"|"radii"|"hair"|"spacing"|"slope"|"board"|"hall"|"tuning"> & {
   wires:{length:number;tension:number;density:number;rigidity:number}[];
-  sections:[y:number,width:number,face:number,flat:number][];
+  sections:[y:number,width:number,face:number,flat:number,crown:number[]][];
   after:number; tailpiece:number; heel:number; radius:number; ribbon:number;
   head:XYZ[]; pin:[number,number]; blocks:XYZ[]; corners:[number,number][][];
   cards:{pluck:number;finger:number[];travel:XYZ;effusivity:number;grip:number[]};
@@ -38,7 +38,9 @@ export function timeLabel(sec:number) {
 }
 
 export function pitch(note:number) {
-  return ["C","C♯","D","E♭","E","F","F♯","G","A♭","A","B♭","B"][note%12]!+(Math.floor(note/12)-1);
+  const key=Math.round(note),cents=Math.round((note-key)*100);
+  const name=["C","C♯","D","E♭","E","F","F♯","G","A♭","A","B♭","B"][key%12]!+(Math.floor(key/12)-1);
+  return cents?name+(cents<0?" −":" +")+Math.abs(cents)+"¢":name;
 }
 
 export function findAt<T>(list:T[],time:number,start:(entry:T)=>number) {

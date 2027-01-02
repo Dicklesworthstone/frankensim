@@ -13,9 +13,9 @@ import type { Frame, Take } from "./doubleBassRecital";
 export type Lens="full"|"body"|"scroll"|"fingers"|"frog"|"bridge"|"back"|"cut"|"contact"|"badge"|"above"|"waves"|"table"|"power"|"pluck";
 export const lenses:Record<Lens,[height:number, target:V, direction:V]>={
   full:[2.39,new V(0,-.108,-.07),new V(-.26,.025,1)],
-  body:[1.47,new V(0,-.319,0),new V(-.295,.18,1)],
+  body:[1.47,new V(0,-.319,0),new V(-.282,-.245,1)],
   scroll:[.405,new V(0,.83,-.093),new V(-1,.22,.71)],
-  fingers:[.265,new V(),new V(-.84,.18,1)],
+  fingers:[.251,new V(),new V(-1.05,-.41,1)],
   frog:[.23,new V(),new V(.32,-.51,1)],
   bridge:[.254,new V(0,-.34,.093),new V(0,-1,.24)],
   back:[1.49,new V(0,-.337,-.11),new V(.2,.05,-1)],
@@ -183,7 +183,14 @@ export async function stage(canvas:HTMLCanvasElement,label:HTMLElement,body:Take
       try{renderer=enable?await cinematic():fast!;resize=true;schedule();}
       catch(error){recover(error);}
     });
-    await fast.compileAsync(scene,camera);
+    // Build the persistent skin meshes once, while the shaders are in
+    // flight. The first move into Player can then pose them like any
+    // other frame, even if the piece is already sounding.
+    const compiling=fast.compileAsync(scene,camera);
+    await breath();
+    drawPlayer(pose,"skin",true);
+    drawPlayer(undefined,layer,false);
+    await compiling;
   }
   await draw();
   busy=false;
@@ -206,7 +213,7 @@ export async function stage(canvas:HTMLCanvasElement,label:HTMLElement,body:Take
       body=next;
       strung=joints(next);
       scene.environment=next.gold?polished:studio;
-      model.finish(next,next.gold);
+      model.finish(next);
       schedule();
     },
     move(snapshot:Frame,playing:boolean){

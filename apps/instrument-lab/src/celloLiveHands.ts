@@ -71,7 +71,7 @@ export function liveHands(body:Support){
   const nut=body.nut.map(point), bridge=body.bridge.map(point);
   const wire=(i:number,t:number)=>nut[i]!.clone().lerp(bridge[i]!,t);
   const carry=body.pluck&&plucking(body.pluck);
-  return (p:Float32Array,free?:FreeDigits):Gesture=>{
+  return (p:Float32Array,free?:FreeDigits,palmShift=0):Gesture=>{
     function grip(k:number):Digit {
       return {angles:[p[k]!,p[k+1]!,p[k+2]!],depth:p[k+3]!,force:p[k+4]!,
         pulls:[p[k+5]!,p[k+6]!,p[k+7]!,p[k+8]!],yaw:0,travel:0,mask:0};
@@ -80,7 +80,7 @@ export function liveHands(body:Support){
     // spread and cross strings independently, including a shared stop.
     const station=p[28]!+.0675;
     const {roll,offsets}=stoppingMotion(body.board,p);
-    const side=-(p[84]!+p[85]!+p[86]!+p[87]!)/8;
+    const side=-(p[84]!+p[85]!+p[86]!+p[87]!)/8+palmShift;
     const left=card.knuckles.map(([u,s,h],i):Digit=>{
       const k=36+i*10, x=p[k+1]!, t=(x+(offsets[i]??roll))/body.board;
       const lane=clamp(1.5-p[84+i]!/body.spacing,0,3), j=Math.min(2,Math.floor(lane));

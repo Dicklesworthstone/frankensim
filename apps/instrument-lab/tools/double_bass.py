@@ -12,11 +12,12 @@ import numpy as np
 import cello_shell as shell
 import cello_player as hand
 from cello_prelude import DATA, STEEL, hair_card
+from double_bass_bridge import Fitted, SLOTS, crest
 from elastic_alloy import axial_load, properties, served_twist, shielded_effusivity
 from guitar_hands import anatomy
 
 GEOMETRY = DATA / "instruments/geometry/double-bass-johannsson-shell"
-TABLE = GEOMETRY / "bass-h19-s2d.tsv"
+TABLE = Fitted()
 DESCRIPTION = DATA / "instruments/descriptions/double-bass/recital.json"
 SPEC = json.loads(DESCRIPTION.read_text())
 OPEN = tuple(SPEC["open"])
@@ -32,12 +33,11 @@ BOARD = .95
 
 def contacts():
     """Project the maker's four slots to the actual bridge crest nodes."""
-    crest = np.array([[-42.5, -188.25], [-14.17, -190.75],
-                      [14.17, -190.00], [42.50, -181.00]]) * .001
+    goals = np.column_stack((SLOTS, -crest(SLOTS)))*.001
     nodes = next(n for name, n, _, _ in shell.geometry(TABLE.read_bytes()) if name == "bridge")
-    distance = np.linalg.norm(nodes[None, :, :2]-crest[:, None, :], axis=2)
+    distance = np.linalg.norm(nodes[None, :, :2]-goals[:, None, :], axis=2)
     bridge = nodes[distance.argmin(axis=1), :3]
-    if distance.min(axis=1).max() > .0026:
+    if distance.min(axis=1).max() > 1.e-10:
         raise ValueError("Unresolved bridge crest")
     x = np.linspace(-.0185, .0185, 4)
     y = NUT_Y + RADIUS-np.sqrt(RADIUS**2-x*x)

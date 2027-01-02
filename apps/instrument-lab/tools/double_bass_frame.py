@@ -5,7 +5,9 @@ elastic_attachment. Construction choices are in the recital notes.
 """
 import numpy as np
 
-from double_bass import (NUT, NUT_WIDTH, NUT_Y, BRIDGE, BOARD, RADIUS, SPEC, TIP_WIDTH)
+from double_bass import (NUT, NUT_WIDTH, NUT_Y, BRIDGE, BOARD, RADIUS, SCALE, SPEC, TIP_WIDTH,
+                         instrument)
+from double_bass_bridge import RADIUS as CROWN, crest
 from cello_shell import WOODS
 from elastic_attachment import (Frame, arm, corner_fill, inside, longitudinal_section,
                                 rectangle, solid, wave_supports)
@@ -20,15 +22,42 @@ AXIS /= np.linalg.norm(AXIS)
 END = ZERO + BOARD*AXIS[2]
 PIN = (.096, -.999)
 MECHANISMS = (.034, .079, .124, .169)
+# A single board dressed to the wound set. Retain that cut on the alloy
+# experiment, including the extra clearance of its finer bass wire.
+GAUGE = np.polynomial.Polynomial.fit(NUT[:,0]/NUT[-1,0], instrument()[1], 3)
+
+
+def surface(z, x):
+    """Rule each line of the fingerboard along its own nut-to-crown ray."""
+    t = (z-ZERO)/(BRIDGE[0,2]-ZERO)
+    nut, foot = NUT[-1,0], BRIDGE[-1,0]
+    across = x/((1-t)*nut+t*foot)
+    start = NUT_Y+RADIUS-np.sqrt(RADIUS**2-(across*nut)**2)
+    end = -.001*crest(across*foot*1000)
+    # The input rays are centre lines. Offset by the wire radius normal
+    # to the ruled sheet. A plain vertical offset lets the low winding
+    # cut into the sloping board. Give the nut a little extra relief.
+    left = across*nut**2/np.sqrt(RADIUS**2-(across*nut)**2)
+    right = across*foot**2/np.sqrt((.001*CROWN)**2-(across*foot)**2)+foot*3/85
+    dx = ((1-t)*left+t*right)/((1-t)*nut+t*foot)
+    dz = (end-start-dx*across*(foot-nut))/(BRIDGE[0,2]-ZERO)
+    relief = GAUGE(across)*np.sqrt(1.+dx*dx+dz*dz)+.00030*np.exp(-SCALE*t/.036)
+    return (1-t)*start+t*end+relief+SPEC["clearance_slope"]*SCALE*t/abs(AXIS[2])
 
 
 def board(z):
     """Width, height at the centre of the playing surface, height of the flat."""
     t = (z-ZERO)/(END-ZERO)
     width = NUT_WIDTH + t*(TIP_WIDTH-NUT_WIDTH)
-    crown = RADIUS-np.sqrt(RADIUS**2-(.5*width)**2)
-    face = NUT_Y + (z-ZERO)*AXIS[1]/AXIS[2] + .0006 + SPEC["clearance_slope"]*BOARD*t
-    return width, face, face+.011+crown
+    face = surface(z, 0.)
+    sides = surface(z, np.array([-.5,.5])*width)
+    return width, face, sides.mean()+.011
+
+
+def section(z):
+    width, face, flat = board(z)
+    offsets = surface(z, np.linspace(-width/2,width/2,49))-face
+    return [z,width,face,flat,offsets.round(9).tolist()]
 
 
 def head(z):

@@ -10,7 +10,8 @@ The source for the music is the supplied audio of [Martín’s recital](https://
 The clock in the score starts at the beginning of that file. The page starts
 13 seconds later and ends at 603 seconds, before the applause. The headings
 in the menu are listening landmarks of our own. This is a transcription by
-ear. Voicing in the rapid broken chords and the boundaries of the tremolos
+ear. It has 915 main gestures, 13 extra plucks and 13 extra strikes, some
+with more than one finger. Voicing in the rapid broken chords and the boundaries of the tremolos
 are particularly uncertain. No score edition was used.
 
 Try the very opening. The player starts a low A, then shifts up the adjacent
@@ -26,13 +27,28 @@ often reports an octave or a gap in these parts. Listen to both voices.
 
 The [construction table](../geometry/double-bass-johannsson-shell/README.md)
 maps an outline to [Jóhannsson’s dimensions](https://www.hansjohannsson.com/resources/mesbass.html).
-The 1.13 m body has a 116.0666 litre cavity, 17,777 shell triangles and
-114 ties including the bridge feet, soundpost and bar. Geometry is inferred.
+The 1.13 m body has a 116.0666 litre cavity. With the fitted bridge it has
+17,787 shell triangles and 114 ties including the bridge feet, soundpost
+and bar. Geometry is inferred.
 The top, back and ribs come from that table. The model adds blocks and
 linings, a composite neck and extended board, four winding gears as loads,
 endpin, socket, tailpiece and the four afterlengths. Fittings and the
 overhand bow setup are construction choices. The decorative carving,
 varnish and maker’s plate are visual.
+
+The [bridge template](../../../apps/instrument-lab/tools/double_bass_bridge.py)
+keeps the nine original seating points. The open kidneys and pierced heart
+are an original cut informed by [a Wilfer bass](https://seele.ocnk.net/product/1523)
+and a [Despiau No. 12 blank](https://www.thomann.co.uk/despiau_no.12_bass_bridge_3_4.htm).
+The maple grain runs across the bridge. We chose a 20 mm foot tapering
+to 5 mm at the slots, in the range of [workshop practice](https://www.talkbass.com/threads/whats-the-effect-of-bridge-thickness-to-the-sound-of-the-bass.440059/).
+Each triangle uses the mean of its three thicknesses. The cut weighs
+81 g at the wood card density. Across the 85 mm string spread the crown
+follows a 95 mm arc with a 3 mm fall toward the treble. The board follows
+the taper and cant of the four lines. Its cut allows for each winding’s
+radius and 0.3 mm of relief at the nut. The stopping model uses a linear
+clearance of 7.5 mm per metre of reach. It neglects that small relief
+and the extra clearance of the thinner experimental gold wires.
 
 The [recital card](../descriptions/double-bass/recital.json) names the
 sources and surrogates. The [solo set](https://www.daddario.com/products/kaplan-solo-bass-string-set-34-scale-medium-tension)
@@ -59,6 +75,15 @@ the frog. Separate strokes reserve travel according to their length and
 the available lever arm. The extended board lets the left hand climb as
 far as 38 semitones. The deliberate changes of bow speed, distance from
 the bridge, weight and vibrato within each draw are player choices.
+
+In *Scream*, listen for an abrupt low chord at 398.70 in the recording
+(385.70 on the page). The player catches E and B together, then rolls
+onto the E. The long ascent at 452.20 starts on B♭3 with the hand
+450 mm down the neck. The same fingertip slides up the A string to
+C♯5. The two quick turns immediately after it stay on that string.
+The first stop has to leave that finger room to make the whole shift.
+The last descent settles a quarter of a semitone below F1 by ear.
+The final light stroke reaches 14 mm from the bridge.
 
 A second gesture on a free course is marked `p` for a brush or `s` for
 a descending strike. Compare the short blows at 371.37 and 371.69
@@ -88,8 +113,11 @@ the path of the shoulders around the upper bout, are kinematic.
 3. Structural windows span 15 Hz to 6.6 kHz. Above and below measured wood
    bands the same coefficients are assumed. Joint loss uses the cello study’s
    fitted 19 per second. The exterior uses 613 interior sources. The wooden
-   model keeps 1,270 modes, with strongest opening participation at 65.79 Hz.
-   Small individual eigenpair residuals do not prove the basis complete.
+   model keeps 1,275 modes. The largest opening participation is at
+   66.07 Hz. As a check on the scale, [Brown’s measurements, §6.1.2](https://awbmusic.com/wp-content/uploads/2021/06/2004_Acoustical_Studies_on_the_Flat_backed_and_Round_backed_Double_Bass.pdf#page=88)
+   put the main air resonance near 65 Hz on other basses. That frequency
+   was not a tuning target. The 1,575 dry shell modes have individual
+   relative residuals below 4 × 10⁻⁹. This does not prove the basis complete.
 4. The offline receiver propagates the force history through the vibrating
    surface and openings to six points in the occupied Worcester model.
    The stereo pair spans 42 cm at 2.4 m. Each other seat is one pressure
@@ -130,8 +158,10 @@ The PX0314 card in `data/matdb/seed-v1/gold-14k-px0314` replaces the
 structural material, fittings and tailpiece. The projected mass and stiffness,
 wire section at 97% of the cold-worked proof stress, torsion and shielded
 thermal contact change. The human, bow, air and room keep their properties.
-The gold run uses its own rehearsal, 1,032 mounted modes and a strongest
-opening response at 73.92 Hz. Long decays propagate beyond the finite
+The gold run uses its own rehearsal, 1,035 mounted modes and a strongest
+opening response at 73.92 Hz. At 80 Hz the Frobenius norm of the eight-port
+mobility is 0.000621 m/(N s) on gold and 0.02982 m/(N s) on wood.
+Long decays propagate beyond the finite
 receiver response as free oscillator motion. This is a numerical experiment.
 Strength in service, affordability and the ability to hold the instrument
 are untested.

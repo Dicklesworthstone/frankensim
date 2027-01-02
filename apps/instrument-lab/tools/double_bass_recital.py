@@ -98,7 +98,7 @@ def describe(metal, modes, take=None):
                 ribbon=bow["double_bass_bow_ribbon_width"], after=bass.AFTER,
                 tailpiece=bass.SPEC["tailpiece"]["length_m"],
                 wires=[dict(length=a, tension=t, density=m, rigidity=ei) for a,t,m,ei,*_ in wires],
-                sections=[[z,*frame.board(z)] for z in np.linspace(frame.END, frame.ZERO, 40)],
+                sections=[frame.section(z) for z in np.linspace(frame.END, frame.ZERO, 40)],
                 radius=bass.RADIUS, heel=frame.HEEL, pin=frame.PIN, blocks=frame.BLOCKS,
                 head=[frame.head(frame.ZERO+s).tolist() for s in (0., *frame.MECHANISMS,.193,.233,.276)],
                 corners=[p.tolist() for p in frame.Fittings(bass.MESH, metal).corners],
@@ -170,6 +170,7 @@ def publish(folder, take, body, metal, transfers, seats):
         raise ValueError("The first seat must be the stereo pair")
     # Acoustic and visual probes can finish in either order.
     folder.mkdir(exist_ok=True)
+    pack(folder/"shell.gz", bass.TABLE.read_bytes())
     spec["seats"] = seats
     trace(take, folder)
     for seat in seats:

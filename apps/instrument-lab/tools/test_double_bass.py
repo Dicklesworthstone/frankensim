@@ -10,13 +10,50 @@ import unittest
 import numpy as np
 
 import double_bass as bass
+import double_bass_frame as frame
 import double_bass_player as hand
 import double_bass_recital as recital
 from double_bass_fields import touches
-from elastic_alloy import yellow_gold
+from elastic_alloy import plate_thickness, yellow_gold
+from radiating_surface import geometry
 
 
 class Recital(unittest.TestCase):
+    def test_fitted_footprint_and_clearance_on_every_course(self):
+        original, source = bass.TABLE.source.read_bytes(), bass.TABLE.read_bytes()
+        def seats(src):
+            lines = src.decode().splitlines()
+            p, tri = next((p, t) for name,p,t,_ in geometry(src) if name=="bridge")
+            ids = [int(i) for line,nodes in zip(lines,lines[2:]) if line.startswith("tie")
+                   and line.split()[2]=="bridge" for i in nodes.split()[1:]]
+            a,b,c = p[tri,:3].transpose(1,0,2)
+            area = .5*np.cross(b-a,c-a)
+            self.assertTrue((area[:,2]>0).all())
+            volume = np.linalg.norm(area,axis=1)@plate_thickness(src)("bridge",tri)
+            return p[ids,:3],volume
+        old,v0 = seats(original)
+        new,v = seats(source)
+        self.assertEqual(new.shape,(9,3))
+        np.testing.assert_array_equal(new,old)
+        self.assertLess(v,v0)
+        np.testing.assert_allclose(np.diff(bass.BRIDGE[:,0]), .085/3., atol=1e-11)
+        radii = bass.instrument()[1]
+        for t in np.linspace(0.,.895,15):
+            p = (1-t)*bass.NUT+t*bass.BRIDGE
+            gap = frame.surface(p[:,2],p[:,0])-p[:,1]
+            self.assertTrue((gap>radii).all())
+            # Sample the actual curved surface around a seated string.
+            # The swept disk must stay within 0.1 mm of the ebony.
+            if t>.05:
+                x,z = np.mgrid[-.0016:.00161:.00004, -.0006:.00061:.00004]
+                for (cx,cy,cz),r in zip(p,radii,strict=True):
+                    travel = t*bass.SCALE*bass.SPEC["clearance_slope"]
+                    y = frame.surface(cz+travel*frame.AXIS[1]+z,cx+x)
+                    d = np.sqrt(x*x+z*z+(y-cy+travel*frame.AXIS[2])**2)
+                    self.assertAlmostEqual(d.min(),r,delta=.00010)
+            width = frame.board(p[0,2])[0]
+            self.assertGreater(.5*width-abs(p[:,0]).max(),.003)
+
     def test_score_reaches_the_target_on_each_course(self):
         names, notes, taps = hand.plan()
         self.assertEqual(list(names), list(range(1, 44)))

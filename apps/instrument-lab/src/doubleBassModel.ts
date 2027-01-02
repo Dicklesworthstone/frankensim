@@ -2,8 +2,8 @@ import * as T from "three";
 import { Vector3 as V } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { bowModel, breath, bridgeMap, plate, varnishes } from "./luthier";
-import { fairPlate, meshedPlate } from "./meshedPlate";
-import { catalogue, unpack, type Body, type Frame, type XYZ } from "./doubleBassRecital";
+import { fairPlate, meshedPlate, outlineOf } from "./meshedPlate";
+import { catalogue, unpack, type Body, type Take, type Frame, type XYZ } from "./doubleBassRecital";
 import type { Posture } from "./celloAnatomy";
 import { shift } from "./doubleBassPlayer";
 
@@ -12,7 +12,7 @@ const { lerp, smoothstep }=T.MathUtils;
 const yAxis=new V(0,1,0);
 const at=([x,y,z]:XYZ)=>new V(x,z,-y);
 const samples=<A>(n:number,f:(s:number,i:number)=>A)=>Array.from({length:n+1},(_,i)=>f(i/n,i));
-type Part={name:string; thickness:number; vertices:V[]; normals:V[]; faces:number[]};
+type Part={name:string; thickness:number; gauge?:number[]; vertices:V[]; normals:V[]; faces:number[]};
 
 async function carved(){
   const parts:Part[]=[];
@@ -26,6 +26,12 @@ async function carved(){
       p.normals.push(new V(+d!,+f!,-e!).normalize());
     }
     if(kind==="tri")p.faces.push(+name!,+b!,+c!);
+    if(kind==="meta"&&name==="nodal_thickness_mm_bridge"){
+      const bridge=parts.find(p=>p.name==="bridge")!;
+      bridge.gauge=b!.split(" ").map(x=>+x*.001);
+      if(bridge.gauge.length!==bridge.vertices.length||bridge.gauge.some(x=>!(x>0)))
+        throw Error("Incomplete bridge taper");
+    }
   }
   return parts;
 }
@@ -184,8 +190,8 @@ function boxwood(parent:T.Group,body:Body,wood:T.Material,brass:T.Material,dark:
 function neck(g:T.Group,body:Body,ebony:T.Material,maple:T.Material){
   const {radius}=body;
   const arc=(x:number)=>radius-sqrt(radius**2-x*x);
-  const boards=body.sections.map(([y,w,face,flat])=>[
-    ...samples(48,t=>{const x=w*(t-.5);return new V(x,y,-face-arc(x));}),
+  const boards=body.sections.map(([y,w,face,flat,crown])=>[
+    ...crown.map((h,k)=>new V(w*(k/(crown.length-1)-.5),y,-face-h)),
     new V(w*.495,y,-flat+.0008),new V(w*.48,y,-flat),
     new V(-w*.48,y,-flat),new V(-w*.495,y,-flat+.0008)
   ]);
@@ -207,7 +213,7 @@ function neck(g:T.Group,body:Body,ebony:T.Material,maple:T.Material){
   sweep(g,ebony,samples(14,s=>[
     ...samples(32,t=>{
       const x=.047*(t-.5);
-      return new V(x,nut.y+.012*s,-body.sections.at(-1)![2]-arc(x)-.004*s*s+.0006);
+      return new V(x,nut.y+.012*s,nut.z+arc(nut.x)-arc(x)-.004*s*s-.00031);
     }),
     new V(.023,nut.y+.012*s,-flat-.001),new V(-.023,nut.y+.012*s,-flat-.001)
   ]));
@@ -339,14 +345,37 @@ function tail(parent:T.Group,body:Body,ebony:T.Material,brass:T.Material,steel:T
 }
 
 function ribMesh(p:Part){
-  const g=new T.BufferGeometry().setFromPoints(p.vertices);
-  g.setIndex(p.faces);
-  g.setAttribute("normal",new T.Float32BufferAttribute(p.normals.flatMap(n=>n.toArray()),3));
-  g.setAttribute("uv",new T.Float32BufferAttribute(p.vertices.flatMap(q=>[.6+1.45*q.z,.6+.68*q.y+.18*q.x]),2));
-  return g;
+  // The corner blocks end at the mean wall. Give the ribs their real
+  // thickness on both sides, so the joint stays buried as the wall tapers.
+  const count=p.vertices.length,points:V[]=[],normals:V[]=[];
+  for(const side of [1,-1])p.vertices.forEach((q,i)=>{
+    const n=p.normals[i]!.clone().multiplyScalar(side);
+    points.push(q.clone().addScaledVector(n,p.thickness/2));
+    normals.push(n);
+  });
+  const faces=p.faces.slice();
+  for(const ring of outlineOf(p.faces)){
+    const start=points.length;
+    ring.forEach((v,i)=>{
+      const a=start+2*i,b=start+2*((i+1)%ring.length);
+      const across=points[ring[(i+1)%ring.length]!]!.clone().sub(points[v]!);
+      const n=across.cross(normals[v]!).normalize();
+      points.push(points[v]!,points[count+v]!);
+      normals.push(n,n);
+      faces.push(b,a,a+1,a+1,b+1,b);
+    });
+  }
+  const g=new T.BufferGeometry().setFromPoints(points);
+  g.setIndex(faces);
+  g.setAttribute("normal",new T.Float32BufferAttribute(normals.flatMap(n=>n.toArray()),3));
+  g.setAttribute("uv",new T.Float32BufferAttribute(points.flatMap(q=>[.6+1.45*q.z,.6+.68*q.y+.18*q.x]),2));
+  const lining=new T.BufferGeometry();
+  for(const key of ["position","normal","uv"])lining.setAttribute(key,g.getAttribute(key));
+  lining.setIndex(p.faces.map(i=>count+i).reverse());
+  return {wall:g,lining};
 }
 
-export async function instrument(parent:T.Group,body:Body){
+export async function instrument(parent:T.Group,body:Take){
   const [parts,[spruce,maple]]=await Promise.all([carved(),varnishes()]);
   const light=new T.MeshStandardMaterial({map:bridgeMap(),roughness:.59,side:T.DoubleSide});
   const ebony=new T.MeshPhysicalMaterial({color:0x211916,roughness:.34,clearcoat:.19,clearcoatRoughness:.22});
@@ -375,17 +404,25 @@ export async function instrument(parent:T.Group,body:Body){
   rear.piece.material.side=T.FrontSide;
   const rib=parts.find(p=>p.name==="rib")!;
   maple.side=T.DoubleSide;
-  const sides=place(instrument,ribMesh(rib),maple);
-  inside(instrument,parts,body,light);
+  const sides=group(instrument,"Ribs");
+  const {wall,lining}=ribMesh(rib);
+  place(sides,wall,maple);
+  const unfinished=inner.clone();
+  unfinished.side=T.DoubleSide;
+  place(sides,lining,unfinished);
+  inside(instrument,parts,body,unfinished);
   const bridge=parts.find(p=>p.name==="bridge")!;
   const slots=body.bridge.map(at),nut=body.nut.map(at);
   const fixed=new Set<number>();
   bridge.vertices.forEach((q,i)=>{
-    if(q.z<.038||slots.some(s=>s.distanceToSquared(q)<1e-9))fixed.add(i);
+    if(q.z<.043||slots.some(s=>s.distanceToSquared(q)<1e-9))fixed.add(i);
   });
-  const cut=fairPlate(bridge.vertices,bridge.faces,{within:.00053,spacing:.00096,held:fixed});
-  const carving=place(fittings,meshedPlate(cut.points,cut.faces,()=>bridge.thickness,{
-    round:.00062,texture:(x,depth,z)=>[.5+4*(x+.44*depth),4.7*(z+.4*depth)]
+  const cut=fairPlate(bridge.vertices,bridge.faces,{within:.00019,spacing:.0007,held:fixed});
+  const gauge=bridge.gauge;
+  if(!gauge)throw Error("Missing carved bridge");
+  const width=cut.between.map(([a,b,s])=>lerp(gauge[a]!,gauge[b]!,s));
+  const carving=place(fittings,meshedPlate(cut.points,cut.faces,k=>width[k]!,{
+    round:.00047,texture:(x,depth,z)=>[.5+4*(x+.44*depth),4.7*(z+.4*depth)]
   }),light);
   await breath();
   const support=group(fittings,"Neck and fingerboard");
@@ -411,16 +448,28 @@ export async function instrument(parent:T.Group,body:Body){
   const goldSheet=gold.clone();
   goldSheet.side=T.DoubleSide;
   const highlight=new T.MeshPhysicalMaterial({metalness:.97,color:0xffdd91,roughness:.21});
-  instrument.traverse(o=>{if(o instanceof T.Mesh&&o!==insideBack&&o.material.map?.isCanvasTexture!==true)original.set(o,o.material);});
+  instrument.traverse(o=>{if(o instanceof T.Mesh&&o!==insideBack&&o.material!==unfinished&&o.material.map?.isCanvasTexture!==true)original.set(o,o.material);});
   const bow=group(parent,"French bow"),stick=group(bow,"530 mm ribbon");
   bowModel(stick,body.ribbon,ebony,steel);
   stick.scale.x=-body.hair/.65;
   let state=body;
-  function finish(next:Body,gilded:boolean){
+  let cutAway=false;
+  function cavity(){
+    // Keep the inside in shade through the f-holes. Only light the
+    // exposed linings and blocks when the table and ribs come off.
+    const tint=cutAway?(state.gold?0xffc759:0xf0cf9b):0x110c07;
+    for(const surface of [inner,unfinished]){
+      surface.color.setHex(tint);
+      surface.metalness=state.gold?.96:0;
+      surface.roughness=state.gold&&cutAway?.27:.72;
+    }
+  }
+  function finish(next:Take){
     state=next;
+    cavity();
     for(const [piece,surface] of original){
       const alloy=surface===steel||surface===windings?highlight:surface.side===T.DoubleSide?goldSheet:gold;
-      piece.material=gilded?alloy:surface;
+      piece.material=next.gold?alloy:surface;
     }
     wires.forEach(({top,bottom,sleeve},i)=>{
       const r=state.radii[i]!;
@@ -436,7 +485,11 @@ export async function instrument(parent:T.Group,body:Body){
       const reach=1-frame.meter[h+11]!;
       const radius=state.radii[i]!,width=Math.max(radius,.36*pixel);
       const stopped=p.clone().lerp(q,reach);
-      stopped.addScaledVector(pose.up,-reach*state.board*state.slope);
+      // A resting finger damps the wire before it reaches the board.
+      // The same flexor that deflects it supplies the loaded fraction.
+      let seating=0;
+      for(let j=8;j<48;j+=10)if(frame.pose[j]!&(1<<i))seating=frame.pose[j+5]!;
+      stopped.addScaledVector(pose.up,-reach*state.board*state.slope*seating);
       const bearing=p.clone().lerp(q,1-frame.meter[h+12]!/state.wires[i]!.length);
       // Pluck pose supplies pad travel relative to the unloaded wire.
       const j=132+6*i;
@@ -455,12 +508,14 @@ export async function instrument(parent:T.Group,body:Body){
   function openBody(open:boolean){
     face.visible=fittings.visible=bow.visible=!open;
     sides.visible=!open;
-    inner.color.setHex(open?0xf0cf9b:0x110c07);
+    cutAway=open;
+    cavity();
   }
   function revealBridge(on:boolean){
     tailpiece.visible=!on;
     for(const {bottom,sleeve} of wires)bottom.visible=sleeve.visible=!on;
   }
+  finish(body);
   return {perform,finish,openBody,revealBridge,instrument,face,back,insideBack,sides,table,rear,carving,bridge,cut,parts,slots,nut,strings,bow};
 }
 

@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { build } from "vite";
+import { shareTags } from "../cloudflare/studios.mjs";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const [site,...sources]=process.argv.slice(2);
@@ -21,8 +22,8 @@ function put(name,data){
   return name;
 }
 const named=(stem,ext,data)=>put(stem+"-"+createHash("sha256").update(data).digest("hex").slice(0,20)+"."+ext,data);
-const shell=named("johannsson","pak",gzipSync(readFileSync(resolve(root,
-  "../../data/instruments/geometry/double-bass-johannsson-shell/bass-h19-s2d.tsv"))));
+const geometry=gunzipSync(readFileSync(resolve(sources[0],"shell.gz")));
+const shell=named("johannsson","pak",gzipSync(geometry));
 let common;
 const takes={};
 const input=[resolve(root,"double-bass.html")];
@@ -38,6 +39,7 @@ if(interactive){
 for(const [index,path] of sources.entries()){
   const key=["wood","gold","quiet"][index];
   const read=f=>readFileSync(resolve(path,f));
+  assert(geometry.equals(gunzipSync(read("shell.gz"))),"Different geometry at "+path);
   const t=JSON.parse(read("index.json"));
   assert.equal(t.gold,key==="gold");
   assert.equal(t.rate,48000);
@@ -101,10 +103,21 @@ for(const [index,path] of sources.entries()){
   }
 }
 put("favicon.svg",readFileSync(resolve(root,"public/favicon.svg")));
+const cover=file=>readFileSync(resolve(root,"share/double-bass",file));
+const card={
+  ...JSON.parse(cover("meta.json")),
+  opengraph:named("opengraph-image","png",cover("opengraph-image.png")),
+  twitter:named("twitter-image","png",cover("twitter-image.png"))
+};
 await build({
   root,publicDir:false,configFile:false,base:"./",
-  plugins:interactive?[]:[{name:"recital-only",transformIndexHtml(html){
-    return html.replace('<a class="sibling" href="./play/">Play live ↗</a>',"");
+  plugins:[{name:"double-bass-pages",transformIndexHtml(html,ctx){
+    const play=ctx.filename.endsWith("double-bass-play.html");
+    const raw=interactive?html:html.replace('<a class="sibling" href="./play/">Play live ↗</a>',"");
+    const tags=shareTags("double-bass",play?{...card,...card.live}:card,play?"play/":"");
+    const result=raw.replace(/<meta name="description"[^>]*>\s*<link rel="canonical"[^>]*>/,tags);
+    assert.notEqual(result,raw,"Missing metadata in "+ctx.filename);
+    return result;
   }}],
   define:{__DB_RECITAL__:JSON.stringify({takes,shell}),__DB_LIVE__:JSON.stringify(live)},
   build:{outDir,emptyOutDir:false,target:"es2022",reportCompressedSize:false,

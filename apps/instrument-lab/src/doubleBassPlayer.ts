@@ -35,8 +35,11 @@ function around(wrist:V,side:boolean){
     return {pole,shoulder,fromWrist:true};
   }
   const out=-wrist.x;
-  const dx=MathUtils.clamp(out-Math.max(.35,.242+.43*out),-.24,.24);
-  const dz=Math.min(0,Math.max(.087-wrist.z,-.189,-Math.sqrt(Math.max(0,lower**2-dx**2-.138**2))));
+  const dx=MathUtils.clamp(out-Math.max(.363,.252+.43*out),-.24,.24);
+  // At the frog on the bass string the wrist dips behind the crown.
+  // Bring the elbow forward to keep the whole cuff outside the rib.
+  const room=Math.min(.189,Math.sqrt(Math.max(0,lower**2-dx**2-.138**2)));
+  const dz=MathUtils.clamp(.135-wrist.z,-room,room);
   const dy=Math.sqrt(Math.max(0,lower**2-dx**2-dz**2));
   return {pole:new V(dx,dy,dz),shoulder:new V(-.357,.355,-.122),fromWrist:true};
 }
@@ -52,12 +55,14 @@ function mount(body:Body):Mount {
     thumb(station,side){
       const s=station-.02;
       const u=MathUtils.clamp(s/.95,0,1);
-      const width=MathUtils.lerp(body.sections.at(-1)![1],body.sections[0]![1],u);
-      const edge=body.radius-Math.sqrt(body.radius**2-(width/2)**2);
+      const j=(1-u)*(body.sections.length-1),i=Math.min(body.sections.length-2,Math.floor(j));
+      const a=body.sections[i]!,b=body.sections[i+1]!;
+      const width=MathUtils.lerp(a[1],b[1],j-i);
+      const flat=MathUtils.lerp(a[3],b[3],j-i);
       const high=MathUtils.smoothstep(s,heel-.17,heel-.065);
       const angle=high*Math.PI/2+(1-high)*(.33+.68*MathUtils.smoothstep(side,-.012,.012));
       const pad=start.clone().addScaledVector(along,s);
-      const drop=.0116+edge+body.slope*s;
+      const drop=(pad.z+flat)/out.z;
       pad.x=.5*width*Math.sin(angle);
       pad.addScaledVector(out,-drop-(.04+.01*s/heel)*Math.cos(angle)+.005*high);
       const face=out.clone().multiplyScalar(Math.cos(angle)).add(new V(-Math.sin(angle),0,0));
@@ -135,11 +140,18 @@ export function focusPass(body:Body,f:Frame,rest:V){
 
 export function joints(body:Body){
   const target=mount(body);
-  // The long bow can play up to 135 mm from the bridge. When a high
-  // stop leaves less room, the hand can still release the bow index.
+  // The four tracks widen by 48 mm from nut to bridge. Follow the
+  // finger that reaches farthest across, even under a held chord.
+  const spread=body.nut[0]![0]-body.bridge[0]![0];
+  // An open stroke reaches 102 mm. Fold the index out in the last
+  // 49 mm of the transfer, or earlier on a short stop (see passing).
   const recover=liveHands({...body,pluck:{finger:body.cards.finger,at:body.cards.pluck,from:.135,mount:target}});
   return (f:Frame)=>{
-    const g=recover(f.hand,passing(body,f));
+    const p=f.hand;
+    const far=Math.max(p[84]!,p[85]!,p[86]!,p[87]!);
+    const across=MathUtils.clamp(far/(1.5*body.spacing),0,1);
+    const follow=across*(.5*body.spacing+spread*(p[28]!+.10)/body.board);
+    const g=recover(p,passing(body,f),-follow);
     g.left.slice(0,4).forEach((d,i)=>{
       const j=116+4*i;
       d.pulls=[f.pose[j]!,f.pose[j+1]!,f.pose[j+2]!,f.pose[j+3]!];

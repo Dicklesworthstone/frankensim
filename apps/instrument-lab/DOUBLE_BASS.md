@@ -34,7 +34,10 @@ equal. Z and X shift the keyboard by an octave. The full range is E1 to B5
 at concert pitch. MIDI uses the common input, gestures and held-key map
 in `src/live`. [MIDI controls](../../data/instruments/descriptions/double-bass/midi.tsv)
 are choices for the player. No pedal, pressure or other message controls a
-gain. Escape releases the hands. The instrument continues to ring.
+gain. The Distance slider gives the open-string bow position in millimetres
+from the bridge. On shorter stops the far limit moves toward the bridge
+with the arm's reach and the space available below the finger.
+Escape releases the hands. The instrument continues to ring.
 
 **Let it ring** and **Catch the string** start the same single open E
 from rest. After release, the spare fingers settle on all four strings
@@ -47,8 +50,8 @@ of hand instructions from the opening of the performance.
 
 The moving mechanism, modal bank, contacts and hands run in the browser.
 The only pressure inputs are the front pair's eight unit-force responses
-per ear, computed offline. At 48 kHz the live convolution retains 2.5 s
-on wood and 9.25 s on gold, with less than three parts per million lost
+per ear, computed offline. At 48 kHz the live convolution retains 2.25 s
+on wood and 7.25 s on gold, with less than three parts per million lost
 in squared pulse energy per path including float rounding. This bound
 applies to the impulse itself. A performance need not have that error.
 The worklet keeps the full mechanical solve for twelve seconds after the
@@ -82,18 +85,23 @@ timeout 300 cargo build --manifest-path crates/fs-sliding-spans/Cargo.toml \
 timeout 300 env RUSTFLAGS="-C target-feature=+simd128" cargo build --release \
   --manifest-path crates/fs-sliding-spans/Cargo.toml --locked --lib \
   --target wasm32-unknown-unknown -Zunstable-options --artifact-dir "$WORK/bin"
-timeout 2400 python3 -uB apps/instrument-lab/tools/tied_shell_scipy.py \
-  data/instruments/geometry/double-bass-johannsson-shell/bass-h19-s2d.tsv \
-  "$WORK/basis.bin" "$WORK/dry" \
+python3 -B apps/instrument-lab/tools/double_bass_bridge.py "$WORK/bass.tsv"
+timeout 3000 python3 -uB apps/instrument-lab/tools/tied_shell_scipy.py \
+  "$WORK/bass.tsv" "$WORK/basis.bin" "$WORK/dry" \
   --card spruce=violin-spruce-norway-viala2020-shell \
   --card maple=violin-maple-sycamore-sonderegger2013-shell-laemmlein \
   --gas 1.2041474 343.2045 --edges 15 $(seq 300 300 6600)
 cd apps/instrument-lab/tools
 ```
 
-The basis took about ten minutes on the first build. Mount it twice. Run the
+The table keeps the archived body's surfaces and seams. The bridge and
+the matching board are specific to this setup. The solvers and viewer
+use the same fitted geometry. To change the cut, regenerate the basis,
+attachments, hands, seats and fields together.
+
+Mount the basis twice. Run the
 following once per material, using `set -- wood` and then `set -- gold --gold`.
-Listeners are independent jobs, about five minutes and 5.6 GB apiece.
+Listeners are independent jobs, about five minutes of CPU and 5.6 GB apiece.
 A take is one continuous job, about 20 minutes and 1.6 GB. Keep these outputs
 to examine contact and to change views without replaying the piece.
 
@@ -101,10 +109,10 @@ to examine contact and to change views without replaying the piece.
 set -- wood
 kind=$1
 shift
-timeout 600 python3 -B double_bass_recital.py "$WORK/$kind" "$@" assemble \
+timeout 1200 python3 -B double_bass_recital.py "$WORK/$kind" "$@" assemble \
   "$WORK/basis.bin" "$WORK/bin/beam_elements"
 for seat in left right wing desk ear stalls; do
-  timeout 1200 python3 -B double_bass_recital.py "$WORK/$kind" "$@" listener "$seat" || break
+  timeout 3260 python3 -B double_bass_recital.py "$WORK/$kind" "$@" listener "$seat" || break
 done
 timeout 3400 python3 -B double_bass_recital.py "$WORK/$kind" "$@" play \
   "$WORK/bin/span_performance" "$WORK/$kind-take"
@@ -136,3 +144,9 @@ command ending in `webkit`. Repeat with `tests/double-bass-play.mjs` using
 the same root address. The tests route the audio output through a mute.
 The isolated worker in `cloudflare/double-bass.jsonc` takes the site root as
 `--assets "$WORK/site"`. Only the site root belongs in the upload.
+
+To refresh the two share images, use the same loopback server and run
+`node share/double-bass/render.mjs "$URL" "$WORK/wood-pages" "$WORK/card"`.
+The bow is at 0.92 s. The thirteen traces show the last 306 samples at
+8 kHz of the direct field at 1 m, all at one scale. Review both crops
+before updating the PNGs in `share/double-bass` and building again.
