@@ -271,6 +271,7 @@ pub struct ClosedPort<const N: usize> {
 }
 
 /// Prepared structure connected to N positive characteristic impedances.
+#[derive(Clone)]
 pub struct ModalJunction<const N: usize> {
     modes: Vec<bank::Batch<N>>,
     inverse: [[f64; N]; N],
@@ -523,6 +524,7 @@ mod bank {
         f64x2, f64x2_add as add, f64x2_mul as mul, f64x2_splat as splat, f64x2_sub as sub,
         i64x2_shuffle, v128,
     };
+    #[derive(Clone)]
     pub(super) struct Batch<const N: usize> {
         shape: [v128; N],
         b: v128,

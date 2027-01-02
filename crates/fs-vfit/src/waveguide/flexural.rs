@@ -44,6 +44,7 @@ struct Transit {
 
 /// Storage for one direction and one polarization. Coefficients may move
 /// while their orthogonally normalized history stays in physical time.
+#[derive(Clone)]
 pub struct FlexuralTransit<const N: usize> {
     memory: [f64; N],
     transit: Option<Transit>,

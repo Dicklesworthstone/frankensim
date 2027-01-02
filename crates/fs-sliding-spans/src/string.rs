@@ -24,10 +24,11 @@ impl Tap {
     }
 }
 
-// A low, heavy wire can take more than 1400 ticks to make the round
+// A long, heavy wire can take more than 2300 ticks to make the round
 // trip. Only the return from the movable stop needs that much history.
-pub(super) const HISTORY: usize = 2048;
-const LEG: usize = 128;
+pub(super) const HISTORY: usize = 4096;
+const LEG: usize = 256;
+const TWIST: usize = 1024;
 
 #[derive(Clone)]
 struct Line<const N: usize = 512>([f64; N]);
@@ -57,6 +58,7 @@ impl<const N: usize> Line<N> {
 
 // A point mass transfers momentum between adjacent sections. No target
 // frequency is involved in the scattering or the construction of the load.
+#[derive(Clone)]
 struct Sleeve {
     outward: Line<64>,
     inward: Line<64>,
@@ -95,6 +97,7 @@ impl Sleeve {
 }
 
 // The last leg starts at an optional sleeve or at the bridge notch.
+#[derive(Clone)]
 struct Leg {
     tap: Tap,
     outward: Line<LEG>,
@@ -127,6 +130,7 @@ impl Leg {
 // swings of a rigid bar pivoted at the tailgut. For a uniform bar, the
 // head sees I/L² = m/3 and the axial preload gives stiffness sum(T)/L.
 // The four slots have the same velocity in each plane. No roll or flex.
+#[derive(Clone)]
 pub struct PivotBar {
     axes: [TranslatingMount; 2],
 }
@@ -173,7 +177,7 @@ impl PivotBar {
 // Two axial elements from frog to contact to tip. This is the single
 // interior-node reduction of Strip::predict in tools/bowed_strings.rs.
 // SI values from matdb/seed-v1/bow-hair-horse-pitteroff-woodhouse-acustica1998.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct AxialNode {
     lag: f64,
     rate: f64,
@@ -202,7 +206,7 @@ impl AxialNode {
     }
 }
 
-type Span = ShortSpan<8>;
+type Span = ShortSpan<16>;
 
 // Half-width times the two-point Gauss coordinate gives the offset.
 pub(super) const GAUSS: f64 = 0.5773502691896258;
@@ -210,6 +214,7 @@ pub(super) const GAUSS: f64 = 0.5773502691896258;
 // On a very stiff cable the phase delay in the allpasses alone can
 // exceed the shortest transit. Pick the order once at admission. Both
 // orders match the same cubic phase and keep their state as the pad moves.
+#[derive(Clone)]
 enum Dispersion<const N: usize, const M: usize> {
     Full(Bend<N>),
     Short(Bend<M>),
@@ -260,8 +265,6 @@ impl<const N: usize, const M: usize> Dispersion<N, M> {
 
 type StopPath = Dispersion<24, 12>;
 
-// The nearest stop, as a fraction of the open length.
-const NEAREST: f64 = 0.45;
 // Pairs in the kernel of the material's loss. The wave it returns left
 // that many steps ago, so the way to the stop and back must be longer.
 const PAIRS: usize = 24;
@@ -274,7 +277,7 @@ fn lossy(wire: &Wire) -> bool {
 fn stop_path(wire: &Wire, strip: Strip, support: Supports, bend: Flexure) -> Option<StopPath> {
     let [length, tension, mu, _, _, _, at, ..] = wire.propagation;
     let span = if support.board > 0. {
-        NEAREST * length - support.farthest()
+        support.return_leg(length)
     } else {
         length - at
     };
@@ -294,21 +297,28 @@ pub(super) fn resolved(wire: &Wire, strip: Strip, support: Supports) -> bool {
     };
     let edge = strip.edge();
     // Each crossing must fit in the line after accounting for flexure.
-    let (near, far, shortest, twist_near) = if support.board > 0. {
-        let scale = support.station_scale();
+    let (near, far, returning, twist_near) = if support.board > 0. {
+        let closest = support.near();
+        if support.travel.is_some()
+            && support.shortest() * length < closest + support.return_leg(length)
+        {
+            return false;
+        }
         (
-            0.018 * scale,
+            closest,
             support.farthest(),
-            NEAREST * length,
-            0.020 * scale,
+            support.return_leg(length),
+            support
+                .travel
+                .map_or(0.020 * support.station_scale(), |_| closest),
         )
     } else {
-        (at, at, length, at)
+        (at, at, length - at, at)
     };
     let short = (near - edge) * samples;
     if !samples.is_normal()
-        || !(1. ..9.).contains(&(2. * edge * samples))
-        || shortest <= far + edge
+        || !(1. ..17.).contains(&(2. * edge * samples))
+        || returning <= edge
         || 2. * length * samples >= (HISTORY - 3) as f64
         || (far - edge) * samples >= 510.
     {
@@ -321,10 +331,10 @@ pub(super) fn resolved(wire: &Wire, strip: Strip, support: Supports) -> bool {
         torsion == 0. && q == 0.
     } else {
         let period = RATE / twist;
-        (0. ..9.).contains(&(edge * period / length))
+        (0. ..17.).contains(&(edge * period / length))
             && (twist_near - edge) * period >= length
-            && (shortest - far - edge) * period >= length
-            && period < 510.
+            && (returning - edge) * period >= length
+            && period < (TWIST - 2) as f64
             && (0.5 / torsion).is_normal()
             && (std::f64::consts::PI / q).is_normal()
     };
@@ -359,6 +369,7 @@ impl Wrist {
 }
 
 // The two transverse polarizations share the geometry and material.
+#[derive(Clone)]
 struct Plane {
     spreading: f64,
     material: Option<Box<Material>>,
@@ -368,7 +379,7 @@ struct Plane {
     leg: Leg,
     sleeve: Option<Sleeve>,
     lines: [Line; 2],
-    reflected: Line<HISTORY>,
+    reflected: Box<Line<HISTORY>>,
     span: Span,
     // Mean speed at the two edges of the contact in the last step.
     moving: f64,
@@ -393,7 +404,7 @@ impl Plane {
                     tension_loss: row[4],
                     bending_loss: row[5],
                 };
-                Material::new(medium, RATE, [NEAREST * period, period])
+                Material::new(medium, RATE, [support.shortest() * period, period])
                     .map(Box::new)
                     .map_err(|_| Invalid::Singular)
             })
@@ -410,7 +421,7 @@ impl Plane {
             leg,
             sleeve,
             lines: std::array::from_fn(|_| Line([0.; 512])),
-            reflected: Line([0.; HISTORY]),
+            reflected: Box::new(Line([0.; HISTORY])),
             span: Span::new(strip.edge() * period / row[0]).map_err(|_| Invalid::Singular)?,
             moving: 0.,
         })
@@ -484,7 +495,7 @@ impl Plane {
 
 // Midpoint contact of the moving hair with the normal string port,
 // following tools/bowed_strings.rs::Follower. A lifted bow cannot pull.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Follower {
     speed: f64,
     gap: f64,
@@ -506,6 +517,7 @@ impl Follower {
 
 // cello_player::string_ends. The portion reaching the next stop crosses
 // the partly seated pad twice. Omit later bounces between the two pads.
+#[derive(Clone)]
 struct Rear {
     time: f64,
     twist: f64,
@@ -523,6 +535,7 @@ fn termination(line: f64, load: f64) -> f64 {
 #[path = "rolling.rs"]
 mod rolling;
 
+#[derive(Clone)]
 struct RollingGuide {
     contact: rolling::RollingContact,
     toward_contact: Line,
@@ -553,6 +566,7 @@ impl RollingGuide {
     }
 }
 
+#[derive(Clone)]
 pub struct StringState {
     wire: Wire,
     strip: Strip,
@@ -582,7 +596,11 @@ pub struct StringState {
     torsion: f64,
     twist_loss: f64,
     rosin: [Rosin; 2],
-    twist: [Line; 2],
+    pub slip: [f64; 2],
+    pub loads: [f64; 2],
+    pub shear: [f64; 2],
+    extended: bool,
+    twist: [Line<TWIST>; 2],
     roll: Option<Box<RollingGuide>>,
     pub(super) cycles: Option<ShaftLoss>,
     pub ratio: f64,
@@ -631,7 +649,7 @@ impl StringState {
         let roll = if let Some(k) = rolling {
             // Two causal one-way trips replace the fixed-end return.
             let near = if support.board > 0. {
-                0.018 * support.station_scale()
+                support.near()
             } else {
                 row[6]
             };
@@ -678,10 +696,14 @@ impl StringState {
             twist_near_tap: Tap::new(beta * twist_period),
             torsion,
             twist_loss,
-            twist: std::array::from_fn(|_| Line([0.; 512])),
+            twist: std::array::from_fn(|_| Line([0.; TWIST])),
             roll,
             cycles: None,
             rosin: [Rosin::new(), Rosin::new()],
+            slip: [0.; 2],
+            loads: [0.; 2],
+            shear: [0.; 2],
+            extended: support.travel.is_some(),
             ratio: 1.,
             destination: 1.,
             pad_open: None,
@@ -715,7 +737,12 @@ impl StringState {
             return Ok(None);
         }
         let shortest = if support.board > 0. {
-            0.45 - support.farthest() / self.length - self.offset
+            support
+                .travel
+                .map_or(0.45 - support.farthest() / self.length, |r| {
+                    r.clearance_m / self.length
+                })
+                - self.offset
         } else {
             1. - self.beta - self.offset
         };
@@ -936,6 +963,14 @@ impl StringState {
             (position, if self.active { self.glide } else { 0.04 })
         };
         self.sweep = (position - self.ratio) * (dt / glide.max(dt)).min(1.) / 8.;
+        // A boundary substitution can cross most of a long span in
+        // one control frame. Never read a short return using the phase
+        // delay of the old, much longer path.
+        if self.extended && self.sweep.abs() > 0.001 {
+            self.ratio += 8. * self.sweep;
+            self.sweep = 0.;
+            self.update_transit()?;
+        }
         self.torsion_loss = (-self.twist_loss * (self.ratio - self.beta - self.offset)).exp();
         if let Some(cycles) = &mut self.cycles {
             cycles.prepare(
@@ -1199,6 +1234,13 @@ impl StringState {
             return false;
         };
         self.traction = force[0] + force[1];
+        self.loads = loads;
+        self.shear = force;
+        // Observe relative velocity after both reciprocal reactions,
+        // including the off-diagonal mobility of the very short span.
+        let direct = mobility + self.torsion + self.axial[0].mobility;
+        let cross = self.twist_span.direct() * self.torsion;
+        self.slip = std::array::from_fn(|i| free[i] - direct * force[i] - cross * force[1 - i]);
         for i in 0..2 {
             self.reactions[i] += loads[i];
             self.axial[i].advance(lag[i], force[i]);
@@ -1272,10 +1314,13 @@ mod tests {
         // Cross a wrap of the global step counter as well as the
         // 512-sample history used by each short leg. The fractional
         // delay of an affine wave has an exact interpolation oracle.
-        for step in 0..3600 {
+        for step in 0..2 * HISTORY {
             let head = step & (HISTORY - 1);
             if step >= 1450 {
                 assert_eq!(line.read(head, 1447.25), step as f64 - 1447.25);
+            }
+            if step >= 2403 {
+                assert_eq!(line.read(head, 2400.75), step as f64 - 2400.75);
             }
             line.write(head, step as f64);
         }
@@ -1300,6 +1345,7 @@ mod tests {
                 slope: 0.01,
                 load: 2.,
                 far: 0.,
+                travel: None,
             },
             &std::array::from_fn::<_, 4, _>(|i| Wire {
                 propagation: card[i * 10..][..10].try_into().unwrap(),

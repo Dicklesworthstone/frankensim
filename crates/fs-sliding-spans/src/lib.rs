@@ -22,6 +22,8 @@ mod player;
 #[path = "../../fs-vfit/src/quadratic_loss.rs"]
 pub mod quadratic_loss;
 pub mod rebound;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod record;
 #[path = "../../fs-tribo/src/rosin_thermal/finite_memory.rs"]
 pub mod rosin;
 #[path = "../../fs-vfit/src/waveguide/section.rs"]
@@ -51,6 +53,7 @@ pub type Ports = [f64; 8];
 
 /// A moving bundle in contact with tensioned cables on a flexible support.
 /// All port variables are in SI units. No player or acoustic sink is needed.
+#[derive(Clone)]
 pub struct SpanNetwork {
     assembly: Assembly,
     shell: ModalJunction<8>,
@@ -58,7 +61,7 @@ pub struct SpanNetwork {
     ribbon: [moving_span::MovingSpan; 2],
     rocking: Option<usize>,
     strings: Vec<StringState>,
-    law: Law,
+    law: std::sync::Arc<Law>,
     step: usize,
     failed: bool,
 }
@@ -74,12 +77,14 @@ pub struct Response {
     pub temperature_rise_k: [f64; 4],
 }
 
+#[derive(Clone)]
 struct LiveControl {
     system: SpanNetwork,
     player: player::Player,
     grip: Option<grip::Grip>,
     elapsed: f64,
     filter: [Ports; 16],
+    velocity: Ports,
     draw_speed: f64,
     vibrato: f64,
     pressure: f64,
@@ -95,7 +100,7 @@ struct LiveControl {
 impl SpanNetwork {
     /// Each mass-normalized mode supplies ω in rad/s, viscous loss in
     /// 1/s, then signed participation at each of the eight support ports.
-    /// Up to four cable crossings and 1024 modes fit the coefficient buffer.
+    /// Up to four cable crossings and 2048 modes fit the coefficient buffer.
     pub fn new(
         band: Band,
         pivot: Pivot,
@@ -178,7 +183,7 @@ impl SpanNetwork {
             }),
             rocking: None,
             assembly,
-            law: Law::prepare(RATE, coating).ok_or(Invalid::Singular)?,
+            law: std::sync::Arc::new(Law::prepare(RATE, coating).ok_or(Invalid::Singular)?),
             step: 0,
             failed: false,
         })
@@ -262,16 +267,25 @@ impl SpanNetwork {
     /// `far_m` from the support. Every cable must still resolve the way
     /// to its nearest stop. At rest only. A refusal changes nothing.
     pub fn extend(&mut self, far_m: f64) -> Result<(), Invalid> {
-        let old = self.assembly.supports;
-        if self.step != 0 || self.failed || old.board == 0. || !far_m.is_finite() {
+        if !far_m.is_finite() {
             return Err(Invalid::Drive);
         }
-        self.assembly.supports.far = far_m;
+        self.workspace(assembly::Supports {
+            far: far_m,
+            ..self.assembly.supports
+        })
+    }
+
+    fn workspace(&mut self, support: assembly::Supports) -> Result<(), Invalid> {
+        let old = self.assembly.supports;
+        if self.step != 0 || self.failed || old.board == 0. {
+            return Err(Invalid::Drive);
+        }
         let strip = self.assembly.strip;
-        let support = self.assembly.supports;
         let refused = self.assembly.wires[..support.count]
             .iter()
             .position(|w| !string::resolved(w, strip, support));
+        self.assembly.supports = support;
         let done = match refused {
             Some(i) => Err(Invalid::Wire(i)),
             None => self.reset(),
@@ -315,6 +329,7 @@ impl LiveControl {
             system: SpanNetwork::prepare(assembly, modes, coating, rolling)?,
             elapsed: 0.,
             filter: [[0.; 8]; 16],
+            velocity: [0.; 8],
             draw_speed: 0.13 + 0.47 * 0.58,
             vibrato: 0.64,
             pressure: 1.,
@@ -470,9 +485,11 @@ impl LiveControl {
         let free = self.pending == 0 && self.ring_frames.is_some();
         let mut flight = self.grip.as_mut().and_then(|hand| hand.flight.as_mut());
         let catch = flight.as_ref().is_some_and(|f| !f.returned);
-        let Some((loads, _)) = self.system.solve(engagement, free, flight.as_deref_mut()) else {
+        let Some((loads, velocity)) = self.system.solve(engagement, free, flight.as_deref_mut())
+        else {
             return false;
         };
+        self.velocity = velocity;
         if catch
             && flight.is_some_and(|f| f.returned)
             && self.grip.as_ref().is_some_and(|h| !h.launch)
@@ -560,6 +577,17 @@ impl SpanNetwork {
 }
 
 impl LiveControl {
+    // 96 -> 48 kHz Hamming-windowed half-band FIR, common to both hosts.
+    fn forces(&self) -> Ports {
+        let k = (self.system.step & 15) + 16;
+        std::array::from_fn(|j| {
+            let x = |back: usize| self.filter[(k - 1 - back) & 15][j];
+            0.501872920 * x(7) + 0.304947517 * (x(6) + x(8)) - 0.068411777 * (x(4) + x(10))
+                + 0.016179253 * (x(2) + x(12))
+                - 0.003651454 * (x(0) + x(14))
+        })
+    }
+
     fn render(&mut self, out: &mut [f32], n: usize) -> bool {
         if !self.active {
             out.fill(0.);
@@ -580,14 +608,7 @@ impl LiveControl {
                 self.active = false;
                 return false;
             }
-            // 96 -> 48 kHz Hamming-windowed half-band FIR.
-            let k = (self.system.step & 15) + 16;
-            for j in 0..8 {
-                let x = |back: usize| self.filter[(k - 1 - back) & 15][j];
-                let y = 0.501872920 * x(7) + 0.304947517 * (x(6) + x(8))
-                    - 0.068411777 * (x(4) + x(10))
-                    + 0.016179253 * (x(2) + x(12))
-                    - 0.003651454 * (x(0) + x(14));
+            for (j, y) in self.forces().into_iter().enumerate() {
                 if !y.is_finite() || y.abs() > 100. {
                     out.fill(0.);
                     self.active = false;
@@ -760,6 +781,39 @@ pub extern "C" fn pluck() -> *const f32 {
     })
 }
 
+/// Lead a free digit past an unoccupied cable while holding the band
+/// on another. The coupled network supplies the opposing velocity. The
+/// auxiliary finger acts at the currently resolved contact station.
+#[unsafe(no_mangle)]
+pub extern "C" fn brush(i: usize, speed: f64, hook: f64) -> bool {
+    ENGINE.with_borrow_mut(|engine| {
+        let Some(v) = engine.as_mut().filter(|v| v.player.enabled) else {
+            return false;
+        };
+        let Some(finger) = v.finger else { return false };
+        if i >= v.system.strings.len()
+            || v.pending & (1 << i) != 0
+            || v.passes[i].is_some()
+            || !(0.05..=2.).contains(&speed)
+        {
+            return false;
+        }
+        let course = passing::Course {
+            hook,
+            speed,
+            ..player::Player::pluck(0., 1.)
+        };
+        let Some(pass) = Passing::new(finger, course) else {
+            return false;
+        };
+        v.passes[i] = Some(pass);
+        v.system.strings[i].plucked = true;
+        v.active = true;
+        v.tail = v.ring_frames.unwrap_or(96000);
+        true
+    })
+}
+
 /// Prepare a fresh catch in flight and recruit for the predicted lever
 /// arm. Select after mounting the grip and before the first draw.
 #[unsafe(no_mangle)]
@@ -921,6 +975,9 @@ pub extern "C" fn musician(firmness: f64) {
             && firmness.is_finite()
         {
             if v.pending == 0 {
+                if firmness <= 0. && v.system.assembly.supports.travel.is_some() {
+                    return;
+                }
                 if v.player.enabled != (firmness > 0.) {
                     for strip in &mut v.system.ribbon {
                         strip.clear();
@@ -1075,16 +1132,53 @@ pub extern "C" fn pad_twist(enabled: bool) {
         }
     });
 }
+/// Opt into longer shifts while the mounted hand is at rest. Reserve a
+/// clear length (m) from band centre to stop at every position. Both
+/// flights must still be causal, including flexure and material losses.
+#[unsafe(no_mangle)]
+pub extern "C" fn travel(limit: f64, near_m: f64, clearance_m: f64) -> bool {
+    ENGINE.with_borrow_mut(|v| {
+        let Some(v) = v.as_mut().filter(|v| !v.active && v.player.enabled) else {
+            return false;
+        };
+        let mut support = v.system.assembly.supports;
+        if !(12. ..=48.).contains(&limit)
+            || !(0. ..=0.018 * support.station_scale()).contains(&near_m)
+            || !(clearance_m > 0. && clearance_m.is_finite())
+            || v.player.station_m.is_some_and(|x| x < near_m)
+        {
+            return false;
+        }
+        support.travel = Some(assembly::Travel {
+            limit,
+            near_m,
+            clearance_m,
+        });
+        if v.system.workspace(support).is_err() {
+            return false;
+        }
+        v.player.supports = support;
+        true
+    })
+}
+
+/// Aim the unloaded stopping hand at this offset from the nut in metres.
+/// The next step advances the arm at its usual reach-limited speed.
+#[unsafe(no_mangle)]
+pub extern "C" fn approach(origin_m: f64) -> bool {
+    ENGINE.with_borrow_mut(|v| v.as_mut().is_some_and(|v| v.player.approach(origin_m)))
+}
+
 #[unsafe(no_mangle)]
 /// Command the common contact distance from the support in metres.
 /// Zero restores the automatic pressure-dependent hand path.
 pub extern "C" fn station(distance_m: f64) -> bool {
     ENGINE.with_borrow_mut(|v| {
         let Some(v) = v else { return false };
-        let scale = v.system.assembly.supports.station_scale();
-        if !v.player.enabled
-            || (distance_m != 0. && !(0.020 * scale..=0.042 * scale).contains(&distance_m))
-        {
+        let support = v.system.assembly.supports;
+        let scale = support.station_scale();
+        let low = support.travel.map_or(0.020 * scale, |r| r.near_m);
+        if !v.player.enabled || (distance_m != 0. && !(low..=0.042 * scale).contains(&distance_m)) {
             return false;
         }
         v.player.station_m = (distance_m != 0.).then_some(distance_m);
@@ -1283,6 +1377,44 @@ mod tests {
         assert!(!init_coated(bytes, f64::NAN));
         assert!(!init_coated(bytes, -1.));
         assert!(init_coated(bytes, 1700.));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // G3/G5. Refuse a non-causal high stop, accept a shorter
+            // shift. A native trial on the ringing line must neither
+            // change nor approximate the next live block.
+            musician(1.);
+            assert!(!travel(44., 0.021, 0.070));
+            assert!(travel(28., 0.021, 0.070));
+            assert!(!station(0.019) && station(0.023));
+            assert!(!approach(0.8) && approach(0.4));
+            assert!(draw(0.31, 0., 1.));
+            melody(0, 27., false, false);
+            assert!(!approach(0.) && !travel(26., 0.018, 0.08));
+            for _ in 0..192 {
+                assert!(render(128));
+            }
+            assert_eq!(landed(), 1);
+            let saved = record::checkpoint().unwrap();
+            assert_eq!(saved.line(0).unwrap()[0], 0.69);
+            assert!(saved.line(1).is_none());
+            assert!(render(128));
+            let baseline = std::array::from_fn::<_, 8, _>(|i| record::channel(i).unwrap());
+            assert!(baseline[0].iter().any(|v| v.abs() > 1e-6));
+            let posture = record::posture();
+            saved.restore();
+            for k in 0..128 {
+                let (pair, forces) = record::frame().unwrap();
+                for s in pair {
+                    assert!((s.contact[0].length_fraction - (-27_f64 / 12.).exp2()).abs() < 1e-4);
+                    assert_eq!(record::states(&s.contact) >> 4, 0);
+                }
+                for (row, x) in baseline.iter().zip(forces) {
+                    assert_eq!(row[k].to_bits(), x.to_bits());
+                }
+            }
+            assert_eq!(record::posture(), posture);
+            assert!(init_coated(bytes, 1700.));
+        }
         assert!(!ring_down(1) && !ring_down(12 * 48000 + 1));
         assert!(ring_down(12 * 48000) && ring_down(0));
         assert!(!station(0.059));
@@ -1409,6 +1541,8 @@ mod tests {
         assert!(matches!(admit(&card), Err(Invalid::Wire(0))));
         card[25] = 0.;
         card[20] = 0.04;
+        assert!(admit(&card).is_ok(), "a 2310-step return now fits");
+        card[20] = 0.14;
         assert!(matches!(admit(&card), Err(Invalid::Wire(0))));
     }
 

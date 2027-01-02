@@ -5,6 +5,7 @@ use crate::press::{Mechanics, Motion, Surface, Touch};
 
 /// Finger systems and signed moment arms in metres from the support.
 /// Supply at least one arm on each side for bidirectional control.
+#[derive(Clone)]
 pub struct Handle(pub [(Mechanics, f64); 4]);
 
 pub struct Bearing {

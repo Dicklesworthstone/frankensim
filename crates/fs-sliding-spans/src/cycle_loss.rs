@@ -90,16 +90,22 @@ impl<const N: usize> CycleLoss<N> {
 
 /// Short filter for most shafts. A long or slow one spreads each launch
 /// over more samples. It takes the wide filter once the short one would
-/// leave over a tenth of the series in its centre.
+/// leave over a tenth of the series in its centre, provided that even
+/// the shortest return can accommodate the lookahead. At short flights
+/// use fewer pairs, preserving the reference loss and giving up accuracy
+/// away from it. The two interpolation samples are never spent.
 #[derive(Clone)]
 pub(crate) enum ShaftLoss {
+    Close(CycleLoss<10>),
     Short(CycleLoss<16>),
     Wide(CycleLoss<31>),
 }
 
 impl ShaftLoss {
     pub(crate) fn new(period: f64, q: f64, shortest: f64) -> Option<Self> {
-        if CycleLoss::<16>::remainder(period, q) > 0.1 {
+        if shortest < 18. {
+            CycleLoss::new(period, q, shortest).map(Self::Close)
+        } else if shortest >= 33. && CycleLoss::<16>::remainder(period, q) > 0.1 {
             CycleLoss::new(period, q, shortest).map(Self::Wide)
         } else {
             CycleLoss::new(period, q, shortest).map(Self::Short)
@@ -109,6 +115,7 @@ impl ShaftLoss {
     /// Samples from a launch to the centre of its filtered image.
     pub(crate) fn radius(&self) -> usize {
         match self {
+            Self::Close(_) => 10,
             Self::Short(_) => 16,
             Self::Wide(_) => 31,
         }
@@ -116,6 +123,7 @@ impl ShaftLoss {
 
     pub(crate) fn prepare(&mut self, samples: f64, transmission: f64) {
         match self {
+            Self::Close(law) => law.prepare(samples, transmission),
             Self::Short(law) => law.prepare(samples, transmission),
             Self::Wide(law) => law.prepare(samples, transmission),
         }
@@ -123,6 +131,7 @@ impl ShaftLoss {
 
     pub(crate) fn transmit(&mut self, y: f64) -> f64 {
         match self {
+            Self::Close(law) => law.transmit(y),
             Self::Short(law) => law.transmit(y),
             Self::Wide(law) => law.transmit(y),
         }
@@ -132,6 +141,32 @@ impl ShaftLoss {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_short_return_along_a_sliding_spline_is_causal_and_passive() {
+        // A sliding collar leaves as little as 75 mm of a 1 m shaft
+        // transmitting torque at 1200 m/s, a 12-sample round trip.
+        let period = 2. * 96000. / 1200.;
+        let q = 34.;
+        assert!(ShaftLoss::new(period, q, 11.99).is_none());
+        for length in [0.075, 0.13, 0.62] {
+            let delay = period * length;
+            let mut law = ShaftLoss::new(period, q, delay).unwrap();
+            let radius = law.radius();
+            assert!(radius as f64 + 2. <= delay);
+            let gain = (-PI * length / q).exp();
+            law.prepare(delay, gain);
+            let mut envelope = 0.;
+            let mut amplitude = 0.;
+            for n in 0..=2 * radius {
+                let y = law.transmit(if n == 0 { 1. } else { 0. }) * gain;
+                envelope += y.abs();
+                amplitude += y * (TAU * (n as f64 - radius as f64) / period).cos();
+            }
+            assert!(envelope <= 1.);
+            assert!((amplitude - gain).abs() < 1e-14);
+        }
+    }
 
     #[test]
     fn g1_long_drive_shaft_keeps_its_loss_per_cycle() {

@@ -121,6 +121,7 @@ pub struct Gesture {
     pub slur: bool,
 }
 
+#[derive(Clone)]
 struct Arm {
     neutral: f64,
     scale: f64,
@@ -395,8 +396,9 @@ impl Arm {
     }
 }
 
+#[derive(Clone)]
 pub struct Player {
-    supports: Supports,
+    pub(super) supports: Supports,
     lengths: [f64; 4],
     tension: [f64; 4],
     bounce_station: [f64; 4],
@@ -469,6 +471,9 @@ impl Player {
     // home range, allow one more semitone in the extended position.
     // The shortest speaking length is then 0.472 before vibrato.
     pub fn stop_limit(&self) -> f64 {
+        if let Some(r) = self.supports.travel {
+            return r.limit;
+        }
         if self.supports.board * 0.5 > 0.14 + HOME[3] + SPREAD[3] {
             13.
         } else {
@@ -482,6 +487,26 @@ impl Player {
 
     pub fn can_rest(&self) -> bool {
         self.reach() >= HOME[self.supports.count - 1]
+    }
+
+    /// Carry a free hand towards the next position during a rest or
+    /// while drawing an open span. Neither stop nor anchor is teleported.
+    pub fn approach(&mut self, origin_m: f64) -> bool {
+        let limit = (self.reach() - HOME[3] - SPREAD[3]).max(0.14);
+        if !self.enabled
+            || !(0. ..=limit).contains(&origin_m)
+            || self
+                .target
+                .iter()
+                .enumerate()
+                .any(|(i, &x)| self.down & (1 << i) != 0 && x > 0.)
+        {
+            return false;
+        }
+        self.goal = origin_m;
+        self.idle_steps = 0;
+        self.fingers = [UP; 4];
+        true
     }
 
     // Opposite impulse at the grip, summed over strings and the eight
@@ -1328,9 +1353,31 @@ impl Player {
                 (x + 0.020 * (1. - pressure)).clamp(0.020 * self.arm.scale, 0.042 * self.arm.scale),
             )
         });
+        // In extended positions the band follows the shortening span.
+        // Reserve the largest wrist excursion and respect both pads
+        // during a substitution, including a pad still being lifted.
+        let mut room = f64::INFINITY;
+        let station = if let Some(r) = self.supports.travel {
+            let mut target = station.unwrap_or(self.arm.neutral);
+            for (i, &length) in self.lengths[..self.supports.count].iter().enumerate() {
+                let old = self.gesture[i].stop * self.supports.board;
+                let x = old.max(sounding[i]).max(self.stops[i]);
+                room = room.min(length * (1. - (x + 0.006) / self.supports.board) - r.clearance_m);
+                if self.focus & (1 << i) != 0 {
+                    target = target
+                        .min(self.arm.neutral * (1. - self.target[i] / self.supports.board).sqrt());
+                }
+            }
+            Some(target.clamp(r.near_m, room.max(r.near_m)))
+        } else {
+            station
+        };
         let ahead = self
             .arm
             .advance(draw, pressure, engaged != 0 || moving, station)?;
+        if let Some(r) = self.supports.travel {
+            self.arm.station = self.arm.station.clamp(r.near_m, room.max(r.near_m));
+        }
         for (i, g) in self.gesture.iter_mut().enumerate() {
             let id = boundary[i];
             if id == UP {
@@ -1348,7 +1395,7 @@ impl Player {
                     self.arm.forecast.unwrap_or(self.arm.speed.abs())
                 },
                 ahead,
-                station: self.arm.station + self.away * out,
+                station: (self.arm.station + self.away * out).min(room.max(self.supports.near())),
                 load: if engaged & (1 << i) != 0 { 1. } else { 0. },
                 stop: sounding[i] / self.supports.board,
                 behind: behind[i],

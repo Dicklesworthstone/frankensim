@@ -6,7 +6,7 @@
 use super::{RATE, moving_span::MovingSpan, string};
 
 pub const SLOTS: usize = 4;
-pub const MAX_MODES: usize = 1024;
+pub const MAX_MODES: usize = 2048;
 const HEADER: usize = 18;
 pub const CAPACITY: usize = HEADER + 18 * SLOTS + 10 * MAX_MODES;
 
@@ -147,6 +147,15 @@ impl Strip {
     }
 }
 
+/// The stops and the band share the available length. As the stop
+/// travels towards the support the band's workspace narrows with it.
+#[derive(Clone, Copy)]
+pub(crate) struct Travel {
+    pub limit: f64,
+    pub near_m: f64,
+    pub clearance_m: f64,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Supports {
     pub count: usize,
@@ -159,9 +168,26 @@ pub(crate) struct Supports {
     pub load: f64,
     /// Farthest contact asked for (m). Zero for the band's own range.
     pub far: f64,
+    pub travel: Option<Travel>,
 }
 
 impl Supports {
+    pub fn near(self) -> f64 {
+        self.travel
+            .map_or(0.018 * self.station_scale(), |r| r.near_m)
+    }
+
+    /// Lower bound on speaking fraction including the wrist excursion.
+    pub fn shortest(self) -> f64 {
+        self.travel
+            .map_or(0.45, |r| (-r.limit / 12.).exp2() - 0.006 / self.board)
+    }
+
+    pub fn return_leg(self, length: f64) -> f64 {
+        self.travel
+            .map_or(0.45 * length - self.farthest(), |r| r.clearance_m)
+    }
+
     // How far from the support the contact can go.
     pub fn farthest(self) -> f64 {
         self.far.max(0.042 * self.station_scale())
@@ -199,6 +225,7 @@ pub enum Invalid {
     Singular,
 }
 
+#[derive(Clone)]
 pub(crate) struct Assembly {
     pub supports: Supports,
     pub strip: Strip,
@@ -281,12 +308,13 @@ impl Assembly {
             density: card[6],
             load: card[7],
             far: 0.,
+            travel: None,
         };
         // Finite travel of this hand, not a limit on the wave equation.
         if player
-            && (!(0. ..=0.72).contains(&supports.board)
+            && (!(0. ..=1.15).contains(&supports.board)
                 || supports.board == 0.
-                || !(0. ..=0.012).contains(&supports.spacing)
+                || !(0. ..=0.013).contains(&supports.spacing)
                 || supports.slope < 0.
                 || supports.slope > 0.1)
             || card[4..8].iter().any(|&x| x <= 0.)
@@ -296,7 +324,7 @@ impl Assembly {
             return Err(Invalid::Supports);
         }
         let strip = Strip::read(&card[8..HEADER])?;
-        if player && strip.length < 0.60 {
+        if player && strip.length < 0.50 {
             return Err(Invalid::Strip);
         }
         let start = HEADER + 18 * count;

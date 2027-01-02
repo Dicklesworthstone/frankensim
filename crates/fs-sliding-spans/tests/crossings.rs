@@ -52,6 +52,57 @@ fn fixture() -> SpanNetwork {
 }
 
 #[test]
+fn g1_long_hoist_rope_echo_reaches_a_rigid_bracket() {
+    // The load is split equally between two rollers 10 ticks apart.
+    // In the zero-flexure limit the two impulses return unchanged with
+    // reversed sign after reflection from the far clamp. The near clamp
+    // sends nothing into the slack return leg.
+    let cable = Cable {
+        length_m: 1.25,
+        tension_n: 250.,
+        kg_per_m: 0.025,
+        bending_rigidity_nm2: 0.,
+        distance_to_support_m: 0.1,
+        return_length_m: 0.2,
+        anchor_reflectivity: 1.,
+        spreading: 0.,
+        torsional_wave_speed_m_s: 0.,
+        torsional_impedance_referred_to_surface_ns_m: 0.,
+        twist_quality: 0.,
+        ..LINE
+    };
+    let samples = RATE * (cable.kg_per_m / cable.tension_n).sqrt();
+    let band = Band {
+        width_m: 10. * 3_f64.sqrt() / samples,
+        ..BAND
+    };
+    let pivot = Pivot {
+        length_m: 0.25,
+        volume_m3: 0.0001,
+        density_kg_m3: 2700.,
+    };
+    let mut frame = [0.; 10];
+    frame[0] = 400.;
+    let mut rig = SpanNetwork::new(band, pivot, &[cable], &[frame], Layer::reference()).unwrap();
+    let t = (samples * cable.distance_to_support_m).round() as usize;
+    let echo = (2. * samples * cable.length_m).round() as usize - t;
+    for step in 0..=echo + 10 {
+        if step < 2 {
+            rig.push(0, [if step == 0 { 2. } else { 0. }, 0.]).unwrap();
+        }
+        let expected = if step.abs_diff(t) == 5 {
+            1.
+        } else if step.abs_diff(echo) == 5 {
+            -1.
+        } else {
+            0.
+        };
+        let force = rig.advance(0.21, 0., &[0.]).unwrap().force_n[0];
+        assert!((force - expected).abs() < 1e-10, "step {step}, got {force}");
+    }
+}
+
+#[test]
 fn g1_belt_first_reaction_matches_collocated_mobility() {
     let mut rig = fixture();
     let load = 2.5;

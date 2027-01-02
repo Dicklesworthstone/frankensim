@@ -7,7 +7,7 @@ flexible floor, a panel on isolators and a cable-supported platform can
 use `fs-modal` wave ports. The friction law in `fs-tribo` resolves a
 temperature-sensitive resin contact. Other materials require their own
 evidence. The real-time host budgets four lanes with two polarizations
-and up to 1,024 modes. The live violin and cello both use these ports.
+and up to 2,048 modes. The live violin, cello and bass use these ports.
 
 ## Playing Il Cannone live
 
@@ -399,8 +399,8 @@ history. These sampled peaks can miss maxima between observations.
 
 ### Longer spans and separate hand controls
 
-The browser assembly accepts boards through 720 mm and bands at least
-600 mm long. A 690 mm board requires a shift to reach the octave. The
+The browser assembly accepts boards through 1,150 mm and bands at least
+500 mm long. A 690 mm board requires a shift to reach the octave. The
 extended hand travels one further semitone, leaving at least 45% of the
 span free including the wrist excursion. The arm leaves 85 mm at each
 end of its commanded stroke and uses up to 650 mm of the band.
@@ -412,12 +412,36 @@ force budget. `draw(speed, vibrato, pressure)` accepts 0 to 0.60 m/s,
 including a stationary loaded ribbon. All three return false on rejected
 input. `controls` keeps the original 0.13 to 0.60 m/s dynamic range.
 
-The movable boundary has 2,048 ticks of history at 96 kHz. Shorter
+The movable boundary has 4,096 ticks of history at 96 kHz. Shorter
 lines have their own masks. Admission checks the full transit and the
 shortest leg at the limits of travel. A stiff span that cannot fit 24
 flexural stages uses 12 if the remaining delay is causal. The sleeve
 leg similarly uses four or two. This preserves the low-frequency cubic
 phase approximation. No accuracy claim extends to all harmonics.
+
+At mounting, `travel(semitones, nearest_m, clearance_m)` can extend
+the default range. Recheck both flights of each lane at the shortest
+speaking length with the ribbon at the limits of its allowed travel.
+Reject the whole change on an unresolved return. The capped station
+leaves the given distance from the centre of the ribbon to the stop.
+`approach(m)` issues a new palm goal only during a rest or on open
+lanes. `brush(i, m_per_s, hook_m)` drives a passing pad on a free line
+at the current contact section. Its reaction reaches both transverse
+planes. The arm supporting the pad is prescribed. Neither contact
+determines a note onset or pitch in the radiated sound.
+
+In the continuous native host, `record::frame` advances two mechanical
+samples, exposes both sets of load, slip, velocity, temperature rise
+and support probes and returns the same eight filtered forces as an
+active frame of the live host. The continuous host keeps integrating
+in silence, including before the first stop and across long rests.
+Only the interactive host sleeps and resets at its release horizon.
+Use one host per thread. A checkpoint owns all moving state including
+flight lines and filter memory. It shares the read-only material law.
+Restoring replaces the thread's engine, leaving old observations in
+the display buffers until the next measurement. The example
+`span_performance` exercises a bounded phrase of input, then restores
+and executes its chosen controls. No trials or audio are spliced.
 
 Coefficients four and five of a lane are the loss factors of its tension
 and its bending energy. When either is positive the long return applies
@@ -638,7 +662,7 @@ Layer L3 standalone live-binding crate (`[workspace]`, `cdylib` + `rlib`, depend
 
 ## Invariants
 
-- SI units throughout (m, s, N, Pa, K, kg, rad); 48 kHz output clock with 96 kHz mechanical substeps and 12 kHz / 1 kHz biomechanical updates; up to 4 lanes × 2 polarizations and ≤ 1,024 modal rows; movable boundary keeps 2,048 ticks at 96 kHz.
+- SI units throughout (m, s, N, Pa, K, kg, rad). Output clock 48 kHz with 96 kHz mechanical substeps and 12 kHz / 1 kHz biomechanical updates. Up to 4 lanes × 2 polarizations and ≤ 2,048 modal rows. Movable boundary keeps 4,096 ticks at 96 kHz.
 - Coupled ribbon traction solve must converge within 64 iterations or reject the block; bank is released before reinitialization to avoid detaching mapped WASM buffers.
 - No audio automatic gain control; 2 Pa full scale; idle-only configuration calls (`ring_down`, `rest_after`, `let_go`, `grasp`, `suspension`, `recruit`) refuse mutation while active.
 

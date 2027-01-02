@@ -98,6 +98,7 @@ impl Carrier {
 
 /// Optional grasp. Support the running web at rest, tip it towards
 /// the surface, balance it on first contact, then catch it on return.
+#[derive(Clone)]
 pub(crate) struct Suspension {
     pub guide: RockingGuide,
     pub lift: f64,
@@ -107,6 +108,7 @@ pub(crate) struct Suspension {
     pub length: f64,
 }
 
+#[derive(Clone)]
 pub(crate) struct Throw {
     guide: RockingGuide,
     pub station: usize,

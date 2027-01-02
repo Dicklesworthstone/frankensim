@@ -56,6 +56,7 @@ struct Hold {
     applied: f64,
 }
 
+#[derive(Clone)]
 pub struct Grip {
     handle: Handle,
     sites: [Site; 6],
