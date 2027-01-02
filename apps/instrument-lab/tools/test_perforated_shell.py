@@ -76,6 +76,17 @@ class VentedCase(unittest.TestCase):
         joint = np.c_[ports, neck/area[1]]
         np.testing.assert_allclose(joint.T @ np.diag(w**2) @ joint, stiffness, rtol=1e-12)
         np.testing.assert_allclose(flux.sum(0) @ joint, area, atol=1e-15)
+        # Supply the same wall through two dry directions. An inert
+        # drilling direction has been discarded in the wet basis.
+        reduced = np.column_stack((wet[:, :3], np.zeros(2), wet[:, 3:]))
+        dry = np.stack((np.zeros_like(floor), nodes[:, 3:]))
+        r, _, load, _, flow, air = project(
+            reduced, dry.ravel(), [wall], [vent], rule,
+            volume=volume, depth=.01, ports_at=ports_at)
+        np.testing.assert_array_equal(load[:, 0], 0.)
+        moved = np.c_[load[:, 1], air/area[1]]
+        np.testing.assert_allclose(moved.T @ np.diag(r**2) @ moved, stiffness, rtol=1e-12)
+        np.testing.assert_allclose(flow.sum(0) @ moved, area, atol=1e-15)
 
     def test_g1_bolted_cabinet_loses_one_share_a_second(self):
         # Three panels of a bolted switch cabinet share one cushion of air

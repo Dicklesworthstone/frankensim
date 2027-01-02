@@ -129,7 +129,7 @@ WORCESTER = Room((105*FOOT, 80*FOOT, 40*FOOT), (0., 16.9*FOOT, (40-23.4)*FOOT, (
 
 
 def port_response(model, room, source, offset, frame, *, pressure=.5, order=8, humidity=.5, rays=2, rate=48000,
-                  fluid=modal.AIR):
+                  fluid=modal.AIR, split=None):
     """Signal of one first-order capsule, facing the source, per unit force at each port of a modal radiator.
 
     `pressure` is the part of the capsule that hears pressure, the rest hears
@@ -175,4 +175,4 @@ def port_response(model, room, source, offset, frame, *, pressure=.5, order=8, h
                 train[:min(keep, len(part))] += part[:keep]
         if train.any():
             terms.append((modal.propagation(model, ray, far=True, rate=rate, fluid=fluid), train))
-    return modal.project_paths(model[0], terms, rate, tile=32)
+    return modal.project_paths(model[0], terms, rate, tile=32, split=split)

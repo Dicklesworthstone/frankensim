@@ -157,7 +157,21 @@ def _midpoint(body, rate):
     return b, a1, a2
 
 
-def kernels(body, observation, acceleration=True, *, rate=48000):
+@dataclass(frozen=True)
+class RingingTransfer:
+    """Finite pressure impulse followed by delayed free oscillator responses.
+
+    Rows of decay contain the two numerator and two denominator coefficients
+    (leading one implicit), then the signed modal participation at each port.
+    A lightly mounted machine, a metal vessel or a seismometer can ring for
+    minutes after the last path arrives. Retain the states instead of storing
+    the long array of pressure samples.
+    """
+    onset: np.ndarray
+    decay: np.ndarray
+
+
+def kernels(body, observation, acceleration=True, *, rate=48000, split=None):
     """Impulse response of each port to an arbitrary modal observation.
 
     Propagation commutes with each linear modal equation. Delay its unit
@@ -171,15 +185,30 @@ def kernels(body, observation, acceleration=True, *, rate=48000):
     if np.any((a2 <= 0) | (a2 >= 1) | (a1*a1 >= 4*a2)):
         raise ValueError("Expected underdamped shell modes")
     count = np.ceil(2*np.log(1e-9)/np.log(a2)).astype(int)+len(observation)+3
+    decay = []
+    if split is not None:
+        # Beyond this point even the acceleration stencil has seen the
+        # last delayed impulse. Two samples determine the free motion.
+        if not isinstance(split, int) or split < len(observation)+3:
+            raise ValueError("Free decay begins after all arrivals")
+        count = np.where(count > split, split+2, count)
     if count.max() > 180*rate or count.max()*(body.shape[1]-2) > 2**28:
         raise ValueError("Receiver impulse exceeds duration or storage budget")
-    result = np.zeros((body.shape[1]-2, count.max()))
+    width = count.max() if split is None else min(count.max(), split)
+    result = np.zeros((body.shape[1]-2, width))
     for i, n in enumerate(count):
         src = np.zeros(n)
         src[:len(observation)] = observation[:, i]
         velocity = signal.lfilter([b[i], 0., -b[i]], [1., a1[i], a2[i]], src)
         value = rate*np.diff(velocity, prepend=0.) if acceleration else velocity
-        result[:, :n] += body[i, 2:, None]*value
+        if n > width:
+            # The recurrence for y[width+1] already uses -a1*y[width].
+            # Reintroduce it in the numerator to start from rest.
+            decay.append(np.r_[value[width], value[width+1]+a1[i]*value[width],
+                               a1[i], a2[i], body[i, 2:]])
+        result[:, :n] += body[i, 2:, None]*value[:width]
+    if split is not None:
+        return RingingTransfer(result, np.asarray(decay).reshape(-1, body.shape[1]+2))
     return result
 
 
@@ -373,7 +402,7 @@ def cube_directions(n):
     return rays/np.linalg.norm(rays, axis=1)[:, None]
 
 
-def project_paths(body, terms, rate, *, tile=16):
+def project_paths(body, terms, rate, *, tile=16, split=None):
     """Add delayed fields before integrating even very long lived modes."""
     terms = list(terms)
     length = max(len(h)+len(t)-1 for h, t in terms)
@@ -384,7 +413,7 @@ def project_paths(body, terms, rate, *, tile=16):
         cols = slice(first, first+tile)
         spectrum = sum(fft.rfft(h[:, cols].T, n)*w for h, w in spectra)
         projected[:, cols] = fft.irfft(spectrum, n)[:, :length].T
-    return kernels(body, projected, rate=rate)
+    return kernels(body, projected, rate=rate, split=split)
 
 
 def room_response(model, size, source, mic, order, frame, walls, rate, *,
@@ -532,12 +561,20 @@ class PressureBank:
     """Causal overlap-add over an arbitrary number of signed force ports."""
     def __init__(self, count, kernels, plan):
         self.block, self.full_scale = plan.block, plan.full_scale
+        self.ringing = [(i, h, np.zeros((len(h.decay), 2)))
+                        for i, h in enumerate(kernels) if isinstance(h, RingingTransfer)]
+        kernels = [h.onset if isinstance(h, RingingTransfer) else h for h in kernels]
         if (self.block <= 0 or not np.isfinite(self.full_scale) or self.full_scale <= 0
                 or not len(kernels) or any(h.ndim != 2 or h.shape[1] == 0
                                           or len(h) != len(kernels[0]) for h in kernels)):
             raise ValueError("Expected compatible recorder and transfer dimensions")
         self.ports = len(kernels[0])
         self.tail = max(h.shape[1] for h in kernels)-1
+        for _, h, _ in self.ringing:
+            if (h.decay.ndim != 2 or h.decay.shape[1] != self.ports+4
+                    or not np.isfinite(h.decay).all()):
+                raise ValueError("Incompatible free decay at receiver")
+            self.tail = max(self.tail, h.onset.shape[1])
         self.n = fft.next_fast_len(self.block+self.tail, real=True)
         self.responses = [fft.rfft(h, self.n) for h in kernels]
         self.pending = np.zeros((len(kernels), self.tail))
@@ -552,6 +589,12 @@ class PressureBank:
         drive = fft.rfft(force.T, self.n)
         for i, response in enumerate(self.responses):
             p = fft.irfft(np.sum(drive*response, axis=0), self.n)
+            for j, h, states in self.ringing:
+                if j == i:
+                    start = h.onset.shape[1]
+                    for row, state in zip(h.decay, states, strict=True):
+                        y, state[:] = signal.lfilter(row[:2], [1., *row[2:4]], force @ row[4:], zi=state)
+                        p[start:start+size] += y
             p[:self.tail] += self.pending[i]
             self.pending[i] = p[size:size+self.tail]
             self.channels[i, self.cursor:self.cursor+size] = p[:size]/self.full_scale

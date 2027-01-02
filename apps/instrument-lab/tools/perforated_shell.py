@@ -277,9 +277,12 @@ def project(wet, vectors, parts, vents, interior_rule, *, volume, depth, ports_a
     cutoff in rad/m selects the resolved interior end correction. The
     exported compression spring already carries the unresolved end mass.
     """
-    n = len(wet)-1
-    if wet.shape != (n+1, n+3) or not (volume > 0 and depth >= 0):
+    # Each row is a retained mode, each column after the plug flow
+    # addresses a dry shape in vectors. Replacing the material can
+    # project away rotations with no translational inertia.
+    if wet.ndim != 2 or not (2 <= len(wet) <= wet.shape[1]-2 and volume > 0 and depth >= 0):
         raise ValueError("Invalid modal basis or cavity")
+    n = wet.shape[1]-3
     if fixtures is not None and not (elements and (upper_hz is None or upper_hz > 0)):
         raise ValueError("The frame needs an element integrator and a reduction band")
     # Complete a free host before adding the frame. The six columns

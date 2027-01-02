@@ -14,6 +14,29 @@ from radiating_surface import integrated_flows, normal_modes, patch_fluxes, radi
 
 
 class SupportedStructure(unittest.TestCase):
+    def test_g1_distant_pump_ring_across_recorder_blocks(self):
+        # Two bearings drive a pair of independent resonant casing modes.
+        # Compare the delayed pressure to convolving the full response
+        # of each mode with the load at each bearing.
+        body = np.array([[72., 1.7, .1, .9], [204., 33., -.7, .2]])
+        paths = np.zeros((14, 2))
+        paths[[2, 13]] = [[1., -.5], [.26, .12]]
+        force = np.random.default_rng(193).normal(size=(6137, 2))
+        full = kernels(body, paths, rate=512)
+        split = kernels(body, paths, rate=512, split=19)
+        plan = ReceiverPlan(127, 1.)
+        bank = plan(len(force), [split, np.eye(2)])
+        for start in range(0, len(force), plan.block):
+            bank.observe(force[start:start+plan.block])
+        p, quick = bank.finish()
+        expected = sum(np.convolve(f, h[:len(f)])[:len(f)] for f, h in zip(force.T, full, strict=True))
+        # The finite reference truncates each pole after its 1e-9
+        # envelope. The free response continues through the last sample.
+        np.testing.assert_allclose(p, expected, rtol=1.2e-7, atol=3e-8)
+        np.testing.assert_array_equal(quick, (force[:, 0]+np.r_[0., force[:-1, 1]]).astype("f"))
+        with self.assertRaises(ValueError):
+            kernels(body, paths, rate=512, split=16)
+
     def test_g1_armoured_lead_pitch(self):
         # One metre of 4 mm insulation carries 2000 turns of 0.5 mm steel.
         # Unroll the armour onto a plane to get its length independently.
