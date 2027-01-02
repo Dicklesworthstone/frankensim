@@ -1,5 +1,24 @@
-import {clamp,score,lastBefore} from "./card";
+import {clamp,score} from "./card";
 export const SR=48000,duration=44,samples=duration*SR;
+
+// Split a short rest at its midpoint. A slur across a figure boundary
+// has no rest to borrow. Use the same sample for both sides of the join.
+export const figures=score.filter((n,i)=>score[i-1]?.group!==n.group).map((first,i,starts)=>{
+  const following=starts[i+1];
+  const previous=score[first.index-1];
+  const last=score[(following?.index??score.length)-1]!;
+  const from=Math.max(first.start-.085,previous?(previous.end+first.start)/2:0);
+  const to=Math.min(last.end+.100,following?(last.end+following.start)/2:duration);
+  return {group:first.group,start:first.start,from:Math.round(from*SR)/SR,to:Math.round(to*SR)/SR};
+});
+export function figureAt(t:number){
+  for(let i=figures.length-1;i>0;i--)if(t>=figures[i]!.from)return figures[i]!;
+  return figures[0]!;
+}
+function bounds(t:number):[number,number]{
+  const {from,to}=figureAt(t);
+  return [from,to];
+}
 export type Kind="brass"|"gold"|"shut";
 export type Seat="front"|"bell"|"keys"|"house"|"direct";
 export const versions=import.meta.env.SAX_TAKES as Record<Kind,string>&{wasm?:string;room?:string};
@@ -188,9 +207,10 @@ export function playhead(changed:()=>void,error:(e:unknown)=>void){
     }catch(e){if(id===serial){waiting=false;if(!target)want=false;error(e);}}
     finally{changed();}
   }
-  function seek(t:number){
+  function seek(t:number,followFigure=false){
     stop();
     index=clamp(Math.round(t*SR),0,samples)/SR;
+    if(followFigure)region=bounds(index);
     if(repeat&&(index<region[0]||index>=region[1]))repeat=false;
     if(want)begin();changed();
   }
@@ -205,10 +225,8 @@ export function playhead(changed:()=>void,error:(e:unknown)=>void){
   }
   function loop(selection:"off"|"all"|"figure"){
     stop();
-    const g=lastBefore(index)?.group??"A";
-    const passage=score.filter(n=>n.group===g);
     repeat=selection!=="off";
-    region=selection==="figure"?[Math.max(0,passage[0]!.start-.085),Math.min(duration,passage.at(-1)!.end+.1)]:[0,duration];
+    region=selection==="figure"?bounds(index):[0,duration];
     if(repeat&&(index<region[0]||index>=region[1]))index=region[0];
     if(want)begin();changed();
   }

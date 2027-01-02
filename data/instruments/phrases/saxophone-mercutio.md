@@ -5,7 +5,8 @@
 Listen to the two groups of three strokes at the start. A quick,
 light A♭ slips in between two Cs. The next group opens on a longer
 C and this time the A♭ answers with an accent. Jump ahead to
-**The long line** for the other extreme. After the climb, listen
+[The long line](https://frankensim.org/saxophone/#figure-J/portrait)
+for the other extreme. After the climb, listen
 for the change of colour between two high Bs on the same fingering.
 
 ## The solo
@@ -31,13 +32,20 @@ in the overlapping passages are readings subject to that uncertainty.
 
 | Figure | Listen for | Try this |
 |---|---|---|
-| A | Two groups of dry strokes | Inspect an attack and step the reed forward |
-| B–F | Two climbs, with different turns at the top | Watch the thumb hand the lift from one vent to the other |
-| G–I | High calls, a fast leap, then the dry strokes again | Compare normal and sealed vents |
-| J | A long arch, then two separate high Bs | Look at the pressure and the distance from reed to facing |
-| K–L | Two answers and a wide slur | Compare the keys and the back of the room |
-| M | A descent through the big pads to the bottom of the horn | Frame the bell and watch the lower cups |
-| N–O | Light repeated notes and a final climb | Follow the articulation in the time trace |
+| [A](https://frankensim.org/saxophone/#figure-A) | Two groups of dry strokes | Inspect an attack and step the reed forward |
+| [B–F](https://frankensim.org/saxophone/#figure-B/player) | Two climbs, with different turns at the top | Watch the thumb hand the lift from one vent to the other |
+| [G–I](https://frankensim.org/saxophone/#figure-G/bore) | High calls, a fast leap, then the dry strokes again | Compare normal and sealed vents |
+| [J](https://frankensim.org/saxophone/#figure-J/reed) | A long arch, then two separate high Bs | Look at the pressure and the distance from reed to facing |
+| [K–L](https://frankensim.org/saxophone/#figure-K/spectrum) | Two answers and a wide slur | Compare the keys and the back of the room |
+| [M](https://frankensim.org/saxophone/#figure-M) | A descent through the big pads to the bottom of the horn | Frame the bell and watch the lower cups |
+| [N–O](https://frankensim.org/saxophone/#figure-N/air) | Light repeated notes and a final climb | Follow the articulation in the time trace |
+
+Select the letter above the waveform to jump to any figure. Press
+**Loop** twice to repeat it. Choose a different letter to carry the
+loop to the next passage you want to hear. The loop borrows up to
+85 ms before and 100 ms after a figure from neighbouring rests,
+sharing short gaps equally. At the slur from G into H both meet at
+the same score sample. The room can still carry sound over that point.
 
 The note label is what the player reads, expressed at concert pitch
 and a tone higher for the player of a B♭ instrument. The little notes

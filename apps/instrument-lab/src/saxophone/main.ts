@@ -2,10 +2,10 @@ import "./studio.css";
 import {icon} from "./icons";
 import {timelineKeys} from "../handling";
 import {stage,type Frame,type Study} from "./stage";
-import {playhead,duration,SR,samples,at,probes,read,versions,type Take,type Kind,type Seat} from "./take";
+import {playhead,duration,SR,samples,at,probes,read,versions,figures,figureAt,type Take,type Kind,type Seat} from "./take";
 import {fields,aperture,type View} from "./views";
 import {digits,ports,score,noteAt,nameOf,clamp,lastBefore,slit,skew} from "./card";
-import {context,heading,ribbon,signals,time} from "./charts";
+import {context,titles,ribbon,signals,time} from "./charts";
 import {liveConsole} from "./live";
 import type {Stream} from "./stream";
 
@@ -45,10 +45,10 @@ function select(){
   });
 }
 function position(){return slow?clock:player.now();}
-function go(t:number){
+function go(t:number,followFigure=false){
   pristine=false;
   if(slow){clock=clamp(t,0,duration);last=performance.now();}
-  player.seek(t);
+  player.seek(t,followFigure&&loop===2);
   if(!player.looping)loop=0;
   changed();
 }
@@ -125,9 +125,18 @@ const pads=[...digits.slice(0,6),0].map(id=>{
 const notes=$("phase").querySelector("span")!;
 const playText=$("play").querySelector("span")!,playIcon=$("play").querySelector("i")!;
 const inspectText=$("inspect").querySelector("span")!;
-const name=$("figure");
-const figure=document.createElement("b"),phrase=document.createElement("span");
-name.append(figure,phrase);
+const figure=$("figure").querySelector("b")!,phrase=$("figure").querySelector("span")!;
+const picker=$<HTMLSelectElement>("jump");
+const titleOf=(group:string)=>titles[group.charCodeAt(0)-65]!;
+for(const f of figures){
+  picker.add(new Option(f.group+"  ·  "+titleOf(f.group)+"  ·  "+time(f.start),f.group));
+}
+picker.selectedIndex=0;
+picker.onchange=()=>{
+  const target=figures.find(f=>f.group===picker.value);
+  picker.selectedIndex=0; // Allow a second jump to the same figure.
+  if(target)go(target.from,true);
+};
 const inlet=probes("tip",changed,show),outlets=probes("air",changed,show);
 const column=probes("column",changed,show);
 function retry(){
@@ -182,8 +191,6 @@ function display(data:Take|Stream,t:number,now:number,running:boolean){
     const sample=clamp(Math.round(t*SR),0,samples-1);
     if(profile)for(let k=0;k<229;k++)row[89+k]=read(profile,k,sample);
     if(fine)for(let k=0;k<9;k++)row[318+k]=read(fine,k,sample);
-    const [group,title]=heading(noteAt(t),t);
-    write(figure,group);write(phrase,title);
   }else row.set(data.row);
   const opening=row[321]!;
   const midi=recital?noteAt(t)?.midi:data.note;
@@ -284,11 +291,23 @@ function tick(now:number){
   write($("status"),message||(player.loading?(set?"Changing take…":"Preparing the recital…"):
     rate<.1?"Silent slow motion · "+Math.round(t*SR).toLocaleString()+" samples":""));
   icon(playIcon,slow||player.wanted?"pause":"play");
-  write(playText,player.wanted||slow?"Pause":rate<.1?"Slow motion":t>=duration?"Replay":t>0?"Resume":"Play recital");
+  const passage=figureAt(t);
+  write(playText,player.wanted||slow?"Pause":rate<.1?"Slow motion":t>=duration?"Replay":
+    t===passage.from?"Play from "+passage.group:t>0?"Resume":"Play recital");
   write($("time"),time(t));
+  const {group}=passage;
+  if(figure.textContent!==group){
+    write(figure,group);write(phrase,titleOf(group));
+    picker.setAttribute("aria-label","Jump to a figure. Current figure "+group+", "+titleOf(group));
+  }
   seek.value=String(Math.round(SR*t));$("cursor").style.left=t*100/duration+"%";
-  button("loop").setAttribute("aria-pressed",String(loop!==0));
-  write(button("loop").querySelector("span")!,["Loop","Whole","Figure"][loop]!);
+  const repeat=button("loop"),label=["Repeat everything","Repeat this figure","Turn looping off"][loop]!;
+  if(repeat.title!==label){
+    repeat.setAttribute("aria-pressed",String(loop!==0));
+    repeat.title=label;
+    repeat.setAttribute("aria-label",label);
+    write(repeat.querySelector("span")!,["Loop","Whole","Figure"][loop]!);
+  }
   if(set)display(set,pristine?.216:t,now,running);
   else model?.draw(row,.0006,false,false);
   dirty=false;
@@ -318,7 +337,6 @@ button("loop").onclick=()=>{
   if(slow)player.seek(clock);
   loop=(loop+1)%3;player.loop((["off","all","figure"] as const)[loop]!);
   if(slow)clock=player.now();
-  button("loop").title=["Repeat everything","Repeat this figure","Turn looping off"][loop]!;
 };
 $("rate").onchange=e=>speed(+((e.target as HTMLSelectElement).value));
 $("seat").onchange=e=>{seat=(e.target as HTMLSelectElement).value as Seat;select();};
@@ -404,4 +422,13 @@ try{
   field=fields(model,canvas("overlay"),changed);
 }
 catch(e){console.warn(e);write($("renderer"),"3D unavailable · pressure traces only");}
+// The listening guide links to a figure and, optionally, its most
+// useful view. A direct visit always starts paused.
+const [cue,focus]=location.hash.slice(1).split("/");
+const entry=figures.find(f=>cue==="figure-"+f.group);
+if(entry){
+  go(entry.from);
+  for(const b of document.querySelectorAll<HTMLButtonElement>("button[data-view]"))
+    if(b.dataset.view===focus)b.click();
+}
 changed();

@@ -58,7 +58,8 @@ export async function exercise(page, url) {
       const meter = this.context.createAnalyser();
       meter.fftSize = 2048;
       this.connect(meter);
-      window.starts.push({meter, offset:args[1], rate:this.buffer.sampleRate});
+      window.starts.push({meter, offset:args[1], rate:this.buffer.sampleRate,
+        bounds:this.loop?[this.loopStart,this.loopEnd]:null});
       return original.apply(this, args);
     };
     window.level = () => {
@@ -224,6 +225,22 @@ export async function exercise(page, url) {
   await click("#method");
   assert(await page.locator("#details").isVisible());
   await page.keyboard.press("Escape");
+  // No spare air at this join. A fixed preview used to repeat the
+  // last C in G before H and include most of the following B in G.
+  const jump=page.locator("#jump");
+  await jump.selectOption("G");
+  await click("#loop");
+  await click("#loop");
+  await click("#play");
+  const bounds=()=>page.evaluate(()=>window.starts.at(-1).bounds);
+  assert.deepEqual(await bounds(),[11.758,14.180]);
+  await jump.selectOption("H");
+  assert.deepEqual(await bounds(),[14.180,16.495]);
+  await click("#play");
+  await jump.selectOption("H");
+  await draw();
+  assert.equal(await value(),680640);
+  assert.equal(await page.locator("#figure b").textContent(),"H");
   page.off("pageerror", noteError);
   assert.deepEqual(errors, []);
   return {firstDrawMs:Math.round(first), contact, paused};

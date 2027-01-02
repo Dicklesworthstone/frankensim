@@ -1,4 +1,4 @@
-import {clamp,score,lastBefore,type Event} from "./card";
+import {clamp,score} from "./card";
 import {SR,duration,read,type Take,type Trace} from "./take";
 import type {Stream} from "./stream";
 
@@ -85,9 +85,4 @@ export function signals(pressure:HTMLCanvasElement,gap:HTMLCanvasElement,data:Ta
     // sample-level trace as soon as this second arrives.
     traces(gap,u=>live?data.row[84]!/.0007:read(p,84,window+Math.floor(232*u))/.0007,gold,live?1:(time*125-window)/232);
   }
-}
-
-export function heading(note:Event|undefined,t:number){
-  const n=note??lastBefore(t)??score[0]!;
-  return [n.group,titles[n.group.charCodeAt(0)-65]!] as const;
 }

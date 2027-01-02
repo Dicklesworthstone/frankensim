@@ -44,6 +44,12 @@ header{height:clamp(62px,8svh,86px);border-bottom:1px solid var(--line);font-siz
 #reticle b:nth-child(4){top:100%}
 #scene,#overlay,#viewport .recital-film{position:absolute;left:0;top:7%;width:100%;height:85%;touch-action:none}
 #scene{cursor:grab}
+/* Let sleeves and cutaways recede at the frame edge. */
+main[data-view=player] :is(#scene,.recital-film){
+  mask-image:linear-gradient(to right,transparent,#000 9%,#000 94%,transparent),
+    linear-gradient(to bottom,transparent,#000 3%,#000 96%,transparent);
+  mask-composite:intersect;
+}
 #scene:active{cursor:grabbing}
 #overlay{pointer-events:none}
 #views{position:absolute;top:10px;display:flex;gap:20px;z-index:3}
@@ -134,8 +140,12 @@ output{font-family:var(--mono)}
 #loop[aria-pressed=true]{color:var(--gold)}
 #speed{background:none;border:0;border-right:1px solid var(--line);border-radius:0;height:22px}
 #speed select{padding:0 32px 0 2px;text-align:right;width:98px;font:14px var(--mono)}
-#figure{padding-left:15px;color:var(--fog);font-weight:460;border-left:1px solid var(--line);margin-left:7px}
-#figure b{color:var(--gold);font-weight:550;padding-right:9px}
+#figure{height:30px;padding:0 25px 0 15px;color:var(--fog);font-size:inherit;font-weight:460;
+  margin-left:7px;background:none;border:0;border-radius:0;border-left:1px solid var(--line)}
+#figure b{color:var(--gold);font:550 1em var(--mono)}
+#figure select{position:absolute;inset:0;opacity:0;padding:0}
+#figure i:last-child{right:3px}
+#figure:hover,#figure:hover i{color:var(--gold)}
 #timeline{position:relative;height:clamp(85px,11.5svh,154px);margin-top:8px}
 #timeline canvas,#timeline input{width:100%;height:100%;position:absolute;inset:0}
 #seek{cursor:pointer;opacity:0;margin:0}
@@ -222,7 +232,7 @@ main[data-view=bore] #viewport :is(#scene,.recital-film){height:calc(85% - 70px)
   #views{gap:11px}
   #actions{gap:10px}
   #play{height:48px;min-width:153px}
-  #figure{display:none}
+  #figure{margin:0;padding-left:10px}
   #camera select{font-size:11px}
   #renderer{position:static;transform:none}
   footer{font-size:10px}
@@ -279,7 +289,8 @@ main[data-view=bore] #viewport :is(#scene,.recital-film){height:calc(85% - 70px)
   #transport{order:3;padding-top:6px}
   #position{font-size:12px;gap:5px;margin:0}
   #timeline{height:75px;margin-top:2px}
-  #figure,#loop span{display:none}
+  #loop span{display:none}
+  #figure{margin:0;padding-left:8px}
   #loop{padding:4px;font-size:14px}
   #speed select{width:68px;padding:0 18px 0 0;font-size:12px}
   #speed i:last-child{right:4px}
@@ -302,6 +313,18 @@ main[data-view=bore] #viewport :is(#scene,.recital-film){height:calc(85% - 70px)
   footer>span:first-child{display:none}
   #renderer{position:static;transform:none}
 }
+@media(max-width:550px){
+  #figure{border:0;padding:0 18px 0 5px;min-width:32px}
+  #figure span{display:none}
+  #figure i:last-child{font-size:9px;right:2px}
+}
+@media(max-width:410px){
+  #position{font-size:10.5px;gap:3px}
+  #time{font-size:12px}
+}
+@media(max-width:369px){
+  #position{font-size:0;gap:0}
+}
 @media(max-width:380px){
   #modes button{font-size:10px;padding:6px 7px}
   #piece{column-gap:5px}
@@ -309,7 +332,8 @@ main[data-view=bore] #viewport :is(#scene,.recital-film){height:calc(85% - 70px)
   #finish button{font-size:9.6px}
   #keys{gap:3px}
   #keys button{width:15px;height:15px}
-  #position{font-size:10.5px}
+  #time{font-size:10.5px}
+  #bar{gap:1px}
   #views button{font-size:11px}
   #views{gap:2.4vw}
   #camera #angle{max-width:108px;padding-left:15px;padding-right:20px}
