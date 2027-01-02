@@ -88,7 +88,7 @@ function frame(next:Frame){
   model?.frame(next);changed();
 }
 function switchTo(next:View){
-  if(next==="air"||next==="reed")retry();
+  if(next==="air"||next==="reed"||next==="bore")retry();
   selected=-1;view=next;
   live.setField(next==="air");
   const flat=next!=="portrait"&&next!=="bore"&&next!=="player";
@@ -129,8 +129,9 @@ const name=$("figure");
 const figure=document.createElement("b"),phrase=document.createElement("span");
 name.append(figure,phrase);
 const inlet=probes("tip",changed,show),outlets=probes("air",changed,show);
+const column=probes("column",changed,show);
 function retry(){
-  message="";inlet.retry();outlets.retry();
+  message="";inlet.retry();outlets.retry();column.retry();
 }
 function ahead(t:number){
   const region=player.looping,next=t+.8*rate;
@@ -172,19 +173,27 @@ function display(data:Take|Stream,t:number,now:number,running:boolean){
   const recital="manifest" in data;
   const next=recital&&running?ahead(t):undefined;
   const fine=recital?inlet.get(data,t,next):data.tip;
+  // Only someone studying a wave needs the 48 kHz column. Keep the
+  // ordinary overview visible and labelled while a new page arrives.
+  const studying=recital&&view==="bore"&&(!running||slow);
+  const profile=studying?column.get(data,t,next):undefined;
   if(recital){
     at(row,data.overview,t);
     const sample=clamp(Math.round(t*SR),0,samples-1);
+    if(profile)for(let k=0;k<229;k++)row[89+k]=read(profile,k,sample);
     if(fine)for(let k=0;k<9;k++)row[318+k]=read(fine,k,sample);
     const [group,title]=heading(noteAt(t),t);
     write(figure,group);write(phrase,title);
   }else row.set(data.row);
   const opening=row[321]!;
   const midi=recital?noteAt(t)?.midi:data.note;
-  write(notes,!recital?"Live · concert":pristine?"Opening fingering":midi?"Score · concert":"Rest");
+  const cue=recital&&!midi?score.find(n=>n.start>t):undefined;
+  write(notes,!recital?"Live · concert":pristine?"Opening fingering":midi?"Score · concert":"Score · rest");
   write($("note"),midi?nameOf(midi):"—");
-  write($("hz"),midi?(440*Math.pow(2,(midi-69)/12)).toFixed(1)+" Hz":recital?"Breath":"Play a key");
-  write($("written"),midi?"Written "+nameOf(midi+2):recital?"Between notes":"A♭3 – E6");
+  write($("hz"),midi?(440*Math.pow(2,(midi-69)/12)).toFixed(1)+" Hz":
+    !recital?"Play a key":cue?"Next "+nameOf(cue.midi):"Release");
+  write($("written"),midi?"Written "+nameOf(midi+2):!recital?"A♭3 – E6":!cue?"Room decay":
+    rate<.1?((cue.start-t)*1000).toFixed(1)+" ms to entry":"Written "+nameOf(cue.midi+2));
   write($("breath"),(row[320]!*.001).toFixed(2)+" kPa");
   write($("gap"),!fine?"…":1000*opening<=-skew?"Closed":Math.max(0,1000*opening).toFixed(3)+" mm");
   if(tipView()){
@@ -207,12 +216,13 @@ function display(data:Take|Stream,t:number,now:number,running:boolean){
   }
   field?.prepare(view,row,!recital);
   if(recital&&dirty)write(inspectText,view==="air"&&field?.active.air===3?"Find an intake":
+    view==="bore"?"Follow a wave":
     tipView()?(data.manifest.closures?.length?"Next tip closure":"Next reed contact"):
     view==="reed"?(field?.active.reed===2?"Next tongue contact":"Next reed contact"):"Inspect an attack");
   if(view==="portrait"||view==="bore"||view==="player")
     model?.draw(row,opening,(recital?data.manifest.kind:data.kind)==="gold",running);
   const air=view==="air"?(recital?outlets.get(data,t,next):data.air):undefined;
-  field?.draw(view,row,t,data,fine,air,player.buffer);
+  field?.draw(view,row,t,data,fine,air,player.buffer,studying?profile??null:undefined);
   const overlay=canvas("overlay");
   if(tipView()){
     if(fine)aperture(overlay,1000*opening);
@@ -258,13 +268,19 @@ function tick(now:number){
     dirty=false;
     return;
   }
-  if(slow){
+  if(slow&&!player.set){
+    // Hold a slow-motion request at its starting sample while loading.
+    // If the first take failed, leave the play button ready to retry.
+    last=now;
+    if(!player.loading)slow=false;
+  }else if(slow){
     clock+=Math.max(0,now-last)*rate*.001;last=now;
     const region=player.looping;
     if(region&&clock>=region[1])clock=region[0]+(clock-region[0])%(region[1]-region[0]);
     if(clock>=duration){clock=duration;stop();}
   }
   const running=slow||player.playing,t=position(),set=player.set;
+  button("inspect").disabled=!set;
   write($("status"),message||(player.loading?(set?"Changing take…":"Preparing the recital…"):
     rate<.1?"Silent slow motion · "+Math.round(t*SR).toLocaleString()+" samples":""));
   icon(playIcon,slow||player.wanted?"pause":"play");
@@ -331,6 +347,11 @@ button("inspect").onclick=()=>{
   stop();
   retry();
   const data=player.set;
+  if(view==="bore"&&data){
+    const i=Math.round(position()*SR),fronts=data.manifest.fronts;
+    const pulse=fronts.find(k=>k>i)??fronts[0];
+    if(pulse!==undefined){go(pulse/SR);speed(.0025);return;}
+  }
   if(view==="air"&&field?.active.air===3&&data){
     // Find the next actual inspiration in the respiratory probes.
     const p=data.overview,from=Math.floor(position()*125);

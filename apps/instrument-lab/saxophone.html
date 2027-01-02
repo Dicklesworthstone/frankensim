@@ -40,6 +40,7 @@
       <div id="reticle" aria-hidden="true"><b></b><b></b><b></b><b></b></div>
       <canvas id="scene" aria-label="Soprano saxophone. Drag to turn, scroll to zoom, shift-drag to pan, tap a key to inspect."></canvas>
       <canvas id="overlay" aria-hidden="true"></canvas>
+      <input type="range" id="station" aria-label="Move the probe along the bore" min="0" max="76" step="1" value="31" hidden>
       <div id="views" role="group" aria-label="View">
         <button data-view="portrait" aria-pressed="true">Instrument</button>
         <button data-view="player">Player</button>
@@ -167,7 +168,8 @@
   <p>For a close-up, choose <strong>Reed tip</strong> from the camera menu, then <strong>Next tip closure</strong>. Even as the centre closes, one edge can stay open. Green shows where air can pass. The ticks are 1 mm apart.</p>
   <p><strong>Mercutio</strong> from Sergei Prokofiev’s <i>Romeo and Juliet</i>, Op. 64. A reading of the solo line from Andreas Mader’s arrangement for saxophone and piano. The clock starts just before the first saxophone entry.</p>
   <p>All five stereo signals come from the simulated outlets. The score shows concert pitches at A440 and the written notes for B♭. The Spectrum view shows what actually sounded.</p>
-  <p>In <strong>Reed</strong>, follow the gap and jet, the pressure loop or the instant the tongue and facing touch the reed. <strong>Bore</strong> colours the column by pressure, flow, acoustic power or movement of the tube wall. The arrows show direction. The recital saves a snapshot every 8 ms. Power uses the local pressure times the volume flow.</p>
+  <p>In <strong>Reed</strong>, follow the gap and jet, the pressure loop or the instant the tongue and facing touch the reed. <strong>Bore</strong> colours the column by pressure, flow, acoustic power or movement of the tube wall. The arrows show direction. Power uses the local pressure times the volume flow.</p>
+  <p>Choose <strong>Follow a wave</strong> in Bore. Drag on the strip from reed to bell to place a probe. Press Slow motion or step one sample at a time. Paused or in silent slow motion, the recital shows a 6 ms trace at 48 kHz. At listening speeds it uses snapshots 8 ms apart.</p>
   <p><strong>Air</strong> maps direct sound in the plane of the bore. Switch between the open holes and the bell to see interference. In <strong>Spectrum</strong>, select a frequency range or touch the plot to measure a line. These controls change the picture while you hear the complete signal.</p>
   <p>The curved design draws on published measurements. The player’s gestures are estimates. Gold is a physical experiment with a thin hollow reed.</p>
   <p>Choose <strong>Player</strong> for nine moving contacts. Tap a key to measure fingertip force, flexor tension and travel. <strong>Inside</strong> reveals the joints and tendons. Use the camera menu to follow the mouth and chest. The hand and body poses illustrate the simulated contacts and breathing. The lower thumb rests on a fixed hook.</p>

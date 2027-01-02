@@ -28,7 +28,7 @@ for(const k of ["brass","gold","shut"]){
     files.push([source,sha+name.slice(name.lastIndexOf("."))]);
   }
   for(const [seat,sha] of Object.entries(m.audio))file(seat+".flac",sha);
-  for(const p of ["overview","air","tip"])m[p].files.forEach((sha,i)=>file(p+i+".gzbin",sha));
+  for(const p of ["overview","air","tip","column"])m[p].files.forEach((sha,i)=>file(p+i+".gzbin",sha));
 }
 if(engine){
   versions.wasm=hash(engine);files.push([engine,versions.wasm+".wasm"]);

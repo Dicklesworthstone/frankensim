@@ -1,7 +1,7 @@
 import * as T from "three";
 import {pressureLines,peakFrequency} from "../pressureSpectrum";
 import {axis,radius,ports,length,tau,clamp,deflection,skew,slit,width} from "./card";
-import {read,SR,duration,type Take,type Trace} from "./take";
+import {read,SR,duration,samples,type Take,type Trace} from "./take";
 import type {Stream} from "./stream";
 import {context} from "./charts";
 import type {stage} from "./stage";
@@ -239,7 +239,28 @@ const stations=Array.from({length:76},(_,i)=>{
   const s=(i+.5)*length/76,f=axis(s);
   return {f,edges:[f.point(0),f.point(Math.PI)]};
 });
-function bore(g:Pen,w:number,h:number,r:Float32Array,model:Model,mode:number,values:Float32Array,live:boolean){
+// Six milliseconds around the selected section. The centre point is
+// the same sample shown in the 3D bore and in the reed contact view.
+function history(g:Pen,x:number,y:number,width:number,page:Trace,mode:number,i:number,t:number){
+  const at=clamp(Math.round(t*SR),0,samples-1);
+  const {limit,scale}=quantities[mode]!;
+  const ordinate=(frame:number)=>{
+    const p=read(page,i,frame),q=mode===1||mode===2?read(page,77+i,frame):0;
+    const a=scale*(mode===0?p:mode===1?q:
+      mode===2?q*(p+read(page,i+1,frame))*.5:read(page,153+i,frame));
+    return y-13*Math.sign(a)*magnitude(a,limit);
+  };
+  const cursor=x+width/2;
+  rule(g,grid,x,y,x+width,y);
+  rule(g,"#fff3beaa",cursor,y-15,cursor,y+15);
+  g.strokeStyle=aqua;g.lineWidth=1.3;g.beginPath();
+  for(let j=-144;j<=144;j++)if(at+j>=0&&at+j<samples)g.lineTo(cursor+width*j/288,ordinate(at+j));
+  g.stroke();
+  g.fillStyle=paper;g.beginPath();g.arc(cursor,ordinate(at),2.6,0,tau);g.fill();
+}
+
+function bore(g:Pen,w:number,h:number,r:Float32Array,model:Model,mode:number,values:Float32Array,
+  live:boolean,station:HTMLInputElement,t:number,profile?:Trace|null){
   const {unit,title,limit,places}=quantities[mode]!;
   const x=w>485?12:5,small=w<430||h<340,fs=small?9:11;
   text(g,x,24,title,paper,Math.min(23,w*.045));
@@ -249,6 +270,18 @@ function bore(g:Pen,w:number,h:number,r:Float32Array,model:Model,mode:number,val
   const extent=mode?String(limit):"3";
   text(g,x,53,"−"+extent+"   0   +"+extent+" "+(mode?unit:"kPa"),muted,10);
   const plotH=small?31:49,base=h-plotH-19;
+  const count=mode?76:77;
+  if(station.max!==String(count-1))station.max=String(count-1);
+  const index=station.valueAsNumber,u=(index+(mode ? .5 : 0))/76;
+  const a=values[index]!,distance=(u*length).toFixed(1)+" mm";
+  const reading=(Math.abs(a)<.5*10**-places?0:a).toFixed(places)+" "+unit;
+  const label=distance+" · "+reading;
+  station.setAttribute("aria-valuetext",label+(profile?" · 48 kHz":live?" · live":" · 8 ms snapshots"));
+  station.setAttribute("aria-busy",String(profile===null));
+  const width=small?Math.min(116,.39*w):152;
+  g.fillStyle="#061418be";g.beginPath();g.roundRect(w-2*x-width,3,width+2*x,profile?58:26,6);g.fill();
+  text(g,w-x,20,label,gold,fs,"right");
+  if(profile)history(g,w-x-width,42,width,profile,mode,index,t);
   if(mode){
     g.save();g.shadowColor="#021c23";g.shadowBlur=2;
     let ax=-90,ay=-90;
@@ -282,7 +315,7 @@ function bore(g:Pen,w:number,h:number,r:Float32Array,model:Model,mode:number,val
     const end=clamp(q.x+Math.min(103,w*.145)*side,label,w-label);
     const y=clamp(q.y+dy,14,base-21),taken=used[left?0:1]!;
     g.fillStyle=open?aqua:gold;g.beginPath();g.arc(q.x,q.y,2.6,0,tau);g.fill();
-    if(taken.some(t=>Math.abs(t-y)<(small?29:35))||Math.abs(end-q.x)<12||left&&y<70)continue;
+    if(taken.some(t=>Math.abs(t-y)<(small?29:35))||Math.abs(end-q.x)<12||y<70)continue;
     taken.push(y);
     rule(g,"#cffbff88",q.x,q.y,end,y);
     const i=mode?Math.min(75,Math.floor(s*76/length)):Math.round(s*76/length);
@@ -291,7 +324,15 @@ function bore(g:Pen,w:number,h:number,r:Float32Array,model:Model,mode:number,val
     text(g,end+4*side,y,p?.label??"Bell",open?aqua:gold,fs,left?"right":"left");
     text(g,end+4*side,y+fs+3,value+" "+unit,muted,fs,left?"right":"left");
   }
-  const left=12,right=w-12,zero=base+plotH*.5,count=mode?76:77;
+  // Ring on the drawn tube and the corresponding cursor on the
+  // straightened length plot follow the same draggable pressure tap.
+  const pos=model.project(axis(u*length).o);
+  if(pos.z<=1&&pos.y>7&&pos.y<base-8){
+    g.beginPath();g.arc(pos.x,pos.y,small?6:8,0,tau);
+    g.strokeStyle="#031616";g.lineWidth=3;g.stroke();
+    g.strokeStyle=paper;g.lineWidth=1.7;g.stroke();
+  }
+  const left=12,right=w-12,zero=base+plotH*.5;
   g.fillStyle="#061418c7";g.fillRect(left,base,right-left,plotH);
   rule(g,grid,left,zero,right,zero);
   let peak=0;
@@ -303,9 +344,13 @@ function bore(g:Pen,w:number,h:number,r:Float32Array,model:Model,mode:number,val
     rule(g,a<0?"#6bc5ff":"#fcc281",pos,zero,pos,y);
     g.fillStyle=a<0?"#93d9ff":"#ffdfac";g.fillRect(pos-1,y-1,2,2);
   }
+  const cx=left+u*(right-left);
+  rule(g,paper,cx,base,cx,base+plotH);
+  g.fillStyle=paper;g.beginPath();g.moveTo(cx-5,base-2);g.lineTo(cx+5,base-2);g.lineTo(cx,base+5);g.fill();
   text(g,left,h-5,"Reed",muted,fs);
   text(g,right,h-5,"Bell",muted,fs,"right");
-  text(g,w/2,h-5,count+" pts · "+(live?"live":"8 ms")+" · peak "+peak.toFixed(places)+" "+unit,paper,fs,"center");
+  const time=live?"live":profile?"48 kHz · 6 ms":profile===null?"8 ms · loading":"8 ms";
+  text(g,w/2,h-5,count+" pts · "+time+" · peak "+peak.toFixed(places)+" "+unit,paper,fs,"center");
 }
 
 // Direct monopole component in the plane through the bow, with the same
@@ -485,6 +530,8 @@ export function fields(model:Model,canvas:HTMLCanvasElement,wake:()=>void){
   const selector=document.getElementById("meter") as HTMLSelectElement;
   const variable=document.getElementById("variable")!;
   const wall=selector.options[3]!;
+  const station=document.getElementById("station") as HTMLInputElement;
+  station.oninput=wake;
   const values=new Float32Array(77);
   const active={portrait:0,player:0,reed:0,bore:0,air:0,spectrum:0};
   let cursor:number|undefined;
@@ -504,7 +551,7 @@ export function fields(model:Model,canvas:HTMLCanvasElement,wake:()=>void){
   function controls(view:View,live:boolean){
     wall.disabled=live;
     if(live&&wall.selected)selector.selectedIndex=0;
-    variable.hidden=view!=="bore";
+    variable.hidden=station.hidden=view!=="bore";
     const labels=view==="reed"?["Gap & jet","Pressure loop","Contact"]:
       view==="air"?["All outlets","Holes","Bell",...(live?[]:["Breath"])]:
       view==="spectrum"?["Full","Low","Middle","High"]:[];
@@ -537,14 +584,15 @@ export function fields(model:Model,canvas:HTMLCanvasElement,wake:()=>void){
     if(view==="bore")measure(row,selector.selectedIndex,values);
     color(values,view==="bore",selector.selectedIndex);
   }
-  function draw(view:View,row:Float32Array,t:number,data:Take|Stream,tip?:Trace,air?:Trace,buffer?:AudioBuffer){
+  function draw(view:View,row:Float32Array,t:number,data:Take|Stream,tip?:Trace,air?:Trace,
+    buffer?:AudioBuffer,profile?:Trace|null){
     if(view==="portrait"||view==="player")return;
     const {g,w,h}=context(canvas);
     if(view==="reed"){
       if(tip)valve(g,w,h,row,tip,t,("kind" in data?data.kind:data.manifest.kind)==="gold",active.reed);
       else text(g,w/2,h/2,"Loading reed samples…",muted,11,"center");
     }
-    if(view==="bore")bore(g,w,h,row,model,selector.selectedIndex,values,"kind" in data);
+    if(view==="bore")bore(g,w,h,row,model,selector.selectedIndex,values,"kind" in data,station,t,profile);
     if(view==="spectrum"&&("kind" in data||buffer))
       (panel??=spectrum())(g,w,h,t,"kind" in data?data:buffer!,active.spectrum,cursor);
     if(view==="air"){
@@ -554,7 +602,7 @@ export function fields(model:Model,canvas:HTMLCanvasElement,wake:()=>void){
   }
   function hint(){
     return [
-      "Blue marks rarefaction, amber compression.",
+      "Drag along the strip to move the probe. Blue marks rarefaction, amber compression.",
       "The arrows follow the air. Amber flows toward the bell.",
       "Pressure × flow. Blue carries energy back toward the reed.",
       "Radial motion in nanometres. Amber points outwards.",

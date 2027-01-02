@@ -38,6 +38,9 @@ def pack(out, src, kind):
         raise ValueError("Stale or mismatched player " + str(src))
 
     field = stream("field", 318, 500)
+    column = stream("column", 229)
+    if not np.array_equal(column[::SR // 500], field[:, 89:]):
+        raise ValueError("Bore samples do not match the movement of the keys in " + str(src))
     raw = stream("raw", 16)
     flux = stream("flux", 26)
     take = {"kind": kind, "pa": FULL_SCALE, "seconds": SECONDS, "rate": SR,
@@ -60,10 +63,10 @@ def pack(out, src, kind):
 
     # Compact signed 16-bit pages with an explicit SI unit per count in
     # each column. Channel-major order keeps neighbouring values together.
-    def pages(name, array, step, lead=0, tail=0):
-        scale = np.maximum(np.abs(array).max(axis=0) / 32766., 1e-25)
+    def pages(name, array, step, lead=0, tail=0, levels=32766):
+        peak = np.maximum(array.max(axis=0), -array.min(axis=0))
+        scale = np.maximum(peak / levels, 1e-25)
         hashes = []
-        padded = np.pad(array, ((lead, tail), (0, 0)), mode="edge") if lead else array
         rows = step + lead + tail
         # Unsigned byte planes keep the rapidly changing least significant
         # bits away from long runs of small signed changes. Consecutive
@@ -71,7 +74,12 @@ def pack(out, src, kind):
         # Differences wrap modulo 2^16 and each page starts from zero.
         order = 0 if name == "overview" else 2
         for j in range(len(array) // step):
-            chunk = padded[j*step:j*step + rows]
+            start = j*step - lead
+            stop = start + rows
+            chunk = array[max(start, 0):stop]
+            if start < 0 or stop > len(array):
+                pad = (max(0, -start), max(0, stop - len(array)))
+                chunk = np.pad(chunk, (pad, (0, 0)), mode="edge")
             dest = out / f"{name}{j}.gzbin"
             packed = np.rint(chunk.T / scale[:, None]).astype("<i2")
             for _ in range(order):
@@ -83,14 +91,22 @@ def pack(out, src, kind):
                       "delta": order, "lead": lead, "files": hashes}
 
     # Initial download covers hands, face, pressure, power and bore for
-    # the whole piece, even during a long seek. The two macro views fetch
-    # a second at a time. The full-rate valve probe is never averaged.
+    # the whole piece, even during a long seek. The valve and outlet
+    # views fetch a second at a time. Keep all samples of the valve.
     quick = np.column_stack((field[::4], raw[::384, 4:]))
     pages("overview", quick, len(quick))
     # Keep the full 12 ms window centred when the cursor crosses a second.
     pages("tip", raw[:, 4:13], SR, lead=288, tail=288)
     # A three-sample box aperture for the radiated field, 16 kHz.
     pages("air", flux.reshape(-1, 3, 26).mean(axis=1), SR // 3, lead=96, tail=1)
+    # Slow motion and single steps only. A page covers 20 seconds
+    # of viewing at 1/400. Round each point to within 1/8190 of
+    # that station's peak. No spatial or temporal interpolation.
+    pages("column", column, SR // 20, lead=144, tail=144, levels=4095)
+    # Navigation landmarks only. Follow the first inlet pulse above
+    # 100 Pa after at least 10 ms below that threshold.
+    active = np.flatnonzero(np.abs(column[:, 0]) >= 100.)
+    take["fronts"] = active[np.diff(active, prepend=-481) > 480].tolist()
     for label, signal in (("tongue", -raw[:, 11]), ("lay", raw[:, 12])):
         on = signal > .001
         starts = np.flatnonzero(~on[:-1] & on[1:]) + 1

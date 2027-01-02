@@ -135,13 +135,21 @@ hear with **Vents shut**.
   window. Gold marks the recent past. The dot is the current sample.
   The contact buttons step to the next crossing of 1 mN in the selected
   load at 48 kHz.
-* **Bore** shows 77 stations and the 76 sections between them. The
-  strip reads from reed to bell. The signed peak has the largest
-  magnitude in that snapshot. Colours and arrow lengths use a
-  logarithmic scale to show the weak field near the bell. The power
-  estimate multiplies section flow by mean pressure at the two ends.
-  Wall arrows enlarge radial motion. The recital samples these fields
-  every 8 ms, so successive frames do not resolve an acoustic period.
+* In **Bore** choose **Follow a wave**. Each jump finds the instant
+  inlet pressure first reaches 100 Pa in magnitude after at least
+  10 ms below that threshold. Step a few samples or press **Slow
+  motion**. Drag along the strip from reed to bell to place a probe.
+  The ring marks that point. The 6 ms trace centres on the current
+  sample. At the first pulse, the air by the reed is already moving
+  while the pressure at the bell is still close to zero.
+* Pressure is sampled at 77 stations. Flow and wall motion are
+  sampled halfway between them. Flow averages the two adjacent
+  faces of the staggered grid and trails pressure by half an internal
+  step. Near a side branch the two faces can carry different flows.
+  The power estimate multiplies that mean flow by mean pressure at
+  the two ends of the section. The signed peak has the largest
+  magnitude in the snapshot. Colours and arrow lengths use a
+  logarithmic scale. Wall arrows enlarge radial motion.
 * **Air** sums direct monopole pressures at retarded times in the
   plane of the bend. It uses a three-sample aperture at 16 kHz and
   limits the inverse distance at 46 mm. This gives a view of interference
@@ -182,10 +190,14 @@ the chimneys. Cup angles follow the calculated open fractions. The
 player controls the articulation even if the selected view is far from
 the keys.
 
-The mechanism overview is sampled every 8 ms. **Bore** shows instantaneous
-signed pressure at 77 sections or flow, power and wall motion between
-those sections. Do not infer pitch or wave speed from apparent motion
-between these snapshots. In **Reed**, compare the opening and jet with
+The mechanism overview is sampled every 8 ms. During audible playback
+**Bore** uses these snapshots. They cannot resolve pitch or wave speed.
+Paused or running in silent slow motion, it loads the solved column at
+48 kHz in 50 ms sections. The label changes from 8 ms to 48 kHz when
+the detailed readings arrive. The display rounds each pressure, flow
+and displacement to the nearest 1/4095 of that station's peak magnitude
+over the performance. This affects only the picture.
+In **Reed**, compare the opening and jet with
 the pressure loop and contact forces, one audio sample at a time.
 **Air** shows the sum of delayed waves on the instrument's middle
 plane, from outlet flows at 16 kHz. It leaves out reflections and the
@@ -274,13 +286,13 @@ do
     gold) set -- --gold ;;
     shut) set -- --no-vents ;;
   esac
-  timeout 480 python3 "$app/tools/saxophone.py" "$bin/valve_performance" "$out/$k" "$@"
+  timeout 480 python3 "$app/tools/saxophone.py" "$bin/valve_performance" "$out/$k" --column "$@"
   for seat in front keys bell house direct
   do
     timeout 90 "$bin/valve_room" salon "$seat" "$out/$k/flux.f32" "$out/$k/salon-$seat.f32"
   done
 done
-timeout 240 python3 "$app/tools/saxophone-pack.py" "$out/packed" "$out/brass" "$out/gold" "$out/shut"
+timeout 780 python3 "$app/tools/saxophone-pack.py" "$out/packed" "$out/brass" "$out/gold" "$out/shut"
 (cd crates/fs-wind-live && RUSTFLAGS="-C target-feature=+simd128 -C debug-assertions=off -C overflow-checks=off -Zthreads=2" timeout 330 cargo build --locked --lib --target wasm32-unknown-unknown --features valve-interactive)
 BINARYEN_CORES=1 timeout 190 wasm-opt --all-features -O3 --strip-debug --strip-producers "$CARGO_TARGET_DIR/wasm32-unknown-unknown/debug/fs_wind_live.wasm" -o "$out/live.wasm"
 timeout 180 node "$app/tools/saxophone-build.mjs" "$out/site/saxophone" "$out/packed" "$out/live.wasm"

@@ -8,7 +8,8 @@ export type Page={data:Int16Array;rows:number;scale:number[];first:number};
 export type Trace=Page|{rows:number;first:number;sample:(k:number,i:number)=>number};
 type Manifest={
   kind:Kind;audio:Record<Seat,string>;peaks:number[];pa:number;
-  overview:Format;tip:Format;air:Format;tongue:number[];lay:number[];closures?:number[];
+  overview:Format;tip:Format;air:Format;column:Format;
+  tongue:number[];lay:number[];closures?:number[];fronts:number[];
 };
 export type Take={manifest:Manifest;overview:Page};
 const sets=new Map<Kind,Promise<Take>>();
@@ -44,16 +45,17 @@ async function page(f:Format,i:number,signal?:AbortSignal){
   return {data,scale:f.scale,first:i*f.step-lead,rows:f.rows};
 }
 
-// Fetch the next second while this one is still on screen. A fast
+// Fetch the next page while this one is still on screen. A fast
 // scrub may outpace the network. Drop displaced requests and never
-// let late arrivals replace the currently visible second.
-export function probes(name:"tip"|"air",wake:()=>void,error:(e:unknown)=>void){
+// let late arrivals replace the currently visible data.
+export function probes(name:"tip"|"air"|"column",wake:()=>void,error:(e:unknown)=>void){
   type Entry={request:AbortController;page?:Page;failed?:boolean};
   const recent=new Map<string,Entry>();
   let current="";
   function get(data:Take,t:number,preview?:number){
     const {kind,[name]:format}=data.manifest;
-    const index=(u:number)=>clamp(Math.floor(u),0,format.files.length-1);
+    const index=(u:number)=>clamp(
+      name==="column"?Math.floor(Math.round(u*SR)/format.step):Math.floor(u),0,format.files.length-1);
     const i=index(t),key=kind+i;
     if(current!==key&&recent.get(key)?.failed)recent.delete(key);
     current=key;

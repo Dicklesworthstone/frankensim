@@ -196,6 +196,30 @@ export async function exercise(page, url) {
   assert((await value()) > contact);
   assert.equal(await page.evaluate(() => window.starts.length), 2);
   await click("#play");
+  // A wave begins at the inlet, then moves down the tube. The old
+  // 8 ms snapshot could stand still through several complete cycles.
+  await click("#restart");
+  await click("[data-view=bore]");
+  await click("#inspect");
+  const front=await value();
+  assert(front>0&&front<contact);
+  const probe=page.locator("#station");
+  await probe.press("Home");
+  const pressure=async()=>{
+    await draw();
+    await page.waitForFunction(()=>document.querySelector("#station")
+      .getAttribute("aria-valuetext")?.includes("48 kHz"));
+    return parseFloat((await probe.getAttribute("aria-valuetext")).split(" · ")[1]);
+  };
+  const onset=await pressure();
+  assert(Math.abs(onset)>=99);
+  await click("#step");
+  assert.notEqual(await pressure(),onset);
+  await click("#stepback");
+  assert.equal(await pressure(),onset);
+  await probe.press("End");
+  assert(Math.abs(await pressure())<5);
+  assert.equal(await value(),front);
   await page.locator("#rate").selectOption("1");
   await click("#method");
   assert(await page.locator("#details").isVisible());
@@ -210,7 +234,7 @@ export async function exerciseRetry(page,url) {
   const requests=[];
   await page.route("**/takes/*.flac",async route=>{
     requests.push(route.request().url());
-    if(requests.length<=3)await route.fulfill({status:404,body:""});
+    if(requests.length<=4)await route.fulfill({status:404,body:""});
     else await route.continue();
   });
   const missed=async attempt=>{
@@ -223,10 +247,16 @@ export async function exerciseRetry(page,url) {
   await missed(()=>page.goto(url,{waitUntil:"domcontentloaded"}));
   await missed(()=>page.locator("[data-kind=gold]").click());
   await missed(()=>page.locator("#seat").selectOption("keys"));
+  await page.locator("#rate").selectOption(".0025");
+  await missed(()=>page.locator("#play").click());
+  assert.equal(await page.locator("#seek").inputValue(),"0");
+  assert.equal(await page.locator("#play span").textContent(),"Slow motion");
+  await page.locator("#rate").selectOption("1");
   await page.locator("#play").click();
   await page.waitForFunction(()=>document.querySelector("#seek").valueAsNumber>4800);
   assert.equal(new Set(requests).size,3);
   assert.equal(requests[3],requests[2]);
+  assert.equal(requests[4],requests[2]);
   assert.equal(await page.locator("[data-kind=gold]").getAttribute("aria-pressed"),"true");
   assert.equal(await page.locator("#seat").inputValue(),"keys");
   return requests.length;

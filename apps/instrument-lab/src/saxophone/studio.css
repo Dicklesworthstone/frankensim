@@ -161,6 +161,12 @@ main:is([data-view=reed],[data-view=spectrum],[data-view=air]) #overlay{top:max(
 main[data-view=spectrum] #overlay{pointer-events:auto;cursor:crosshair}
 #overlay{left:auto}
 main[data-view=bore] #viewport :is(#scene,.recital-film){height:calc(85% - 70px)}
+#station{position:absolute;bottom:calc(8% + 17px);width:calc(100% - 24px);height:52px;
+  cursor:ew-resize;appearance:none;touch-action:none;margin:0;background:transparent}
+#station::-webkit-slider-thumb{appearance:none;width:1px;height:100%;background:transparent}
+#station::-moz-range-thumb{width:1px;height:100%;background:transparent;border:0}
+#station::-moz-range-track{background:transparent}
+#station:focus-visible{outline:1px solid var(--aqua);outline-offset:2px}
 #keys button[aria-pressed=true]{outline:1px solid var(--gold);outline-offset:2px}
 #keys button:nth-child(7){touch-action:manipulation}
 #traces canvas{border-bottom:1px solid #c3e2d61a}
@@ -258,6 +264,7 @@ main[data-view=bore] #viewport :is(#scene,.recital-film){height:calc(85% - 70px)
   #viewport #scene,#viewport #overlay,#viewport .recital-film{top:11%;height:77%;left:0;width:100%}
   main:is([data-view=reed],[data-view=spectrum],[data-view=air]) #viewport #overlay{width:94%;top:35px;left:3%;height:calc(100% - 80px)}
   main[data-view=bore] #viewport :is(#scene,.recital-film){height:calc(77% - 60px)}
+  #station{bottom:calc(12% + 14px);height:38px}
   #layers{bottom:3px}
   #layers button{padding:8px clamp(8px,2.5vw,13px);font-size:11px}
   main[data-view=bore] #camera #frame{padding-left:8px;max-width:99px}

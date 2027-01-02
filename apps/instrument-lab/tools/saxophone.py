@@ -560,9 +560,11 @@ def gestures(gold=False, vents=True, start=ORIGIN, end=LIMIT):
                f"{port} {lift:.5f} {head:.4f} {area:.7f} {reach}\n")
 
 
-def render(binary, path, gold=False, vents=True, start=ORIGIN, end=LIMIT):
+def render(binary, path, gold=False, vents=True, start=ORIGIN, end=LIMIT, column=False):
     path.mkdir(parents=True, exist_ok=False)
     args = [binary, "--field", path/"field.f32", "--flux", path/"flux.f32"]
+    if column:
+        args.extend(["--column", path/"column.f32"])
     if gold:
         args.append("--gold")
     commands = "".join(gestures(gold, vents, start, end))
@@ -578,9 +580,10 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--gold", action="store_true")
     parser.add_argument("--no-vents", action="store_true")
+    parser.add_argument("--column", action="store_true", help="also save the 48 kHz bore for the studio")
     parser.add_argument("--start", type=int, default=ORIGIN)
     parser.add_argument("--end", type=int, default=LIMIT)
     a = parser.parse_args()
     if not ORIGIN <= a.start < a.end <= LIMIT:
         sys.exit("time outside score")
-    render(a.binary, a.out, a.gold, not a.no_vents, a.start, a.end)
+    render(a.binary, a.out, a.gold, not a.no_vents, a.start, a.end, a.column)
