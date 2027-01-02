@@ -86,7 +86,9 @@ class Receiver extends AudioWorkletProcessor {
         if(block.final)this.waiting=true;
         // Bound the amount of work a suspended or busy display can owe.
         // A stale picture must never block or silence the receiver.
-        if(this.display||block.final){
+        // A final state may borrow a slot so a release always arrives.
+        // Repay that debt before posting any more ordinary pictures.
+        if(this.display>0||block.final){
           this.display--;
           block.frame=this.frame+cursor;block.missed=this.starved;
           block.clock=currentFrame;

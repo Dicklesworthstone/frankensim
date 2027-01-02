@@ -59,9 +59,14 @@ function stop(){
 function play(){
   pristine=false;retry();
   if(slow||player.wanted)stop();
-  else if(rate<.1){
-    slow=true;clock=player.now()>=duration?0:player.now();last=performance.now();wake();
-  }else player.play(true);
+  else{
+    // Retry the controls the listener chose, including before the
+    // first successful download. Both clocks need that same take.
+    if(!player.set&&!player.loading)select();
+    if(rate<.1){
+      slow=true;clock=player.now()>=duration?0:player.now();last=performance.now();wake();
+    }else player.play(true);
+  }
   changed();
 }
 function speed(next:number){

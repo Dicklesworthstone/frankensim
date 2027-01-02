@@ -141,12 +141,60 @@ export async function exercise(page, url) {
   return {firstDrawMs:Math.round(first), contact, paused};
 }
 
+export async function exerciseRetry(page,url) {
+  await page.addInitScript(silenceSpeakers);
+  const requests=[];
+  await page.route("**/takes/*.flac",async route=>{
+    requests.push(route.request().url());
+    if(requests.length<=3)await route.fulfill({status:404,body:""});
+    else await route.continue();
+  });
+  const missed=async attempt=>{
+    const response=page.waitForResponse(r=>r.url().endsWith(".flac")&&r.status()===404);
+    await attempt();
+    await response;
+    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>done())));
+    await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Could not load"));
+  };
+  await missed(()=>page.goto(url,{waitUntil:"domcontentloaded"}));
+  await missed(()=>page.locator("[data-kind=gold]").click());
+  await missed(()=>page.locator("#seat").selectOption("keys"));
+  await page.locator("#play").click();
+  await page.waitForFunction(()=>document.querySelector("#seek").valueAsNumber>4800);
+  assert.equal(new Set(requests).size,3);
+  assert.equal(requests[3],requests[2]);
+  assert.equal(await page.locator("[data-kind=gold]").getAttribute("aria-pressed"),"true");
+  assert.equal(await page.locator("#seat").inputValue(),"keys");
+  return requests.length;
+}
+
 export async function exerciseLive(page,url) {
   const errors=[];
   const noteError=e=>errors.push(e.message);
   page.on("pageerror",noteError);
   await page.addInitScript(silenceSpeakers);
   await page.addInitScript(()=>{
+    // Hold display acknowledgements without touching the audio path.
+    // The receiver may overdraw its window only for the last sample.
+    window.AudioWorkletNode=class extends AudioWorkletNode{
+      constructor(...args){
+        super(...args);
+        if(window.sink)return;
+        const send=this.port.postMessage.bind(this.port),pending=[];
+        const count=event=>{if(event.data.final)sink.ends++;};
+        const sink=window.sink={ends:0,pending,blocked:false,resume(){
+          this.port.removeEventListener("message",count);
+          this.blocked=false;
+          for(const args of pending.splice(0))send(...args);
+          this.port.postMessage=send;
+        },port:this.port};
+        this.port.postMessage=(...args)=>{
+          if(sink.blocked&&args[0].seen)pending.push(args);
+          else send(...args);
+        };
+        this.port.addEventListener("message",count);
+      }
+    };
     const access=Object.assign(new EventTarget(),{inputs:new Map()});
     Object.defineProperty(navigator,"requestMIDIAccess",{value:async options=>{
       if(options.sysex!==false)throw Error("Unexpected MIDI request");
@@ -215,6 +263,20 @@ export async function exerciseLive(page,url) {
     return offset>=0&&expected.some(sound)?expected.findIndex((x,i)=>x!==audio[i+offset]):-2;
   });
   assert.equal(match,-1,"First mismatch in 200 ms of unedited mono pressure");
+  await page.waitForFunction(()=>window.sink.ends===1);
+  await page.evaluate(()=>{window.sink.blocked=true;});
+  for(const [key,count] of [["v",2],["b",3]]){
+    await down(key);
+    await page.waitForTimeout(125);
+    await up(key);
+    await page.waitForFunction(n=>window.sink.ends===n,count);
+  }
+  const held=await page.evaluate(()=>{
+    const n=window.sink.pending.length;
+    window.sink.resume();
+    return n;
+  });
+  assert(held>1&&held<=26,"24 display packets plus the two releases");
   await page.locator(key(69)).focus();
   await down("Enter");
   await note("A4");

@@ -197,7 +197,6 @@ export function playhead(changed:()=>void,error:(e:unknown)=>void){
     if(want){
       const c=context();
       void c.resume().catch(e=>{stop();want=false;error(e);changed();});
-      if(!target&&!waiting)void select("brass","front");
       begin();
     }else stop();
     changed();
