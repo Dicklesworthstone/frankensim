@@ -42,7 +42,8 @@
 //       dispose()
 // Worker -> main thread
 //   {type:'ready', info, board:{xy, shapes, modeHz}, keyGeometry, initMs, limit?}
-//       limit        {modes, notes, idle, perNote, short, probe}: one budget at the requested detail.
+//       limit        {modes, notes, idle, perNote, short, probe, thread}: one budget at the requested
+//                    detail. thread means the engine runs in an audio thread and not in a Worker.
 //                    idle is estimated fixed work after a strike. short means less than the target
 //                    headroom. probe gives the measured load and note count of the smaller chord.
 //       keyGeometry  Float64Array, per key: midi, length_m, strike_fraction, unison, f1_hz
@@ -440,7 +441,8 @@ function adopt(message) {
   begin(message.port, message.startedAt);
 }
 
-// A worklet has only the clock of whole milliseconds: 43 ms of sound a group, the median of five.
+// A worklet has only the clock of whole milliseconds: 43 ms of sound a group, the mean of the middle
+// three of five. Longer groups would keep the thread busy for a second, and macOS then takes its rank away.
 function coarseLoad(probe) {
   const render = info.outputChannels === 2 ? (n) => probe.renderPair(n) : (n) => probe.render(n);
   render(512);
@@ -451,7 +453,8 @@ function coarseLoad(probe) {
   });
   const error = probe.lastError();
   if (error) throw new Error(error);
-  return groups.sort((a, b) => a - b)[2] / ((16 * CHUNK * 1000) / sampleRate);
+  groups.sort((a, b) => a - b);
+  return (groups[1] + groups[2] + groups[3]) / 3 / ((16 * CHUNK * 1000) / sampleRate);
 }
 
 async function start(message) {
@@ -514,10 +517,20 @@ function begin(port, startedAt) {
         || reserve * quality.courseModeBudget > quality.maxDynamicModes))
       throw new RangeError('reserveVoices must fit both the sounding key and mode budgets');
     // An audio thread is served in time and may fill more of it. A Worker needs the rest for its waits.
-    limit = liveLimit(engine, sampleRate, {
-      ...(reserve === undefined ? {} : { least: reserve * quality.courseModeBudget, share: inWorklet ? 0.85 : 0.68 }),
+    const share = inWorklet ? 0.85 : 0.68;
+    const measure = () => liveLimit(engine, sampleRate, {
+      ...(reserve === undefined ? {} : { least: reserve * quality.courseModeBudget, share }),
       ...(inWorklet ? { measure: coarseLoad } : {}),
     });
+    limit = measure();
+    // Other programs can only make the engine look slower. An audio thread that
+    // came out within a fifth of the floor is measured once more before the page
+    // gives up the fuller board. A slower device does not wait for that.
+    if (inWorklet && limit.short && reserve !== undefined && limit.idle + reserve * limit.perNote < 1.2 * share) {
+      const again = measure();
+      if (!again.short || again.modes > limit.modes) limit = again;
+    }
+    limit.thread = inWorklet;
     if (!engine.setQuality(quality.courseModeBudget, quality.partialBandHz, limit.modes)) throw new Error('the note limit was refused');
     quality.maxDynamicModes = limit.modes;
     Object.assign(info, quality);

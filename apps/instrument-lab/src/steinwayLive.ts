@@ -418,11 +418,14 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
     targetMs:ahead*quantum,...options,...changed
     });
     const c=await start();
-    // Keep the board of 76 only where the engine's own speed test still holds
-    // a pedalled passage on it: 24 keys of 96 modes. Eight held-chord passages
-    // of Op. 58 rang 2278 at most. Chosen by hand, it stays unless the device
-    // falls below the engine's own floor.
-    const holds=resonance==="auto"?(c.limit?.modes??0)>=24*96:!c.limit?.short;
+    // Keep the board of 76 where the engine's own speed test holds the floor
+    // asked for above, 14 keys of 96 modes. In blind tests on nine held chords
+    // it sounded like a real piano with room for 14 keys (72 of 100), the board
+    // of 48 with room for 21 did not (36). A Worker waits for its turn on a busy
+    // computer and needs more in hand: there Automatic asks for 24 keys. Eight
+    // held-chord passages of Op. 58 rang 2278 modes at most.
+    const worker=resonance==="auto"&&!c.limit?.thread;
+    const holds=worker?(c.limit?.modes??0)>=24*96:!c.limit?.short;
     if(resonance==="full"||!extended||signal.aborted||holds)return c;
     c.dispose();
     return start(await board(true));

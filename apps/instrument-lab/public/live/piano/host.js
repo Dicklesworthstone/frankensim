@@ -23,8 +23,10 @@ async function silentContext(sampleRate, url) {
     context = new AudioContext({ sampleRate, latencyHint: 'interactive', sinkId: { type: 'none' } });
     if (context.sinkId?.type !== 'none') throw new Error('this context would play');
     await context.audioWorklet.addModule(url);
-    // Without a gesture on the page a context waits for ever.
-    await Promise.race([context.resume(), new Promise((_, no) => setTimeout(() => no(new Error('the context did not start')), 2000))]);
+    // Without a gesture on the page a context waits for ever. After one it starts, on a busy computer
+    // later than after two seconds (2 of 13 starts at a load of 200, and a Worker is at its worst there).
+    const patience = navigator.userActivation?.hasBeenActive ? 10000 : 2000;
+    await Promise.race([context.resume(), new Promise((_, no) => setTimeout(() => no(new Error('the context did not start')), patience))]);
     return context;
   } catch {
     context?.close().catch(() => {});

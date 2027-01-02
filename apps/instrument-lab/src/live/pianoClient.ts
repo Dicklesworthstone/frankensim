@@ -297,6 +297,8 @@ export interface PianoLimit {
   short: boolean;
   /** Measured on the small sounding chord. A load above 1 missed real time. */
   probe?: { notes: number; load: number };
+  /** The engine runs in an audio thread (host.js), which is served in time, not in a Worker. */
+  thread?: boolean;
 }
 
 export interface PianoBenchRow {
