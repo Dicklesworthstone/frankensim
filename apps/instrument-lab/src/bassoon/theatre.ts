@@ -2,7 +2,7 @@ import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { film, punchyAgx, recitalRenderer } from "../recitalRenderer";
-import { V, PI, enamel, finish, show } from "./craft";
+import { V, PI, enamel, show } from "./craft";
 
 type Cine = Pick<T.WebGLRenderer, "setDrawingBufferSize" | "shadowMap" | "dispose"> & {
   backend: { device: GPUDevice };
@@ -42,33 +42,50 @@ function wall() {
   const canvas = document.createElement("canvas");
   canvas.width = 2048; canvas.height = 1024;
   const ink = canvas.getContext("2d")!;
-  const halo = ink.createRadialGradient(1040, 555, 0, 1040, 555, 600);
-  for (const [s, col] of [[0, "#353239"], [0.28, "#222329"], [0.67, "#12171e"], [1, "#090d11"]] as const)
-    halo.addColorStop(s, col);
-  ink.fillStyle = halo;
+  ink.fillStyle = "#010205";
   ink.fillRect(0, 0, 2048, 1024);
-  for (let i = 0; i < 52; i++) {
-    const x = i * 40;
-    const linear = ink.createLinearGradient(x, 0, x + 40, 0);
-    linear.addColorStop(0, "rgba(0,0,0,.09)");
-    linear.addColorStop(0.06, "rgba(225,192,150,.012)");
-    linear.addColorStop(0.55, "rgba(65,38,35,.02)");
-    linear.addColorStop(1, "rgba(10,9,10,.09)");
+  const pool = (x: number, y: number, radius: number, colour: string) => {
+    const halo = ink.createRadialGradient(x, y, 0, x, y, radius);
+    halo.addColorStop(0, colour);
+    halo.addColorStop(1, colour + "00");
+    ink.fillStyle = halo;
+    ink.fillRect(0, 0, 2048, 1024);
+  };
+  pool(884, 552, 408, "#0a1b23");
+  pool(1251, 531, 376, "#091820");
+  for (const x of [627, 1091, 1555]) pool(x, 734, 118, "#281814");
+  // Softly folded velvet. Vary the spacing away from the lit crests.
+  for (let i = 0, x = 0; x < 2048; i++) {
+    const w = 49 + 5 * Math.sin(i * 2.6);
+    const linear = ink.createLinearGradient(x, 0, x + w, 0);
+    linear.addColorStop(0, "#00000541");
+    linear.addColorStop(0.19, "#00000315");
+    linear.addColorStop(0.41, "#40617606");
+    linear.addColorStop(0.67, "#09090809");
+    linear.addColorStop(0.9, "#00000541");
     ink.fillStyle = linear;
-    ink.fillRect(x, 0, 40, 1024);
+    ink.fillRect(x, 0, w + 0.5, 1024);
+    x += w;
+  }
+  // Feather all four hems to the stage black. A hard boundary shows
+  // up as a diagonal line when looking almost parallel to the curtain.
+  for (const [x, y, a, b] of [[0, 0, 0, 42], [0, 1024, 0, 982], [0, 0, 42, 0], [2048, 0, 2006, 0]] as const) {
+    const hem = ink.createLinearGradient(x, y, a, b);
+    hem.addColorStop(0, "#000000"); hem.addColorStop(1, "#00000000");
+    ink.fillStyle = hem;
+    ink.fillRect(0, 0, 2048, 1024);
   }
   return new T.MeshBasicMaterial({ map: enamel(ink) });
 }
 function lighting(scene: T.Scene, room: T.Group) {
-  scene.background = new T.Color(0x1b1b21);
-  const pane = show(room, new T.PlaneGeometry(12.3, 6.15), wall());
+  scene.background = new T.Color(0);
+  // Leave the sides open to the environment lights and softbox reflections.
+  const backdrop = new T.PlaneGeometry(61.5, 30.75);
+  const uv = backdrop.getAttribute("uv");
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, 5 * uv.getX(i) - 2, 5 * uv.getY(i) - 2);
+  const pane = show(room, backdrop, wall());
   pane.position.set(0, 0.9, -3.53);
-  const ground = show(room, new T.PlaneGeometry(12.3, 22.9),
-    new T.MeshStandardMaterial({ color: 0x18171d, roughness: 0.73 }));
-  ground.rotation.x = -PI / 2;
-  ground.position.set(0, -1.48, -3.53 + 22.9 / 2);
-  ground.castShadow = false;
-  const key = new T.DirectionalLight(0xffe4c2, 2.6);
+  const key = new T.DirectionalLight(0xffe6ca, 2.85);
   key.position.set(-1.8, 2.8, 1.8);
   key.target.position.y = 0.65;
   key.castShadow = true;
@@ -77,12 +94,11 @@ function lighting(scene: T.Scene, room: T.Group) {
   key.shadow.mapSize.set(2048, 2048);
   key.shadow.normalBias = 0.00062;
   key.shadow.bias = -0.0001;
-  const rim = new T.DirectionalLight(0xffb275, 3.15);
-  rim.position.set(1.1, 1.8, -1.1);
-  const fill = new T.DirectionalLight(0xc8e4ff, 1.12);
-  fill.position.set(1.9, 0.25, 1);
-  scene.add(key, key.target, rim, fill, new T.HemisphereLight(0xe0ecff, 0xd57743, 0.68));
-  return ground;
+  const rim = new T.DirectionalLight(0xffc28f, 3.6);
+  rim.position.set(1.62, 0.74, -1.18);
+  const fill = new T.DirectionalLight(0xa8dfff, 1.08);
+  fill.position.set(1.9, 0.21, 0.28);
+  scene.add(key, key.target, rim, fill, new T.HemisphereLight(0xd6efff, 0xb96d43, 0.47));
 }
 
 export interface Shot {
@@ -96,7 +112,7 @@ export function theatre(canvas: HTMLCanvasElement, label: HTMLElement, frame: (a
   stand.add(model);
   stand.scale.setScalar(0.001);
   const camera = new T.PerspectiveCamera(24, 1, 0.001, 36);
-  const ground = lighting(scene, room);
+  lighting(scene, room);
   punchyAgx();
   const gl = new T.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "high-performance" });
   gl.outputColorSpace = T.SRGBColorSpace;
@@ -108,7 +124,7 @@ export function theatre(canvas: HTMLCanvasElement, label: HTMLElement, frame: (a
   const softbox = new RoomEnvironment();
   const sky = pmrem.fromScene(softbox, 0.02);
   scene.environment = sky.texture;
-  scene.environmentIntensity = 0.92;
+  scene.environmentIntensity = 0.73;
   softbox.dispose();
   pmrem.dispose();
 
@@ -282,6 +298,6 @@ export function theatre(canvas: HTMLCanvasElement, label: HTMLElement, frame: (a
     native?.renderer.dispose();
     choice.show(false); sky.dispose(); gl.dispose();
   }
-  return { model, room, ground, camera, draw, reset, zoom, dispose,
+  return { model, room, camera, draw, reset, zoom, dispose,
     point(local: T.Vector3) { return model.localToWorld(local.clone()).project(camera); } };
 }

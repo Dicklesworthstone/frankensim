@@ -1,7 +1,8 @@
 import "./studio.css";
-import { barAt, clamp, clock, duration, Fields, noteAt, noteName, rate, timeAt, timeName, versions,
+import { barAt, clamp, clock, duration, Fields, geometry, noteAt, noteName, rate, timeAt, timeName, versions,
   type Body, type Frame, type Room } from "./data";
 import { Player } from "./player";
+import { follow } from "./part";
 import { playable } from "./playable";
 import { diagrams, readings, score, scoreTime, waveform } from "./plots";
 import { stage, diagram, cycle, shots, views, type View } from "./stage";
@@ -16,6 +17,8 @@ const all = (selector: string) => Array.from(document.querySelectorAll<HTMLButto
 const canvas = $<HTMLCanvasElement>("scene"), drawing = $<HTMLCanvasElement>("diagram");
 const wave = $<HTMLCanvasElement>("waveform"), roll = $<HTMLCanvasElement>("staff");
 const slider = $<HTMLInputElement>("seek");
+const music = $<HTMLCanvasElement>("music");
+const part = follow(music, seek);
 const words: Record<View, string> = {
   Instrument: "Follow the silver crook into the wing. The air doubles back inside the boot.",
   Player: "Ten fingertips act through soft tissue and springs. Try the hand cameras or open the chest.",
@@ -35,8 +38,22 @@ function warn(message: string) {
   clearTimeout(timer);
   timer = window.setTimeout(() => { output.hidden = true; }, 4200);
 }
-let redraw = 0, version: Body = "maple", room: Room = "seat";
+let redraw = 0;
 let view: View = "Instrument", preset = 0, inside = false, overlay = true;
+let hole = 2, inspected: number | undefined;
+const picker = select("hole"), opening = $("opening");
+geometry.names.forEach((name, i) => picker.add(new Option(String(i + 1).padStart(2, "0") + " · " + name)));
+function aim(i: number) {
+  hole = i;
+  choose(view, preset);
+}
+picker.onchange = () => aim(picker.selectedIndex);
+button("upstream").onclick = () => aim(hole - 1);
+button("downstream").onclick = () => aim(hole + 1);
+button("inspect-vent").onclick = () => {
+  hole = 2;
+  showCamera("Instrument", shots.Instrument.indexOf("Holes"));
+};
 const fields = new Fields(request, retrying => warn(retrying
   ? "A measurement is still loading. Retrying…"
   : "Couldn’t load a measurement. Tap the view to retry."));
@@ -44,7 +61,7 @@ const sound = new Player(request, warn);
 const live = playable(request, warn);
 const picture = stage(canvas, $("renderer"), warn);
 const diagramView = diagrams(drawing, sound);
-let traces = readings(view, $("scope"), choose);
+let traces = readings(view, $("scope"), showCamera);
 let lastBar = -1, lastMotion: string | undefined, lastVersion: string | undefined;
 let spectrumPage = "";
 function pressureHistory(t: number) {
@@ -93,6 +110,7 @@ function recital() {
   press(button("loop"), !!sound.loop);
   if (sound.loop) set($("repeat").querySelector("output")!, sound.loop.map(t => t.toFixed(3)).join(" – ") + " s");
   waveform(wave, state, sound.loop); score(roll, state);
+  part(bar, s);
   if (view === "Spectrum" && scrub === undefined) pressureHistory(s);
   if (sound.running || sound.waiting) request();
   return state;
@@ -114,6 +132,7 @@ function paint() {
     set($("distance"), bellDistance(state.room).toFixed(1) + " m");
     const experiment = $("experiment"), gold = state.version === "gold";
     experiment.hidden = state.version === "maple";
+    button("inspect-vent").hidden = state.version !== "vent";
     set(experiment.querySelector("b")!, gold ? "14K gold" : "A vent held open");
     set(experiment.querySelector("span")!, gold && state.live
       ? "Gold keys and a heavier gold reed. The live air column has rigid walls on both instruments."
@@ -123,6 +142,11 @@ function paint() {
     lastVersion = positionKey;
   }
   traces(state);
+  if (inspected !== undefined) {
+    const lift = state.body?.[66 + inspected];
+    set(opening.querySelector("strong")!, lift === undefined ? "—" : (100 * lift).toFixed(0) + "%");
+    opening.querySelector("i")!.style.transform = "scaleX(" + (lift ?? 0) + ")";
+  }
   if (view === "Hall" && preset === 2) {
     const table = $<HTMLTableElement>("arrivals");
     if (table.dataset.pair !== positionKey) {
@@ -155,9 +179,19 @@ function paint() {
   else picture.update(state);
 }
 
-function choose(next: View, shot = 0) {
+function showCamera(next: View, shot?: number) {
+  choose(next, shot);
+  if (window.matchMedia("(max-width: 1039px)").matches)
+    $("views").closest(".visual")?.scrollIntoView({ block: "nearest" });
+}
+function choose(next: View, shot?: number) {
   fields.retry();
-  if (view !== next) traces = readings(next, $("scope"), choose);
+  // Keep the same chimney under inspection when crossing between
+  // the mechanical and acoustic views. Explicit presets always win.
+  shot ??= inspected === undefined ? 0 : Math.max(0, shots[next].findIndex(n => n === "Holes"));
+  const port = shots[next][shot] === "Holes" ? hole : undefined;
+  if (view !== next || inspected !== port) traces = readings(next, $("scope"), showCamera, port);
+  inspected = port;
   view = next;
   preset = shot;
   for (const tab of all("[data-view-tab]")) press(tab, tab.dataset.viewTab === view);
@@ -177,6 +211,8 @@ function choose(next: View, shot = 0) {
     return b;
   });
   $("angles").replaceChildren(...cameras);
+  $("vents").hidden = port === undefined;
+  $("frame").dataset.hole = String(port !== undefined);
   $("section").hidden = view !== "Player" || preset > 2;
   const paths = view === "Hall" && preset === 2;
   $("arrivals").hidden = !paths;
@@ -196,7 +232,19 @@ function choose(next: View, shot = 0) {
   $("scale").hidden = view !== "Bore" && view !== "Flow";
   if (!$("scale").hidden) $("scale").innerHTML = view === "Bore"
     ? "−5.2 &nbsp; kPa &nbsp; +5.2<i></i>" : "−650 &nbsp; mL/s &nbsp; +650<i></i>";
-  picture.choose(view, preset, inside);
+  if (port !== undefined) {
+    const h = geometry.holes[port]!;
+    picker.selectedIndex = port;
+    button("upstream").disabled = port === 0;
+    button("downstream").disabled = port === geometry.holes.length - 1;
+    set(opening.querySelector("span")!, (h[6] ? "Pad" : "Finger") + " lift");
+    const name = geometry.names[port]!;
+    const detail = view === "Instrument" ? (h[6] ? "Watch the clearance under the pad." : "The finger seals this opening in Player.")
+      : view === "Bore" ? "The dot shows pressure inside the chimney." : "A warm dot means air leaves the hole.";
+    const diameter = Number((2000 * h[5]).toFixed(2));
+    set($("caption"), name + " · Ø " + diameter + " mm · " + (1000 * h[8]).toFixed(1) + " mm chimney. " + detail);
+  }
+  picture.choose(view, preset, inside, hole);
   spectrumPage = "";
   request();
 }
@@ -224,6 +272,7 @@ button("overlay").onclick = () => {
   overlay = !overlay;
   press(button("overlay"), overlay);
   $("readings").hidden = !overlay;
+  opening.hidden = !overlay;
 };
 button("macro").onclick = () => choose("Reed");
 button("flow").onclick = () => choose("Flow", 3);
@@ -266,6 +315,12 @@ slider.onpointermove = e => {
 };
 slider.onpointerleave = () => { $("hover").hidden = true; };
 roll.onclick = e => seek(scoreTime(e.offsetX, roll.clientWidth, position()));
+button("part").onclick = () => {
+  music.hidden = !music.hidden;
+  button("part").setAttribute("aria-expanded", String(!music.hidden));
+  button("part").title = (music.hidden ? "Show" : "Hide") + " the bassoon part";
+  request();
+};
 for (const [key] of clock.bars) {
   const option = new Option("Bar " + key, key);
   if (key.endsWith("b")) option.title = "Repeat";
@@ -345,12 +400,12 @@ for (const node of all("[data-body]")) node.onclick = () => {
     if (choice !== live.stream.body) void live.open(choice);
     return;
   }
-  version = node.dataset.body as Body;
-  void sound.select({ room, version });
+  $("status").hidden = true;
+  void sound.select({ ...sound.requested, version: node.dataset.body as Body });
 };
 for (const node of all("[data-room]")) node.onclick = () => {
-  room = node.dataset.room as Room;
-  void sound.select({ room, version });
+  $("status").hidden = true;
+  void sound.select({ ...sound.requested, room: node.dataset.room as Room });
 };
 
 const moments: [number, string, string, View, number][] = [
@@ -387,5 +442,6 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) sound
 window.addEventListener("resize", request);
 document.fonts.ready.then(request);
 choose("Instrument");
+button("play").disabled = false;
 void sound.prepare(0).catch(() => warn("Press Play to load the recording."));
 window.setTimeout(picture.preparePlayer, 2100);

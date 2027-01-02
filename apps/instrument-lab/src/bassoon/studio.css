@@ -67,6 +67,7 @@ h2 i{font-weight:370;color:#e5d8c6}
 [data-body=vent][aria-pressed=true]{color:var(--mint);background:#7ecfb51c;border-color:#7ecfb54d}
 #experiment{font-size:13px;color:var(--muted);padding:10px 14px;background:var(--dark);border-left:2px solid var(--gold);margin:12px 0}
 #experiment b{color:var(--ink);margin-right:.3em}
+#inspect-vent{min-height:28px;color:var(--mint);padding:0 7px}
 
 #transport{border-radius:12px;border:1px solid var(--line);background:linear-gradient(115deg,#192529,#131f22 55%,#141f23);padding:12px 14px}
 .topline,.under{gap:14px}
@@ -99,6 +100,12 @@ h2 i{font-weight:370;color:#e5d8c6}
 .listener>span{display:flex;align-items:center;gap:8px;color:var(--muted);font:12px var(--mono);padding:0 12px}
 .listener button{font-size:12px;min-height:31px;padding:0 13px}
 .listener button[aria-pressed=true]{background:#30504e;color:#c8faf0}
+.ear-and-score{display:flex;align-items:stretch;gap:10px}
+#part{border:1px solid var(--line);min-height:32px;padding:0 10px;font-size:12px}
+#part[aria-expanded=true]{color:var(--amber);background:#413325}
+#part svg{width:16px;height:16px;color:var(--amber)}
+#music{display:block;width:100%;min-width:0;height:129px;margin-top:9px;grid-column:1/-1;border-top:1px solid var(--line);cursor:pointer}
+.playing-live #music{display:none}
 
 .workbench{display:grid;grid-template-columns:minmax(0,1fr) clamp(302px,26.5%,397px);gap:14px;margin-top:14px}
 .visual,#bench{min-width:0;border:1px solid var(--line);border-radius:12px;background:var(--dark);overflow:hidden}
@@ -111,6 +118,8 @@ h2 i{font-weight:370;color:#e5d8c6}
 #frame{flex:1;min-height:clamp(433px,calc(100svh - 407px),759px);position:relative;isolation:isolate;background:radial-gradient(ellipse at 48% 50%,#7a4841,#22181c 85%)}
 #scene,#diagram{display:block;position:absolute;inset:0;width:100%;height:100%;outline-offset:-4px}
 #scene{cursor:grab}
+/* Keep the stage blacks deep through Cinematic's atmospheric veil. */
+#frame .recital-film{filter:contrast(1.17) saturate(1.03)}
 #scene:active{cursor:grabbing}
 #diagram{background:#111b20}
 #frame[data-chart=true] :is(.tools,#corner,#readings,#angles,.recital-film){display:none}
@@ -130,7 +139,7 @@ h2 i{font-weight:370;color:#e5d8c6}
 #corner{top:13px;left:16px;display:flex;flex-direction:column;align-items:flex-start;gap:5px}
 #renderer{color:#e1ded6;font:10.5px var(--mono);text-shadow:0 1px 3px #000,0 0 6px #000}
 .tools{right:14px;top:15px;display:grid;gap:4px}
-.tools button,#angles,#section,#macro,#flow,#scale,#status{background:#111a1ee6;border:1px solid #c7e6dc35;box-shadow:0 3px 14px #08061029}
+.tools button,#angles,#section,#macro,#flow,#scale,#status,#vents{background:#111a1ee6;border:1px solid #c7e6dc35;box-shadow:0 3px 14px #08061029}
 .tools button{height:35px;min-height:35px;width:35px;padding:0;font-size:22px}
 .tools button:hover,#section:hover,#macro:hover,#flow:hover{background:#172529}
 #angles{left:50%;bottom:14px;transform:translateX(-50%);border-radius:8px;gap:1px;padding:3px}
@@ -143,8 +152,17 @@ h2 i{font-weight:370;color:#e5d8c6}
 #macro b,#flow b{font-size:14px;color:#8eacae}
 #flow{left:16px;bottom:19px}
 #flow strong{color:var(--mint)}
-#scale{left:15px;bottom:73px;max-width:240px}
+#scale{left:16px;bottom:93px;max-width:240px}
 #scale i{width:100%;height:4px;background:linear-gradient(90deg,#53def5,#233747,#ff9b48)}
+#vents{display:grid;grid-template-columns:34px auto 34px;align-items:center;border-radius:8px;padding:3px;gap:2px}
+#vents button{padding:0;min-height:34px}
+#vents:has(#opening[hidden]){row-gap:0}
+#hole{font-size:12px;min-height:34px;padding-left:7px;border:0;background-color:#ffffff10}
+#opening{grid-column:1/-1;margin:5px 9px 8px;display:grid;grid-template-columns:1fr auto;gap:5px;font:11px var(--mono);background:linear-gradient(#54696a,#54696a) left bottom / 100% 3px no-repeat}
+#opening strong{color:var(--amber)}
+#opening i{grid-column:1/-1;background:var(--amber);height:3px;transform-origin:left}
+#frame[data-hole=true] :is(#macro,#flow){display:none}
+#frame[data-hole=true] #scale{bottom:18px}
 #status{bottom:61px;left:50%;max-width:85%;transform:translateX(-50%);border-radius:7px;padding:8px 13px;font-size:13px}
 #bench{padding:0 17px;display:flex;flex-direction:column}
 .panel-head{height:48px;border-bottom:1px solid var(--line)}
@@ -193,7 +211,8 @@ footer a{font:500 18px var(--serif);color:var(--ink)}
   #macro{right:64px}
   #angles button{padding:0 8px}
   #flow{bottom:69px}
-  #scale{bottom:76px}
+  #frame:has(#scale:not([hidden])) #flow{display:none}
+  #scale,#frame[data-hole=true] #scale{bottom:69px}
 }
 @media(max-width:1039px){
   .workbench{display:block}
@@ -241,7 +260,8 @@ footer a{font:500 18px var(--serif);color:var(--ink)}
   .time span+span{display:none}
   #loop{font-size:12px;padding:0 7px}
   .under{display:grid;grid-template-columns:auto 1fr}
-  .listener{grid-column:1/-1;justify-self:stretch;justify-content:space-between}
+  .ear-and-score{grid-column:1/-1;gap:6px}
+  .listener{justify-content:space-between;flex:1}
   .listener button{flex:1}
   .listener>span{padding:0 15px}
   #frame{min-height:clamp(412px,72vw,490px)}
@@ -287,7 +307,10 @@ footer a{font:500 18px var(--serif);color:var(--ink)}
   #speed{grid-column:3;grid-row:2;min-width:0;width:100%;font-size:11px;padding:0 15px 0 2px;background-position:right 4px center}
   #loop{grid-column:4;grid-row:2;padding:0 3px;gap:2px}
   #loop svg{display:none}
-  .listener{grid-column:1/-1;grid-row:3}
+  .ear-and-score{grid-row:3}
+  .listener>span{padding:0 6px}
+  .listener button,#part{padding:0 7px}
+  #music{margin-top:0;height:116px}
   #repeat{grid-column:1/-1;padding-top:2px}
   .primary{min-height:40px;font-size:15px;min-width:0;padding:0 9px;gap:4px}
   .primary svg{height:17px;width:17px}
@@ -305,6 +328,7 @@ footer a{font:500 18px var(--serif);color:var(--ink)}
   #corner{left:8px;top:7px}
   #angles{max-width:calc(100% - 14px)}
   #angles button{flex:1;padding:0 7px;font-size:11px}
+  #frame:has(#angles button:nth-child(6)) #angles button{padding:0 5px}
   #views button{font-size:12px;min-height:36px;padding:0 3px}
   .workbench{margin-top:10px}
   .measure button{padding:0 2px}
@@ -318,12 +342,15 @@ footer a{font:500 18px var(--serif);color:var(--ink)}
   .listener>span{padding:0 8px}
 }
 @media(max-width:370px){
+  #part svg,.listener>span svg{display:none}
+  #part,.listener button{padding:0 5px}
   main{width:calc(100% - 16px)}
   #loop svg{display:none}
   .experiments button,.listener button,#views button{font-size:11px}
   #steps{gap:3px}
   #steps button,#steps select{font-size:12px}
   #angles button{font-size:10px;padding:0 6px}
+  #frame:has(#angles button:nth-child(6)) #angles button{padding:0 3px}
 }
 /* The live console occupies the transport. It never covers the instrument. */
 #live b{font-weight:625}

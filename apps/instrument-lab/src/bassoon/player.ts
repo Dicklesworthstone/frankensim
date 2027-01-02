@@ -27,15 +27,18 @@ export class Player {
   private next = 0;
   private until = 0;
   private change = 0;
+  private pending?: Selection;
   private run = 0;
   private timer?: number;
   constructor(private update: () => void, private warn: (message: string) => void) {}
   get take() { return versions[this.selection.version]; }
+  get requested() { return this.pending ?? this.selection; }
   private get now() { return this.context?.currentTime ?? 0; }
   get playing() { return this.running || this.waiting; }
-  get time() {
+  get time() { return this.at(this.now); }
+  private at(when: number) {
     if (!this.running) return this.origin;
-    const offset = Math.min(this.until, this.now) - this.began;
+    const offset = Math.min(this.until, when) - this.began;
     const t = this.origin + Math.max(0, offset) * this.speed;
     if (!this.loop || t < this.loop[1]) return Math.min(t, duration);
     return this.loop[0] + (t - this.loop[1]) % (this.loop[1] - this.loop[0]);
@@ -62,20 +65,21 @@ export class Player {
     await Promise.all([Math.max(0, t - 3.1), t, t + 2048 / rate]
       .map(at => this.prepare(at, selection)));
   }
-  private stopClock(t: number) {
+  private stopClock(t: number, switchAt?: number) {
     this.run++;
     clearTimeout(this.timer);
     this.origin = clamp(t, 0, duration);
     this.running = this.waiting = false;
     for (const node of this.nodes) {
-      node.stop();
-      node.disconnect();
+      node.stop(switchAt);
+      if (switchAt === undefined) node.disconnect();
     }
     this.nodes.clear();
     this.update();
   }
   pause() {
     this.change++;
+    this.pending = undefined;
     this.stopClock(this.time);
   }
   async play() {
@@ -89,18 +93,35 @@ export class Player {
       this.context ??= new AudioContext({ sampleRate: rate, latencyHint: "playback" });
       await Promise.all([this.context.resume(), this.prepare(this.origin)]);
       if (this.run !== token) return;
-      this.running = true;
-      this.waiting = false;
-      this.began = this.until = this.now + 0.025;
-      this.next = this.origin;
-      this.update();
-      await this.schedule(token);
+      this.startQueue(this.now + 0.025);
     } catch (error) {
       if (token !== this.run) return;
       console.error(error);
       this.pause();
       this.warn("Couldn’t play that passage. Press Play to retry.");
     }
+  }
+  private startQueue(when: number) {
+    this.running = true;
+    this.waiting = false;
+    this.began = this.until = when;
+    this.next = this.origin;
+    this.update();
+    this.fill(this.run);
+  }
+  private fill(token: number) {
+    this.schedule(token).catch(() => {
+      if (token !== this.run) return;
+      // A failure fetching ahead needn't cut short a passage we
+      // already have. Try again while the queued notes play.
+      const left = this.until - this.now;
+      if (left > 0) {
+        this.timer = window.setTimeout(() => this.fill(token), Math.min(700, left * 1000));
+      } else {
+        this.pause();
+        this.warn("Couldn’t load the next passage. Press Play to retry.");
+      }
+    });
   }
   // At most three packet lengths ahead. The node set also bounds
   // memory when closely looping an individual key stroke.
@@ -139,14 +160,7 @@ export class Player {
       this.until += length / this.speed;
       this.next = this.loop && end >= this.loop[1] ? this.loop[0] : end;
     }
-    if (token === this.run) this.timer = window.setTimeout(() => {
-      this.schedule(token).catch(error => {
-        if (token !== this.run) return;
-        console.error(error);
-        this.pause();
-        this.warn("Couldn’t load the next passage. Press Play to retry.");
-      });
-    }, 50);
+    if (token === this.run) this.timer = window.setTimeout(() => this.fill(token), 50);
   }
   seek(t: number) {
     const keep = this.playing;
@@ -168,23 +182,33 @@ export class Player {
   }
   async select(s: Selection) {
     const id = ++this.change;
+    this.pending = undefined;
     if (this.selection.version === s.version && this.selection.room === s.room) return;
+    this.pending = s;
     try {
-      // A request may cross the page boundary while the file travels.
+      // The press and the end of the download can fall on opposite
+      // sides of a page, a loop boundary or a seek. Project the actual
+      // cut in audio time. Never retire the old take for a stale page.
       for (let i = 0; i < 3; i++) {
-        await this.prepare(this.time, s);
+        await this.prepare(this.at(this.now + 0.025), s);
         if (id !== this.change) return;
-        if (this.audio.peek(this.page(this.time, s))) break;
+        const cut = this.running ? this.now + 0.025 : undefined;
+        const t = cut === undefined ? this.time : this.at(cut);
+        if (t < duration && !this.audio.peek(this.page(t, s))) continue;
+        const keep = this.playing && t < duration;
+        this.stopClock(t, cut);
+        this.selection = s;
+        if (keep && cut !== undefined) this.startQueue(cut);
+        else if (keep) void this.play();
+        this.update();
+        return;
       }
-      const t = this.time, keep = this.playing;
-      this.stopClock(t);
-      this.selection = s;
-      this.update();
-      if (keep) void this.play();
-    } catch (error) {
+      this.warn("The comparison couldn’t catch up. Pause to try again.");
+    } catch {
       if (id !== this.change) return;
-      console.error(error);
       this.warn("Couldn’t load that comparison. Try again.");
+    } finally {
+      if (id === this.change) this.pending = undefined;
     }
   }
   dispose() {

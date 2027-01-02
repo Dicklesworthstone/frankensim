@@ -8,9 +8,10 @@ export type Geometry = { joints: [number, number, number, number, number, number
 export type Room = "seat" | "near" | "loft";
 export type Body = "maple" | "gold" | "vent";
 export type Note = [number, number, number, number, number];
-type Score = { duration: number; bars: [string, number][]; notes: Note[];
+export type Written = [ms: number, name: string, length: number, slur: boolean, tie: boolean, mark: string, dynamic: string];
+type Score = { duration: number; bars: [string, number][]; notes: Note[]; part: Written[][];
   keys: Record<number, [number, number, number, number, number]> };
-export type Take = { pascals: number; seconds: number; page: number;
+export type Take = { pascals: number; seconds: number; page: number; planes?: boolean;
   listen: Record<Room, { blocks: string[]; envelope: number[]; peak: number; sha: string }>;
   body: string[]; tip: string[]; onset: string[] };
 
@@ -28,7 +29,7 @@ function locate<T>(list: T[], at: number, when: (item: T) => number) {
   let lo = 0, hi = list.length;
   while (lo + 1 < hi) {
     const i = (lo + hi) >>> 1;
-    if (when(list[i]!) <= at * 1000) lo = i;
+    if (when(list[i]!) <= at * 1000 + 1e-7) lo = i;
     else hi = i;
   }
   return lo;
@@ -89,11 +90,18 @@ function fieldCache(track: Track) {
     const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream("gzip"));
     const bytes = await new Response(stream).arrayBuffer();
     if (bytes.byteLength !== (count * 2 + 4) * stride) throw new Error("Incomplete " + track + " field");
-    const scale = new Float32Array(bytes, 0, stride), words = new Int16Array(bytes, 4 * stride);
+    const scale = new Float32Array(bytes, 0, stride);
+    const words = new Int16Array(bytes, 4 * stride);
+    const low = new Uint8Array(bytes, 4 * stride, words.length);
+    const high = new Int8Array(bytes, 4 * stride + words.length);
     const rows = new Float32Array(count * stride);
     for (let c = 0; c < stride; c++) {
       const s = scale[c]!;
-      for (let f = 0; f < count; f++) rows[f * stride + c] = words[c * count + f]! * s;
+      for (let f = 0; f < count; f++) {
+        const i = c * count + f;
+        const word = takes[0].planes ? (high[i]! << 8) | low[i]! : words[i]!;
+        rows[f * stride + c] = word * s;
+      }
     }
     return rows;
   });

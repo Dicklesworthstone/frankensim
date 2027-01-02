@@ -9,6 +9,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { shareTags } from "../cloudflare/studios.mjs";
+import { build as buildCards } from "./studios-build.mjs";
 
 const [, , binary, output, maple, gold, vent, images] = process.argv;
 assert(vent, "expected geometry executable, destination and three performances");
@@ -33,7 +34,7 @@ const takes = [maple, gold, vent].map(dir => {
   }
   return info;
 });
-assert(takes.every(t => t.pascals === takes[0].pascals && t.page === takes[0].page));
+assert(takes.every(t => t.pascals === takes[0].pascals && t.page === takes[0].page && t.planes === takes[0].planes));
 const digestOf = bytes => createHash("sha256").update(bytes).digest("hex").slice(0, 24);
 assert(process.env.FOLDED_WASM, "set FOLDED_WASM to the folded-interactive module");
 const wasm = readFileSync(process.env.FOLDED_WASM);
@@ -53,7 +54,9 @@ const ir = trial.folded_paths(62400);
 assert(ir);
 new Uint8Array(trial.memory.buffer, ir, responses.length).set(responses);
 assert(trial.folded_listen());
-const card = images && JSON.parse(readFileSync(resolve(images, "cards.json"))).bassoon;
+mkdirSync(site);
+const card = (images ? JSON.parse(readFileSync(resolve(images, "cards.json"))) : buildCards(site, ["bassoon"])).bassoon;
+assert(card, "Expected both share images and metadata");
 const bundle = await build({
   root, configFile: false, publicDir: false, base: "./", logLevel: "warn",
   define: { __K292__: JSON.stringify({ clock, geometry, takes, solver, hall }) },
@@ -64,19 +67,30 @@ const bundle = await build({
       if (!repo) return null;
       const r = spawnSync("git", ["-C", repo, "show", "HEAD:" + file], { encoding: "utf8", maxBuffer: 2 ** 26 });
       assert.equal(r.status, 0, r.stderr);
+      // The set, player and keywork use 36 MiB of probe geometry in
+      // Hall. The renderer evicts the entire cache on overflow. Fit
+      // one set in this bundle, keeping all lighting and mesh detail.
+      if (file === "tools/ingest/gpu_probe_gi.mjs") {
+        const budget = "const MAX_GEO_CACHE_BYTES = 16 * 1024 * 1024;";
+        if (r.stdout.includes(budget)) {
+          return r.stdout.replace(budget, "const MAX_GEO_CACHE_BYTES = 40 * 1024 * 1024;");
+        }
+        console.warn("New probe implementation. Check Player and Hall upload volume.");
+      }
       return r.stdout;
     },
   }, {
     name: "bassoon-card",
     transformIndexHtml(html) {
-      return html.replace("</head>", shareTags("bassoon", card) + "\n</head>");
+      const block = takes[0].listen.seat.blocks[0];
+      const audio = '<link rel="preload" as="fetch" href="./' + block + '.bin" crossorigin fetchpriority="high">';
+      return html.replace("</head>", audio + "\n" + shareTags("bassoon", card) + "\n</head>");
     },
   }],
   build: { outDir, emptyOutDir: false, write: false, rollupOptions: { input: resolve(root, "bassoon.html") } },
 });
 assert(bundle.output.some(item => item.type === "chunk" && Object.keys(item.modules)
   .some(p => p.endsWith("/franken_threed/tools/ingest/three_renderer.mjs"))), "FrankenThreeD sibling missing");
-mkdirSync(site);
 function emit(name, bytes, path = outDir) {
   const file = resolve(path, name);
   assert(file.startsWith(path + "/"));
@@ -93,7 +107,7 @@ for (const [digest, dir] of sources) {
 }
 emit(solver + ".bin", wasm);
 emit(hall + ".bin", responses);
-if (card) for (const name of new Set([card.opengraph, card.twitter])) emit(name, readFileSync(resolve(images, name)));
+if (images) for (const name of new Set([card.opengraph, card.twitter])) emit(name, readFileSync(resolve(images, name)));
 emit("favicon.svg", readFileSync(resolve(root, "public/favicon.svg")));
 emit("franken_threed-LICENSE.txt", readFileSync(resolve(root, "../../../franken_threed/LICENSE")));
 for (const pkg of ["@fontsource-variable/inter", "@fontsource-variable/fraunces", "@fontsource/jetbrains-mono"])

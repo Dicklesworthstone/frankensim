@@ -171,8 +171,8 @@ export const finish = (color: number, roughness = 0.42, metalness = 0) =>
 
 export class Finishes {
   wood = new T.MeshPhysicalMaterial({ ...figuredMaple(), roughness: 0.49, clearcoat: 0.72, clearcoatRoughness: 0.215 });
-  lining = finish(0x321811, 0.58);
-  silver = finish(0xf5f7ff, 0.18, 0.89);
+  lining = finish(0x150b09, 0.85);
+  silver = finish(0xf1f5ff, 0.15, 0.957);
   antique = finish(0x887358, 0.34, 0.86);
   brass = finish(0xd2a261, 0.28, 0.81);
   gold = finish(0xffbb50, 0.23, 0.94);

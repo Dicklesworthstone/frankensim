@@ -5,13 +5,20 @@
   "compatibility_date": "2026-10-01",
   "workers_dev": false,
   "preview_urls": false,
+  "main": "./bassoon.mjs",
+  "services": [
+    { "binding": "SITE", "service": "frankensim-site" },
+    { "binding": "EXPLORER", "service": "frankensim-instrument-tests" }
+  ],
   "assets": {
+    "binding": "ASSETS",
+    "run_worker_first": ["/bassoon"],
     "directory": "../dist/bassoon-site",
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none"
   },
   "routes": [
-    { "pattern": "frankensim.org/bassoon", "zone_name": "frankensim.org" },
-    { "pattern": "frankensim.org/bassoon/*", "zone_name": "frankensim.org" }
+    { "pattern": "frankensim.org/bassoon*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/instrument-tests/bassoon*", "zone_name": "frankensim.org" }
   ]
 }

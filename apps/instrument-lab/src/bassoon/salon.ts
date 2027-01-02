@@ -1,20 +1,16 @@
 import * as T from "three";
 import { Bench, V, PI, finish, hoop, rod, turn, up } from "./craft";
 
-// Cutaway of the room_audition enclosure, millimetres. The acoustic
-// boundary is a rectangle. Seats and joinery illustrate the scale.
-export function furnish(group: T.Group) {
+// Staggered boards with a recessed joint below each seam. Same stage
+// under the player's feet when inspecting posture and when listening.
+export function platform(group: T.Group) {
   const b = new Bench();
   const rose = finish(0x381d19, 0.49), walnut = finish(0x23151a, 0.59);
-  const shadow = finish(0x0c0c13, 0.88), brass = finish(0xd3a967, 0.28, 0.69);
-  const panel = finish(0x58332b, 0.42), blue = finish(0x16202a, 0.78);
-  const damask = finish(0x571925, 0.89), welt = finish(0x7c2634, 0.68);
-  const silk = new T.MeshBasicMaterial({ color: 0xffe3ab });
+  const brass = finish(0xd3a967, 0.28, 0.69);
   const box = (m: T.Material, x: number, y: number, z: number, w: number, h: number, d: number) =>
     b.add(m, new T.BoxGeometry(w, h, d).translate(x, y, z));
-  box(shadow, -150, -536, 7920, 12300, 132, 22900);
-  // Staggered boards. The dark joint below each seam is recessed.
-  const oak = [0x60402e, 0x523627, 0x613c29, 0x563625, 0x553728].map(c => finish(c, 0.46));
+  box(walnut, -150, -539, -920, 12300, 132, 5220);
+  const oak = [0x492821, 0x301915, 0x48231b, 0x361e19, 0x39231c].map(c => finish(c, 0.72));
   for (let j = 0; j < 32; j++) {
     let left = -6300;
     for (let k = 0; left < 5999; k++) {
@@ -28,6 +24,21 @@ export function furnish(group: T.Group) {
   for (const r of [1380, 1415]) {
     b.add(brass, new T.RingGeometry(r, r + 9, 150).rotateX(-PI / 2).translate(0, -459, 0));
   }
+  b.flush(group);
+}
+
+// Cutaway of the room_audition enclosure, millimetres. The acoustic
+// boundary is a rectangle. Seats and joinery illustrate the scale.
+export function furnish(group: T.Group) {
+  const b = new Bench();
+  const rose = finish(0x381d19, 0.49), walnut = finish(0x23151a, 0.59);
+  const shadow = finish(0x0c0c13, 0.88), brass = finish(0xd3a967, 0.28, 0.69);
+  const panel = finish(0x58332b, 0.42), blue = finish(0x16202a, 0.78);
+  const damask = finish(0x571925, 0.89), welt = finish(0x7c2634, 0.68);
+  const silk = new T.MeshBasicMaterial({ color: 0xffe3ab });
+  const box = (m: T.Material, x: number, y: number, z: number, w: number, h: number, d: number) =>
+    b.add(m, new T.BoxGeometry(w, h, d).translate(x, y, z));
+  box(shadow, -150, -539, 10530, 12300, 132, 17680);
   // First tier, two aisles and the upper gallery. The balcony rail
   // lies below the sight line of the third stereo pair.
   const cushion = (x: number, y: number, z: number, rx: number, ry: number, rz: number, angle: number) => {

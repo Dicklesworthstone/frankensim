@@ -24,7 +24,12 @@ function jacket(parent: T.Group, m: Finishes, start: number, end: number, down: 
     return { x: p.x, r: p.radius, angle: Math.atan2(sin(theta), cos(theta)), body: station(p.x).r,
       seat: station(p.x).r + 1, chimney: p.chimney };
   });
-  const shifted = [[start, 0], ...active.map(p => [p.x, p.at.y - station(p.x).center.y]), [end, 0]] as [number, number][];
+  // Translate the entire collar rigidly. Interpolation between the
+  // centres would squash a circular cut and leave wood under the rim.
+  const shifted = [[start, 0], ...active.flatMap(p => {
+    const dy = p.at.y - station(p.x).center.y, span = p.radius + 1.3;
+    return [[p.x - span, dy], [p.x + span, dy]];
+  }), [end, 0]] as [number, number][];
   type Profile = [number, number][];
   const outside: Profile = [], inside: Profile = [];
   const at = [start, ...geometry.stations.map(x => x[0] * 1e3).filter(x => x > start && x < end), end];
@@ -227,7 +232,8 @@ function pivots(b: Bench, parent: T.Group, m: Finishes) {
     const lip = radius + (pad ? 0.96 : 0.85);
     b.add(i === 0 ? m.brass : pad ? m.silver : m.ebony, turn(at, n, [
       [-1.6, lip + 0.5], [relief - 0.47, lip], [relief - 0.1, lip - 0.11],
-      [relief, lip - 0.27], [relief, radius + 0.1], [relief - 0.35, radius], [-1.5, radius],
+      [relief, lip - 0.27], [relief, radius + 0.1], [relief - 0.35, radius],
+      [0.08, radius], [-0.27, radius + 0.12], [-1.5, radius + 0.12],
     ]));
     if (!pad) continue;
     const center = at.clone().addScaledVector(n, relief);
@@ -299,7 +305,8 @@ function pivots(b: Bench, parent: T.Group, m: Finishes) {
       // Bass-joint extensions. The top shaft breaks at the bell
       // ferrule. A pair of bridge feet meet across the joint.
       const x = i === 23 ? -12 : i === 22 ? -21.5 : -6;
-      const z = i === 23 ? 27 : i === 22 ? 30.75 : 24;
+      // The C extension must clear the D cup below at full lift.
+      const z = i === 23 ? 27 : i === 22 ? 34.5 : 24;
       const root = i === 23 ? 588 : i === 22 ? 547 : 427;
       const run = (y: number) => V(x, y, z);
       const end = offset(-lower);
@@ -353,9 +360,10 @@ function pivots(b: Bench, parent: T.Group, m: Finishes) {
 function shafts(b: Bench, m: Finishes) {
   const shafts: [number, number, number][] = [
     [440, 817, 54], [483, 796, 69], [469, 713, 108], [575, 874, 127], [674, 878, 37],
-    [960, 1180, 71], [978, 1120, 57], [964, 1200, 140], [975, 1225, 149],
-    [1380, 1607, 305], [1386, 1581, 245], [1470, 1624, 237],
-    [1660, 2150, 319], [1720, 2216, 306], [1717, 2010, 226], [1758, 2307, 242],
+    [960, 1180, 71], [978, 1120, 57], [964, 1200, 137], [975, 1225, 147],
+    [1380, 1607, 302], [1386, 1545, 243], [1470, 1624, 233],
+    // The line past the E chimney terminates below the large D cup.
+    [1660, 1879, 335], [1725, 2216, 306], [1717, 2010, 224], [1758, 2307, 237],
   ];
   for (const [start, end, angle] of shafts) {
     const n = axis(angle * PI / 180);

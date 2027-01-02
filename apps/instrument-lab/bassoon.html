@@ -43,7 +43,7 @@
   <section id="desk" aria-label="Bassoon studio">
     <div id="transport">
       <div class="topline">
-        <button id="play" class="primary" aria-keyshortcuts="Space"><svg><use href="#i-play"/></svg><span>Play</span></button>
+        <button id="play" class="primary" disabled aria-keyshortcuts="Space"><svg><use href="#i-play"/></svg><span>Play</span></button>
         <div class="wave"><canvas id="waveform" aria-hidden="true"></canvas>
           <input id="seek" type="range" min="0" max="335" step="0.001" value="0" aria-label="Seek in Allegro">
           <output id="hover" hidden></output>
@@ -65,13 +65,19 @@
         </div>
         <div class="staff"><canvas id="staff" title="Pick a note" role="img" aria-label="Bassoon part near the playhead"></canvas>
           <span id="note">B♭3</span></div>
+        <div class="ear-and-score">
+        <button id="part" aria-controls="music" aria-expanded="false" title="Show the bassoon part">
+          <svg viewBox="0 0 24 24"><path d="M8 17V6l12-3v11M8 9l12-3"/><ellipse cx="5" cy="18" rx="3" ry="2.3"/><ellipse cx="17" cy="15" rx="3" ry="2.3"/></svg>Score
+        </button>
         <div class="listener" role="group" aria-label="Stereo microphone position">
           <span><svg><use href="#i-room"/></svg><span id="distance">2.2 m</span></span>
           <button data-room="near" aria-pressed="false">Close</button>
           <button data-room="seat" aria-pressed="true">Stalls</button>
           <button data-room="loft" aria-pressed="false">Gallery</button>
         </div>
+        </div>
       </div>
+      <canvas id="music" hidden role="img" aria-label="Bassoon part in bass clef" title="Pick a written note or rest to seek"></canvas>
       <div id="repeat" hidden>
         <button id="a">Set in</button><output></output><button id="b">Set out</button>
         <button id="onebar">This bar</button><span>Use the waveform to seek within the loop.</span>
@@ -101,7 +107,7 @@
         </div>
       </div>
     </div>
-    <div id="experiment" hidden><b></b> <span></span></div>
+    <div id="experiment" hidden><b></b> <span></span> <button id="inspect-vent" hidden>See the vent ↗</button></div>
     <div class="workbench">
       <div class="visual">
         <div class="tabs"><div role="group" aria-label="View" id="views"></div>
@@ -124,6 +130,12 @@
           <div id="corner">
             <span id="renderer">Preparing model…</span>
             <button id="section" aria-pressed="false" hidden>Show anatomy</button>
+            <div id="vents" role="group" aria-label="Tone holes in order from the reed" hidden>
+              <button id="upstream" aria-label="Previous hole toward the reed"><svg><use href="#i-prev"/></svg></button>
+              <select id="hole" aria-label="Tone hole"></select>
+              <button id="downstream" aria-label="Next hole toward the bell"><svg><use href="#i-next"/></svg></button>
+              <div id="opening"><span></span><strong></strong><i></i></div>
+            </div>
           </div>
           <div id="readings">
             <button id="macro"><span>Reed opening <b>↗</b></span><canvas></canvas><strong></strong></button>
@@ -161,6 +173,7 @@
       <p>The solo part comes from the <a href="https://imslp.org/wiki/Sonata_for_Bassoon_and_Violoncello,_K.292_(Mozart,_Wolfgang_Amadeus)#IMSLP78959">1881 Breitkopf &amp; Härtel score</a>. The repeat, pacing and breaths follow a reading of <a href="https://www.youtube.com/watch?v=ngJRj1B3Mqg">George Sakakeeny and Steven Doane’s performance</a>. All the sound here comes from the simulated bassoon and its player. The cello part is left silent.</p>
       <p>The instrument combines a historical <a href="https://davidrachor.com/heckel-johann-adam-bassoons/">Heckel survey</a> with a longer crook, an extended return, a revised vent layout and an estimated modern exterior. It is a playable design study. Neither the instrument nor the anatomy is a measurement of the soloist.</p>
       <p>The shared wind solver advances the reed, mouth and 304-cell air column at 288 kHz. Ten spring contacts move a subset of the 24 openings. The other pads follow finite-travel controls. The wall model estimates local radial compliance.</p>
+      <p>Choose <b>Holes</b> in Instrument, Bore or Flow. Select a plot to follow that hole between views. The pressure and flow bars count readings in the last 400 milliseconds, with the tallest bar filling the plot. The scale expands near zero. A white marker shows the latest reading. The studio samples these fields 240 times a second in the recital and 375 times a second live. Use Spectrum for pitch.</p>
       <p>The three stereo pairs share one calibration. Sound travels along direct and reflected paths in a 12.3 × 22.9 × 10.2 m rectangular hall. The seating, stage trim and balcony show scale. The sound calculation uses average wall, floor and ceiling absorption.</p>
       <p>Choose <b>Play live</b> to use touch, the letter keys or a MIDI controller. Hold Shift for a firmer attack. Keep one key down while playing another to slur. Try a breath controller, pitch wheel or aftertouch. Record captures up to 90 seconds of your playing as a 48 kHz floating-point WAV. The studio never uses your microphone.</p>
       <p>Live mode runs the same Rust equations for the reed and airway. It uses 152 cells, three steps per sample at 144 kHz and rigid bore walls. The stereo pair in the stalls hears 1.3 seconds of paths from every opening and the bell. If the room takes too long to load or compute, a centre microphone follows the direct paths in mono.</p>

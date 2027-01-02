@@ -1,6 +1,7 @@
 import { barAt, clamp, clock, duration, geometry, noteAt, noteName, rate, timeAt, type Frame, type Row } from "./data";
 import type { Player } from "./player";
 import type { View } from "./stage";
+import { quantum } from "./controls";
 import { clearance, slot } from "./reed";
 import { peakFrequency, pressureLines } from "../pressureSpectrum";
 
@@ -98,7 +99,7 @@ function lens(canvas: HTMLCanvasElement, s: Frame) {
 type Probe = {
   title: string; unit: string; color: string; explanation: string;
   value: (y: Row) => number; scale: number; decimals?: number;
-  view: View; preset?: number; bipolar?: boolean; span?: number;
+  view: View; preset?: number; bipolar?: boolean; span?: number; snapshots?: boolean;
 };
 const mouth: Probe = { title: "Mouth pressure", color: amber, unit: "kPa", scale: 7,
   value: y => y[253]! / 1000, decimals: 2, explanation: "Pressure driving the double reed", view: "Player", preset: 4 };
@@ -135,7 +136,55 @@ export const chartSets: Record<View, [string, Probe[]]> = {
   Hall: ["Radiation", [flow, bocal, wind]],
 };
 
+function chimney(i: number): [string, Probe[]] {
+  const h = geometry.holes[i]!, span = 1.4, pad = !!h[6];
+  const rise = pad ? h[7] * 1000 : 100;
+  return [geometry.names[i]!, [
+    { title: pad ? "Pad lift" : "Finger lift", color: amber, unit: pad ? "mm" : "%", span,
+      scale: rise, decimals: pad ? 2 : 0, value: y => rise * y[66 + i]!, view: "Instrument",
+      explanation: pad ? "Clearance above the rim" : "Fraction of full finger travel" },
+    { title: "Chimney pressure", color: blue, unit: "kPa", snapshots: true,
+      scale: 5.2, decimals: 2, value: y => y[90 + i]! / 1000, view: "Bore",
+      explanation: "Last 400 ms · positive in compression" },
+    { title: "Hole flow", color: mint, unit: "mL/s", snapshots: true,
+      scale: 1600, decimals: 1, value: y => y[114 + i]! * 1e6, view: "Flow",
+      explanation: "Last 400 ms · positive outward" },
+  ]];
+}
+
+// A tone above the field sampling limit would alias into a slow wave.
+// Bin by value instead. Expand the neighbourhood of zero for the small
+// vents and keep a common horizontal scale across takes and locations.
+function spread(c: CanvasRenderingContext2D, s: Frame, p: Probe, w: number, h: number) {
+  const interval = s.live ? quantum : 200;
+  const last = Math.floor((s.time * rate + 1 + 1e-6) / interval);
+  const first = Math.max(1, last - 0.4 * rate / interval + 1);
+  const pos = (v: number) => clamp(0.5 + 0.5 * Math.asinh(12 * v / p.scale) / Math.asinh(12));
+  const bins = new Uint8Array(49), dx = w / bins.length, base = h - 16;
+  for (let i = first; i <= last; i++) {
+    const y = s.fields.row(s.take, "body", (i * interval - 1) / rate, i === first);
+    if (y) bins[Math.round(pos(p.value(y)) * (bins.length - 1))]!++;
+  }
+  c.fillStyle = "#a9cacc22";
+  c.fillRect(0, base, w, 1); c.fillRect(w / 2, 0, 1, base);
+  const peak = Math.max(1, ...bins);
+  bins.forEach((n, i) => {
+    c.fillStyle = i < 24 ? "#53def5aa" : i > 24 ? "#ff9b48cc" : "#a0b5b6";
+    c.fillRect(dx * i + 0.6, base, dx - 1.2, -(base - 8) * n / peak);
+  });
+  if (s.body) {
+    const x = dx / 2 + (w - dx) * pos(p.value(s.body));
+    c.fillStyle = "#fff2df"; c.fillRect(x - 0.6, 5, 1.2, base - 5);
+    c.beginPath(); c.arc(x, 4, 2.9, 0, 2 * Math.PI); c.fill();
+  }
+  c.font = label; c.fillStyle = muted;
+  c.fillText("−" + p.scale, 0, h - 1);
+  c.textAlign = "center"; c.fillText("0", w / 2, h - 1);
+  c.textAlign = "right"; c.fillText("+" + p.scale + " " + p.unit, w, h - 1);
+}
+
 function graph(c: CanvasRenderingContext2D, s: Frame, probe: Probe, w: number, h: number) {
+  if (probe.snapshots) return spread(c, s, probe, w, h);
   const span = probe.span ?? 2.8;
   const sta = s.live ? s.time - span : clamp(s.time - 0.64 * span, 0, duration - span);
   // A seek can land near either end of a page. Request each block
@@ -169,8 +218,8 @@ function graph(c: CanvasRenderingContext2D, s: Frame, probe: Probe, w: number, h
   }
 }
 
-export function readings(view: View, container: HTMLElement, change: (v: View, k: number) => void) {
-  const [title, plots] = chartSets[view];
+export function readings(view: View, container: HTMLElement, change: (v: View, k?: number) => void, hole?: number) {
+  const [title, plots] = hole === undefined ? chartSets[view] : chimney(hole);
   document.getElementById("scope-title")!.textContent = title;
   const nodes = plots.map(p => {
     const button = document.createElement("button");
@@ -180,7 +229,7 @@ export function readings(view: View, container: HTMLElement, change: (v: View, k
     const output = button.querySelector("output")!;
     output.style.color = p.color;
     button.title = "View " + p.view.toLowerCase();
-    button.onclick = () => change(p.view, p.preset ?? 0);
+    button.onclick = () => change(p.view, p.preset);
     return { button, output, canvas: button.querySelector("canvas")!, p };
   });
   container.replaceChildren(...nodes.map(n => n.button));

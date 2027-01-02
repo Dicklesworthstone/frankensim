@@ -11,7 +11,7 @@ const [, , source, out] = process.argv;
 const rate = 48000, seconds = 335, page = 5, pascals = 2.5;
 const duration = rate * seconds;
 const detail = [0, 3, 4, 5, 6, 15];
-const database = { pascals, seconds, page, listen: {}, body: [], tip: [], onset: [] };
+const database = { pascals, seconds, page, planes: true, listen: {}, body: [], tip: [], onset: [] };
 mkdirSync(out);
 
 function file(tag, count) {
@@ -40,6 +40,7 @@ function save(bytes) {
 
 // Each field gets its own scale in physical units on each page. Column
 // order lets the deflater see repeated positions of the individual keys.
+// Keep the high bytes together so small changes don't hide long runs.
 function fields(block, width, columns) {
   const rows = block.length / width;
   const channels = columns?.length ?? width;
@@ -51,13 +52,15 @@ function fields(block, width, columns) {
     assert(Number.isFinite(peak), "nonfinite simulation field");
     bytes.writeFloatLE(peak / 32767, c * 4);
     if (peak === 0) continue;
-    let offset = 4 * channels + 2 * rows * c;
+    let offset = 4 * channels + rows * c;
     for (let k = index; k < block.length; k += width) {
-      bytes.writeInt16LE(Math.round(block[k] * 32767 / peak), offset);
-      offset += 2;
+      const word = Math.round(block[k] * 32767 / peak);
+      bytes[offset] = word & 255;
+      bytes[offset + rows * channels] = word >> 8;
+      offset++;
     }
   }
-  return save(gzipSync(bytes, { level: 3 }));
+  return save(gzipSync(bytes, { level: 5 }));
 }
 
 for (const mic of ["seat", "near", "loft"]) {

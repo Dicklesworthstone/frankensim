@@ -56,20 +56,21 @@ export class Air {
   update(row: Row | undefined, mode: "pressure" | "flow") {
     const c = new T.Color();
     const pressure = mode === "pressure";
+    const fullScale = pressure ? 5200 : 0.00065;
     const start = pressure ? 138 : 176;
     for (let i = 0; i <= this.steps; i++) {
       // The 38 samples represent cells 0,8,…,296 of the fine grid.
       const x = clamp((i * 304 / this.steps - 0.5) / 8, 0, 37);
       const j = Math.min(36, Math.floor(x));
       const value = row ? T.MathUtils.lerp(row[start + j]!, row[start + j + 1]!, x - j) : 0;
-      signed(c, value, pressure ? 5200 : 0.00065);
+      signed(c, value, fullScale);
       for (let k = 0; k <= this.edges; k++) this.colors.setXYZ(i * (this.edges + 1) + k, c.r, c.g, c.b);
     }
     this.colors.needsUpdate = true;
     this.holes.forEach((mesh, i) => {
       const value = row?.[(pressure ? 90 : 114) + i] ?? 0;
       const lift = row?.[66 + i] ?? 0;
-      signed(mesh.material.color, value, pressure ? 3200 : 0.0005);
+      signed(mesh.material.color, value, fullScale);
       mesh.scale.setScalar(1.6 + 1e3 * geometry.holes[i]![5] * (0.3 + 0.94 * lift));
     });
   }
