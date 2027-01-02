@@ -22,6 +22,8 @@ fs-math = { path = "../crates/fs-math" }
 //! differential settlement of a loaded pair before leaving the plane.
 //! `--moving-contact FILE`, before `--short-spans`, holds for every row how far
 //! the contact is from its reference distance, in metres away from the bridge.
+//! With both options the terminal still has fixed paths. Only the two legs
+//! that follow the moving load use the interpolated continuum response.
 //! `--opening FILE`, after the termination and `--carrier`, gives the air plug
 //! of the body's openings the separated flow of its own size. Eight numbers:
 //! area (m²), hydraulic diameter, depth (m), density (kg/m³), linear resistance
@@ -691,6 +693,20 @@ impl Wire {
         Ok(())
     }
 
+    // A guide splits the torsional reflection into two independent
+    // one-way flights. Without it a sub-step round trip is resolved at
+    // the contact itself. Transverse flights use the dispersive path.
+    fn resolves_near(&self) -> bool {
+        (2. ..900.).contains(&self.short)
+            && self.twist.as_ref().is_none_or(|t| {
+                if t.groove.is_some() {
+                    (1. ..900.).contains(&(t.short / 2.))
+                } else {
+                    (0. ..900.).contains(&t.short)
+                }
+            })
+    }
+
     // A high stop can be close to the end on a slow line and still
     // leave a long resolved path. Check the actual round trip from the
     // far contact, in samples, for both transverse motion and twist.
@@ -1189,8 +1205,8 @@ impl Supports {
     }
 }
 
-// One offset in metres for every row. Keep clear of the near end, where the
-// sampled transfer would need a wave of the present step.
+// The contact centre stays on the near quarter. Resolution at the two
+// edges depends on wave speeds, rate and guide configuration, checked below.
 fn moving_contact(file: File, count: usize, rows: &[[f64; 10]; 4]) -> io::Result<Vec<f64>> {
     let mut bytes = Vec::new();
     file.take(8 * count as u64 + 1).read_to_end(&mut bytes)?;
@@ -1200,7 +1216,7 @@ fn moving_contact(file: File, count: usize, rows: &[[f64; 10]; 4]) -> io::Result
         .collect();
     let inside = |x: &f64| {
         rows.iter()
-            .all(|r| r[6] + x >= 0.045 && r[6] + x <= 0.25 * r[0])
+            .all(|r| r[6] + x > 0. && r[6] + x <= 0.25 * r[0])
     };
     if bytes.len() != 8 * count || !track.iter().all(inside) {
         return Err(io::Error::other("invalid contact offsets"));
@@ -1308,23 +1324,22 @@ fn main() -> io::Result<()> {
             strings[i].bend(rows[i], ribbon[0], count);
         }
     }
-    let track = if args.next_if(|s| s == "--moving-contact").is_some() {
+    let (track, reach) = if args.next_if(|s| s == "--moving-contact").is_some() {
         let file = File::open(args.next().expect("contact offsets"))?;
         let track = moving_contact(file, count + 1, &rows)?;
         let reach = track
             .iter()
             .fold([0_f64; 2], |[a, b], &x| [a.min(x), b.max(x)]);
-        for (i, s) in strings.iter_mut().enumerate() {
-            s.travel(rows[i % 4], reach);
+        if reach != [0.; 2] {
+            for (i, s) in strings.iter_mut().enumerate() {
+                s.travel(rows[i % 4], reach);
+            }
         }
-        Some(track)
+        (Some(track), reach)
     } else {
-        None
+        (None, [0.; 2])
     };
     let short_spans = args.next_if(|s| s == "--short-spans").is_some();
-    if short_spans && track.is_some() {
-        return Err(io::Error::other("a moving contact has no fixed short path"));
-    }
     let cyclic = args.next_if(|s| s == "--twist-cycles").is_some();
     let mut impedance = strings.each_ref().map(|s| 2. * s.z);
     if args.next_if(|s| s == "--grooves").is_some() {
@@ -1340,6 +1355,22 @@ fn main() -> io::Result<()> {
             impedance[i] = t.guide(k, rows[i][0], afterlength, rows[i][9], s.z)?;
         }
     }
+    if track.is_some() {
+        // The delays are affine in the commanded distance. Test both
+        // endpoints before launching waves, then return to the origin.
+        for (k, s) in strings.iter_mut().enumerate() {
+            for offset in reach {
+                s.place(offset, 0.);
+                if !s.resolves_near() {
+                    return Err(io::Error::other(format!("unresolved approach on port {k}")));
+                }
+            }
+            s.place(0., 0.);
+        }
+    }
+    // A zero excursion has exactly the same fixed short transfers
+    // as the equivalent run without a distance file.
+    let track = track.filter(|_| reach != [0.; 2]);
     let bridge = Body::new(modes, impedance).map_err(io::Error::other)?;
     for i in 0..4 {
         let fluid = std::sync::Arc::new(std::array::from_fn(|_| {
@@ -1349,7 +1380,7 @@ fn main() -> io::Result<()> {
         }));
         strings[i].immerse(fluid.clone())?;
         strings[i + 4].immerse(fluid)?;
-        if short_spans {
+        if short_spans && track.is_none() {
             // Each polarization has a reciprocal pair of fixed paths.
             // The guide can shorten one pair without changing the other.
             for k in [i, i + 4] {
@@ -1555,8 +1586,7 @@ fn main() -> io::Result<()> {
     if cyclic || body.fingers.is_some() {
         // Interpolation stays between the two endpoint lengths. Check
         // both possible rays before spending a single sample on a draw.
-        let track = body.contact.iter().flat_map(|track| track.iter());
-        let farthest = track.fold(0_f64, |a, &x| a.max(x));
+        let farthest = reach[1];
         for i in 0..4 {
             let mut ratio = 1.0_f64;
             for (frame, (_, c)) in controls.iter().enumerate() {
@@ -2367,6 +2397,31 @@ fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_moving_load_resolves_both_flights_to_a_rolling_guide() {
+        // A 100 m/s cable and a twist speed of 1600 m/s. The edge
+        // nearest the support is exactly 2 mm inside the load centre.
+        let row = [0.4, 40., 0.004, 0., 0., 0., 0.04, 2000., 0.3, 30.];
+        let width = 0.004 * 3.0_f64.sqrt();
+        let mut cable = Wire::new(row, [16000., 1., 0.61], 0.1, [width, 0.003]);
+        cable.travel(row, [-0.037, 0.]);
+        cable
+            .twist
+            .as_mut()
+            .unwrap()
+            .guide(1e5, 0.4, 0.1, 30., cable.z)
+            .unwrap();
+        let offset = 1600. / RATE + 0.002 - row[6];
+        cable.place(offset + 0.0001, 0.);
+        assert!(cable.resolves_near());
+        cable.place(offset - 0.0001, 0.);
+        assert!(!cable.resolves_near());
+        cable.twist = None;
+        assert!(cable.resolves_near());
+        cable.place(-0.037, 0.);
+        assert!(!cable.resolves_near());
+    }
 
     #[test]
     fn g1_stop_resolution_follows_the_transit_from_the_far_contact() {
