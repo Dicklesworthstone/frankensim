@@ -85,7 +85,8 @@ export function stage(canvas: HTMLCanvasElement, label: HTMLElement, warn: (s: s
   const recital = new T.Group(), deck = new T.Group();
   recital.add(instrument.group, reed.group, human);
   studio.model.add(recital, air.group, hall.group, deck);
-  let dress: ReturnType<typeof actor> | undefined, building = false;
+  let dress: ReturnType<typeof actor> | undefined, building = false, posed = false;
+  human.visible = false;
   let last: Frame | undefined, dirty = true;
   function preparePlayer() {
     if (building || dress) return;
@@ -128,14 +129,21 @@ export function stage(canvas: HTMLCanvasElement, label: HTMLElement, warn: (s: s
     deck.visible = hall.group.visible || (selected === "Player" && !preset);
     if (deck.visible && !deck.children.length) platform(deck);
     recital.rotation.z = deck.visible ? PI / 15 : 0;
-    human.visible = selected === "Player" || hall.group.visible;
+    const showPlayer = selected === "Player" || hall.group.visible;
     if (pipe) air.update(s.body, selected === "Bore" ? "pressure" : "flow");
     else {
       instrument.update(s.body);
       reed.update(s);
       if (hall.group.visible) hall.select(s.room, preset === 2 && (!s.live || s.live.stereo));
-      if (human.visible && s.body && dress) dress(s.body, selected === "Player" && (inside || preset > 2));
+      if (showPlayer && s.body && dress) {
+        dress(s.body, selected === "Player" && (inside || preset > 2));
+        posed = true;
+      }
     }
+    // The grip creates its position and UV buffers on first contact.
+    // A seek can finish loading the cast before the first probe packet.
+    // Keep its last pose across later network gaps.
+    human.visible = showPlayer && posed;
     dirty = false;
     studio.draw();
   }
