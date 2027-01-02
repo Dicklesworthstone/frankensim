@@ -1,6 +1,7 @@
 //! A flap valve that oscillates on the pressure across it, fed through a
 //! passage from a pressurised reservoir and discharging into a chain of
-//! ducts. Sliding pistons route the chain through side loops.
+//! ducts. Sliding pistons route the chain through side loops, or an axial
+//! slide lengthens a uniform reach of the duct itself.
 //!
 //! The caller supplies pressures, areas, stiffness, rest positions and
 //! piston travel, or tells a [`body::Body`] what to want and lets its lungs,
@@ -23,8 +24,10 @@ mod valve_port;
 
 pub mod body;
 mod description;
+#[cfg(feature = "intake")]
+pub mod intake;
 pub mod stream;
-pub use body::{Body, Button, Orders};
+pub use body::{Body, Button, Grip, Orders};
 pub use description::Description;
 
 use duct::GasMedium;
@@ -94,11 +97,48 @@ pub struct Device {
     pub diverters: Vec<Diverter>,
     /// Buttons on the pistons, where a hand works them.
     pub button: Option<Button>,
+    /// Axial slide and optional hand working it, instead of diverters.
+    pub slide: Option<Slide>,
+    /// How the person grasps a slide.
+    pub grip: Option<Grip>,
+    /// Independent open draw path for the sound of refilling the reservoir.
+    #[cfg(feature = "intake")]
+    pub intake: Option<intake::Profile>,
     /// Air outside.
     pub exterior: GasMedium,
     /// Wall motion coupled to the last duct of the chain, with node
     /// positions given along that duct `[m]`.
     pub walls: Vec<WallMode>,
+}
+
+/// A translating part lengthens the gas path by a multiple of its travel.
+#[derive(Clone, Copy, Debug)]
+pub struct Slide {
+    /// Limits of the uniform stretch along the closed duct [m].
+    pub span_m: [f64; 2],
+    /// Length gained per metre travelled.
+    pub ratio: f64,
+    /// Limit of travel [m].
+    pub stroke_m: f64,
+    /// Moving load [kg] and guide friction [N s/m].
+    pub mass_kg: f64,
+    pub drag_n_s_m: f64,
+}
+
+impl Slide {
+    fn valid(&self) -> bool {
+        let [a, b] = self.span_m;
+        0.0 < a
+            && a < b
+            && b.is_finite()
+            && self.ratio > 0.0
+            && self.stroke_m > 0.0
+            && (self.ratio * self.stroke_m + b).is_finite()
+            && self.mass_kg > 0.0
+            && self.mass_kg.is_finite()
+            && self.drag_n_s_m >= 0.0
+            && self.drag_n_s_m.is_finite()
+    }
 }
 
 /// Controls at one instant.
@@ -116,7 +156,8 @@ pub struct Drive {
     pub stiffness_n_m: f64,
     /// Rest position of a flap edge `[m]`.
     pub rest_m: [f64; 2],
-    /// Piston travel, 0 straight through, 1 through the loop.
+    /// Piston travel, 0 straight through, 1 through the loop. For an
+    /// axial slide the first value is instead its displacement [m].
     pub pistons: [f64; 4],
 }
 
@@ -253,6 +294,8 @@ pub struct Column {
     chain: Vec<Range<usize>>,
     loops: Vec<Range<usize>>,
     pistons: Vec<Piston>,
+    extension: Option<(usize, Slide)>,
+    reaction_n: f64,
     outlet: usize,
     drive: Drive,
     decimators: [Decimator; 2],
@@ -365,6 +408,24 @@ impl Column {
             .ok_or("empty duct")?[1];
         let outlet = net.add_open_end(last.end - 1, end, device.exterior);
         let length = device.chain[chain.len() - 1].length_m();
+        let extension = if let Some(slide) = device.slide {
+            let [a, b] = slide.span_m;
+            if !slide.valid() || b >= length || !pistons.is_empty() || device.button.is_some() {
+                return Err("a slide needs a positive stroke inside one unbroken line");
+            }
+            let dx = length / (last.len() - 1) as f64;
+            let lo = (a / dx).ceil() as usize;
+            let hi = (b / dx).floor() as usize;
+            if hi <= lo {
+                return Err("sliding section shorter than a cell");
+            }
+            let initial = at.pistons[0].clamp(0.0, slide.stroke_m);
+            let id =
+                net.add_extension(last.start + lo..last.start + hi + 1, initial * slide.ratio)?;
+            Some((id, slide))
+        } else {
+            None
+        };
         for wall in &device.walls {
             let mut wall = wall.clone();
             // Spread each sample of the shape over the nodes of the mesh.
@@ -373,6 +434,11 @@ impl Column {
             let shape = std::mem::take(&mut wall.swept_m2);
             let pitch = length / shape.len().max(1) as f64;
             for (i, a) in shape {
+                // A mode local to the last few centimetres of a long
+                // pipe has no pressure or flow port upstream of its foot.
+                if a == 0.0 {
+                    continue;
+                }
                 let x = (i as f64 + 0.5) * pitch / dx;
                 let k = (x.floor() as usize).min(cells - 1);
                 let f = x - k as f64;
@@ -415,6 +481,8 @@ impl Column {
             chain,
             loops,
             pistons,
+            extension,
+            reaction_n: 0.0,
             outlet,
             drive: at,
             decimators: std::array::from_fn(|_| Decimator::new(device.substeps)),
@@ -435,6 +503,7 @@ impl Column {
     pub fn frame(&mut self, next: Drive) -> Frame {
         let from = self.drive;
         let mut out = Frame::default();
+        self.reaction_n = 0.0;
         for k in 0..self.substeps {
             let t = (k as f64 + 0.5) / self.substeps as f64;
             let mix = |a: f64, b: f64| a + t * (b - a);
@@ -458,6 +527,11 @@ impl Column {
             self.net
                 .hold(self.source, mix(from.reservoir_pa, next.reservoir_pa));
             self.net.begin();
+            if let Some((id, s)) = self.extension {
+                let x = mix(from.pistons[0], next.pistons[0]).clamp(0.0, s.stroke_m);
+                let force = self.net.extend(id, s.ratio * x).unwrap_or(f64::NAN);
+                self.reaction_n += s.ratio * force / self.substeps as f64;
+            }
             let inlet = self.chain[0].start;
             let at = FlapSetting {
                 mass_kg: mix(from.mass_kg, next.mass_kg),
@@ -511,6 +585,12 @@ impl Column {
     #[must_use]
     pub fn drive(&self) -> Drive {
         self.drive
+    }
+
+    /// Mean axial pressure force at the handle over the last frame [N].
+    #[must_use]
+    pub fn reaction_n(&self) -> f64 {
+        self.reaction_n
     }
 
     /// The duct network, for probes.

@@ -1,5 +1,5 @@
 //! A person who supplies the pressure, holds the gate shut with the tongue
-//! and works the pistons with the fingers.
+//! and works pistons with the fingers or a guided load with the hand.
 //!
 //! The person is told what to want: a breath, a tongue up or down, a piston
 //! down or up. Lungs, jaw, tongue and fingers are the shared tissue of
@@ -7,10 +7,12 @@
 //! wanted arrives late, takes time and can fall short. Nothing here knows
 //! what sounds.
 
-use crate::{Diverter, Drive, SAMPLE_RATE};
+use crate::{Diverter, Drive, SAMPLE_RATE, Slide};
 use fs_biomech::airway::{AdultAirway, OralSeal, Thorax, bounded_draw};
 use fs_biomech::flexion::Press;
-use fs_control::actuators::muscle::MuscleDynParams;
+use fs_biomech::limb::opposition::Opposition;
+use fs_biomech::limb::{Arm, Reach, STUDY_ARM};
+use fs_control::actuators::muscle::{MuscleDynParams, MuscleForceParams, force_velocity};
 
 /// Frames between two steps of the body, 4 kHz.
 pub const STRIDE: usize = SAMPLE_RATE / 4000;
@@ -22,6 +24,10 @@ pub const FINGERS: usize = 4;
 pub const TRUNK: usize = 11;
 /// Values of [`Body::observe`] for each finger.
 pub const DIGIT: usize = 6;
+/// Values of [`Body::observe`] for a guided hand.
+pub const HAND: usize = 8;
+/// Palm travel and three contact records for an opposed grip.
+pub const GRASP: usize = 13;
 
 /// Greatest mouth pressure at full lungs `[Pa]`: 233 cm of water. Trumpet
 /// players reach 234.6 +- 53.9 (Fiz and others 1993, Chest 104, 1203).
@@ -94,7 +100,191 @@ pub struct Orders {
     /// Rest position of a flap edge `[m]`.
     pub rest_m: [f64; 2],
     /// Pistons wanted down, from the valve end: above one half is yes.
+    /// For a guided hand: intended travel [m], speed [m/s], acceleration
+    /// [m/s²] and the mass the player prepared to move [kg].
     pub down: [f64; FINGERS],
+}
+
+/// The wrist in the plane of the arm and its limits. Link lengths and
+/// inertias come from the shared adult upper limb.
+#[derive(Clone, Copy, Debug)]
+pub struct Grip {
+    /// Wrist relative to shoulder at the near stop [m].
+    pub wrist_m: [f64; 2],
+    /// Fraction of handle travel made by the wrist relative to the
+    /// shoulder. The rest is shoulder protraction and finger extension.
+    pub projection: f64,
+    /// Absolute angle of the hand [rad].
+    pub angle: f64,
+    /// Hand mass [kg].
+    pub hand_kg: f64,
+    /// Shoulder, elbow and wrist speed limits [rad/s].
+    pub rates: [f64; 3],
+    /// Maximum drive force [N] at the wrist.
+    pub force_n: f64,
+    /// Response time [s].
+    pub response_s: f64,
+    /// Hold the carriage between yielding digits. Without this entry
+    /// the grip and the load translate together.
+    pub pinch: Option<Pinch>,
+}
+
+/// Resting grasp in the local flexion plane of each digit.
+#[derive(Clone, Copy, Debug)]
+pub struct Pinch {
+    /// Initial clearance [m] and steady squeeze [N].
+    pub gap_m: f64,
+    pub squeeze_n: f64,
+    /// Knuckle to contact [m] for thumb, index, middle.
+    pub reaches_m: [[f64; 2]; 3],
+}
+
+struct Carriage {
+    pads: Opposition,
+    position: f64,
+    speed: f64,
+}
+
+// Lump the muscles of each tendon into a 65 mm fibre (estimate).
+// Opposed flexors shorten on one side and lengthen on the other.
+fn grip_gain(speed: f64) -> f64 {
+    let p = MuscleForceParams::default();
+    force_velocity(speed / (0.065 * p.vmax), p.fvmax)
+}
+
+struct Hand {
+    grip: Grip,
+    slide: Slide,
+    position: f64,
+    speed: f64,
+    force: f64,
+    reaction: f64,
+    reach: Reach,
+    carried: f64,
+    carriage: Option<Box<Carriage>>,
+    lost: bool,
+}
+
+impl Hand {
+    fn new(grip: Grip, slide: Slide, at: f64) -> Result<Self, &'static str> {
+        let [x, y] = grip.wrist_m;
+        if !slide.valid()
+            || !(grip.response_s >= STEP && grip.hand_kg > 0.0)
+            || !(grip.projection > 0.0 && grip.projection <= 1.0)
+        {
+            return Err("invalid hand or slide");
+        }
+        let position = at.clamp(0.0, slide.stroke_m);
+        let carriage = match grip.pinch {
+            None => None,
+            Some(p) => Some(Box::new(Carriage {
+                pads: Opposition::seat(p.gap_m, p.reaches_m, p.squeeze_n, grip_gain)
+                    .ok_or("unreachable or unstable grasp")?,
+                position,
+                speed: 0.,
+            })),
+        };
+        // Only a rigid joint adds the carriage inertia directly to the
+        // wrist. A yielding grasp transmits force through the three pads.
+        let carried = if carriage.is_some() {
+            0.
+        } else {
+            slide.mass_kg
+        };
+        let reach = |s| {
+            let arm = Arm {
+                rate_limits: grip.rates,
+                force_limit: grip.force_n,
+                response: grip.response_s,
+                ..STUDY_ARM
+            };
+            arm.reach(
+                x + s * grip.projection,
+                y,
+                grip.angle,
+                (grip.hand_kg + carried) / grip.projection.powi(2),
+            )
+            .ok_or("unreachable handle")
+        };
+        // Farthest and closest points bound every intervening posture.
+        reach(0.0)?;
+        reach(slide.stroke_m)?;
+        reach((-x / grip.projection).clamp(0.0, slide.stroke_m))?;
+        Ok(Self {
+            grip,
+            slide,
+            position,
+            speed: 0.0,
+            force: 0.0,
+            reaction: 0.0,
+            reach: reach(position)?,
+            carried,
+            carriage,
+            lost: false,
+        })
+    }
+
+    fn travel(&self) -> (f64, f64) {
+        self.carriage
+            .as_ref()
+            .map_or((self.position, self.speed), |c| (c.position, c.speed))
+    }
+
+    fn step(&mut self, target: [f64; 4], pressure_force: f64) {
+        let [x, v, a, anticipated] = target;
+        let (g, s) = (self.grip, self.slide);
+        let (z, tau) = (g.projection, g.response_s);
+        // Wrist and grip velocities differ by z, their forces by 1/z.
+        // Prepare the acceleration against an expected load. Position
+        // feedback gives a critically damped correction at constant mass.
+        let mass = self.reach.mass * z * z;
+        let expected = mass - self.carried + anticipated.max(0.0);
+        let error = x.clamp(0.0, s.stroke_m) - self.position;
+        let goal = v + tau * a * expected / mass + error / (4.0 * tau);
+        let load = if let Some(c) = &mut self.carriage {
+            let Some(push) = c.pads.advance(c.position - self.position) else {
+                self.lost = true;
+                return;
+            };
+            c.speed += STEP * (pressure_force + push - s.drag_n_s_m * c.speed) / s.mass_kg;
+            c.position += STEP * c.speed;
+            if c.position < 0. || c.position > s.stroke_m {
+                c.position = c.position.clamp(0., s.stroke_m);
+                c.speed = 0.;
+            }
+            -push
+        } else {
+            pressure_force - s.drag_n_s_m * self.speed
+        };
+        let before = self.speed;
+        self.speed = self
+            .reach
+            .drive(z * before, z * goal, STEP * load / z, STEP)
+            / z;
+        self.force = mass * (self.speed - before) / STEP - load;
+        self.reaction = pressure_force;
+        self.position += STEP * self.speed;
+        if self.position < 0.0 || self.position > s.stroke_m {
+            self.position = self.position.clamp(0.0, s.stroke_m);
+            self.speed = 0.0;
+        }
+        // Observe the posture at the end of this step. This is also
+        // the local Jacobian for the next impulse.
+        let arm = Arm {
+            rate_limits: g.rates,
+            force_limit: g.force_n,
+            response: tau,
+            ..STUDY_ARM
+        };
+        if let Some(r) = arm.reach(
+            g.wrist_m[0] + z * self.position,
+            g.wrist_m[1],
+            g.angle,
+            (g.hand_kg + self.carried) / (z * z),
+        ) {
+            self.reach = r;
+        }
+    }
 }
 
 impl Orders {
@@ -183,10 +373,16 @@ pub struct Body {
     reserve_m3: f64,
     draw_rate: f64,
     inward_m3_s: f64,
+    #[cfg(feature = "intake")]
+    pub(crate) intake: Option<crate::intake::Inlet>,
+    #[cfg(feature = "intake")]
+    flange_m3_s: f64,
     outward_m3_s: f64,
     mouth: OralSeal,
     mouth_width_m: f64,
     fingers: Vec<Finger>,
+    hand: Option<Hand>,
+    pressure_force: f64,
     muscle: MuscleDynParams,
     phase: usize,
     supplied: f64,
@@ -214,6 +410,28 @@ impl Body {
         {
             return Err("a hand needs at most four buttons with a spring and a mass");
         }
+        let fingers = pistons
+            .iter()
+            .zip(SPAN)
+            .map(|(d, span)| Finger::new(span, button, d.stroke_m))
+            .collect();
+        Self::ready(fingers, None, first)
+    }
+
+    /// Start with the gripping hand at rest at the first ordered position.
+    ///
+    /// # Errors
+    /// Rejects an unusable slide or an unreachable grip.
+    pub fn holding(grip: Grip, slide: Slide, first: &Orders) -> Result<Self, &'static str> {
+        let hand = Hand::new(grip, slide, first.down[0])?;
+        Self::ready(Vec::new(), Some(hand), first)
+    }
+
+    fn ready(
+        fingers: Vec<Finger>,
+        hand: Option<Hand>,
+        first: &Orders,
+    ) -> Result<Self, &'static str> {
         let adult = AdultAirway::load().ok_or("unreadable airway card")?;
         let lungs = Thorax::from_mep(adult.chest, STRENGTH_PA).ok_or("unusable chest")?;
         let mouth = OralSeal::new(
@@ -232,14 +450,16 @@ impl Body {
             lung_pa_s_m3: left * right / (left + right),
             reserve_m3: adult.chest.initial,
             inward_m3_s: 0.0,
+            #[cfg(feature = "intake")]
+            intake: None,
+            #[cfg(feature = "intake")]
+            flange_m3_s: 0.0,
             outward_m3_s: 0.0,
             mouth,
             mouth_width_m: adult.tongue_width_m,
-            fingers: pistons
-                .iter()
-                .zip(SPAN)
-                .map(|(d, span)| Finger::new(span, button, d.stroke_m))
-                .collect(),
+            fingers,
+            hand,
+            pressure_force: 0.0,
             muscle: MuscleDynParams {
                 tau_act_s: ACTIVATION_S[0],
                 tau_deact_s: ACTIVATION_S[1],
@@ -269,6 +489,9 @@ impl Body {
         let mut pistons = [0.0; FINGERS];
         for (p, finger) in pistons.iter_mut().zip(&self.fingers) {
             *p = finger.travel();
+        }
+        if let Some(hand) = &self.hand {
+            pistons[0] = hand.travel().0;
         }
         Posture {
             reservoir_pa,
@@ -315,6 +538,12 @@ impl Body {
         lungs.advance(STEP, self.outward_m3_s, self.inward_m3_s, given, area);
 
         self.reach(orders);
+        if let Some(hand) = &mut self.hand {
+            hand.step(
+                orders.down,
+                std::mem::take(&mut self.pressure_force) / STRIDE as f64,
+            );
+        }
         self.from = self.to;
         self.to = self.posture(given);
     }
@@ -331,6 +560,33 @@ impl Body {
         let t = self.phase as f64 / STRIDE as f64;
         self.phase %= STRIDE;
         self.drive(orders, t)
+    }
+
+    /// Pressure force the tool exerted on the grip over the previous frame.
+    pub fn load_grip(&mut self, force_n: f64) {
+        self.pressure_force += force_n;
+    }
+
+    /// A carriage outside the prepared grasp is no longer supported.
+    #[must_use]
+    pub fn grip_lost(&self) -> bool {
+        self.hand.as_ref().is_some_and(|h| h.lost)
+    }
+
+    #[cfg(feature = "intake")]
+    pub(crate) fn observe_intake(&mut self, oral: bool) -> Result<(), &'static str> {
+        if let Some(line) = &mut self.intake {
+            self.flange_m3_s = line.frame(if oral { self.inward_m3_s } else { 0. })?;
+        }
+        Ok(())
+    }
+
+    /// Outward volume velocity at the open end of the inhalation
+    /// passage (m³/s). During inspiration the mean value is negative.
+    #[cfg(feature = "intake")]
+    #[must_use]
+    pub fn intake_outlet_m3_s(&self) -> f64 {
+        self.flange_m3_s
     }
 
     /// The device's controls in the posture the body has now.
@@ -382,7 +638,11 @@ impl Body {
     /// (mL/s), jaw (rad), gap over the tongue (mm), its force on the ridge
     /// (N) and opening of the mouth's corners (mm²). Then for each piston:
     /// pad and piston (mm), force between them, flexor and extensor tension
-    /// (N) and curl of the finger (rad).
+    /// (N) and curl of the finger (rad). Instead of the pistons, a guided
+    /// hand gives travel (m), speed (m/s), effort and pressure reaction (N),
+    /// reflected mass (kg) and shoulder, elbow and wrist angles (rad).
+    /// A pinch adds palm travel (m) then force (N), indentation (mm,
+    /// negative for a gap) and two tendon tensions (N) per pad, thumb first.
     pub fn observe(&self, out: &mut Vec<f32>) {
         let (l, m) = (&self.lungs, &self.mouth);
         let trunk: [f64; TRUNK] = [
@@ -411,6 +671,29 @@ impl Body {
                 q,
             ];
             out.extend(digit.map(|x| x as f32));
+        }
+        if let Some(h) = &self.hand {
+            let [a, b, c] = h.reach.angles;
+            let (position, speed) = h.travel();
+            let hand: [f64; HAND] = [
+                position,
+                speed,
+                h.force,
+                h.reaction,
+                h.reach.mass * h.grip.projection.powi(2),
+                a,
+                b,
+                c,
+            ];
+            out.extend(hand.map(|x| x as f32));
+            if let Some(c) = &h.carriage {
+                out.push(h.position as f32);
+                for (i, pad) in c.pads.pads.iter().enumerate() {
+                    let [deep, short, _, _] = c.pads.digits[i].tension;
+                    let depth = 1000. * c.pads.depth[i];
+                    out.extend([pad.force, depth, deep, short].map(|x| x as f32));
+                }
+            }
         }
     }
 }

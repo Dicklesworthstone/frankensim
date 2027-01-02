@@ -20,6 +20,71 @@ fn pipe(length: f64, radius: f64, gas: GasMedium) -> LineSpec {
     }
 }
 
+// Pull a sealed pneumatic strut, then compare the integrated compression
+// and the reaction on its handle against conservation of gas and p A.
+#[test]
+fn g1_strut_sweeps_area_times_stroke() {
+    let (l, r, stroke) = (1.0, 0.015, 0.001);
+    let mut net = LineNetwork::new(DT);
+    net.set_finite_amplitude(false);
+    let n = net.add_line(&pipe(l, r, air()), 1.2).unwrap().len() - 1;
+    let span = 10..n - 9;
+    assert!(net.add_extension(0..n, 0.0).is_err());
+    assert!(net.add_extension(4..5, 0.0).is_err());
+    let id = net.add_extension(span.clone(), 0.0).unwrap();
+    assert!(net.add_extension(span.clone(), 0.0).is_err());
+    assert!(net.extend(id, -stroke).is_err());
+    net.settle(1.0);
+    for k in 1..=4096 {
+        net.begin();
+        net.extend(id, stroke * k as f64 / 4096.0).unwrap();
+        net.finish();
+    }
+    net.begin();
+    let area = PI * r * r;
+    let compressed: f64 = (0..=n)
+        .map(|i| net.pressures()[i] * net.volume_m3(i) / air().bulk_modulus)
+        .sum();
+    assert!((compressed / (area * stroke) + 1.0).abs() < 1e-10);
+    let force = net.extend(id, stroke).unwrap();
+    let expected = -air().bulk_modulus * stroke / (l + stroke) * area;
+    assert!(
+        (force / expected - 1.0).abs() < 0.01,
+        "{force} vs {expected}"
+    );
+}
+
+#[test]
+fn g2_telescope_changes_transit_by_added_length_over_c() {
+    let transit = |extension: Option<f64>| {
+        let mut net = LineNetwork::new(DT);
+        let n = net.add_line(&pipe(1.0, 0.01, air()), 1.2).unwrap().len() - 1;
+        let id = extension.map(|start| net.add_extension(2..n - 1, start).unwrap());
+        let mut samples = Vec::new();
+        for k in 0..1100 {
+            net.begin();
+            if let Some(i) = id {
+                net.extend(i, extension.unwrap()).unwrap();
+            }
+            samples.push(net.pressures()[n]);
+            net.inject(0, 1e-7 * (-((k as f64 - 80.0) / 22.0).powi(2)).exp());
+            net.finish();
+        }
+        samples
+    };
+    let direct = transit(None);
+    assert_eq!(direct, transit(Some(0.0)));
+    let peak = |p: &[f64]| {
+        p.iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+            .unwrap()
+            .0
+    };
+    let delay = peak(&transit(Some(0.48))) - peak(&direct);
+    assert!((delay as f64 * DT - 0.48 / air().sound_speed()).abs() < 2.0 * DT);
+}
+
 fn component(x: &[f64], hz: f64) -> f64 {
     let (mut c, mut s) = (0.0, 0.0);
     for (i, v) in x.iter().enumerate() {

@@ -3,7 +3,7 @@
 ## Purpose and layer
 
 Layer L3. A flap valve between a pressurised passage and a network of
-ducts whose path is switched by sliding pistons, advanced in real time.
+ducts whose path can be switched by pistons or lengthened by a telescoping section.
 Standalone library and browser module. SI units throughout.
 
 The situation is a valve that oscillates on the pressure across it while
@@ -20,8 +20,9 @@ What is built, and with which numbers, comes from a text description.
 | Flaps, contact, unsteady jet between them | `fs-duct` (`flap_valve`) |
 | Overlap of a drilled piston and its casing | `fs-duct` (`valve_port`) |
 | Sound of a jet that breaks up | `fs-couple` (`turbulence_noise`) |
-| Finger, tongue, lungs and glottis | `fs-biomech` |
+| Finger, limb, tongue, lungs and glottis | `fs-biomech` |
 | Muscle dynamics | `fs-control` |
+| Optional suction path, matched restriction and noise | `fs-jet-column-live::SuctionLine`, `fs-duct` |
 | Assembly, order of the step, decimation, rows, browser exports | this crate |
 
 ## Public types and semantics
@@ -35,6 +36,14 @@ built. A diverter's piston is drilled with three short tubes. The gas
 crosses from casing to piston at both ends of each, twice on the straight
 way and four times through the loop.
 
+A `slide` on an unswitched chain names an initially uniform interval,
+change in gas path per metre of travel, stroke (m), moving mass (kg) and
+drag (N s/m). The first piston slot of a direct drive now holds travel
+in metres. Geometry, swept volume and pressure reaction are one port in
+`finite_line`. Examples include a pneumatic strut, adjustable resonator
+and sliding intake duct. Two ports in series through the same bend are
+represented by a single elongation at twice the handle travel.
+
 `Drive` holds eleven values: reservoir pressure, glottis or inlet area,
 gate area, moving mass and stiffness of the flaps, two rest positions of a
 flap edge and the travel of four pistons. `Orders` holds twelve: what a
@@ -42,6 +51,29 @@ person wants of lungs, tongue, nose, glottis, flaps and fingers. `Body`
 turns orders into a `Drive` with the strength, mass and delay of each
 muscle. `Stream` runs rows of either. A value moves linearly to its row
 over the frames of that row. A piston is ordered at once.
+
+For a `grip`, the last four orders interpolate target travel, velocity,
+acceleration and anticipated load (m, m/s, m/s², kg). The arm's reflected
+inertia and joint speed limits are evaluated at the current reach. Motor
+force, viscous drag and the pressure reaction advance the hand at 4 kHz.
+The column follows the resulting travel including between body updates.
+The body probe appends eight numbers in place of finger traces. They
+are travel, speed, exerted and reaction force, reflected mass and three
+joint angles (m, m/s, N, N, kg, rad).
+
+An optional `pinch` after `grip` gives the unloaded clearance (m),
+squeeze per side (N) and three pairs of knuckle-to-pad offsets (m).
+This separates the moving load from the reflected arm mass. The arm
+anticipates the specified load, but only the contacts, pressure, stops
+and guide drag change the carriage momentum. The fingers use
+`fs_biomech::limb::opposition` with the shared force–velocity curve
+and an assumed 65 mm fibre. The eight probes then describe carriage
+motion, arm effort and pressure reaction, arm mass and arm angles.
+Thirteen further values give palm travel (m) and, for the thumb, index
+and middle fingers, normal force (N), signed indentation (mm) and two
+flexor loads (N). A negative indentation is a gap. G1 checks carriage
+momentum at every body step on a pneumatic load. A reach outside the
+linearized grip's travel fails the stream.
 
 No input is a frequency to sound, a level to reach or a spectrum.
 
@@ -92,7 +124,15 @@ returns. The host stops by not making the next call.
 
 ## Feature flags
 
-None.
+`intake` enables a separate acoustic observer on an open filling port.
+An `intake` row supplies a seed, length (m), effective restriction area
+(m²) and equally spaced passage areas (m²). The inspiratory flow of the
+reservoir sets the restriction pressure drop. The passage transports
+waves at four steps per output frame. The `intake()` export gives one
+signed outward volume velocity in m³/s per frame of the last order run.
+Use its own source location for radiation. The observer has no feedback
+to the valve or reservoir. It does not account for radiation from a
+separate bypass such as the nose, or the shape of a moving aperture.
 
 ## Conformance tests
 
@@ -102,6 +142,11 @@ None.
   chest. A shut mouth does not leak.
   Swept volume and pressure force of the flaps exchange equal work.
   Shutting a port on moving gas only loses energy.
+  Extending a straight tube draws its added volume from the open end.
+  Changing the carriage mass under the same orders changes early travel.
+  A closed extension leaves the fixed-column frame probes bit-identical.
+  With `intake`, the integrated suction pulse in a straight pump inlet
+  agrees with the drawn volume to 1% after propagation and decay.
 - G2: a tone in a siren duct grows the Fubini harmonics. Decay in a pipe
   matches Kirchhoff's thermoviscous loss within 4 % from 250 Hz to 4 kHz
   (five lags fitted to the law itself, not to a decay). A bypass lengthens
@@ -121,6 +166,12 @@ Plane waves only: no higher duct modes, no bends. Each lip or flap moves in
 one plane and its two edges are equal. Four pistons at most. The same input
 gives the same output on one target. No bit identity is claimed between
 targets.
+
+The sliding interval is a one-dimensional moving mesh. It omits local
+step scattering at the tube overlap, leaks and moving-wall boundary layers.
+The hand has a fixed grasp. It uses a planar reach with a prescribed share
+of motion at the shoulder and a hard end stop, without finger slip or
+an impact sound model.
 
 No maturity is claimed. A chain of four ducts with three diverters and three
 wall modes, solved at two steps a sample, ran 2.0 to 2.3 times faster than

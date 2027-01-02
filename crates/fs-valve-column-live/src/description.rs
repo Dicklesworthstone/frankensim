@@ -19,7 +19,14 @@
 //!                                               face, bore through the piston
 //! button 2.2 0.4 0.045 0.5                      on every piston: spring at rest,
 //!                                               its rise, moving mass, drag
+//! slide from to ratio travel mass drag           telescoping duct instead
+//! grip x y projection angle hand a b c force tau wrist datum, reach per travel,
+//!                                               angle, mass, rates, strength, lag
+//! pinch gap force u v u v u v                  optional gap, preload and the
+//!                                               three knuckle-to-pad reaches
 //! outside room                                  gas around the open end
+//! intake seed length throat a0 a1 ...            length in m, throat and
+//!                                               nodal areas in m²
 //! wall frequency loss mass a0 a1 a2 ...         swept area at even stations
 //!                                               along the last duct
 //! ```
@@ -27,7 +34,7 @@
 use crate::duct::GasMedium;
 use crate::duct::finite_line::{LineSpec, WallMode};
 use crate::duct::flap_valve::FlapSpec;
-use crate::{Button, Device, Diverter, Supply};
+use crate::{Button, Device, Diverter, Grip, Slide, Supply, body::Pinch};
 
 /// A parsed description.
 pub struct Description;
@@ -47,6 +54,10 @@ impl Description {
         let mut chain: Vec<String> = Vec::new();
         let mut diverters: Vec<Diverter> = Vec::new();
         let mut button = None;
+        let mut slide = None;
+        let mut grip = None;
+        #[cfg(feature = "intake")]
+        let mut intake = None;
         let mut exterior = None;
         let mut walls = Vec::new();
         for (row, line) in text.lines().enumerate() {
@@ -201,7 +212,88 @@ impl Description {
                         drag_n_s_m,
                     });
                 }
+                "slide" => {
+                    if slide.is_some() {
+                        return Err(bad("only one slide can lengthen the duct"));
+                    }
+                    let v = numbers(0)?;
+                    let [a, b, ratio, stroke_m, mass_kg, drag_n_s_m] = v[..] else {
+                        return Err(bad("a slide has six numbers"));
+                    };
+                    slide = Some(Slide {
+                        span_m: [a, b],
+                        ratio,
+                        stroke_m,
+                        mass_kg,
+                        drag_n_s_m,
+                    });
+                }
+                "grip" => {
+                    if grip.is_some() {
+                        return Err(bad("only one grip can drive the slide"));
+                    }
+                    let v = numbers(0)?;
+                    let [
+                        x,
+                        y,
+                        projection,
+                        angle,
+                        hand_kg,
+                        a,
+                        b,
+                        c,
+                        force_n,
+                        response_s,
+                    ] = v[..]
+                    else {
+                        return Err(bad("a grip has ten numbers"));
+                    };
+                    grip = Some(Grip {
+                        pinch: None,
+                        wrist_m: [x, y],
+                        projection,
+                        angle,
+                        hand_kg,
+                        rates: [a, b, c],
+                        force_n,
+                        response_s,
+                    });
+                }
+                "pinch" => {
+                    let g = grip.as_mut().ok_or_else(|| bad("expected a grip first"))?;
+                    let v = numbers(0)?;
+                    let [gap_m, squeeze_n, a, b, c, d, e, f] = v[..] else {
+                        return Err(bad("a pinch has eight numbers"));
+                    };
+                    if g.pinch.is_some() || v.iter().any(|&x| x <= 0.) {
+                        return Err(bad("expected one pinch with positive dimensions and load"));
+                    }
+                    g.pinch = Some(Pinch {
+                        gap_m,
+                        squeeze_n,
+                        reaches_m: [[a, b], [c, d], [e, f]],
+                    });
+                }
                 "outside" => exterior = Some(gas(rest.first(), &gases)?),
+                #[cfg(feature = "intake")]
+                "intake" => {
+                    let seed = rest
+                        .first()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .ok_or_else(|| bad("expected an intake seed"))?;
+                    let data = numbers(1)?;
+                    if intake.is_some() || data.len() < 4 || data.iter().any(|&x| x <= 0.) {
+                        return Err(bad(
+                            "expected one intake with length, throat and nodal areas",
+                        ));
+                    }
+                    intake = Some(crate::intake::Profile {
+                        seed,
+                        length_m: data[0],
+                        throat_m2: data[1],
+                        areas_m2: data[2..].to_vec(),
+                    });
+                }
                 "wall" => {
                     let v = numbers(0)?;
                     if v.len() < 5 {
@@ -227,7 +319,12 @@ impl Description {
                     .ok_or_else(|| format!("unknown duct {n} in the chain"))
             })
             .collect::<Result<_, _>>()?;
+        if grip.is_some() && slide.is_none() {
+            return Err("a grip needs a slide".to_owned());
+        }
         Ok(Device {
+            #[cfg(feature = "intake")]
+            intake,
             substeps,
             headroom,
             supply: supply.ok_or("no supply")?,
@@ -236,6 +333,8 @@ impl Description {
             chain,
             diverters,
             button,
+            slide,
+            grip,
             exterior: exterior.ok_or("no outside gas")?,
             walls,
         })

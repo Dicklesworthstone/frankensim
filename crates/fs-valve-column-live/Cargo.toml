@@ -14,9 +14,13 @@ layer = "L3"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+intake = ["dep:fs-jet-column-live"]
+
 [dependencies]
 fs-biomech = { path = "../fs-biomech" }
 fs-control = { path = "../fs-control" }
+fs-jet-column-live = { path = "../fs-jet-column-live", optional = true }
 fs-math = { path = "../fs-math" }
 fs-rand = { path = "../fs-rand" }
 

@@ -137,6 +137,15 @@ struct Wall {
     v: f64,
 }
 
+// An axial degree of freedom. The cells share the strain, so the grid
+// needs neither a changing number of cells nor resampling of wave fronts.
+struct Extension {
+    nodes: std::ops::Range<usize>,
+    length_m: f64,
+    added_m: f64,
+    area_per_edge: f64,
+}
+
 /// Several lines and the ports between them.
 pub struct LineNetwork {
     dt: f64,
@@ -160,7 +169,10 @@ pub struct LineNetwork {
     ports: Vec<Port>,
     outlets: Vec<Outlet>,
     walls: Vec<Wall>,
+    extensions: Vec<Extension>,
     ranges: Vec<std::ops::Range<usize>>,
+    // Original cell spacing [m] of each line. A chamber has no axis.
+    spacing: Vec<f64>,
     volumes: Vec<f64>,
     density: Vec<f64>,
     finite: bool,
@@ -191,7 +203,9 @@ impl LineNetwork {
             ports: Vec::new(),
             outlets: Vec::new(),
             walls: Vec::new(),
+            extensions: Vec::new(),
             ranges: Vec::new(),
+            spacing: Vec::new(),
             volumes: Vec::new(),
             density: Vec::new(),
             finite: true,
@@ -279,12 +293,13 @@ impl LineNetwork {
             }
         }
         let range = start..self.y.len();
-        self.push_range(range.clone());
+        self.push_range(range.clone(), dx);
         Ok(range)
     }
 
-    fn push_range(&mut self, range: std::ops::Range<usize>) {
+    fn push_range(&mut self, range: std::ops::Range<usize>, dx: f64) {
         self.ranges.push(range);
+        self.spacing.push(dx);
         self.asleep.push(false);
         // Room for every line on its own, so that no step allocates.
         self.spans.reserve(self.ranges.len());
@@ -325,6 +340,10 @@ impl LineNetwork {
             let reached = self.ports.iter().any(|p| {
                 p.is_open() && (range.contains(&p.spec.from) || range.contains(&p.spec.to))
             }) || self.outlets.iter().any(|o| range.contains(&o.node))
+                || self
+                    .extensions
+                    .iter()
+                    .any(|e| range.contains(&e.nodes.start))
                 || self
                     .walls
                     .iter()
@@ -373,7 +392,7 @@ impl LineNetwork {
         self.push_node(volume_m3, thermal, gas, volume_m3.powf(2.0 / 3.0));
         self.push_edge(f64::INFINITY, 0.0);
         let node = self.y.len() - 1;
-        self.push_range(node..node + 1);
+        self.push_range(node..node + 1, 0.0);
         node
     }
 
@@ -454,6 +473,119 @@ impl LineNetwork {
         self.node_gain[node] *= old / new;
         self.node_drag[node] *= old / new;
         self.volumes[node] = new;
+    }
+
+    /// A section of circular pipe that can change length, as in a
+    /// telescoping intake, an expansion joint or a pneumatic strut.
+    /// Supply *interior* nodes, including both ends of the moving section.
+    /// Their original spacing sets its minimum length. Attach after assembly,
+    /// before applying any pressure. The initial extension [m] fills with
+    /// gas at rest. Do not enlarge the attached nodes afterwards.
+    ///
+    /// # Errors
+    /// Rejects overlaps, tapers, discontinuities and nonphysical lengths.
+    pub fn add_extension(
+        &mut self,
+        nodes: std::ops::Range<usize>,
+        initial_m: f64,
+    ) -> Result<usize, &'static str> {
+        if nodes.len() < 2 {
+            return Err("an extension needs at least one edge");
+        }
+        let line = self
+            .ranges
+            .iter()
+            .position(|r| r.start < nodes.start && nodes.end < r.end)
+            .ok_or("extension must lie inside a single line")?;
+        let length_m = (nodes.len() - 1) as f64 * self.spacing[line];
+        if !(initial_m >= 0.0 && (length_m + initial_m).is_finite())
+            || self
+                .extensions
+                .iter()
+                .any(|e| nodes.start < e.nodes.end && e.nodes.start < nodes.end)
+        {
+            return Err("invalid moving section");
+        }
+        let v = self.volumes[nodes.start];
+        let area_per_edge = v / length_m;
+        if !(area_per_edge > 0.0 && area_per_edge.is_finite())
+            || self.volumes[nodes.clone()]
+                .iter()
+                .any(|u| (u - v).abs() > 1e-9 * v)
+        {
+            return Err("an extension needs a uniform section");
+        }
+        self.wake(nodes.start);
+        let id = self.extensions.len();
+        self.extensions.push(Extension {
+            nodes,
+            length_m,
+            added_m: 0.0,
+            area_per_edge,
+        });
+        self.resize_section(id, initial_m, false);
+        Ok(id)
+    }
+
+    /// Change the extension [m] once between `begin` and `finish` and
+    /// return the conjugate force [N] exerted by the gas, positive out.
+    /// An increase in length only lowers the Courant number. As elsewhere
+    /// in this line, we neglect convection (slow wall, small gas drift).
+    ///
+    /// # Errors
+    /// Rejects unknown sections, negative and non-finite extensions.
+    pub fn extend(&mut self, id: usize, added_m: f64) -> Result<f64, &'static str> {
+        let e = self.extensions.get(id).ok_or("unknown extension")?;
+        if !(added_m >= 0.0 && (e.length_m + added_m).is_finite()) {
+            return Err("invalid extension");
+        }
+        let p = &self.p[e.nodes.clone()];
+        let n = p.len() - 1;
+        let force = e.area_per_edge * (0.5 * (p[0] + p[n]) + p[1..n].iter().sum::<f64>());
+        self.resize_section(id, added_m, true);
+        Ok(force)
+    }
+
+    fn resize_section(&mut self, id: usize, added_m: f64, moving: bool) {
+        let e = &mut self.extensions[id];
+        if e.added_m == added_m {
+            return;
+        }
+        // I dq/dt + q dI/dt = pressure drop. Preserve I q and V y
+        // when changing the metric, before adding the swept volume.
+        // Resistance/inertance and perimeter/area are unchanged.
+        let (old, new) = (e.length_m + e.added_m, e.length_m + added_m);
+        let scale = old / new;
+        let half = (old + e.length_m) / (new + e.length_m);
+        let sweep = if moving {
+            e.area_per_edge * (added_m - e.added_m) / self.dt
+        } else {
+            0.0
+        };
+        let (a, b) = (e.nodes.start, e.nodes.end - 1);
+        for v in [&mut self.q, &mut self.edge_gain] {
+            for x in &mut v[a..b] {
+                *x *= scale;
+            }
+        }
+        // Each end node owns half of one moving cell and half of a
+        // stationary one. The same trapezoid weights occur in the force.
+        for v in [&mut self.y, &mut self.node_gain] {
+            v[a] *= half;
+            v[b] *= half;
+            for x in &mut v[a + 1..b] {
+                *x *= scale;
+            }
+        }
+        let dv = e.area_per_edge * (added_m - e.added_m);
+        for (v, d) in [(&mut self.volumes, dv), (&mut self.inflow, -sweep)] {
+            v[a] += 0.5 * d;
+            v[b] += 0.5 * d;
+            for x in &mut v[a + 1..b] {
+                *x += d;
+            }
+        }
+        e.added_m = added_m;
     }
 
     /// Let a node radiate through an unflanged circular opening.

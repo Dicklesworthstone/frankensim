@@ -11,6 +11,8 @@ struct Host {
     text: Vec<u8>,
     rows: Vec<f64>,
     out: Vec<f32>,
+    #[cfg(feature = "intake")]
+    opening: Vec<f32>,
     field: Vec<f32>,
     body: Vec<f32>,
     drive: [f32; Drive::LEN],
@@ -73,6 +75,8 @@ pub extern "C" fn run(orders: u32) -> usize {
         let Host {
             rows,
             out,
+            #[cfg(feature = "intake")]
+            opening,
             watched,
             every,
             seen,
@@ -83,6 +87,8 @@ pub extern "C" fn run(orders: u32) -> usize {
             return 0;
         };
         out.clear();
+        #[cfg(feature = "intake")]
+        opening.clear();
         seen.clear();
         let walls = stream.device.walls.len();
         let mut keep = |f: &Frame, c: &Column| {
@@ -99,7 +105,11 @@ pub extern "C" fn run(orders: u32) -> usize {
             let done = if orders == 0 {
                 stream.row(row, &mut keep)
             } else {
-                stream.order(row, |f, c, _| keep(f, c))
+                stream.order(row, |f, c, _body| {
+                    keep(f, c);
+                    #[cfg(feature = "intake")]
+                    opening.push(_body.intake_outlet_m3_s() as f32);
+                })
             };
             if done.is_err() {
                 return 0;
@@ -113,6 +123,19 @@ pub extern "C" fn run(orders: u32) -> usize {
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn frames() -> usize {
     HOST.with_borrow(|h| h.out.as_ptr() as usize)
+}
+
+/// One outward volume flow in m³/s per frame of the last order run.
+#[cfg(feature = "intake")]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
+pub extern "C" fn intake() -> usize {
+    HOST.with_borrow(|h| {
+        if h.opening.is_empty() {
+            0
+        } else {
+            h.opening.as_ptr() as usize
+        }
+    })
 }
 
 /// Bring a fresh device with the next row.

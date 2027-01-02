@@ -8,8 +8,10 @@ denies unsafe code.
 ## Invariants
 
 - The exports are `text`, `build`, `rows`, `run`, `frames`, `reset`, `field`,
-  `body`, `drive`, `watch`, `seen` and `places`. No other module of the crate
-  exports a name.
+  `body`, `drive`, `watch`, `seen` and `places`. The `intake` feature also
+  exports `intake` (an f32 buffer, one value per order frame). The linked
+  fs-jet-column-live library may retain its own distinct exports. It owns
+  separate thread-local storage and the host does not call those exports.
 - No export takes a pointer. Every returned offset comes from a `Vec` or an
   array owned by the thread-local `HOST`, or is 0.
 - A row of controls or orders is checked before it is used: a length, a frame

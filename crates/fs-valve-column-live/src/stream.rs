@@ -105,8 +105,7 @@ impl Stream {
     /// Run one row of orders to the body.
     ///
     /// # Errors
-    /// As [`Self::row`], and when the device has no buttons or the body
-    /// cannot work them.
+    /// As [`Self::row`], and when the hand cannot work the device.
     pub fn order(
         &mut self,
         row: &[f64],
@@ -114,11 +113,25 @@ impl Stream {
     ) -> Result<(), &'static str> {
         let (count, next) = checked::<{ Orders::LEN }>(row)?;
         let wanted = Orders::from_values(&next);
+        let sliding = self.device.slide.is_some();
         let (mut body, last, mut supplied) = match self.body.take() {
             Some(body) => (body, self.orders, self.supplied),
             None => {
-                let button = self.device.button.ok_or("the device has no buttons")?;
-                let body = Body::new(&button, &self.device.diverters, &wanted)?;
+                let body = if let Some(slide) = self.device.slide {
+                    let grip = self.device.grip.ok_or("the slide needs a grip")?;
+                    Body::holding(grip, slide, &wanted)?
+                } else {
+                    let button = self.device.button.ok_or("the device has no buttons")?;
+                    Body::new(&button, &self.device.diverters, &wanted)?
+                };
+                #[cfg(feature = "intake")]
+                let body = {
+                    let mut b = body;
+                    if let Some(p) = &self.device.intake {
+                        b.intake = Some(crate::intake::Inlet::new(self.device.exterior, p)?);
+                    }
+                    b
+                };
                 (body, next, 0.0)
             }
         };
@@ -126,8 +139,18 @@ impl Stream {
         let column = self.column_at(body.rest(&wanted))?;
         for k in 1..=count {
             let mut now = Orders::from_values(&between(&last, &next, k as f64 / count as f64));
-            now.down = wanted.down;
-            let frame = column.frame(body.frame(&now, supplied));
+            if sliding {
+                body.load_grip(column.reaction_n());
+            } else {
+                now.down = wanted.down;
+            }
+            let drive = body.frame(&now, supplied);
+            if body.grip_lost() {
+                return Err("carriage outside the prepared grasp");
+            }
+            let frame = column.frame(drive);
+            #[cfg(feature = "intake")]
+            body.observe_intake(now.nose == 0.)?;
             finite(&frame)?;
             supplied = frame.supply_m3_s;
             each(&frame, column, &body);
@@ -189,6 +212,126 @@ mod tests {
         chain pipe
         button 2.2 0.4 0.045 0.5
         outside air";
+
+    #[test]
+    fn g0_fixed_length_preserves_all_probes() {
+        let fixed = BELLOWS.replace("0.5 0.02", "0.5 0.006");
+        let moving = fixed.replace(
+            "button 2.2 0.4 0.045 0.5",
+            "slide 0.05 0.45 1 0.15 0.34 0.1",
+        );
+        let run = |spec: &str| {
+            let mut stream = Stream::new(crate::Description::parse(spec).unwrap(), false);
+            let mut history = Vec::new();
+            for (n, pa) in [(1., 0.), (720., 3200.), (4800., 3200.), (240., 0.)] {
+                let row = [n, pa, 2e-5, 9e-5, 1e-4, 1000., 0., 1e-4, 0., 0., 0., 0.];
+                stream
+                    .row(&row, |f, _| {
+                        history.push((
+                            probes(f).map(f32::to_bits),
+                            f.outlet_m3_s.to_bits(),
+                            f.supply_m3_s.to_bits(),
+                        ));
+                    })
+                    .unwrap();
+            }
+            assert!(history.iter().any(|h| f64::from_bits(h.1).abs() > 1e-6));
+            history
+        };
+        let control = run(&fixed);
+        for (i, (a, b)) in control.iter().zip(run(&moving)).enumerate() {
+            assert_eq!(*a, b, "sample {i}");
+        }
+    }
+
+    // Move a pneumatic extension by hand without blowing into it. A
+    // heavier carriage travels less at first, and both reach the stop.
+    // The changing volume must move air all the way to the open end.
+    #[test]
+    fn g1_guided_hand_drives_the_gas() {
+        let run = |mass: f64| {
+            let spec = BELLOWS.replace("0.5 0.02", "0.5 0.006").replace(
+                "button 2.2 0.4 0.045 0.5",
+                &format!(
+                    "slide 0.05 0.45 1 0.15 {mass} 0.1\n\
+                    grip 0.2 0.2 1 0.3 0.35 5 8 9 42 0.011"
+                ),
+            );
+            let mut s = Stream::new(crate::Description::parse(&spec).unwrap(), false);
+            let mut row = [1., 0., 1., 0., 8e-5, 1e-4, 1000., 0., 0., 0., 0., 0., 0.2];
+            s.order(&row, |_, _, _| {}).unwrap();
+            let (mut early, mut last, mut drawn, mut force) = (0.0, 0.0, 0.0, 0.0_f64);
+            for (n, goal) in [(24, 0.15), (960, 0.15), (24000, 0.15)] {
+                row[0] = f64::from(n);
+                row[9] = goal;
+                let mut posture = Vec::new();
+                s.order(&row, |f, c, body| {
+                    posture.clear();
+                    body.observe(&mut posture);
+                    let arm = fs_biomech::limb::STUDY_ARM;
+                    let a = posture[16] as f64;
+                    let b = a + posture[17] as f64;
+                    let x = arm.upper * a.cos() + arm.forearm * b.cos();
+                    assert!((x - 0.2 - posture[11] as f64).abs() < 2e-7);
+                    last = c.drive().pistons[0];
+                    assert!((0.0..=0.15).contains(&last));
+                    drawn -= f.outlet_m3_s / SAMPLE_RATE as f64;
+                    force = force.max(c.reaction_n().abs());
+                })
+                .unwrap();
+                if n == 960 {
+                    early = last;
+                }
+            }
+            assert!(force > 1e-5);
+            assert!((last - 0.15).abs() < 1e-4, "travel {last}");
+            let swept = 0.15 * std::f64::consts::PI * 0.006_f64.powi(2);
+            assert!(
+                (drawn / swept - 1.0).abs() < 0.02,
+                "intake {drawn} vs {swept}"
+            );
+            early
+        };
+        assert!(run(0.2) > run(1.5));
+    }
+
+    // At the start of a piston stroke the hand goes ahead of the load.
+    // The three pad forces and guide loads account for every change in
+    // momentum of the carriage. No stop is in play in this test.
+    #[test]
+    fn g1_carriage_moves_only_through_contacts() {
+        let spec = BELLOWS.replace("0.5 0.02", "0.5 0.006").replace(
+            "button 2.2 0.4 0.045 0.5",
+            "slide 0.05 0.45 1 0.15 0.25 0.1\n\
+            grip 0.2 0.2 1 0.3 0.35 5 8 9 42 0.011\n\
+            pinch 0.008 6 0.052 0.056 0.046 0.051 0.05 0.056",
+        );
+        let mut s = Stream::new(crate::Description::parse(&spec).unwrap(), false);
+        let mut row = [
+            1., 0., 1., 0., 8e-5, 1e-4, 1000., 0., 0., 0.06, 0., 0., 0.25,
+        ];
+        let mut seen = Vec::new();
+        let (mut speed, mut lag) = (0., 0.0_f32);
+        let mut frame = 0;
+        for (n, target) in [(1., 0.06), (7200., 0.09), (7200., 0.06)] {
+            row[0] = n;
+            row[9] = target;
+            s.order(&row, |_, _, b| {
+                if frame % crate::body::STRIDE == 0 {
+                    seen.clear();
+                    b.observe(&mut seen);
+                    assert_eq!(seen.len(), 19 + crate::body::GRASP);
+                    let force = seen[20] - seen[24] - seen[28] + seen[14] - 0.1 * speed;
+                    assert!(((seen[12] - speed) * 1000.0 - force).abs() < 0.0002);
+                    lag = lag.max((seen[11] - seen[19]).abs());
+                    speed = seen[12];
+                }
+                frame += 1;
+            })
+            .unwrap();
+        }
+        assert!(lag > 1e-5 && lag < 0.008, "lag {lag}");
+    }
 
     // The outlet's flow bit by bit, the air that left the lungs and what
     // they lost (mL), over half a second of one order cut into `pieces`.
