@@ -1,0 +1,7 @@
+# FITTED by data/instruments/descriptions/cello/derive_mounted_string_loss.py shared_loss to both rows per string of open-string-decay-percival-2013.tsv. Excludes Stokes air drag and the bridge.
+# Factors from leaving one specimen out. Bridge rate in 1/s is 2 f0 sqrt(T mu) times the median of the mean of the two driving-point conductances at the first 20 partials of the fitted wood assembly. B = pi^2 EI / (T L^2).
+midi	friction	bending	friction_factor	bending_factor	bridge_rate	B
+48	9.01168e-04	2.00334e-02	1.22	1.07	2.73517	3.32413e-04
+55	5.38112e-04	7.79773e-02	1.45	1.01	2.92294	1.22799e-04
+62	5.85888e-04	4.30456e-02	1.04	1.57	2.86136	1.15104e-04
+69	6.74888e-04	4.39385e-02	1.34	1.71	2.98701	5.17563e-05

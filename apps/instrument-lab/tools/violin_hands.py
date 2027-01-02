@@ -1,4 +1,4 @@
-"""Chaconne motor plan for the common bowed-string player.
+"""Shoulder-held posture and Chaconne plan for the common bowed-string player.
 
 The score gives the pitches, desired wrist roll and bowing. The pads
 determine when a stop speaks, whether it seats and how much of the load
@@ -30,7 +30,7 @@ def notation(notes, bars):
     return np.column_stack((score, np.searchsorted(bars,score[:,0],side="right")))
 
 
-def board(nut, bridge):
+def board(nut, bridge, slope=CARD["clearance_slope"]):
     """The fingers reach across the board from the treble side."""
     origin = nut.mean(axis=0)
     along = bridge.mean(axis=0)-origin
@@ -41,7 +41,7 @@ def board(nut, bridge):
     def placement(wires,radii,k,stop):
         point = nut[k]+(bridge[k]-nut[k])*(stop/wires[k,0])
         # Same linear string clearance as the interactive fingerboard.
-        return (point-origin)@basis.T+[0.,0.,radii[k]], CARD["clearance_slope"]*stop
+        return (point-origin)@basis.T+[0.,0.,radii[k]], slope*stop
     return origin,basis,placement
 
 
@@ -78,7 +78,7 @@ def swing(before,after,edge):
     return max(edge[low]-edge[other_high],edge[other_low]-edge[high],0.)
 
 
-def changes(score,position,control,edge):
+def changes(score,position,control,edge,*,chaconne=True):
     """Clear a leap on the preceding draw. Preserve the bass attack.
 
     A three-note roll pivots over its middle string. A leap to a new
@@ -109,7 +109,7 @@ def changes(score,position,control,edge):
         # each stroke. The middle A returns on the very next attack.
         # Roll off the outside wire towards A. Lifting the whole pair
         # here can take more than half the middle note away.
-        if (len(before)==2 and len(after)==1 and 110<=score[new[0],4]<=116
+        if (chaconne and len(before)==2 and len(after)==1 and 110<=score[new[0],4]<=116
                 and 2 in before and before.keys()|after.keys()=={1,2,3}):
             outside, = before.keys()-{2}
             n=min(108,remaining(before[outside],a),int(.72*(a-previous)))
@@ -124,7 +124,7 @@ def changes(score,position,control,edge):
                 # Start the first roll at the heel, with little lever
                 # arm. Turn about the D string without a second attack.
                 roll = 58 if previous == 0 and score[old[0],4] == 1 else 108
-                if score[old[0],4] == 176:
+                if chaconne and score[old[0],4] == 176:
                     # The hand has moved close to the frog for these
                     # three-note chords. Turn through A without a break.
                     roll = 60
@@ -157,7 +157,7 @@ def changes(score,position,control,edge):
                     control[a:a+n,k,3] *= hand.ease((np.arange(n)-wait)/18.)
 
 
-def attacks(left,score,control):
+def attacks(left,score,control,*,chaconne=True):
     """An impulse on arrival, then only the squeeze needed for the hold.
 
     Kinoshita et al. (2009), PMID 19603895, motivate the dependence
@@ -179,7 +179,7 @@ def attacks(left,score,control):
             rows = left.rows[a:b,i]
             action,tension,l,r = rows[:,3:7].T
             seated = hand.seat_force(tension,action,l,l+r)
-            if k == 0 and (bar,pitch) in RINGING_BASS and b > end:
+            if chaconne and k == 0 and (bar,pitch) in RINGING_BASS and b > end:
                 # Relax the bass in place before lifting the pad.
                 release = min(130,b-end)
                 rows[-release:,7] *= 1.-hand.ease(np.arange(release)/release)
@@ -254,7 +254,8 @@ def crossing_limits(position, speed, fast, speed_limit):
 
 def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial=None):
     """Realise the prepared posture and the entire score without resets."""
-    position,control,bars,notes,strokes,crossings = plan()
+    drawing = plan()
+    position,control,bars,notes,strokes,crossings = drawing
     score = notation(notes,bars)
     stops = hand.fingering(score,strokes,wires,OPEN,
                            on_string=dict(enumerate(score[:,2])),reach=REACH)
@@ -279,16 +280,25 @@ def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial
     left = hand.prepare(seats,stops,len(position)-1,wires,radii,crossings,
                         strokes=strokes,reach=REACH,placement=placement,
                         final_bar=257,prelude=False,touches=rests)
+    return perform(solver,folder,wires,radii,nut,bridge,offsets,plan,drawing,
+                   score,stops,left,origin,basis,commands=commands,trial=trial,chaconne=True)
+
+
+def perform(solver,folder,wires,radii,nut,bridge,offsets,plan,drawing,
+            score,stops,left,origin,basis,*,commands=None,trial=None,
+            chaconne=False,hold=HOLD,nut_return=CARD["return"]["nut"]):
+    """Replay a prepared hand on a given board, with one continuous bow hold."""
+    position,control,bars,notes,_,_ = drawing
     # Rehearse the crossing at the frog, not just the speed along the
     # hair. A quick turn at the tip can demand too much hand travel.
     # Allow 0.17 m/s for changes in neighbouring draws. Keep the
     # finger plan and recheck the revised grip path every time.
     limits = np.full(len(position),.595)
     edge = hand.tangents(bridge+(nut-bridge)*(wires[:,6]/wires[:,0])[:,None],radii)
-    speed_limit = HOLD["sweep_speed_mps"]
+    speed_limit = hold["sweep_speed_mps"]
     for _ in range(6):
         hand.coordinate(score,control,position,left,prelude=False)
-        changes(score,position,control,edge)
+        changes(score,position,control,edge,chaconne=chaconne)
         frog,angle,lift,distance = hand.right_arm(control,position,wires,radii,
                                                   nut=nut,bridge=bridge,offsets=offsets)
         speed = np.linalg.norm(np.diff(frog,axis=0),axis=1)*1000.
@@ -301,7 +311,7 @@ def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial
         position,control = plan(limits)[:2]
     else:
         raise ValueError(f"Bow hand cannot make the crossing at {speed.argmax()} ms")
-    attacks(left,score,control)
+    attacks(left,score,control,chaconne=chaconne)
 
     def prepared(x):
         return np.concatenate([np.repeat(x[:1],PREPARE,axis=0),x])
@@ -310,13 +320,12 @@ def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial
                             line_impedance=np.sqrt(wires[:,1]*wires[:,2]))
     motion = fingers[PREPARE:,:,:12]
     turn = wrist(score,stops,left,motion,control,wires)
-    ends = CARD["return"]
     # A measured-in-the-solve pad already contributes its resistance on
     # every return. The constant pad factor belongs to an unmodelled hand.
     losses = np.zeros(len(wires))
     _,_,*paths = hand.string_ends(control,score,stops,left,motion,wires,losses,
                                   roll=turn,pad_loss=fingers[PREPARE:,:,12:],
-                                  nut_return=ends["nut"])
+                                  nut_return=nut_return)
     with (folder/"returns.f64").open("xb") as out:
         if commands is not None:
             # The rehearsal includes the silent time in which the
@@ -328,9 +337,9 @@ def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial
 
     # Ablitzer et al. (2012), Table III, B1. Balance measured from
     # the stick end. The leather starts in front of the 51 mm heel.
-    balance = HOLD["balance_m"]-HOLD["heel_m"]-hand.THUMB_AT
+    balance = hold["balance_m"]-hold["heel_m"]-hand.THUMB_AT
     target = control[:,:,3].copy()
-    weight = HOLD["mass_kg"]*9.80665*np.cos(np.deg2rad(HOLD["tilt_degrees"]))*np.cos(angle)
+    weight = hold["mass_kg"]*9.80665*np.cos(np.deg2rad(hold["tilt_degrees"]))*np.cos(angle)
     cards,geometry = bow_hold(origin,basis)
     drive = grip_drive(prepared(target),prepared(weight),prepared(distance),balance,
                        cards,geometry,commands=commands,trial=trial)
@@ -355,7 +364,7 @@ def play(solver,folder,wires,radii,nut,bridge,offsets,plan,*,commands=None,trial
     rows = np.zeros((len(grip),2,8))
     rows[:,:,:2] = hand.SUPPORT
     rows[:,:,5:7] = 1.
-    rows[:,0,7] = HOLD["thumb_rest_n"]+HOLD["opposition"]*fingers[:,:,4].sum(axis=1)
+    rows[:,0,7] = hold["thumb_rest_n"]+hold["opposition"]*fingers[:,:,4].sum(axis=1)
     rows[:PREPARE,1,7] = grip[:PREPARE,:,4].sum(axis=1)+weight[0]
     rows[PREPARE:,1,7] = reaction
     thumbs = hand.simulate(solver,folder,"thumbs",hand.THUMB.repeat(2,axis=0),

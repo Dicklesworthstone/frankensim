@@ -1,0 +1,5 @@
+# Isolated openings from the neck row in shell-assembly-h6.5.tsv. Equivalent ellipses in series with t/A.
+# Only the last column's ratio distributes the shared plug. The assembly itself carries the unrounded total.
+config	cells	thickness_mm	K_m1_mm	K_m2_mm	K_m4_mm	K_m8_mm	order_first	order_last	K_mm
+hole1-at-pair-bore	-	2.72484	-	-	-	-	-	-	31.1
+hole2-at-pair-bore	-	2.72484	-	-	-	-	-	-	30.8

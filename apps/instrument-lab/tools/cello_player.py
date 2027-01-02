@@ -46,6 +46,7 @@ class Reach:
     stagger: bool = False     # lift one pad as the next approaches
     sustain_pair: bool = False  # keep a flat finger across a restrike
     ring: int = 0             # leave a pad down after its note, at most, ms
+    max_step: int = 15       # semitones to the furthest usable stop
 
 
 STANDARD = Reach(OFFSETS, EXTENSION, CENTRES, ring=1500)
@@ -77,7 +78,7 @@ def fingering(notes, strokes, wires, tuning, *, on_string=None, reach=STANDARD):
         for first in range(5-len(pitches)):
             ids = tuple(range(first, first+len(pitches)))
             steps = [note-tuning[i] for i,note in zip(ids,pitches)]
-            if min(steps) < 0 or max(steps) > 15:
+            if min(steps) < 0 or max(steps) > reach.max_step:
                 continue
             distance = np.array([wires[i,0]*(1-2**(-step/12))
                                  for i,step in zip(ids,steps)])
