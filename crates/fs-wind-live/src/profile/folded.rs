@@ -10,6 +10,12 @@ use crate::{
 };
 use std::f64::consts::PI;
 
+#[cfg(all(
+    feature = "folded-player",
+    any(test, all(target_arch = "wasm32", not(feature = "direct-contact")))
+))]
+mod packet;
+
 pub const FOLDED: Description = Description {
     performance: include_str!("../../../../data/instruments/descriptions/bassoon/studio.tsv"),
     bore: Some(include_str!(
@@ -231,6 +237,20 @@ impl Route {
         u + (v - u) * ((x - a) / (b - a)).clamp(0., 1.)
     }
 
+    /// Locations of the sources in the recital room, m. Twenty-four
+    /// branches followed by bell and mouth. The instrument leans 12°.
+    pub fn source(&self, p: &Profile, i: usize) -> [f64; 3] {
+        let [x, y, z] = if i == p.ports + 1 {
+            self.axis(0.)
+        } else if i == p.ports {
+            self.axis(p.length)
+        } else {
+            self.mouth(i, p.holes[i])
+        };
+        let (s, c) = 12_f64.to_radians().sin_cos();
+        [6.30 + x * c - y * s, 3.53 + z, 0.46 + y * c + x * s]
+    }
+
     pub fn axis(&self, x: f64) -> [f64; 3] {
         let [inlet, outlet] = self.bend;
         let r = (outlet - inlet) / PI;
@@ -364,6 +384,67 @@ pub(crate) fn contacts(v: &Voice) -> Option<(KeyBank<10>, Boundary)> {
         }
     }
     Some((hands, airway))
+}
+
+/// Inlet, blade kinematics, loads and flow in SI at a single audio frame.
+pub fn aperture(v: &Voice, s: crate::Sample) -> [f32; 16] {
+    let r = s.reed;
+    let [height, share, _, gap, support, area] = v.section(r.gap);
+    [
+        s.inlet,
+        s.mouth,
+        s.breath,
+        r.gap,
+        height,
+        share,
+        gap,
+        support,
+        area,
+        r.velocity,
+        r.pressure_force,
+        r.spring,
+        r.damping,
+        r.contact,
+        r.tongue,
+        r.jet,
+    ]
+    .map(|x| x as f32)
+}
+
+/// Shared projection of the acoustic state. The caller supplies the
+/// contact, intake and wall readouts and accumulates the three powers
+/// and mean square pressure over the interval represented by this row.
+pub fn project(v: &Voice, s: crate::Sample, averages: [f64; 4], row: &mut [f32; 256]) {
+    for i in 0..HOLES {
+        row[66 + i] = v.lifts()[i] as f32;
+        row[90 + i] = v.chimney_pressure(i) as f32;
+        row[114 + i] = v.outlet(i) as f32;
+    }
+    for i in 0..38 {
+        let j = i * (crate::CELLS / 38);
+        row[138 + i] = v.pressure(j) as f32;
+        row[176 + i] = v.axial_flow(j) as f32;
+    }
+    let air = v.airway();
+    let n = air.oral().count();
+    for i in 0..14 {
+        if let Some((_, p)) = air.oral().nth(i * n / 14) {
+            row[214 + i] = p as f32;
+        }
+    }
+    row[246..250].copy_from_slice(&averages.map(|x| x as f32));
+    row[249] = row[249].sqrt();
+    row[250..].copy_from_slice(
+        &[
+            s.reed.jet,
+            s.reed.gap,
+            s.breath,
+            s.mouth,
+            air.glottis_flow_m3_s,
+            s.bell_flow,
+        ]
+        .map(|x| x as f32),
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]

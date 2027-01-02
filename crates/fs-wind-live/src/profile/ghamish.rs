@@ -1,6 +1,6 @@
 //! Live low E duduk. One persistent state per Wasm instance, no raw inputs.
 //! Only the exported symbol attributes require the unsafe-code allowance.
-#![cfg(not(feature = "valve-player"))]
+#![cfg(not(any(feature = "valve-player", feature = "folded-player")))]
 use super::*;
 use crate::{Voice,CELLS,BLOCK};
 use std::cell::RefCell;

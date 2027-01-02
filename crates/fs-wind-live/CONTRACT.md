@@ -769,3 +769,40 @@ to 152 and three. An explicit `five-substeps` retains 304 cells.
 On the same grid and binary the same gesture times give identical audio
 across probe choices and block subdivisions. There is no claim of
 sample equality between grids or a guaranteed device deadline.
+
+## Folded duct and opposed blades
+
+`profile::folded` lowers the [joint profile, ports and material
+estimates](../../data/instruments/geometry/bassoon-folded-v1/NOTES.md).
+Distance along the centreline is the wave coordinate. The return bend
+and the crook also place the individual outlets in the listener's frame.
+Branch orientation affects propagation to the listener. Curvature losses
+and deformation of the whole assembly under its own weight are outside
+this model.
+
+The native `folded` example uses `fine-grid`, a 288 kHz clock, 304 cells
+and moving rings. Each request contains frames, open port bits, respiratory
+effort (Pa), opening (m), tongue force (N), lip support and index finger
+travel fraction. The optional final fields are inspiratory suction (Pa),
+corner area fraction and ten unloaded finger clearances (m). The reference
+channel models reattachment and dissipation after an abrupt expansion.
+`--free-jet` retains the earlier inlet for comparisons. The `--capture`
+files give aperture and source samples at 48 kHz, onset substeps at 288 kHz
+and 240 mechanical and acoustic snapshots per second. The separate room
+example propagates 26 sources per ear, with no feedback to the player.
+
+`folded-player` exposes a second host for the same contacts, upper airway,
+valve and bore, with a rigid wall, automatic draws of breath at rest
+and a direct microphone in Pa. The 25 instrumental paths terminate at
+the centre of the stalls pair. The breath intake has no separate radiating
+source here. The gold change therefore affects blade and key dynamics,
+without a change in wall compliance. See [the packet layout](src/SAFETY.md).
+The last 200 output frames supply power and RMS probes independently of
+span partition. A successful span integrates 1 to 128 frames at 48 kHz.
+
+`folded-interactive` on Wasm selects 152 cells and 144 kHz, unless
+`five-substeps` selects 304 cells and 240 kHz. On these grids the shortest
+vent admits a synchronous step with cΔt / length ≤ 1/√2. A zero-input
+test checks decay after an impulse in the two short closed branches on
+all three grids. No statement of exact playing pitch, equivalence between
+grids or real-time execution on every device follows from this check.

@@ -338,7 +338,14 @@ impl Branch {
         // Resolve both half-chimney transits of a short vent locally.
         // The bore holds pressure over dt and receives the integral of
         // the inlet flow, so the exchanged volume and port work agree.
-        let substeps = if setup.description.paired() {
+        // A full chimney cell with two half-length inertances has
+        // omega <= 2c/t before coupling (the end masses only lower it).
+        // Keep it synchronous below 1/sqrt(2) of the leapfrog limit
+        // on the long duct. Holding the parent pressure over two short
+        // steps there can pump a closed side branch at the split rate.
+        let synchronous =
+            setup.description.folded() && air.c() * dt <= t * std::f64::consts::FRAC_1_SQRT_2;
+        let substeps = if setup.description.paired() && !synchronous {
             (2. * air.c() * dt / t).ceil().max(1.) as usize
         } else {
             1

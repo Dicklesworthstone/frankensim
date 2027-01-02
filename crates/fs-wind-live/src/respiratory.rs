@@ -262,7 +262,11 @@ impl Boundary {
     }
 
     /// Inflow (m³/s) and height (m) at the corners of the mouth.
-    #[cfg(any(not(target_arch = "wasm32"), feature = "valve-player"))]
+    #[cfg(any(
+        not(target_arch = "wasm32"),
+        feature = "valve-player",
+        feature = "folded-player"
+    ))]
     pub(super) fn corner_probes(&self) -> [f64; 2] {
         [self.inward, 0.003 * self.aperture]
     }

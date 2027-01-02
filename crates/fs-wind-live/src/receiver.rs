@@ -126,6 +126,26 @@ impl Arrivals {
 }
 
 impl Receiver {
+    /// Free-space component of an array of volume sources. Locations
+    /// and listener share one Cartesian frame in m. Bell comes last.
+    #[cfg(all(feature = "folded-player", any(test, target_arch = "wasm32")))]
+    pub(super) fn direct(
+        profile: &Profile,
+        mic: [f64; 3],
+        source: impl Fn(usize) -> [f64; 3],
+    ) -> Option<Self> {
+        let mut view = Self::new(profile, 0.5, 0., false);
+        for (i, p) in view.holes.iter_mut().chain([&mut view.bell]).enumerate() {
+            let [x, y, z] = source(i);
+            let r = (x - mic[0]).hypot(y - mic[1]).hypot(z - mic[2]);
+            if !(1.0..(DELAY - 1) as f64).contains(&(r / (Gas::room().c() * DT))) {
+                return None;
+            }
+            *p = Path::new(r);
+        }
+        Some(view)
+    }
+
     /// Retarded paths from a curved source array, in metres from the
     /// inlet. Receiver directivity is referred to the last tangent.
     #[cfg(all(feature = "valve-player", any(test, target_arch = "wasm32")))]

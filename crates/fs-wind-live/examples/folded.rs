@@ -250,27 +250,8 @@ impl Capture {
         }
         self.outlets
             .write_all(&(player.corner_source() as f32).to_le_bytes())?;
-        let r = s.reed;
-        let [height, share, _, gap, support, area] = v.section(r.gap);
-        for x in [
-            s.inlet,
-            s.mouth,
-            s.breath,
-            r.gap,
-            height,
-            share,
-            gap,
-            support,
-            area,
-            r.velocity,
-            r.pressure_force,
-            r.spring,
-            r.damping,
-            r.contact,
-            r.tongue,
-            r.jet,
-        ] {
-            self.reed.write_all(&(x as f32).to_le_bytes())?;
+        for x in fs_wind_live::profile::folded::aperture(v, s) {
+            self.reed.write_all(&x.to_le_bytes())?;
         }
         for i in 0..3 {
             self.power[i] += s.power[i];
@@ -281,40 +262,12 @@ impl Capture {
         if frame % 200 == 199 {
             let mut row = [0_f32; 256];
             player.read(v, &mut row[..66]);
-            for i in 0..24 {
-                row[66 + i] = v.lifts()[i] as f32;
-                row[90 + i] = v.chimney_pressure(i) as f32;
-                row[114 + i] = v.outlet(i) as f32;
-            }
-            for i in 0..38 {
-                row[138 + i] = v.pressure(8 * i) as f32;
-                row[176 + i] = v.axial_flow(8 * i) as f32;
-            }
-            let air = v.airway();
-            let n = air.oral().count();
-            for i in 0..14 {
-                if let Some((_, p)) = air.oral().nth(i * n / 14) {
-                    row[214 + i] = p as f32;
-                }
-            }
+            fs_wind_live::profile::folded::project(v, s, self.power.map(|x| x / 200.), &mut row);
             row[228..230].copy_from_slice(&player.corners().map(|x| x as f32));
             for i in 0..16 {
                 row[230 + i] = v.wall_motion(19 * (i + 1) - 1).map_or(0., |w| w[0] as f32);
             }
-            row[246..250].copy_from_slice(&self.power.map(|x| (x / 200.) as f32));
-            row[249] = row[249].sqrt();
             self.power.fill(0.);
-            row[250..].copy_from_slice(
-                &[
-                    r.jet,
-                    r.gap,
-                    s.breath,
-                    s.mouth,
-                    air.glottis_flow_m3_s,
-                    s.bell_flow,
-                ]
-                .map(|x| x as f32),
-            );
             for x in row {
                 self.body.write_all(&x.to_le_bytes())?;
             }

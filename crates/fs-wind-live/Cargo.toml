@@ -21,6 +21,9 @@ direct-contact = ["fine-grid"]
 # option changes only the spatial and temporal discretisation.
 valve-player = ["fine-grid"]
 valve-interactive = ["valve-player"]
+# A folded column and paired valve on the same two mesh choices.
+folded-player = ["fine-grid"]
+folded-interactive = ["folded-player"]
 
 [[example]]
 name = "valve_room"

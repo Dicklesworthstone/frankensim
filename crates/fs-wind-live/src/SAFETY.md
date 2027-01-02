@@ -17,9 +17,16 @@ function. The rest of the crate denies unsafe code.
   successful span of n frames read n samples at 0, 330 probes at 128
   and n records of 34 floats at 458. Read the last 25 fields per record
   only when requested. Each borrow expires on the next export.
+- The optional `folded-player` exports are `folded_init`, `folded_pose`,
+  `folded_span` and `folded_rest`. A successful init returns six floats
+  (sample rate, maximum frames, cells, substeps, probes and tip fields).
+  A non-null span of n frames (1 through 128) permits reading n microphone
+  samples at 0, 259 final probes at 128, and n × 16 tip values at 387.
+  Offsets count floats, not bytes. Copy before the next call.
 - No export takes a pointer. Every returned pointer comes from a `Vec` or array
   owned by the thread-local `INSTANCE` in `instance.rs`, `PLAYER` in
-  `axial_packet.rs` or `valve_packet.rs`, `LIVE` in `profile/ghamish.rs`
+  `axial_packet.rs`, `valve_packet.rs` or `profile/folded/packet.rs`,
+  `LIVE` in `profile/ghamish.rs`
   or `AUDITION` in `audition.rs`,
   or is null.
 

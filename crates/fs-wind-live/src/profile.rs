@@ -480,6 +480,11 @@ impl Description {
             .starts_with("frankensim.wind-description.v1")
     }
 
+    pub(crate) fn folded(self) -> bool {
+        self.performance
+            .starts_with("frankensim.wind-description.v1\tfolded")
+    }
+
     fn gas_stations(card: &str) -> Vec<(f64, Gas)> {
         card.lines()
             .filter(|l| l.starts_with("bore.gas_station."))
@@ -677,7 +682,7 @@ impl Description {
             feature = "fine-grid",
             any(test, not(target_arch = "wasm32"), not(feature = "direct-contact"))
         ))]
-        if self.performance.starts_with("frankensim.wind-description.v1\tfolded") {
+        if self.folded() {
             return folded::lower(self);
         }
         if self.single_flap() {

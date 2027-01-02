@@ -9,7 +9,11 @@ mod audition;
 #[cfg(all(
     target_arch = "wasm32",
     feature = "fine-grid",
-    not(any(feature = "direct-contact", feature = "valve-player"))
+    not(any(
+        feature = "direct-contact",
+        feature = "valve-player",
+        feature = "folded-player"
+    ))
 ))]
 mod axial_packet;
 mod bell;
@@ -69,7 +73,10 @@ pub const BLOCK: usize = 128;
 const RESOLUTION: usize = if cfg!(feature = "fine-grid")
     && !cfg!(all(
         target_arch = "wasm32",
-        feature = "valve-interactive",
+        any(
+            feature = "valve-interactive",
+            feature = "folded-interactive"
+        ),
         not(any(feature = "five-substeps", feature = "direct-contact"))
     )) {
     2
@@ -295,8 +302,14 @@ impl Voice {
     fn build<const FULL: bool>(setup: Setup) -> Result<Self, Refusal> {
         // These options describe a facing, a pullable barrel, or an
         // exterior kernel whose time grid cannot admit sub-mm outlets.
+        // Retain the fine grid requirement of the straight, short
+        // double-reed columns. The longer folded duct admits a synchronous
+        // step even in its shortest vent on the interactive mesh.
+        let coarse_pair = setup.description.paired()
+            && RESOLUTION < 2
+            && !(cfg!(feature = "folded-interactive") && setup.description.folded());
         if (setup.description.paired() || setup.description.single_flap())
-            && ((setup.description.paired() && RESOLUTION < 2)
+            && (coarse_pair
                 || setup.barrel_pull
                 || setup.tapered_chamber
                 || setup.tapered_reed

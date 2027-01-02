@@ -145,16 +145,7 @@ fn main() -> io::Result<()> {
     let mut paths = Vec::new();
     for i in 0..channels {
         let position_m = if let Some(route) = &route {
-            let [x, y, z] = if i == p.ports + 1 {
-                route.axis(0.)
-            } else if i == p.ports {
-                route.axis(p.length)
-            } else {
-                route.mouth(i, p.holes[i])
-            };
-            // Tilt the whole assembly toward the player's left.
-            let (s, c) = 12_f64.to_radians().sin_cos();
-            [6.30 + x * c - y * s, 3.53 + z, 0.46 + y * c + x * s]
+            route.source(&p, i)
         } else {
             let [x, y, z] = match i {
                 PORTS => [0.; 3], // lip corners at the inlet
