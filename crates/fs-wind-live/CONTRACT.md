@@ -745,3 +745,16 @@ impedance peaks, work on the leaf, stop geometry, unforced decay,
 replay and material sensitivity. The comparison to a measured straight
 soprano has a 6% envelope for those six peaks. No bound on playing pitch,
 level or timbre follows from that test.
+
+The optional `valve-player` Wasm interface advances the nine contacts,
+respiratory boundary, reed and duct for 1 to 128 frames per call at
+48 kHz. It returns a direct microphone in Pa, the last mechanical and
+column state and a tip trace, with optional flow at the 25 outlets.
+See `src/SAFETY.md` for the packet layout. The audio column has rigid
+walls and an open-air listener. The thorax draws during rests, including
+time asleep reported once via `valve_rest` after pressure falls to zero.
+The `valve-interactive` Wasm build reduces 304 cells and six substeps
+to 152 and three. An explicit `five-substeps` retains 304 cells.
+On the same grid and binary the same gesture times give identical audio
+across probe choices and block subdivisions. There is no claim of
+sample equality between grids or a guaranteed device deadline.

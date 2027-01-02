@@ -126,6 +126,31 @@ impl Arrivals {
 }
 
 impl Receiver {
+    /// Retarded paths from a curved source array, in metres from the
+    /// inlet. Receiver directivity is referred to the last tangent.
+    #[cfg(all(feature = "valve-player", any(test, target_arch = "wasm32")))]
+    pub(super) fn array(profile: &Profile, mic: [f64; 3]) -> Option<Self> {
+        let path = |i| {
+            let ([x, y, z], [a, b, c]) = crate::profile::outlet_pose(profile, i)?;
+            let [u, v, w] = [mic[0] - x, mic[1] - y, mic[2] - z];
+            let r = u.hypot(v).hypot(w);
+            let n = r / (Gas::room().c() * DT);
+            if !(bell::LEAD as f64 + 1. ..(DELAY - 1) as f64).contains(&n) {
+                return None;
+            }
+            Some((Path::new(r), ((a * u + b * v + c * w) / r).clamp(-1., 1.)))
+        };
+        let mut view = Self::new(profile, 0.5, 0., true);
+        for (i, p) in view.holes.iter_mut().enumerate() {
+            *p = path(i)?.0;
+        }
+        let (mut last, cosine) = path(profile.ports)?;
+        last.lag -= bell::LEAD;
+        view.bell = last;
+        view.flare = Arrivals::new(response(profile, cosine, &view.chimneys.filter));
+        Some(view)
+    }
+
     // Two coordinates from the bell. Side is towards the front (+z)
     // of the keywork. Use the same rim centres as the displayed geometry.
     pub fn new(profile: &Profile, axial: f64, radial: f64, directional: bool) -> Self {

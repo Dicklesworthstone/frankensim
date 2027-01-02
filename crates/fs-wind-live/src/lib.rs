@@ -6,7 +6,11 @@ mod air;
 // Do not pull the other instrument exports and their static data into it.
 #[cfg(all(target_arch = "wasm32", not(feature = "direct-contact")))]
 mod audition;
-#[cfg(all(target_arch = "wasm32", feature = "fine-grid", not(feature = "direct-contact")))]
+#[cfg(all(
+    target_arch = "wasm32",
+    feature = "fine-grid",
+    not(any(feature = "direct-contact", feature = "valve-player"))
+))]
 mod axial_packet;
 mod bell;
 mod bending;
@@ -33,6 +37,11 @@ mod reed;
 ))]
 mod respiratory;
 mod slot;
+#[cfg(all(
+    feature = "valve-player",
+    any(test, all(target_arch = "wasm32", not(feature = "direct-contact")))
+))]
+mod valve_packet;
 #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
 mod widening;
 #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
@@ -57,7 +66,16 @@ pub const BLOCK: usize = 128;
 // Ordinarily refine space and time together. The optional browser clock
 // spends the remaining Courant margin on the same fine mesh. Exercise it
 // in native unit tests too. Keep the native 288 kHz recording format fixed.
-const RESOLUTION: usize = if cfg!(feature = "fine-grid") { 2 } else { 1 };
+const RESOLUTION: usize = if cfg!(feature = "fine-grid")
+    && !cfg!(all(
+        target_arch = "wasm32",
+        feature = "valve-interactive",
+        not(any(feature = "five-substeps", feature = "direct-contact"))
+    )) {
+    2
+} else {
+    1
+};
 pub const CELLS: usize = 152 * RESOLUTION;
 const STEPS: usize = if cfg!(all(
     feature = "five-substeps",

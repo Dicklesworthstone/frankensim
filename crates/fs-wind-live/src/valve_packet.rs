@@ -1,0 +1,234 @@
+//! Sample-timed single-leaf player on the shared flaring duct.
+//! Commands can interrupt any span. The slew belongs to the muscles,
+//! independent of the size and subdivision of a host audio quantum.
+#![cfg_attr(target_arch = "wasm32", allow(unsafe_code))]
+use super::*;
+use std::cell::RefCell;
+
+const DIGITS: usize = 9;
+const PROBES: usize = 330;
+const TIP: usize = 9;
+const OUTLETS: usize = HOLES + 1;
+const STRIDE: usize = TIP + OUTLETS;
+const EXTRA: usize = BLOCK + PROBES;
+
+struct Player {
+    voice: Voice,
+    fingers: keybank::KeyBank<DIGITS>,
+    lungs: respiratory::Boundary,
+    packet: Vec<f32>,
+}
+
+impl Player {
+    fn new(foil: bool) -> Option<Self> {
+        let setup = profile::curved_setup(foil);
+        let mut voice = Voice::new(setup).ok()?;
+        let (fingers, mut lungs) = profile::lever_player(&voice, setup.description)?;
+        if !lungs.ready(0.00094, None, Some(0.025)) {
+            return None;
+        }
+        // Front row, centre of the recital pair in inlet coordinates.
+        voice.receiver.active = Receiver::array(&voice.geometry, [1.38, -0.11, 0.])?;
+        let mut packet = vec![0.; EXTRA + BLOCK * STRIDE];
+        packet[..8].copy_from_slice(&[
+            SAMPLE_RATE as f32,
+            BLOCK as f32,
+            CELLS as f32,
+            STEPS as f32,
+            HOLES as f32,
+            PROBES as f32,
+            TIP as f32,
+            OUTLETS as f32,
+        ]);
+        Some(Self {
+            voice,
+            fingers,
+            lungs,
+            packet,
+        })
+    }
+
+    fn advance(&mut self, frames: usize, field: bool) -> Option<()> {
+        if !(1..=BLOCK).contains(&frames) {
+            return None;
+        }
+        let v = &mut self.voice;
+        for i in 0..frames {
+            self.fingers.advance(v);
+            let at = EXTRA + STRIDE * i;
+            let outlet = &mut self.packet[at + TIP..at + STRIDE];
+            if field {
+                outlet.fill(0.);
+            }
+            let s = self
+                .lungs
+                .couple::<false>(v, None, |column, _, _| {
+                    // Rectangular aperture over this sample, for the picture
+                    // only. Audio uses the directional receiver's filter.
+                    if field {
+                        for (j, q) in outlet[..HOLES].iter_mut().enumerate() {
+                            *q += (column.outlet(j) / STEPS as f64) as f32;
+                        }
+                        outlet[HOLES] += (column.column.bell_flow / STEPS as f64) as f32;
+                    }
+                })
+                .ok()?;
+            let pa = s.microphone as f32;
+            let r = s.reed;
+            let tip = [
+                s.inlet, s.mouth, s.breath, r.gap, r.velocity, r.jet, r.swept, r.tongue, r.contact,
+            ]
+            .map(|x| x as f32);
+            if !pa.is_finite() || tip.iter().any(|x| !x.is_finite()) {
+                v.failed = true;
+                return None;
+            }
+            self.packet[i] = pa;
+            self.packet[at..at + TIP].copy_from_slice(&tip);
+            if i + 1 == frames {
+                // Share the recital's 330-channel layout. The interactive
+                // column is rigid, so the wall travel stays at zero.
+                let row = &mut self.packet[BLOCK..EXTRA];
+                row[..HOLES].copy_from_slice(&v.lifts().map(|q| q as f32));
+                self.fingers.observe(&mut row[24..69]);
+                self.lungs.observe(v, &mut row[69..85]);
+                row[85..89].copy_from_slice(&self.lungs.respiration(v));
+                let step = CELLS / 76;
+                for j in 0..=76 {
+                    row[89 + j] = v.pressure(j * step) as f32;
+                    if j < 76 {
+                        row[166 + j] = v.axial_flow(j * step + step / 2) as f32;
+                    }
+                }
+                row[318..327].copy_from_slice(&tip);
+                row[327..330].copy_from_slice(&s.power.map(|x| x as f32));
+            }
+        }
+        Some(())
+    }
+}
+
+thread_local! {
+    static PLAYER: RefCell<Option<Player>> = const { RefCell::new(None) };
+}
+
+/// Return the header once. All pointers expire at the next export.
+#[cfg_attr(target_arch = "wasm32", unsafe(export_name = "valve_init"))]
+pub extern "C" fn init(foil: bool) -> *const f32 {
+    PLAYER.with_borrow_mut(|slot| {
+        *slot = Player::new(foil);
+        slot.as_ref()
+            .map_or(std::ptr::null(), |p| p.packet.as_ptr())
+    })
+}
+
+/// Absolute requests in SI units. A shade index of 24 selects full travel.
+/// Refuse invalid gestures before changing any motor or acoustic state.
+#[cfg_attr(target_arch = "wasm32", unsafe(export_name = "valve_gesture"))]
+pub extern "C" fn command(
+    pads: u32,
+    pa: f64,
+    gap: f64,
+    support: f64,
+    tongue: f64,
+    tract: u32,
+    strength: f64,
+    shade: usize,
+    lift: f64,
+) -> bool {
+    let air = match tract {
+        0 => Voicing::AShortLow,
+        1 => Voicing::BLongLow,
+        2 => Voicing::BShortHigh,
+        _ => return false,
+    };
+    if !(0.0..=2.5).contains(&support)
+        || !(0.0..=1.).contains(&strength)
+        || shade > HOLES
+        || !(0.0..=1.).contains(&lift)
+        || (shade < HOLES && pads & (1 << shade) == 0)
+    {
+        return false;
+    }
+    PLAYER
+        .with_borrow_mut(|slot| {
+            let p = slot.as_mut()?;
+            let v = &mut p.voice;
+            v.gesture(pads, pa, gap, tongue).ok()?;
+            v.lip_support(support).ok()?;
+            if shade < HOLES {
+                v.shade(shade, lift).ok()?;
+            }
+            p.fingers.command(pads, v.shade, strength);
+            p.lungs.command(tongue);
+            v.voice_to(air);
+            Some(())
+        })
+        .is_some()
+}
+
+/// Produce from 1 to 128 samples, final state and audio-rate tip probes.
+#[cfg_attr(target_arch = "wasm32", unsafe(export_name = "valve_span"))]
+pub extern "C" fn span(frames: usize, field: bool) -> *const f32 {
+    PLAYER
+        .with_borrow_mut(|slot| {
+            let p = slot.as_mut()?;
+            p.advance(frames, field)?;
+            Some(p.packet.as_ptr())
+        })
+        .unwrap_or(std::ptr::null())
+}
+
+/// Once the sound has decayed, charge silent sleep to the lungs once.
+#[cfg_attr(target_arch = "wasm32", unsafe(export_name = "valve_rest"))]
+pub extern "C" fn rest(frames: u32) -> bool {
+    PLAYER.with_borrow_mut(|slot| {
+        let Some(p) = slot.as_mut() else { return false };
+        if p.voice.failed || p.voice.target != 0. || p.voice.pressure as f32 != 0. {
+            return false;
+        }
+        p.lungs.inhale(frames);
+        true
+    })
+}
+
+#[test]
+fn spans_and_sensors_do_not_change_the_sound() {
+    let render = |fragment, field| {
+        assert!(!init(false).is_null());
+        assert!(span(0, field).is_null());
+        assert!(span(BLOCK + 1, field).is_null());
+        let mut audio = Vec::new();
+        for (key, duration, pa, gap, load, tongue, tract) in [
+            (0xd00008, 2304, 1890., 0.000579, 0.04, 0.26, 1),
+            (0xd00008, 5901, 1890., 0.000579, 0.04, 0., 1),
+            (0xd7a001, 4402, 2250., 0.000560, 0.4, 0., 2),
+        ] {
+            assert!(command(key, pa, gap, load, tongue, tract, 0.5, HOLES, 1.));
+            assert!(!rest(800));
+            if field {
+                assert!(!command(key, 1000., gap, 2.8, tongue, 0, 0.5, HOLES, 1.));
+                assert!(!command(key, 1000., gap, 0., tongue, 0, 0.5, 1, 0.7));
+            }
+            let mut left = duration;
+            while left > 0 {
+                let n = left.min(fragment);
+                assert!(!span(n, field).is_null());
+                PLAYER.with_borrow(|slot| {
+                    let p = slot.as_ref().unwrap();
+                    let row = &p.packet[BLOCK..EXTRA];
+                    assert_eq!(row[321], p.packet[EXTRA + (n - 1) * STRIDE + 3]);
+                    audio.extend_from_slice(&p.packet[..n]);
+                });
+                left -= n;
+            }
+        }
+        audio
+    };
+    let whole = render(BLOCK, false);
+    assert_eq!(whole, render(1, false));
+    assert_eq!(whole, render(45, true));
+    assert_eq!(whole, render(83, true));
+    assert!(whole.iter().all(|x| x.is_finite() && x.abs() < 5.));
+    assert!(whole.iter().any(|x| x.abs() > 0.01));
+}

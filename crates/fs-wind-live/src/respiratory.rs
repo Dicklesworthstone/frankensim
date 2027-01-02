@@ -282,7 +282,7 @@ impl Boundary {
 
     // A continuous score uses force and pressure targets. A streaming
     // host supplies a piecewise linear command on its own sample clock.
-    fn couple<const EXTRA_MICS: bool>(
+    pub(super) fn couple<const EXTRA_MICS: bool>(
         &mut self,
         v: &mut Voice,
         line: Option<(Drive, u32)>,
@@ -360,9 +360,10 @@ impl Boundary {
         if self.inlet.is_none() {
             self.draw(DT, line.is_none() && target == 0. && s.breath == 0.);
         }
-        // A streaming host accounts for sleep via inhale().
+        // A held gesture spends time at rest inside the callback too.
+        // Measured, line-driven hosts account for recovery via inhale().
         #[cfg(target_arch = "wasm32")]
-        self.draw(DT, false);
+        self.draw(DT, line.is_none() && target == 0. && s.breath == 0.);
         // With a distal flow measurement also spend the air that stayed
         // behind the lips, returning it on recoil.
         let stored = start

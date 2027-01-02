@@ -17,6 +17,10 @@ fine-grid = ["dep:fs-control"]
 # 304 cells and the same eight wall histories per storage element.
 five-substeps = ["fine-grid"]
 direct-contact = ["fine-grid"]
+# Streaming controls for the single flap. The lower-cost browser
+# option changes only the spatial and temporal discretisation.
+valve-player = ["fine-grid"]
+valve-interactive = ["valve-player"]
 
 [[example]]
 name = "valve_room"
