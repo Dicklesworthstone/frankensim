@@ -1,4 +1,4 @@
-import { clamp, duration, Packets, rate, type Body, type Room, versions } from "./data";
+import { clamp, duration, fetchBytes, Packets, rate, type Body, type Room, versions } from "./data";
 
 export type Selection = { version: Body; room: Room };
 type Loop = [number, number];
@@ -14,13 +14,14 @@ export class Player {
   running = false;
   private context?: AudioContext;
   private decoder?: OfflineAudioContext;
-  private audio = new Packets(10, async bytes => {
+  private audio = new Packets(10, bytes => this.decode(bytes));
+  private async decode(bytes: ArrayBuffer) {
     this.decoder ??= new OfflineAudioContext(2, 1, rate);
     const b = await this.decoder.decodeAudioData(bytes);
     if (b.length !== versions.maple.page * rate || b.numberOfChannels !== 2)
       throw new Error("Incomplete room recording");
     return b;
-  });
+  }
   private nodes = new Set<AudioBufferSourceNode>();
   private origin = 0;
   private began = 0;
@@ -57,6 +58,39 @@ export class Player {
   async prepare(t: number, s = this.selection) {
     const key = this.page(Math.min(duration - 1 / rate, t), s);
     if (key) await this.audio.get(key);
+  }
+  // Keep the performance at its original speed. Load one page at a
+  // time outside the playback queue so an export cannot evict a loop.
+  async wav(s: Selection, [from, to]: Loop, signal: AbortSignal, progress: (fraction: number) => void) {
+    const first = Math.round(from * rate), end = Math.round(to * rate);
+    const header = new DataView(new ArrayBuffer(44));
+    const word = (i: number, value: number) => header.setUint32(i, value, true);
+    const tag = (i: number, text: string) => {
+      for (let j = 0; j < text.length; ++j) header.setUint8(i + j, text.charCodeAt(j));
+    };
+    const size = (end - first) * 4;
+    tag(0, "RIFF"); word(4, 36 + size); tag(8, "WAVEfmt "); word(16, 16);
+    header.setUint16(20, 1, true); header.setUint16(22, 2, true);
+    word(24, rate); word(28, 4 * rate);
+    header.setUint16(32, 4, true); header.setUint16(34, 16, true);
+    tag(36, "data"); word(40, size);
+    const parts: BlobPart[] = [header];
+    for (let i = first; i < end; ) {
+      const key = this.page(i / rate, s)!;
+      const audio = this.audio.peek(key) ?? await this.decode(await fetchBytes(key));
+      signal.throwIfAborted();
+      const start = i % audio.length, count = Math.min(end - i, audio.length - start);
+      const pcm = new DataView(new ArrayBuffer(4 * count));
+      for (const ch of [0, 1]) {
+        const samples = audio.getChannelData(ch);
+        for (let j = 0; j < count; ++j)
+          pcm.setInt16(4 * j + 2 * ch, Math.round(samples[start + j]! * 32768), true);
+      }
+      parts.push(pcm);
+      i += count;
+      progress((i - first) / (end - first));
+    }
+    return new Blob(parts, { type: "audio/wav" });
   }
   // One centred Hann window plus the three-second history. Seeking to
   // a page boundary must populate the previous ear block too.

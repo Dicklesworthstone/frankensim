@@ -14,7 +14,7 @@ import { geometry, type Row, type V3 } from "./data";
 // z faces the audience. The cast shares the same wrists, shoulders,
 // bases of the fingers and upper arm lengths in every camera.
 const local = (p: T.Vector3): V3 => [-p.y, p.x, p.z];
-const hands: [T.Vector3, T.Vector3] = [V(132, 548, -32), V(-62, 235, -42)];
+const hands: [T.Vector3, T.Vector3] = [V(132, 548, -32), V(-90, 227, -34)];
 const stance: Stance = {
   mouth: station(4.5).center, away: station(5).center.sub(station(0).center).normalize(),
   top: normal, droop: -0.35, bow: 0.039,
@@ -92,8 +92,11 @@ export function actor(group: T.Group) {
   const grip: HandPlacement[] = [
     { ...arm(0), origins: [[-24,-10,12],[-31,-39,57],[-9,-35,60],[13,-37,57],[34,-45,57]],
       twists: [-2.5,-0.1,-0.04,0.1,0.21] },
-    { ...arm(1), origins: [[-22,18,12],[-34,38,62],[-12,33,65],[10,36,62],[33,38,58]],
-      twists: [2.5,-0.12,-0.12,-0.02,0.09] },
+    // The two open drillings on the boot are 65 mm apart. Arch
+    // the palm around the hand rest and roll the first two digits
+    // outwards to share the reach beyond the proximal knuckles.
+    { ...arm(1), origins: [[-21,20,10],[-36,39,68],[-12,37,70],[10,42,66],[33,51,61]],
+      twists: [2.5,-0.35,0.11,0.128,0.145] },
   ];
   const skin = new T.Group();
   skin.rotation.z = -PI / 2;

@@ -424,8 +424,101 @@ for (const [t, name, copy, v, k] of moments) {
   };
   $("moments").append(b);
 }
+// Freeze the shared moment on opening the panel, even if the transport
+// crosses a bar or a repeat while the listener is copying the address.
+const passage = $<HTMLDialogElement>("passage"), address = $<HTMLInputElement>("address");
+const save = $<HTMLAnchorElement>("save"), prepare = button("prepare"), copy = button("copy");
+address.onclick = () => address.select();
+copy.onclick = async () => {
+  address.select();
+  try {
+    await navigator.clipboard.writeText(address.value);
+    set(copy, "Copied");
+  } catch {
+    address.focus(); address.select(); set(copy, "Select & copy");
+  }
+};
+button("share").onclick = () => {
+  const t = position(), selected = sound.selection, { version, room } = selected;
+  const loop = sound.loop, shot = shots[view][preset];
+  const url = new URL(location.pathname, location.origin), q = url.searchParams;
+  q.set("t", String(t));
+  q.set("view", view);
+  if (shot) q.set("shot", shot);
+  if (inspected !== undefined) q.set("hole", String(inspected + 1));
+  if (inside && view === "Player") q.set("anatomy", "1");
+  if (!overlay) q.set("overlay", "0");
+  if (!music.hidden) q.set("score", "1");
+  if (version !== "maple") q.set("body", version);
+  if (room !== "seat") q.set("room", room);
+  if (loop) { q.set("in", String(loop[0])); q.set("out", String(loop[1])); }
+  for (const id of ["step", "speed", "window"]) {
+    const choice = select(id);
+    if (!choice.options[choice.selectedIndex]?.defaultSelected) q.set(id, choice.value);
+  }
+  address.value = url.href;
+  const name = { maple: "Maple", gold: "14K gold", vent: "Open vent" }[version];
+  const seat = { seat: "Stalls", near: "Close", loft: "Gallery" }[room];
+  set($("moment"), ["Bar " + clock.bars[barAt(t)]![0], timeName(t), name, seat, view, shot].filter(Boolean).join(" · "));
+  const seconds = loop ? loop[1] - loop[0] : duration;
+  const caption = loop ? "Loop " + loop.map(x => x.toFixed(3)).join(" – ") + " s" : "Full Allegro";
+  set($("capture"), caption + " · Stereo at 48 kHz · Original speed");
+  set(copy, "Copy link");
+  save.hidden = true;
+  prepare.disabled = prepare.hidden = false;
+  const cancel = new AbortController(), status = $("progress");
+  const size = 4 * rate * seconds / 1e6;
+  set(status, size.toFixed(size < 1 ? 2 : 1) + " MB");
+  passage.onclose = () => {
+    cancel.abort();
+    const file = save.href;
+    save.removeAttribute("href");
+    // Give a just-started download time to acquire the blob.
+    if (file) window.setTimeout(() => URL.revokeObjectURL(file), 1000);
+  };
+  prepare.onclick = async () => {
+    prepare.disabled = true;
+    const progress = (fraction: number) => set(status, Math.round(100 * fraction) + "%");
+    progress(0);
+    try {
+      const audio = await sound.wav(selected, loop ?? [0, duration], cancel.signal, progress);
+      if (cancel.signal.aborted) return;
+      save.href = URL.createObjectURL(audio);
+      save.download = ["K292-I", version, room, ...(loop ?? [])].join("-") + ".wav";
+      prepare.hidden = true;
+      save.hidden = false;
+      save.focus();
+    } catch {
+      if (cancel.signal.aborted) return;
+      set(status, "Couldn’t load the audio. Try again.");
+      prepare.disabled = false;
+    }
+  };
+  passage.showModal();
+};
+function openMoment(q: URLSearchParams) {
+  const v = views.find(x => x === q.get("view")) ?? "Instrument";
+  const shot = Math.max(0, shots[v].findIndex(x => x === q.get("shot")));
+  const port = Number(q.get("hole")) - 1;
+  if (Number.isInteger(port) && port >= 0 && port < geometry.holes.length) hole = port;
+  for (const id of ["step", "speed", "window"]) {
+    const option = Array.from(select(id).options).find(x => x.value === q.get(id));
+    if (option) option.selected = true;
+  }
+  sound.speed = Number(select("speed").value);
+  const body = q.get("body"), room = q.get("room");
+  sound.selection = { version: body === "gold" || body === "vent" ? body : "maple",
+    room: room === "near" || room === "loft" ? room : "seat" };
+  const t = Number(q.get("t")), a = Number(q.get("in")), b = Number(q.get("out"));
+  if (t >= 0 && t <= duration) sound.seek(t);
+  if (q.has("in") && a >= 0 && b <= duration && b - a >= 0.05) sound.repeat([a, b]);
+  choose(v, shot);
+  if (q.get("score") === "1") button("part").click();
+  if (q.get("overlay") === "0") button("overlay").click();
+  if (v === "Player" && q.get("anatomy") === "1" && !button("section").hidden) button("section").click();
+}
 window.addEventListener("keydown", e => {
-  if (live.stream) return;
+  if (live.stream || passage.open) return;
   if (e.metaKey || e.ctrlKey || e.altKey || (e.target as Element)?.closest("input,select,textarea")) return;
   if (e.key === "Escape" && $("desk").classList.contains("enlarged")) button("expand").click();
   if (e.code === "Space" && !(e.target as Element)?.closest("button,a")) {
@@ -441,7 +534,7 @@ window.addEventListener("pagehide", e => {
 document.addEventListener("visibilitychange", () => { if (document.hidden) sound.pause(); else request(); });
 window.addEventListener("resize", request);
 document.fonts.ready.then(request);
-choose("Instrument");
+openMoment(new URLSearchParams(location.search));
 button("play").disabled = false;
-void sound.prepare(0).catch(() => warn("Press Play to load the recording."));
+void sound.prepare(sound.time).catch(() => warn("Press Play to load the recording."));
 window.setTimeout(picture.preparePlayer, 2100);

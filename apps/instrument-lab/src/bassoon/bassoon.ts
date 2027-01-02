@@ -361,7 +361,8 @@ function shafts(b: Bench, m: Finishes) {
   const shafts: [number, number, number][] = [
     [440, 817, 54], [483, 796, 69], [469, 713, 108], [575, 874, 127], [674, 878, 37],
     [960, 1180, 71], [978, 1120, 57], [964, 1200, 137], [975, 1225, 147],
-    [1380, 1607, 302], [1386, 1545, 243], [1470, 1624, 233],
+    // End the boot spindles below the palm and thumb saddle.
+    [1380, 1487, 302], [1386, 1534, 243], [1470, 1517, 233],
     // The line past the E chimney terminates below the large D cup.
     [1660, 1879, 335], [1725, 2216, 306], [1717, 2010, 224], [1758, 2307, 237],
   ];
@@ -406,10 +407,11 @@ function shafts(b: Bench, m: Finishes) {
     b.add(m.silver, rod(1.66, V(-14, y - 8, 23), V(-27, y - 8, 20), V(-35, y - 15, 6)));
   }
   // Adjustable hand rest and the seat-strap eye at the boot cap.
-  const start = V(-33.5, 220, 1), end = V(-56.8, 207, 2);
-  b.add(m.silver, rod(3.46, start, V(-45, 216, 1.3), end));
-  b.add(m.silver, turn(start, V(-1), [[-1, 6.35], [4.6, 6.35], [5.7, 4.33]], 32));
-  b.add(m.ebony, bead(V(), 6.84, 26.6, 10.48).rotateZ(0.09).translate(end.x, end.y, end.z));
+  // The saddle rests in the web between the thumb and index.
+  const start = V(-33.5, 244, 1), end = V(-42, 248, 1.5);
+  b.add(m.silver, rod(2.24, start, end));
+  b.add(m.silver, turn(start, V(-1), [[-1, 5.35], [3.2, 5.35], [4.6, 3.33]], 32));
+  b.add(m.ebony, bead(V(), 3.65, 18, 7.5).rotateZ(-0.26).translate(end.x, end.y, end.z));
   b.add(m.silver, hoop(V(0, -47, 0), V(0, 0, 1), 9.6, 2));
   b.add(m.silver, bead(V(0, -39.3, 0), 4, 6, 4));
 }

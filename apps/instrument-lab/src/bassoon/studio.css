@@ -44,6 +44,21 @@ header{height:54px;border-bottom:1px solid var(--line);font-size:13px;font-weigh
 .back b{font:600 17px var(--serif);color:var(--ink);letter-spacing:-.05em}
 .back span{border-left:1px solid var(--line);padding-left:13px}
 nav{gap:24px}
+#share{padding:0 3px;font:inherit}
+.playing-live #share{display:none}
+#passage{width:min(440px,94vw);border:1px solid #445558;border-radius:16px;padding:22px;background:var(--dark);color:var(--ink)}
+#passage::backdrop{background:#01080abf}
+#passage form,#passage div{display:flex;align-items:center;gap:10px}
+#passage h2{flex:1;font-size:23px}
+#passage form button{font:23px/1 var(--mono);padding:0;width:36px}
+#passage p{font-size:13px;color:var(--muted);margin:12px 0}
+#passage #capture{border-top:1px solid var(--line);margin-top:21px;padding-top:19px}
+#address{min-width:0;flex:1;background:var(--page);border:1px solid var(--line);border-radius:7px;font:13px var(--mono);padding:10px}
+#copy,#prepare,#save{color:var(--amber);border:1px solid #ffc17d4a}
+#save{font-weight:580;font-size:13px;padding:8px 11px;border-radius:7px}
+#progress{color:var(--mint);font-size:12px}
+@media(max-width:830px){#share{width:34px}#share span{display:none}nav{gap:12px}}
+@media(max-width:390px){header nav{gap:5px}#passage{padding:15px}}
 #live{color:var(--amber);font-weight:600;border-color:#ffc17d3d;min-height:33px;padding:0 13px}
 #live span{margin-left:-4px}
 .intro{gap:clamp(18px,2.3vw,40px);padding:23px 0 24px}

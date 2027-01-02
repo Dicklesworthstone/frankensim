@@ -10,6 +10,7 @@
 <body>
 <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M21 12H3m8-8-8 8 8 8"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M4 11v9h16v-9M12 15V3m-5 5 5-5 5 5"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4v16l14-8Z"/></symbol>
   <symbol id="i-pause" viewBox="0 0 24 24"><path stroke-width="5" d="M7 5v14m10-14v14"/></symbol>
   <symbol id="i-prev" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
@@ -27,9 +28,18 @@
     <a class="back" href="https://frankensim.org/#studios" target="_top"><svg><use href="#i-back"/></svg><b>FrankenSim</b><span>All instruments</span></a>
     <nav>
       <a href="#guide">Listening guide</a><a href="#inside">About the model</a>
+      <button id="share" aria-label="Share a moment or save audio" aria-haspopup="dialog" title="Share a moment or save audio"><svg><use href="#i-share"/></svg><span>Share</span></button>
       <button id="live" aria-controls="liveKeys" aria-pressed="false"><svg><use href="#i-key"/></svg><b>Play live</b><span>· MIDI</span></button>
     </nav>
   </header>
+  <dialog id="passage" aria-labelledby="share-title">
+    <form method="dialog"><h2 id="share-title">Share a moment</h2><button aria-label="Close">×</button></form>
+    <p id="moment"></p>
+    <div><input id="address" aria-label="Link to this moment" readonly><button id="copy" autofocus>Copy link</button></div>
+    <p id="capture"></p>
+    <div><button id="prepare">Prepare WAV</button><a id="save" hidden>Download WAV ↓</a>
+      <output id="progress"></output></div>
+  </dialog>
   <section class="intro" aria-labelledby="name">
     <h1 id="name">Bassoon<span>.</span></h1>
     <div class="piece"><div class="eyebrow"><span>Wolfgang Amadeus </span>Mozart <b>·</b> K. 292</div>
@@ -154,7 +164,7 @@
         <div id="steps">
           <button id="event" title="Inspect the first attack at 288 kHz">First attack ↗</button>
           <div><button id="earlier" aria-label="Step backwards">−</button>
-            <select id="step" aria-label="Step size"><option value="0.01">10 ms</option><option value="0.001">1 ms</option>
+            <select id="step" aria-label="Step size"><option value="0.01" selected>10 ms</option><option value="0.001">1 ms</option>
             <option value="frame">1 sample</option><option value="tick">1 substep</option></select>
             <button id="later" aria-label="Step forwards">+</button></div>
         </div>
