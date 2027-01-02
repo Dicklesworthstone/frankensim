@@ -24,6 +24,8 @@ class SupportedStructure(unittest.TestCase):
         force = np.random.default_rng(193).normal(size=(6137, 2))
         full = kernels(body, paths, rate=512)
         split = kernels(body, paths, rate=512, split=19)
+        np.testing.assert_allclose(split.ring_energy(), (full[:, 19:]**2).sum(axis=1),
+                                   rtol=1e-11, atol=1e-15)
         plan = ReceiverPlan(127, 1.)
         bank = plan(len(force), [split, np.eye(2)])
         for start in range(0, len(force), plan.block):

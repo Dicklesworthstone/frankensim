@@ -170,6 +170,31 @@ class RingingTransfer:
     onset: np.ndarray
     decay: np.ndarray
 
+    def ring_energy(self):
+        """Per-port sum of squared impulse samples *after* the finite part.
+
+        For each damped pole pair write the remaining output as
+        A z^n + conj(A z^n), including the numerator delay. Sum the
+        products over the infinite tail, retaining cross terms between
+        modes. The unit is squared response per sample summed over time,
+        not mechanical energy.
+        """
+        ports = self.onset.shape[0]
+        if (self.decay.ndim != 2 or self.decay.shape[1] != ports+4
+                or not np.isfinite(self.decay).all()):
+            raise ValueError("Expected real decaying modal responses")
+        b, d, a, q = self.decay[:, :4].T
+        if not np.all((q < 1.) & (4*q > a*a)):
+            raise ValueError("Expected stable, underdamped pole pairs")
+        z = (-a+1j*np.sqrt(4*q-a*a))/2
+        amplitude = ((d+z*b)/(z-z.conj()))[:, None]*self.decay[:, 4:]
+        z = np.r_[z, z.conj()]
+        amplitude = np.vstack((amplitude, amplitude.conj()))
+        total = (amplitude * ((1./(1.-np.outer(z, z))) @ amplitude)).sum(axis=0).real
+        if not np.isfinite(total).all() or np.any(total < 0.):
+            raise ValueError("Unresolved residual energy")
+        return total
+
 
 def kernels(body, observation, acceleration=True, *, rate=48000, split=None):
     """Impulse response of each port to an arbitrary modal observation.
