@@ -103,6 +103,42 @@ def bow(wires):
     return axial, [c["viola_bow_ribbon_width"], mass], transverse, arc[-1]/2-arc
 
 
+def saddles():
+    """Slot positions at the tailpiece fret. Keep a 1:6 afterlength on each wire."""
+    x = np.array([-1.5, -.5, .5, 1.5])*.0105
+    xy = np.column_stack((x, .0043*(x/.020)**2-.0392))
+    z = BRIDGE[:, 2]-np.sqrt(AFTERLENGTH**2-np.sum((xy-BRIDGE[:, :2])**2, axis=1))
+    return np.column_stack((xy, z))
+
+
+def grooves(wires, radii):
+    """Lateral rolling stiffness at the crown. Assume a seat 25% wider than
+    each serving, as in the Castelbarco guide. Use the actual bend at the notch.
+    """
+    bend = sum(d/np.linalg.norm(d, axis=1)[:, None] for d in (NUT-BRIDGE, saddles()-BRIDGE))
+    return wires[:, 1]*np.linalg.norm(bend, axis=1)/(.25*radii)
+
+
+def termination(wires, metal=None):
+    """Two small swings of the tailpiece about the gut. Integrate the same
+    tapered elliptical sections as the carving for the inertia felt at the
+    fret. This is the pivot reduction of fs-sliding-spans, with no roll,
+    adjuster masses, local bending modes or direct radiation by the fitting.
+    """
+    length = np.hypot(.291+saddles()[:, 2].mean(), .026)
+    u = np.linspace(0., 1., 129)
+    radius = .0087+.013*(1-u)**3+.0016*u**6
+    density = metal.density if metal else 1210.
+    area = np.pi*.0037*radius
+    volume = length*np.trapezoid(area, u)
+    effective = density*length*np.trapezoid(area*(1-u)**2, u)
+    omega = np.sqrt(sum(wires[:, 1])/(length*effective))
+    axes = shell.bow_axes(BRIDGE[:, :2], wires[:, 6], wires[:, 0], MESH)
+    side = np.column_stack((-axes[:, 1], axes[:, 0]))
+    shapes = np.vstack((axes[:, :2], side)).T/np.sqrt(effective)
+    return length, volume, np.column_stack(([omega, omega], [0., 0.], shapes))
+
+
 def assembly(basis, wires, observation, elements=None, metal=None, *, air=5200, band=None):
     mesh = replace(MESH, cavity_limit=2*np.pi*air/shell.C, upper_hz=band)
     frame = None
@@ -113,17 +149,31 @@ def assembly(basis, wires, observation, elements=None, metal=None, *, air=5200, 
                        fixtures=frame, observation=observation)
 
 
-def solve(out, binary, performer, model, *, first=1, last=236, metal=None, effort=.88):
+def solve(out, binary, performer, model, *, first=1, last=236, metal=None, effort=.79,
+          rehearse=False, grip=None):
     """Run from rest. Four contacts, eight power ports, no sampled excitation."""
     import viola_player
     from cello_alloy import shielded_effusivity
+    from violin_hands import PREPARE
+    if rehearse and grip is not None:
+        raise ValueError("Supply either a previous rehearsal or a request to practise")
+    commands = out/"grip-commands.f64" if rehearse else None
+    trial = None if grip is None else np.memmap(grip, "<f8", "r").reshape(-1, 5)
     wires, fluid, radii = instrument(metal)
     axial, ribbon, transverse, offsets = bow(wires)
     position, control, clock, notes = viola_player.play(
-        performer, out, wires, radii, GOLD_OPEN if metal else OPEN, first, last, effort=effort)
+        performer, out, wires, radii, GOLD_OPEN if metal else OPEN, first, last, effort=effort,
+        commands=commands, trial=trial)
     print(len(notes), "attacks,", len(position)-1, "ms", flush=True)
-    np.savez(out/"hands.npz", position=position, controls=control, bars=clock, notes=notes,
-             tuning=GOLD_OPEN if metal else OPEN, wires=wires, radii=radii, effort=effort)
+    if rehearse:
+        # Carry the preparatory grasp through the Rust trial and the
+        # independent replay. Its 150 ms never enter the performance.
+        position = np.pad(position, (PREPARE, 0), mode="edge")
+        control = np.pad(control, ((PREPARE, 0), (0, 0), (0, 0)), mode="edge")
+    else:
+        with (out/"hands.npz").open("xb") as f:
+            np.savez(f, position=position, controls=control, bars=clock, notes=notes,
+                     tuning=GOLD_OPEN if metal else OPEN, wires=wires, radii=radii, effort=effort)
     body = model[0]
     with (out/"drive.bin").open("xb") as f:
         for row in ([len(position)-1, len(body)], axial, [AFTERLENGTH], wires, body,
@@ -135,11 +185,19 @@ def solve(out, binary, performer, model, *, first=1, last=236, metal=None, effor
         np.array(transverse, dtype="<f8").tofile(f)
     axes = shell.bow_axes(BRIDGE[:, :2], wires[:, 6], wires[:, 0], MESH)
     roll = -np.diff(offsets)*np.diff(np.arctan2(axes[:, 1], axes[:, 0]))/2
-    subprocess.run([binary, out/"drive.bin", out/"ports.bin", "--short-spans",
-                    "--fingers", out/"returns.f64", "--shared-bow", *map(str, offsets),
-                    "--pivot-clear", str(viola_player.arm.HANDOVER_MS/1000), *map(str, roll),
-                    "--incline", "--board", "--contact-loads", out/"contact.bin",
-                    "--edge-states", out/"edges.bin"], check=True, timeout=3200)
+    with (out/"pivot.f64").open("xb") as f:
+        termination(wires, metal)[2].astype("<f8").tofile(f)
+    settings = ["--short-spans", "--grooves", *map(str, grooves(wires, radii)),
+                "--termination", out/"pivot.f64", "--fingers", out/"returns.f64",
+                "--shared-bow", *map(str, offsets),
+                "--pivot-clear", str(viola_player.arm.HANDOVER_MS/1000), *map(str, roll),
+                "--incline", "--board"]
+    if rehearse:
+        subprocess.run([binary, out/"drive.bin", out/"grip.f64", *settings, "--rehearse-grip",
+                        commands], check=True, timeout=3200)
+        return
+    subprocess.run([binary, out/"drive.bin", out/"ports.bin", *settings, "--contact-loads",
+                    out/"contact.bin", "--edge-states", out/"edges.bin"], check=True, timeout=3200)
     count = (len(position)-1)*(RATE//1000)
     for file, columns in (("ports.bin", 29*4), ("edges.bin", 1), ("contact.bin", 1)):
         if (out/file).stat().st_size != count*columns:

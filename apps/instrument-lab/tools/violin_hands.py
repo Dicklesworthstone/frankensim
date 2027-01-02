@@ -143,7 +143,15 @@ def changes(score,position,control,edge,*,chaconne=True):
         if angle > 1e-6:
             # Rest-to-rest sweep at an assumed 45 m/s². Even at the
             # heel the wrist needs time to roll across a skipped string.
-            dt = max(110,int(np.ceil(1000*np.sqrt(6*angle*(position[a]+.04)/45))))
+            # The shoulder-held viola can pivot at the frog in the
+            # time to lift (48 ms). Longer levers need the full sweep.
+            dt = max(110 if chaconne else 48,int(np.ceil(1000*np.sqrt(6*angle*(position[a]+.04)/45))))
+            # A rest between phrases is already available for the sweep.
+            # Otherwise remaining() sees the last attack followed by its
+            # own full gap and may delay a new attack after seconds of air.
+            # Keep the historical Chaconne plan byte-for-byte.
+            if not chaconne and a - max(score[j,1] for j in old) >= dt:
+                continue
             early = min(remaining(j,a) for j in before.values())
             late = min(arrival(j,a) for j in after.values())
             free = min(early,dt)

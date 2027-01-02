@@ -42,6 +42,21 @@ class Sonata(unittest.TestCase):
         with self.assertRaises(ValueError):
             metal.tensioned_rod(length, 2*radii[-1], v.TUNING, v.STATION)
 
+    def test_pivot_inertia(self):
+        # Integrate the three polynomial terms analytically. About the
+        # bottom pin, the last term contributes B(7,3) to effective mass.
+        np.testing.assert_allclose(np.linalg.norm(v.saddles()-v.BRIDGE, axis=1), v.AFTERLENGTH)
+        for metal in (None, composed_gold()):
+            wires, _, radii = v.instrument(metal)
+            self.assertTrue(np.all(v.grooves(wires, radii) > 0))
+            length, volume, modes = v.termination(wires, metal)
+            density = metal.density if metal else 1210.
+            area = np.pi*.0037*length
+            mass = density*area*(.0087/3+.013/6+.0016/252)
+            self.assertLess(abs(volume/(area*(.0087+.013/4+.0016/7))-1), .0001)
+            np.testing.assert_allclose(modes[:, 0]**2*mass*length, sum(wires[:, 1]), rtol=.0002)
+            np.testing.assert_allclose(np.sum(modes[:, 2:]**2, axis=0)*mass, 1, rtol=.0002)
+
     def test_fingered_rescore_and_continuous_bow(self):
         events, origin, duration, bars = section(1, 236)
         self.assertEqual((origin, duration, len(bars)), (0, 519000, 237))

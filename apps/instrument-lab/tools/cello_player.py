@@ -844,13 +844,14 @@ def leaning(notes,stops,landed,duration):
 
 def place(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
           reach=STANDARD,placement=contact,final_bar=91,prelude=True,touches=(),yields=(),heard=None,
-          closing=None):
+          closing=None,sustain=False):
     """A player positions the whole hand before recruiting each digit."""
     count=duration+1
     wrist,release,drags=shifts(notes,stops,duration,crossings,prelude=prelude)
     presses=contacts(notes,stops,crossings,release,strokes=strokes,reach=reach,prelude=prelude,drags=drags)
-    if prelude:
+    if prelude or sustain:
         resonance(notes,stops,presses,wrist,reach=reach,yields=yields)
+    if prelude:
         guide(notes,stops,presses,wrist,yields=yields)
     damping=damp_strings(notes,stops,presses,wrist,tuning,reach=reach,touches=touches,
                          prelude=prelude)

@@ -11,18 +11,27 @@ from viola_score import reading
 
 # Same adult, longer scale and a thumb that can come round the shoulder.
 # Limit the stop itself, separately from the centre of the hand.
-REACH = replace(posture.REACH, centres=np.arange(8, 55)*.005, max_step=22)
+REACH = replace(posture.REACH, centres=np.arange(8, 55)*.005, max_step=22, ring=165)
 HOLD = posture.HOLD | {"mass_kg": .070, "balance_m": .262}
 END_MS = 519000
+# The load at the start of a pull, in units of Z T a/beta. The C takes
+# longer to release. Give it less weight at takeoff than a violinist's
+# attack at the same acceleration. The ability to speak is tested at
+# the bridge, not assumed here.
+CATCH = 8.8
 # Additional changes inside long phrase marks. No tongue or amplitude gates.
 RETAKES = {(69, 2), (70, 1), (71, 1), (112, 0), (114, 2),
            (184, 2), (185, 1), (186, 1), (231, 2), (232, 1)}
 # Expressive stops where there is also an open choice, and the open
 # pedal under the adjacent pairs. Other assignments are solved together.
 STRINGS = {(5, 0): 1, (5, 1): 1, (6, 0): 0, (7, 0): 2, (7, 1): 1,
-           (8, 0): 1, (9, 0): 2, (11, 0): 0,
-           (147, 2): 2, (147, 4): 2, (148, 0): 2, (148, 2): 2,
-           (149, 2): 1, (149, 4): 1, (150, 0): 1, (150, 2): 1, (150, 4): 1}
+           (6, 1): 2, (7, 2): 2, (8, 0): 1, (8, 1): 3, (9, 0): 2, (11, 0): 0,
+           # Come down the D through Gb/F# before the Db and C.
+           (28, 7): 2, (33, 8): 2, (83, 7): 2, (146, 2): 2, (218, 0): 2,
+           (147, 1): 2, (147, 2): 2, (147, 4): 2, (148, 0): 2, (148, 2): 2,
+           (149, 2): 1, (149, 4): 1, (150, 0): 1, (150, 2): 1, (150, 4): 1,
+           # Descend to the D string a note early for the slurred D–B–G.
+           (198, 3): 2, (201, 4): 2}
 
 
 def section(first, last):
@@ -49,10 +58,18 @@ def stations(events, origin, wires, tuning):
         if not draws or not g.head.slur or cue in RETAKES or draws[-1][-1].end != g.begin:
             draws.append([])
         draws[-1].append(g)
-        for key in g.keys:
+        for member, key in enumerate(g.keys):
             k = int(np.searchsorted(tuning, key, side="right"))-1
             if tuning == v.OPEN and cue in STRINGS:
-                marks[len(score)] = STRINGS[cue]
+                marks[len(score)] = STRINGS[cue]+member
+            elif len(g.keys) == 1:
+                # Lower positions on the descent. In the low tuning,
+                # carry the upper register on the E rather than taking
+                # the A over the shoulder for isolated stops.
+                if tuning == v.OPEN and key == 66:
+                    marks[len(score)] = 2
+                if tuning == v.GOLD_OPEN and key >= 71:
+                    marks[len(score)] = 3
             score.append((a, z, k, key, g.head.bar))
     score = np.asarray(score, dtype=int)
     changes = {d[0].begin-origin for d in draws}
@@ -103,7 +120,8 @@ def travel(draws, origin, changes, drag, inertia, limits):
         if points:
             free = min(far-(1-s)*plan[i]-s*plan[i+1] for s, far in points)
             bounds[i:i+2] = np.minimum(bounds[i:i+2], plan[i:i+2]+max(0., free))
-    turns, needs = arm.gather(profiles, spans, drag, inertia, bounds, np.sign(np.diff(plan)))
+    turns, needs = arm.gather(profiles, spans, drag, inertia*(CATCH/arm.CATCH),
+                              bounds, np.sign(np.diff(plan)))
     velocity = np.zeros(len(drag))
     for (a, z), profile, distance in zip(spans, profiles, np.diff(turns), strict=True):
         velocity[a:z] = distance*1000*profile/profile.sum()
@@ -127,8 +145,14 @@ def intentions(events, origin, notes, changes, drag, velocity, spans, needs, eff
         n = z-a
         u = np.arange(n)
         if step:
-            rocking = (hand.ease((u-18)/min(137, .39*n))*hand.ease((n-u)/min(92, .37*n)))
-            roll = g.width*rocking*np.sin(phase[a:z])
+            # Settle a fresh stop before the wrist rolls. The width
+            # grows toward the crest of the phrase and relaxes with
+            # the draw, even on one finger sustained across a bar.
+            rocking = hand.ease((u-15)/min(164, .34*n))*hand.ease((n-u)/min(107, .31*n))
+            centre = hand.ease(u/(g.crest*n))
+            relax = hand.ease((u/n-g.crest)/(1-g.crest))
+            depth = .72+.46*centre-.38*relax
+            roll = g.width*rocking*depth*np.sin(phase[a:z])
             control[a:z, k, 0] = 2**(-(step+roll/100)/12)
         # Hand weight before the pull, then force proportional to the
         # characteristic impedance divided by relative bow-bridge distance.
@@ -165,7 +189,7 @@ def intentions(events, origin, notes, changes, drag, velocity, spans, needs, eff
 
 
 def play(solver, folder, wires, radii, tuning=v.OPEN, first=1, last=236, *,
-         effort=.88, commands=None, trial=None):
+         effort=.79, commands=None, trial=None):
     """Pass the reading and a single, reachable control history to both hands."""
     events, origin, duration, bars = section(first, last)
     score, stops, notes, draws, changes = stations(events, origin, wires, tuning)
@@ -182,7 +206,7 @@ def play(solver, folder, wires, radii, tuning=v.OPEN, first=1, last=236, *,
     anchor, basis, placement = posture.board(nut, bridge, .004/v.BOARD)
     left = hand.prepare(score, stops, duration, wires, radii, drawing[-1],
                         tuning=tuning, strokes=changes, reach=REACH, placement=placement,
-                        final_bar=236, prelude=False)
+                        final_bar=236, prelude=False, sustain=True)
     return posture.perform(solver, folder, wires, radii, nut, bridge, v.bow(wires)[3],
                            plan, drawing, score, stops, left, anchor, basis, hold=HOLD,
                            commands=commands, trial=trial)
