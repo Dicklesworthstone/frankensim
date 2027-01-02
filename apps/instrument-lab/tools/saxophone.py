@@ -191,11 +191,14 @@ def embouchure(note, t):
             # Let the pressure dip, then lean into the turn on the
             # same fingering. The tongue stays off the reed.
             p = 1658*(1+.137*push-.016*u-.152*ramp((u-.252)/.254)+.183*ramp((u-.571)/.224))
-            return p, 536+12*push, .481-.005*arc, "middle"
+            # A shorter duct behind the reed and firmer support keep
+            # the lower resonance out of the dip after the palm notes.
+            p *= 1.028-.065*u+.018*(1-ramp((t-a-4)/26))-.031*ramp((u-.52)/.35)
+            return p, 521+12*push, .630-.056*arc, "b-short-mid"
         if a == 18268:
-            return 1765-38*u, 529, .662, "middle"
+            return (1765-38*u)*(.968+.019*u), 529, .675, "middle"
         if a == 18356:
-            return 1721+4*u, 537, .488, "middle"
+            return (1721+4*u)*(.986-.011*u), 535, .509, "middle"
         if a == 18414:
             return 1598+64*u, 598, .561, "middle"
         if a == 18539:
