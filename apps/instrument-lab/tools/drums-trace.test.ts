@@ -555,7 +555,7 @@ test("two sticks that roll at one far place keep their hands apart",()=>{
   const set=bareSet(),sticks=new Sticks(set),r=set.faces.ride.radius,{posture}=controller,now=posture.extendOutDeg;
   const hits=Array.from({length:6},(_,k)=>{
     const limb=k%2?"left" as const:"right" as const;
-    return {piece:"ride" as const,x:.6*r,y:0,v:2.5,frame:Math.round((.5+.12*k)*RATE),repeat:false,limb,launch:rehearse(driveOf("ride",limb),2.5)};
+    return {piece:"ride" as const,x:.6*r,y:0,v:2.5,frame:Math.round((.5+.12*k)*RATE),known:Math.round((.45+.12*k)*RATE),repeat:false,limb,launch:rehearse(driveOf("ride",limb),2.5)};
   });
   /** The least distance between the middles of the two hands while both play [m]. */
   const closest=()=>{
@@ -579,7 +579,7 @@ test("two sticks that roll at one far place keep their hands apart",()=>{
 test("a live hand with nothing more to play goes home, and stays over the last stroke until then",()=>{
   const set=bareSet(),sticks=new Sticks(set),r=set.faces.ride.radius;
   const at=(t:number,strokes:number[])=>{
-    const hits=strokes.map(s=>({piece:"ride" as const,x:-.37*r,y:-.47*r,v:2.5,frame:Math.round(s*RATE),repeat:false,limb:"right" as const,launch:rehearse(driveOf("ride","right"),2.5)}));
+    const hits=strokes.map(s=>({piece:"ride" as const,x:-.37*r,y:-.47*r,v:2.5,frame:Math.round(s*RATE),known:Math.round((s-.027)*RATE),repeat:false,limb:"right" as const,launch:rehearse(driveOf("ride","right"),2.5)}));
     sticks.follow({station:"kit",soundingFrame:Math.round(t*RATE),hits,handPlaces:{},handAt:()=>0,loadOn:()=>0} as unknown as LiveSet);
     return sticks.hands.right!.tip.clone();
   };
@@ -590,5 +590,45 @@ test("a live hand with nothing more to play goes home, and stays over the last s
   // No jump on the way, and a stroke that is already known keeps the hand where it is needed.
   let last=over;
   for(let t=1+goingHome.wait;t<1+goingHome.wait+goingHome.way;t+=1/60){const now=at(t,[1]);assert.ok(now.distanceTo(last)<.06,`${t}`);last=now;}
-  assert.ok(at(4,[1,4.02]).distanceTo(over)<.12);
+  // One stroke in a slow bar: the hand stays for the next one.
+  for(const t of [3.5,4.4,4.98])assert.ok(at(t,t<4.973?[1]:[1,5]).distanceTo(over)<.12,`${t}`);
+  // From home it sets off when the stroke is known, and is there when it lands.
+  const late=2+goingHome.wait+goingHome.way;
+  assert.ok(at(late-.0269,[1,late]).distanceTo(home)<.1); // the lift before the blow
+  const half=at(late-.0135,[1,late]);
+  assert.ok(half.distanceTo(home)>.2&&half.distanceTo(over)>.2);
+  assert.ok(at(late,[1,late]).distanceTo(over)<.12);
+});
+
+test("the second hand of a roll uses the time it has to come from home",()=>{
+  const set=bareSet(),sticks=new Sticks(set),r=set.faces.ride.radius,start=1,gap=1/12;
+  const blow=(t:number,limb:"left"|"right")=>({piece:"ride" as const,x:-.37*r,y:-.47*r,v:2.5,frame:Math.round(t*RATE),known:start*RATE,repeat:true,limb,launch:rehearse(driveOf("ride",limb),2.5)});
+  const hits=[blow(start,"right"),blow(start+gap,"left"),blow(start+2*gap,"right")];
+  const at=(t:number)=>{
+    sticks.follow({station:"kit",soundingFrame:Math.round(t*RATE),hits,handPlaces:{},handAt:()=>0,loadOn:()=>0} as unknown as LiveSet);
+    return sticks.hands.left!.tip.clone();
+  };
+  const way=at(start).distanceTo(at(start+gap));
+  assert.ok(way>.5);
+  let last=at(start-.02);
+  for(let t=start-.02;t<start+gap;t+=1/240){const now=at(t);assert.ok(now.distanceTo(last)<.15*way,`${t}`);last=now;}
+});
+
+test("the page draws until the hands are home, and a fast pedal leaves the other hands' last strokes",()=>{
+  const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop),open=kit as unknown as {mix:{frame():number};trim():void};
+  let now=0;
+  open.mix={frame:()=>now};
+  const hit=(piece:Hit["piece"],limb:Hit["limb"],frame:number)=>({piece,limb,frame,known:frame,x:0,y:0,v:2} as Hit);
+  kit.hits.push(hit("ride","right",100),...Array.from({length:40},(_,i)=>hit("kick","foot",200+100*i)));
+  const last=kit.hits.at(-1)!.frame;
+  now=last+(goingHome.wait+goingHome.way)*RATE;
+  assert.ok(kit.moving);
+  now+=.2*RATE;
+  assert.ok(!kit.moving);
+  open.trim();
+  assert.equal(kit.hits.length,25);
+  assert.equal(kit.hits[0]!.piece,"ride");
+  assert.deepEqual(kit.hits.slice(1).map(h=>h.frame),Array.from({length:24},(_,i)=>200+100*(i+16)));
+  const ride=pads.kit.find(p=>p.key==="r")!;
+  assert.ok(ride.v<-.3&&ride.u<0,"the ride's key strikes the side that faces the stool");
 });

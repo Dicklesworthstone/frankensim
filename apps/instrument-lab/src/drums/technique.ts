@@ -53,7 +53,8 @@ export type Attack={piece:Voice;u:number;v:number;speed:number;limb?:Limb;twoPad
   /** Strike this very place at this very speed: a place pointed at, or a stroke repeated. */
   exact?:boolean};
 export type Articulation="single"|"flam"|"double"|"roll";
-export type Contact=Attack & {limb:Limb;frame:number};
+/** `since`: the frame at which the roll began that this stroke belongs to. */
+export type Contact=Attack & {limb:Limb;frame:number;since?:number};
 export const driveOf=(piece:string,limb:Limb,twoPads=false):Drive=>limb==="foot"?"pedal":limb==="thumb"?"thumb":twoPads?"pair":
   piece.startsWith("bongo")?"finger":piece.startsWith("kettle")?"covered":"rod";
 /** Nobody strikes twice on one spot at one speed. How far a blow strays from what was meant, one standard deviation: a
@@ -204,7 +205,7 @@ export function flankingPads(x:number,y:number,radius:number,hand:Limb,speeds:re
   });
 }
 type Stroke={input:Attack;read?:()=>Expression};
-type Roll=Stroke & {frame:number;index:number;interval:number;first:Limb;fromPedal:boolean};
+type Roll=Stroke & {frame:number;since:number;index:number;interval:number;first:Limb;fromPedal:boolean};
 type Actions={
   available:(piece:Voice)=>boolean;
   firm:(piece:Voice)=>number;
@@ -245,8 +246,9 @@ export const steadyLimit=choice.restForceN;
 export const handLoad=(s:Station)=>s==="bongos"?choice.thumbForceN:steadyLimit;
 export const holdLoad=(s:Station)=>s==="timpani"?choice.timpaniGrip.holdN:handLoad(s);
 export const wristSeconds=.001*choice.posture.wristApproachMs;
-/** A live hand knows of no stroke to come. It waits this long over its last one, then goes home in this time [s]. */
-export const goingHome={wait:1.5,way:.7};
+/** A live hand knows of no stroke to come. It waits this long over its last one, a slow bar, then goes home in this
+ * time [s]. */
+export const goingHome={wait:4,way:.7};
 export type Damping="both"|"left"|"right";
 const pairs={bongos:["bongo-macho","bongo-hembra"],timpani:["kettle-high","kettle-low"]} as const;
 
@@ -398,7 +400,7 @@ export function technique(station:Station,actions:Actions){
     }else{
       launch(s,first,0,1,frame);
       if(what==="double")launch(s,first,1,choice.secondSpeedRatio,frame+choice.doubleGapMs*48);
-      if(what==="roll")rolls.set(id,{...s,first,frame,index:1,interval:rate/(roll??panel.rate),fromPedal:panel.stroke!=="roll"});
+      if(what==="roll")rolls.set(id,{...s,first,frame,since:frame,index:1,interval:rate/(roll??panel.rate),fromPedal:panel.stroke!=="roll"});
     }
     return true;
   }
@@ -423,7 +425,7 @@ export function technique(station:Station,actions:Actions){
         const frame=Math.round(r.frame+(j+1)*interval);
         if(frame>=until)break;
         const i=r.index+j,hit=aim(r,i%2?opposite(r.first):r.first,i,1,frame);
-        if(hit.speed>0&&frame>=now)hits.push(hit);
+        if(hit.speed>0&&frame>=now)hits.push({...hit,since:r.since});
       }
     }
     return hits.sort((a,b)=>a.frame-b.frame);
@@ -484,7 +486,7 @@ export function technique(station:Station,actions:Actions){
         if(!first)continue;
         const speed=field(key.read!()),roll=rolls.get(id);
         if(!speed&&roll?.fromPedal)rolls.delete(id);
-        else if(speed&&!roll)rolls.set(id,{input:midiPad(key),read:key.read,first,frame,interval:rate/speed,index:1,fromPedal:true});
+        else if(speed&&!roll)rolls.set(id,{input:midiPad(key),read:key.read,first,frame,since:frame,interval:rate/speed,index:1,fromPedal:true});
       }
       loads(frame);
     },

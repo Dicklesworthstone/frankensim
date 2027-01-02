@@ -155,7 +155,8 @@ export const airs=[.1,.2,.35,.5,.7,1,1.5,2,3,4];
 export type Atmosphere=number|"helium";
 export type Impact={grid:KitReady;burst:KitBurst};
 export type GridStrike={samples:Float32Array;points:number;rate:number;peak:number};
-export type Hit={piece:Piece;x:number;y:number;v:number;frame:number;repeat:boolean;limb:Limb;launch:Launch;peakN?:number;command:Contact;striker?:keyof typeof bongoStrikers;
+/** `known`: the frame that sounded when the stroke was decided. */
+export type Hit={piece:Piece;x:number;y:number;v:number;frame:number;known:number;repeat:boolean;limb:Limb;launch:Launch;peakN?:number;command:Contact;striker?:keyof typeof bongoStrikers;
   others?:{piece:Piece;x:number;y:number;v:number;t:number;frame:number}[]};
 
 export class LiveSet{
@@ -778,7 +779,9 @@ export class LiveSet{
     const now=this.mix?.frame()??0;
     let past=0;
     while(past<this.hits.length&&this.hits[past]!.frame<=now)past++;
-    if(past>24)this.hits.splice(0,past-24);
+    // A limb's latest stroke says where that limb is.
+    const old=this.hits.slice(0,Math.max(0,past-24));
+    this.hits.splice(0,old.length,...old.filter((h,i)=>!this.hits.slice(i+1,past).some(o=>o.limb===h.limb)));
   }
   private launch(meant:Contact,score?:KitScoreEvent[],three=this.three){
     const l=this.lanes.get(meant.piece),r=l?.ready;
@@ -805,7 +808,7 @@ export class LiveSet{
     if(score)score.push({x,y,speed,frame,takeId:frame,others:pads,striker});
     else l.lane.strike(x,y,speed,frame,frame,pads,striker);
     const others=pads?.map(p=>({piece,x:p.x,y:p.y,v:p.speed,frame:frame+p.offset,t:(frame+p.offset)/48000}));
-    this.hits.push({piece,x,y,v:speed,frame,repeat:!!score,limb,launch,others,striker,command:input});
+    this.hits.push({piece,x,y,v:speed,frame,known:score&&input.since||this.soundingFrame,repeat:!!score,limb,launch,others,striker,command:input});
     if(score)return;
     // A second arrival of a flam or double can already be waiting
     // while an earlier strike arrives from another pad.

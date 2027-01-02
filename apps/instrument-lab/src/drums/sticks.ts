@@ -30,7 +30,8 @@ export type Reach=Work & (
   {tool:"stick"|"mallet";tip:T.Vector3;back:T.Vector3;damper?:Damper}|
   {tool:"hand";from:Touch;to:Touch;share:number;up:number;rest?:Touch;weight:number;support:number;spread?:number[]});
 type Tip=Pick<Stroke,"piece"|"x"|"y"|"t"|"v">&{n?:number};
-type Blow=Tip&Pick<Stroke,"limb"|"rim">&{launch:Launch;others?:Tip[]};
+/** `known`: when a live stroke was decided [s]; a take's strokes are all known beforehand. */
+type Blow=Tip&Pick<Stroke,"limb"|"rim">&{launch:Launch;others?:Tip[];known?:number};
 const smooth=(x:number)=>{const u=clamp(x,0,1);return u*u*(3-2*u);};
 const mm=.001,posture=controller.posture;
 const command=new WeakMap<Stroke,Launch>();
@@ -64,8 +65,6 @@ const LIP={out:.0066,up:.0146,shaft:.0071};
 /** A stick on its way to the hoop: the direction of the radius it will lie along, how steeply it rises there, and how
  *  much of that is reached. */
 type Laid={way:T.Vector3;rise:number;share:number};
-/** Where a hand goes when it has nothing to play. */
-type Rest=Pick<Stroke,"piece"|"x"|"y">&{limb:Side;rim?:undefined;others?:undefined};
 
 /** The way from a tip to the butt of its stick. The arm comes from beside the body, the stick lies across the
  *  palm and points 20 degrees further inwards; the hand keeps its height and the tip rises above it before a stroke. */
@@ -156,7 +155,8 @@ export class Sticks{
     const run=Math.max(.001,Math.min(take&&b?b.launch.durationMs*mm:.022,.52*gap));
     // Lateral travel continues during the descent. Stopping it before
     // the swing would halve the time available to cross a fast fill.
-    const share=a&&b?smooth((after-end)/clamp(gap,.001,.31)):0;
+    const start=Math.max(a?a.t+end:-Infinity,b?.known??-Infinity);
+    const share=b&&start>-Infinity?smooth((t-start)/clamp(b.t-start,.001,.31)):0;
     const drive=b&&before<=run?b:a??b!;
     const phase=drive===b?before*1000:Math.max(0,after-end)*1000;
     const load=drive.launch.at(phase);
@@ -219,7 +219,7 @@ export class Sticks{
   /** How a stick lies when tip and hoop are struck in one blow. The solve puts the shaft on the hoop along the radius
    *  through its tip. So near the centre that radius may point anywhere, at the player's body too: the shaft then lies
    *  out to its own hand's side, from the same tip over the same hoop. */
-  private across(now:Blow,next:Blow|Rest,share:number):Laid|undefined{
+  private across(now:Blow,next:Blow,share:number):Laid|undefined{
     const s=now.rim===undefined?next:now;
     if(s.rim===undefined)return;
     const face=this.set.faces[s.piece],hoop=face.radius+LIP.out,hand=s.limb==="left"?-1:1;
@@ -245,7 +245,7 @@ export class Sticks{
     // approach, second bearing and gaze on that same clock.
     this.liveTime=live.soundingFrame/RATE;
     for(const hit of live.hits){
-      this.paths[hit.limb==="thumb"?"left":hit.limb].push({...hit,t:hit.frame/RATE});
+      this.paths[hit.limb==="thumb"?"left":hit.limb].push({...hit,t:hit.frame/RATE,known:hit.known/RATE});
     }
     this.pose(null,this.liveTime,live);
   }
@@ -264,13 +264,12 @@ export class Sticks{
     for(const side of sides){
       const list=this.paths[side];
       const [piece,x,y,wait]=rests[this.station][side],r=this.set.faces[piece].radius;
-      const idle:Rest={piece,x:x*r,y:y*r,limb:side};
+      const idle={piece,x:x*r,y:y*r,limb:side};
       const h=list.length?this.height(list,t,take,wait):undefined;
-      const up=h?.y??wait;
+      const now=h?.a??h?.b,next=h?.b??h?.a;
+      const share=h?.share??0,up=h?.y??wait;
       // Wait for the last pad to lift before the hand returns to rest.
       const last=h?.a?.others?.at(-1)??h?.a,after=t-(last?.t??-1);
-      const home=live&&last&&!h?.b?smooth((after-goingHome.wait)/goingHome.way):0;
-      const now=h?.a??h?.b,next=home?idle:h?.b??h?.a,share=home||(h?.share??0);
       const free=smooth(Math.min(after-(take?take.meta.touch_frames/RATE:.004),(h?.b?.t??Infinity)-t)/wristSeconds);
       if(this.station==="bongos"){
         const skin=side==="left"?"bongo-macho":"bongo-hembra";
@@ -290,16 +289,22 @@ export class Sticks{
       }
       // A take has an absolute tip trace. A live stroke instead lands on
       // the displaced surface, including a hi-hat held down by the pedal.
-      const from=now??idle,to=next??idle;
+      const from=now??idle;
       const contact=live?1-smooth(up/wait):0;
-      const heightAt=(s:typeof from)=>up+(contact?contact*this.set.faces[s.piece].lift(s.x,s.y):0);
-      const tip=this.place(from,heightAt(from),v()),normal=this.normal.clone(),other=this.place(to,heightAt(to),v());
-      // From drum to drum the hand goes over the rims, not through them.
-      const way=Math.min(tip.distanceTo(other),.4),across=Math.abs(other.x-tip.x);
-      const arc=share*(1-share);
-      tip.lerp(other,share).y+=way*arc;
-      if(this.station==="kit")tip.z-=posture.crossSweep*across*arc;
-      normal.lerp(this.normal,share).normalize();
+      const heightAt=(s:Pick<Stroke,"piece"|"x"|"y">)=>up+(contact?contact*this.set.faces[s.piece].lift(s.x,s.y):0);
+      const tip=this.place(from,heightAt(from),v()),normal=this.normal.clone();
+      const go=(to:Pick<Stroke,"piece"|"x"|"y">,share:number)=>{
+        const other=this.place(to,heightAt(to),v());
+        // From drum to drum the hand goes over the rims, not through them.
+        const way=Math.min(tip.distanceTo(other),.4),across=Math.abs(other.x-tip.x);
+        const arc=share*(1-share);
+        tip.lerp(other,share).y+=way*arc;
+        if(this.station==="kit")tip.z-=posture.crossSweep*across*arc;
+        normal.lerp(this.normal,share).normalize();
+      };
+      // A live hand with nothing more to play goes home. It leaves for the next stroke when that is known, from where it is.
+      if(live)go(idle,last?smooth((Math.min(t,h?.b?.known??t)-last.t-goingHome.wait)/goingHome.way):1);
+      go(next??idle,share);
       let damper;
       if(this.station==="timpani"){
         const head=side==="left"?"kettle-low":"kettle-high";
