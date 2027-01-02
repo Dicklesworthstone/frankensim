@@ -68,6 +68,13 @@
         <button id="play"><i data-icon="play"></i><span>Play recital</span></button>
         <button id="restart" class="icon" aria-label="Start over" title="Start over"><i data-icon="start"></i></button>
       </div>
+      <div id="performer" hidden>
+        <h1>Play live</h1>
+        <div class="live-setting"><label for="effort">Breath</label><input type="range" id="effort" min="75" max="120" value="100"><output for="effort"></output></div>
+        <div class="live-setting"><label for="bite">Jaw</label><input type="range" id="bite" min="-100" max="100" value="0"><output for="bite"></output></div>
+        <div class="live-setting"><label for="vibrato">Vibrato</label><input type="range" id="vibrato" min="0" max="100" value="14"><output for="vibrato"></output></div>
+        <button id="neutral">Reset player</button>
+      </div>
       <section id="settings">
         <div class="cap">Instrument</div>
         <div id="finish" role="group" aria-label="Material and mechanism">
@@ -82,6 +89,10 @@
           <option value="direct">Front row · dry</option>
         </select><i data-icon="chevron"></i></label>
       </section>
+      <div id="devices" hidden>
+        <div class="cap">MIDI inputs</div>
+        <div><span id="ports" role="status"></span><button id="reconnect" hidden>Retry</button></div>
+      </div>
       <div id="status" role="status"></div>
     </section>
     <aside id="probes">
@@ -118,6 +129,17 @@
       <input id="seek" type="range" aria-label="Seek in Mercutio" min="0" max="2112000" step="1" value="0">
     </div>
   </section>
+  <section id="console" aria-label="Live instrument" hidden>
+    <div id="livebar">
+      <output id="connection">Preparing…</output>
+      <button id="retry" hidden>Try again</button>
+      <span>Type, touch or play MIDI</span>
+      <button id="record" aria-pressed="false" title="Record up to 90 seconds locally"><b></b> <span>Record</span></button>
+      <a id="wav" download="FrankenSim-soprano.wav" hidden>Save WAV</a>
+      <button id="panic" title="Release all keys (Escape)">All off</button>
+    </div>
+    <div id="keyboard" role="group" aria-label="Concert A flat 3 to E6"></div>
+  </section>
   <footer><span id="gestureHelp"><i data-icon="rotate"></i> Drag to orbit <em>·</em> Scroll to zoom <em>·</em> Click a key</span>
     <span id="renderer">Preparing instrument…</span>
     <button id="method">How it works <i data-icon="arrow"></i></button>
@@ -131,7 +153,9 @@
   <p>Turn the instrument, tap a pad or choose <strong>Inspect an attack</strong> to slow a contact down. Try sealing the octave vents on the high notes. The player makes the same gestures in that take.</p>
   <p><strong>Mercutio</strong> from Sergei Prokofiev’s <i>Romeo and Juliet</i>, Op. 64. A reading of the solo line from Andreas Mader’s arrangement for saxophone and piano. The clock starts just before the first saxophone entry.</p>
   <p>All five stereo signals come from the simulated outlets. The score shows concert pitches at A440 and the written notes for B♭. The Spectrum view shows what actually sounded.</p>
-  <p>This first recital uses a curved design informed by published measurements. The player’s gestures are estimates. Gold is a physical experiment with a thin hollow reed.</p>
+  <p>The curved design draws on published measurements. The player’s gestures are estimates. Gold is a physical experiment with a thin hollow reed.</p>
+  <p><strong>Play live</strong> uses a 152-cell rigid column, a direct receiver and the same fingers, tongue and air supply. The recital uses 304 cells, moving walls and stereo acoustics. Both solve a single voice. Hold two keys to slur. Adjust breath, jaw or vibrato as you play.</p>
+  <p>All connected MIDI inputs can play concert A♭3 to E6. Velocity and pressure drive the breath. Try sustain, breath control (CC2), expression, modulation, timbre or pitch bend. The wheel moves the jaw and changes fingerings across wider intervals. Escape releases all keys. Record saves up to 90 seconds of the direct 48 kHz output as a mono WAV on your device.</p>
   <a href="./method.md">Geometry, player and solver notes ↗</a>
 </dialog>
 <script type="module" src="./src/saxophone/main.ts"></script>

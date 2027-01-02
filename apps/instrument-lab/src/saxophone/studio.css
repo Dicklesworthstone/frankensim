@@ -288,3 +288,77 @@ main:is([data-view=reed],[data-view=spectrum],[data-view=air]) #overlay{top:9%;h
   #play{width:102px;font-size:12px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* The instrument and probes stay put when the console opens. */
+main[data-live] :is(#piece>h1,#piece>h2,#credit,#actions,#transport,label[for=seat],#ear,#inspect){display:none}
+#performer{max-width:334px;margin:0 0 25px}
+#performer h1{font-size:clamp(46px,5.4vw,83px);margin:15px 0 25px;word-spacing:.09em;letter-spacing:-.06em}
+.live-setting{display:grid;grid-template-columns:64px 1fr 46px;gap:12px;align-items:center;min-height:35px;font-size:13px}
+.live-setting input{width:100%;accent-color:var(--aqua);cursor:pointer;min-width:0;margin:0;height:25px}
+.live-setting output{font:12px var(--mono);text-align:right;color:var(--gold)}
+#neutral,#reconnect,#retry,#wav{font-size:12px;color:var(--aqua);padding-block:7px}
+#neutral:hover,#retry:hover,#wav:hover,#reconnect:hover{color:var(--ivory);text-decoration:underline}
+#devices{min-height:54px}
+#devices div+div{display:flex;gap:10px;align-items:center;min-height:37px;font-size:13px;color:#e1ece9}
+#ports{max-width:270px;line-height:1.36;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#console{border-top:1px solid var(--line);background:#060f11ad;padding:10px var(--gutter) 6px}
+#livebar{display:flex;align-items:center;gap:17px;min-height:37px;margin-bottom:10px;font-size:13px}
+#connection{color:var(--aqua);font-weight:540}
+#livebar>span{font-size:12px;color:var(--fog);border-left:1px solid var(--line);padding-left:17px}
+#record,#panic{background:#ffffff08;box-shadow:inset 0 0 0 1px var(--line);border-radius:20px;padding:9px 16px;font-size:12px}
+#record{margin-left:auto}
+#record b{display:block;width:9px;aspect-ratio:1;border-radius:99px;background:#fe8e74}
+#record[aria-pressed=true]{color:#ffad9a;background:#bd563625}
+#record[aria-pressed=true] b{border-radius:1px}
+#keyboard{height:clamp(105px,13svh,162px);display:flex;border-radius:8px;position:relative;isolation:isolate;user-select:none;touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none}
+#keyboard button{position:absolute;top:0;border-radius:3px 3px 7px 7px;display:flex;flex-direction:column;justify-content:end;touch-action:none;padding:0 0 9px;gap:4px;width:calc(5% - 1.5px);height:100%;color:#374746;background:linear-gradient(#c3c4bc,#f6efdc 65%,#fffbed 91%,#cbc4b1);font:560 12px var(--clean);box-shadow:inset 0 -4px 0 #100d1112;transition:none}
+#keyboard button{left:calc(5% * var(--pos) + .5px)}
+#keyboard[aria-disabled=true]{opacity:.36}
+#keyboard button span{font-size:10px;opacity:.68;pointer-events:none}
+#keyboard .accidental{background:linear-gradient(#122729,#102021 68%,#284140 91%,#0a171a);color:#d8ebea;height:60%;width:3.3%;z-index:1;box-shadow:0 3px 3px #2716005e,inset 0 0 0 1px #040f10}
+#keyboard button:focus-visible{outline-offset:-3px;outline:3px solid #278176}
+@media(hover:hover){#keyboard button:hover{background:linear-gradient(#d59945,#ffe4ad);color:var(--ink)}}
+#keyboard button[aria-pressed=true]{background:linear-gradient(#399588,#8cf5da);color:#0b3535;box-shadow:inset 0 5px 7px #12373552}
+#keyboard button.singing{background:linear-gradient(#bf8544,#f8cb87);color:var(--ink)}
+@media(max-width:980px){
+  .live-setting{grid-template-columns:51px 1fr 39px;gap:7px;font-size:12px}
+  #ports{max-width:200px;font-size:12px}
+  #livebar{gap:10px}
+}
+@media(max-width:760px){
+  main[data-live] #piece{grid-template-columns:1fr auto;padding-top:11px}
+  main[data-live] #instrument{display:none}
+  #performer{display:grid;grid-template-columns:repeat(3,1fr);column-gap:18px;grid-column:1/-1;max-width:none;margin:0}
+  #performer h1,#neutral{display:none}
+  .live-setting{grid-template-columns:1fr auto;font-size:11px;column-gap:2px;row-gap:0}
+  .live-setting input{grid-column:1/3;grid-row:2;height:23px}
+  .live-setting output{font-size:10px}
+  main[data-live] #settings{grid-template-columns:1fr;grid-column:1;min-width:184px;margin-top:7px}
+  #devices{min-height:0;grid-column:2;display:flex;justify-content:center;flex-direction:column;padding-top:7px;width:31vw}
+  #devices .cap{font-size:9px;letter-spacing:.7px}
+  #devices div+div{min-height:18px;gap:3px}
+  #ports{font-size:10px}
+  #reconnect{font-size:10px;padding-block:1px}
+  main[data-live] #viewport{flex-basis:clamp(332px,47svh,525px);height:clamp(332px,47svh,525px)}
+  #console{order:3;padding:3px 2vw 7px}
+  #livebar{margin:0 1vw 5px;gap:8px;font-size:11px}
+  #livebar>span{display:none}
+  #record,#panic{font-size:11px;padding:7px 9px;gap:6px}
+  #wav,#retry{font-size:10px}
+  #keyboard{height:clamp(87px,13svh,126px)}
+  #keyboard button{font-size:10px;gap:3px;width:calc(5% - 1px)}
+  #keyboard .accidental{width:3.65%}
+  #keyboard button span{font-size:8px}
+}
+@media(max-width:600px){
+  #keyboard{height:clamp(154px,21svh,210px)}
+  #keyboard button{height:calc(50% - 3px);left:calc(var(--small) * 10% + .5px);width:calc(10% - 1px);font-size:9px;padding-bottom:6px;gap:2px}
+  #keyboard .accidental{width:6.8%;height:calc(29% - 2px);padding-bottom:5px}
+  #keyboard .lower{top:calc(50% + 3px)}
+  #keyboard button span{font-size:11px;opacity:.96}
+  #keyboard .accidental span{font-size:9px}
+  main[data-live] #viewport{flex-basis:clamp(308px,42svh,520px);height:clamp(308px,42svh,520px)}
+  #livebar{gap:6px}
+  #connection{flex:1;font-size:10px}
+  #record,#panic{padding-inline:7px}
+}

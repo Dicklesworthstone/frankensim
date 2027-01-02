@@ -6,6 +6,8 @@ import {playhead,duration,SR,samples,at,page,read,versions,type Take,type Kind,t
 import {fields,type View} from "./views";
 import {digits,ports,score,noteAt,nameOf,clamp,lastBefore} from "./card";
 import {context,heading,ribbon,signals,time} from "./charts";
+import {liveConsole} from "./live";
+import type {Stream} from "./stream";
 
 const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 const button=(id:string)=>$<HTMLButtonElement>(id);
@@ -21,6 +23,7 @@ let previous:Take|undefined;
 const row=new Float32Array(330);
 const seek=$<HTMLInputElement>("seek"),lens=$<HTMLSelectElement>("frame");
 const player=playhead(changed,show);
+const live=liveConsole(player.context,wake);
 function wake(){if(!raf)raf=requestAnimationFrame(tick);}
 function changed(){dirty=true;model?.refresh();wake();}
 function select(){
@@ -68,6 +71,7 @@ function step(n:number){stop();go(position()+n/SR);}
 function frame(next:Frame){lens.value=next;model?.frame(next);changed();}
 function switchTo(next:View){
   selected=-1;view=next;
+  live.setField(next==="air");
   const flat=next!=="portrait"&&next!=="bore";
   $("camera").inert=flat;
   $("scene").inert=flat;
@@ -110,37 +114,41 @@ function details(data:Take,t:number){
   }).catch(e=>{if(id===serial)show(e);});
 }
 
-function display(data:Take,t:number,now:number,running:boolean){
-  details(data,t);
-  at(row,data.overview,t);
-  const sample=clamp(Math.round(t*SR),0,samples-1);
-  if(tip)for(let k=0;k<9;k++)row[318+k]=read(tip,k,sample);
+function display(data:Take|Stream,t:number,now:number,running:boolean){
+  const recital="manifest" in data;
+  if(recital){
+    details(data,t);
+    at(row,data.overview,t);
+    const sample=clamp(Math.round(t*SR),0,samples-1);
+    if(tip)for(let k=0;k<9;k++)row[318+k]=read(tip,k,sample);
+    const [group,title]=heading(noteAt(t),t);
+    write(figure,group);write(phrase,title);
+  }else row.set(data.row);
   const opening=row[321]!;
-  const note=noteAt(t);
-  const [group,title]=heading(note,t);
-  write(figure,group);write(phrase,title);
-  write(notes,pristine?"Opening fingering":note?"Score · concert":"Rest");
-  write($("note"),note?nameOf(note.midi):"—");
-  write($("hz"),note?(440*Math.pow(2,(note.midi-69)/12)).toFixed(1)+" Hz":"Breath");
-  write($("written"),note?"Written "+nameOf(note.midi+2):"Between notes");
+  const midi=recital?noteAt(t)?.midi:data.note;
+  const fine=recital?tip:data.tip;
+  write(notes,!recital?"Live · concert":pristine?"Opening fingering":midi?"Score · concert":"Rest");
+  write($("note"),midi?nameOf(midi):"—");
+  write($("hz"),midi?(440*Math.pow(2,(midi-69)/12)).toFixed(1)+" Hz":recital?"Breath":"Play a key");
+  write($("written"),midi?"Written "+nameOf(midi+2):recital?"Between notes":"A♭3 – E6");
   write($("breath"),(row[320]!*.001).toFixed(2)+" kPa");
-  write($("gap"),!tip?"…":opening>0?(1000*opening).toFixed(3)+" mm":"Closed");
+  write($("gap"),!fine?"…":opening>0?(1000*opening).toFixed(3)+" mm":"Closed");
   for(const [j,b] of pads.entries()){
     const open=j===6?row[0]!+row[3]!:row[digits[j]!]!;
     b.style.backgroundColor="rgba(130,222,196,"+clamp(1-open).toFixed(2)+")";
     b.style.borderColor=open<.5?"#82dec4":"";
     b.setAttribute("aria-pressed",String(selected===(j===6?0:digits[j])));
   }
-  if(dirty||now-lastTick>30){
-    signals(canvas("pressure"),canvas("opening"),data,t,tip);
+  if(dirty||now-lastTick>30||!running){
+    signals(canvas("pressure"),canvas("opening"),data,t,fine);
     lastTick=now;
   }
-  if(dirty||previous!==data||!running&&lastRibbon!==position()||Math.abs(position()-lastRibbon)>.065){
+  if(recital&&(dirty||previous!==data||!running&&lastRibbon!==position()||Math.abs(position()-lastRibbon)>.065)){
     ribbon(canvas("ribbon"),data,position(),player.looping);
     previous=data;lastRibbon=position();
   }
-  field?.(view,row,t,data,tip,player.buffer!);
-  if(view==="portrait"||view==="bore")model?.draw(row,opening,data.manifest.kind==="gold",running);
+  field?.(view,row,t,data,fine,player.buffer);
+  if(view==="portrait"||view==="bore")model?.draw(row,opening,(recital?data.manifest.kind:data.kind)==="gold",running);
   const overlay=canvas("overlay");
   if(selected>=0&&model){
     const p=ports[selected]!,q=model.project(model.model.touches[selected]!);
@@ -154,12 +162,20 @@ function display(data:Take,t:number,now:number,running:boolean){
     write($("hint"),p.label+" · "+(Math.max(1,p.r/2)*row[selected]!).toFixed(2)+" mm lift");
   }else if(dirty){
     if(view==="portrait")context(overlay);
-    write($("hint"),view==="bore"?"Blue marks rarefaction, amber compression.":view==="reed"?"Step one sample with the two arrows beside speed.":"");
+    write($("hint"),view==="bore"?"Blue marks rarefaction, amber compression.":view==="reed"&&recital?"Step one sample with the two arrows beside speed.":"");
   }
 }
 
 function tick(now:number){
   raf=0;
+  for(const b of document.querySelectorAll<HTMLElement>("[data-kind]"))
+    b.setAttribute("aria-pressed",String(b.dataset.kind===(live.active?live.stream.kind:player.set?.manifest.kind??kind)));
+  if(live.active){
+    write($("status"),"");
+    display(live.stream,live.stream.time,now,!live.stream.idle);
+    dirty=false;
+    return;
+  }
   if(slow){
     clock+=Math.max(0,now-last)*rate*.001;last=now;
     const region=player.looping;
@@ -173,8 +189,6 @@ function tick(now:number){
   write(playText,player.wanted||slow?"Pause":rate<.1?"Slow motion":t>=duration?"Replay":t>0?"Resume":"Play recital");
   write($("time"),time(t));
   seek.value=String(Math.round(SR*t));$("cursor").style.left=t*100/duration+"%";
-  for(const b of document.querySelectorAll<HTMLElement>("[data-kind]"))
-    b.setAttribute("aria-pressed",String(b.dataset.kind===(set?.manifest.kind??kind)));
   button("loop").setAttribute("aria-pressed",String(loop!==0));
   write(button("loop").querySelector("span")!,["Loop","Whole","Figure"][loop]!);
   if(set)display(set,pristine?.216:t,now,running);
@@ -186,6 +200,19 @@ button("play").onclick=play;
 for(const b of document.querySelectorAll<HTMLButtonElement>("[data-view]"))
   b.onclick=()=>switchTo(b.dataset.view as View);
 $("modes").hidden=!versions.wasm;
+function mode(on:boolean){
+  if(on===live.active)return;
+  stop();
+  document.querySelector("main")!.toggleAttribute("data-live",on);
+  button("recital").setAttribute("aria-pressed",String(!on));
+  button("live").setAttribute("aria-pressed",String(on));
+  for(const id of ["performer","devices","console"])$(id).hidden=!on;
+  if(on)live.open(player.set?.manifest.kind??kind);
+  else live.close();
+  changed();
+}
+button("recital").onclick=()=>mode(false);
+button("live").onclick=()=>mode(true);
 button("restart").onclick=()=>go(0);
 button("prev").onclick=()=>jump(false);button("next").onclick=()=>jump(true);
 button("step").onclick=()=>step(1);button("stepback").onclick=()=>step(-1);
@@ -198,7 +225,11 @@ button("loop").onclick=()=>{
 $("rate").onchange=e=>speed(+((e.target as HTMLSelectElement).value));
 $("seat").onchange=e=>{seat=(e.target as HTMLSelectElement).value as Seat;select();};
 for(const b of document.querySelectorAll<HTMLButtonElement>("[data-kind]")){
-  b.onclick=()=>{kind=b.dataset.kind as Kind;select();};
+  b.onclick=()=>{
+    const next=b.dataset.kind as Kind;
+    if(live.active){if(next!==live.stream.kind){live.open(next);changed();}return;}
+    kind=next;select();
+  };
 }
 lens.onchange=()=>{selected=-1;frame(lens.value as Frame);};
 button("home").onclick=()=>{selected=-1;frame("portrait");};
@@ -220,11 +251,13 @@ seek.onpointermove=e=>{
   h.hidden=false;write(h,time(t)+(n?" · "+nameOf(n.midi):""));h.style.left=clamp(x,52,rect.width-52)+"px";
 };
 seek.onpointerleave=()=>{$("hover").hidden=true;};
-button("about").onclick=button("method").onclick=()=>$<HTMLDialogElement>("details").showModal();
+button("about").onclick=button("method").onclick=()=>{
+  live.allOff();$<HTMLDialogElement>("details").showModal();
+};
 button("screen").hidden=!document.fullscreenEnabled;
 button("screen").onclick=()=>void (document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()).catch(show);
 document.addEventListener("keydown",e=>{
-  if(e.ctrlKey||e.metaKey||e.altKey||e.defaultPrevented||$<HTMLDialogElement>("details").open)return;
+  if(live.active||e.ctrlKey||e.metaKey||e.altKey||e.defaultPrevented||$<HTMLDialogElement>("details").open)return;
   if(e.target instanceof HTMLElement&&e.target.closest("input,select,button,a"))return;
   if(e.key===" "){e.preventDefault();if(!e.repeat)play();}
   else if(e.key==="ArrowRight"||e.key==="ArrowLeft"){e.preventDefault();jump(e.key==="ArrowRight");}

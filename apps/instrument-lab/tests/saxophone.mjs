@@ -101,3 +101,130 @@ export async function exercise(page, url) {
   assert.deepEqual(errors, []);
   return {firstDrawMs:Math.round(first), contact, paused};
 }
+
+export async function exerciseLive(page,url) {
+  const errors=[];
+  const noteError=e=>errors.push(e.message);
+  page.on("pageerror",noteError);
+  await page.addInitScript(silenceSpeakers);
+  await page.addInitScript(()=>{
+    const access=Object.assign(new EventTarget(),{inputs:new Map()});
+    Object.defineProperty(navigator,"requestMIDIAccess",{value:async options=>{
+      if(options.sysex!==false)throw Error("Unexpected MIDI request");
+      return access;
+    }});
+    window.plug=(id,name)=>{
+      if(name)access.inputs.set(id,Object.assign(new EventTarget(),{
+        name,id,state:"connected",connection:"closed",
+        async open(){this.connection="open";return this;},
+      }));
+      else access.inputs.delete(id);
+      access.dispatchEvent(new Event("statechange"));
+    };
+    window.send=(id,...bytes)=>access.inputs.get(id).dispatchEvent(
+      Object.assign(new Event("midimessage"),{data:Uint8Array.from(bytes)}));
+    window.plug("a","Keys");
+    const load=window.fetch;
+    window.fetch=async (...args)=>{
+      const response=await load(...args);
+      if(response.url.endsWith(".wasm")&&response.ok)window.wasm=response.clone().arrayBuffer();
+      return response;
+    };
+  });
+  await page.goto(url,{waitUntil:"domcontentloaded",timeout:30000});
+  const down=k=>page.keyboard.down(k);
+  const up=k=>page.keyboard.up(k);
+  const click=id=>page.locator(id).click({timeout:7000});
+  const note=n=>page.waitForFunction(n=>document.querySelector("#note").textContent===n,n,{timeout:5000});
+  const ready=()=>page.waitForFunction(()=>!document.querySelector("#record").disabled,null,{timeout:15000});
+  const key=n=>'[data-key="'+n+'"]';
+  const send=(...args)=>page.evaluate(a=>window.send(...a),args);
+  await click("#live");
+  await ready();
+  assert(await page.evaluate(()=>window.speakersSilenced));
+  assert.equal(await page.locator("#keyboard button").count(),33);
+  await page.locator("#vibrato").evaluate(e=>{e.value=0;e.dispatchEvent(new Event("input"));});
+  await click("#record");
+  await down("c");
+  await note("C4");
+  await page.waitForTimeout(300);
+  await up("c");
+  await note("—");
+  await click("#record");
+  await page.locator("#wav").waitFor({state:"visible"});
+  // Independent solve of a concert C from rest. Compare the file written
+  // by the audio thread, including the closed tongue and the first wave.
+  const match=await page.evaluate(async()=>{
+    const file=await (await fetch(document.querySelector("#wav").href)).arrayBuffer();
+    const audio=new Float32Array(file,56);
+    const {instance:{exports:e}}=await WebAssembly.instantiate(await window.wasm,{});
+    if(!e.valve_init(0))throw Error("No player");
+    const expected=new Float32Array(9600);
+    const release=Math.round(48*1550/90);
+    for(let i=0;i<expected.length;){
+      // Deliberately split on an unrelated boundary.
+      const n=Math.min(83,(i<release?release:expected.length)-i);
+      if(!e.valve_gesture(0xd00000,1550*(1+.19*(.64-.62)),(560+13*(.64-.62))*1e-6,
+         .04,i<release?.258:0,0,.25+.53*.64,20,.45))throw Error("Gesture refused");
+      const ptr=e.valve_span(n,1);
+      if(!ptr)throw Error("Span refused");
+      const y=new Float32Array(e.memory.buffer,ptr,n);
+      for(let j=0;j<n;j++)expected[i++]=y[j]/5;
+    }
+    const sound=x=>Math.abs(x)>.01;
+    const offset=audio.findIndex(sound)-expected.findIndex(sound);
+    return offset>=0&&expected.some(sound)?expected.findIndex((x,i)=>x!==audio[i+offset]):-2;
+  });
+  assert.equal(match,-1,"First mismatch in 200 ms of unedited mono pressure");
+  await page.locator(key(69)).focus();
+  await down("Enter");
+  await note("A4");
+  await down("Enter");
+  await click("#plus");
+  await down("q");
+  await note("C5");
+  await up("q");
+  await note("A4");
+  await up("Enter");
+  await note("—");
+  await down("v");
+  await note("D4");
+  await send("a",0x91,71,83);
+  await note("B4");
+  await send("a",0xb1,64,127);
+  await send("a",0x81,71,0);
+  await send("a",0xb3,123,0);
+  await note("B4");
+  await send("a",0xb1,64,0);
+  await note("D4");
+  await page.evaluate(()=>window.plug("air","Breath"));
+  await page.waitForFunction(()=>document.querySelector("#ports").textContent.includes("Breath"));
+  await send("air",0xb4,2,0);
+  await page.waitForFunction(()=>document.querySelector("#breath").textContent==="0.00 kPa");
+  await page.evaluate(()=>window.plug("air"));
+  await page.waitForFunction(()=>parseFloat(document.querySelector("#breath").textContent)>1);
+  await send("a",0x92,77,90);
+  await note("F5");
+  await page.evaluate(()=>window.plug("a"));
+  await note("D4");
+  for(const v of ["reed","air","bore","spectrum","portrait"]){
+    await click("[data-view="+v+"]");
+    await note("D4");
+  }
+  await page.keyboard.press("Escape");
+  await up("v");
+  await note("—");
+  for(const k of ["gold","shut","brass"]){
+    await click("[data-kind="+k+"]");
+    await ready();
+    await down("q");
+    await note("C5");
+    await up("q");
+    await note("—");
+  }
+  await click("#recital");
+  assert(await page.locator("#play").isVisible());
+  page.off("pageerror",noteError);
+  assert.deepEqual(errors,[]);
+  return {match,keys:33};
+}

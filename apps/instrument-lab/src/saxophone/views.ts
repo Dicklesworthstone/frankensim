@@ -1,7 +1,8 @@
 import * as T from "three";
 import {pressureLines,peakFrequency} from "../pressureSpectrum";
 import {axis,radius,ports,length,tau,clamp} from "./card";
-import {page,read,SR,duration,type Take,type Page} from "./take";
+import {page,read,SR,duration,type Take,type Page,type Trace} from "./take";
+import type {Stream} from "./stream";
 import {context} from "./charts";
 import type {stage} from "./stage";
 
@@ -25,7 +26,7 @@ function title(g:Pen,w:number,h:number,name:string,right:string,sub:string){
   text(g,12,fs+38,sub,muted,w>430?11:9);
 }
 
-function valve(g:Pen,w:number,h:number,row:Float32Array,p:Page|undefined,t:number,goldBody:boolean){
+function valve(g:Pen,w:number,h:number,row:Float32Array,p:Trace|undefined,t:number,goldBody:boolean){
   const travel=1000*row[321]!,tongue=-row[325]!,lay=row[326]!,gap=Math.max(0,travel);
   const contact=tongue>.001?"Tongue contact":lay>.001?"On the lay":"Open";
   title(g,w,h,"Reed contact",contact,"Longitudinal section  /  gap enlarged 12×");
@@ -171,32 +172,33 @@ function radiation(){
   const ctx=grid.getContext("2d")!,img=ctx.createImageData(w,h);
   const sources=[...ports.map(p=>p.rim),axis(length).o,axis(0).o];
   const count=w*h,delay=new Uint8Array(count*26),weight=new Float32Array(count*26);
+  const fraction=new Float32Array(count*26);
   const left=-874,top=721,step=9.5;
   for(let i=0;i<count;i++){
     const x=left+step*(i%w),y=top-step*Math.floor(i/w);
     for(let j=0;j<26;j++){
       const q=sources[j]!,d=Math.hypot(x-q.x,y-q.y,q.z)*.001;
       const k=26*i+j;
-      delay[k]=Math.round(d*16000/344);
+      const samples=d*16000/344;
+      delay[k]=Math.floor(samples);fraction[k]=samples-delay[k]!;
       weight[k]=1.19/(2*tau*Math.max(.046,d));
     }
   }
   const trace=new Float32Array(26*127);
-  return function draw(g:Pen,W:number,H:number,t:number,p:Page){
-    const index=Math.min(SR*duration/3-1,Math.floor(t*16000));
-    const base=p.first;
-    for(let j=0;j<26;j++){
+  return function draw(g:Pen,W:number,H:number,t:number,p:Trace){
+    const live="sample" in p,n=live?25:26;
+    const index=live?p.first+p.rows-2:96+Math.min(SR*duration/3-1,Math.floor(t*16000));
+    for(let j=0;j<n;j++){
       for(let q=0;q<127;q++){
-        const n=index+96-q-base;
-        const value=read(p,j,base+n+1)-read(p,j,base+n-1);
+        const value=read(p,j,index-q+1)-read(p,j,index-q-1);
         trace[127*j+q]=value*8000;
       }
     }
     for(let i=0;i<count;i++){
       let pressure=0;
-      for(let j=0;j<26;j++){
-        const k=26*i+j;
-        pressure+=weight[k]!*trace[127*j+delay[k]!]!;
+      for(let j=0;j<n;j++){
+        const k=26*i+j,m=127*j+delay[k]!,a=trace[m]!;
+        pressure+=weight[k]!*(a+fraction[k]!*(trace[m+1]!-a));
       }
       const hot=pressure>0;
       const z=clamp(Math.log1p(Math.abs(pressure)*9)/3);
@@ -207,7 +209,7 @@ function radiation(){
     }
     ctx.putImageData(img,0,0);
     const d=Math.min(W-24,(H-118)*w/h),r=d/w,a=(W-d)*.5,b=80;
-    title(g,W,H,"In the air","16 kHz","Direct sound  /  26 outlets  /  mid-plane");
+    title(g,W,H,"In the air","16 kHz","Direct sound  /  "+n+" outlets  /  mid-plane");
     g.drawImage(grid,a,b,d,h*r);
     g.save();g.translate(a-left*r/step,b+top*r/step);g.scale(r/step,-r/step);
     g.beginPath();
@@ -215,7 +217,7 @@ function radiation(){
       const {o}=axis(i*length/120);g.lineTo(o.x,o.y);
     }
     g.lineWidth=5;g.strokeStyle="#fdf6e1a1";g.stroke();
-    for(const q of sources){
+    for(const q of sources.slice(0,n)){
       g.fillStyle="#fff2c7";g.beginPath();g.arc(q.x,q.y,7,0,tau);g.fill();
     }
     g.restore();
@@ -231,18 +233,21 @@ function spectrum(){
   const lines=pressureLines(size,520,5*32768/32767);
   const sheet=document.createElement("canvas");sheet.width=width;sheet.height=height;
   const brush=sheet.getContext("2d")!,image=brush.createImageData(width,height);
-  let source:AudioBuffer|undefined;
+  let source:AudioBuffer|Stream|undefined;
   const colors=[[9,23,29],[17,49,62],[28,97,115],[80,180,161],[236,183,93],[255,241,196]];
   const palette=Array.from({length:256},(_,j)=>{
     const f=j/51,k=Math.min(4,Math.floor(f));
     return colors[k]!.map((a,i)=>a+(colors[k+1]![i]!-a)*(f-k));
   });
   const cache=new Map<number,Uint8ClampedArray>();
-  return function draw(g:Pen,w:number,h:number,t:number,audio:AudioBuffer){
+  return function draw(g:Pen,w:number,h:number,t:number,audio:AudioBuffer|Stream){
     if(source!==audio){cache.clear();source=audio;}
-    const rate=audio.sampleRate,y=audio.getChannelData(0),bin=rate/size;
-    const mid=Math.round(t*rate/stride),first=mid-width/2;
-    const col=(n:number)=>lines(y,n-size/2);
+    const live="frame" in audio;
+    const rate=live?SR:audio.sampleRate,y=live?audio.audio:audio.getChannelData(0),bin=rate/size;
+    const baseFrame=live?audio.frame-y.length:0;
+    const mid=live?Math.floor((audio.frame-size/2)/stride):Math.round(t*rate/stride);
+    const first=mid-(live?width-1:width/2);
+    const col=(n:number)=>lines(y,n-size/2-baseFrame);
     const low=120,high=10000;
     const freq=(v:number)=>low*(high/low)**v;
     const sample=(s:Float32Array,hz:number)=>{
@@ -269,18 +274,19 @@ function spectrum(){
       }
     }
     brush.putImageData(image,0,0);
-    const s=col(Math.round(t*rate)),peak=peakFrequency(s,bin,6,Math.floor(high/bin),.0004);
-    title(g,w,h,"Spectrum",peak?peak.toFixed(1)+" Hz":"Rest","Left microphone  /  strongest peak  /  2,048 samples");
+    const s=col(live?audio.frame-size/2:Math.round(t*rate)),peak=peakFrequency(s,bin,6,Math.floor(high/bin),.0004);
+    title(g,w,h,"Spectrum",peak?peak.toFixed(1)+" Hz":"Rest",(live?"Direct":"Left microphone")+"  /  strongest peak  /  2,048 samples");
     const x=48,ww=w-64,base=h*.68,top=80,hh=base-top;
     g.drawImage(sheet,x,top,ww,hh);
     for(const f of [150,300,600,1200,2400,4800,9600]){
       const y=base-hh*Math.log(f/low)/Math.log(high/low);
       text(g,x-6,y+3,f>=1000?(f/1000)+"k":String(f),muted,10,"right");rule(g,grid,x,y,x+ww,y);
     }
-    rule(g,"#fff8d9ab",x+ww/2,top,x+ww/2,base);
-    text(g,x,base+20,"−"+(width*stride/(rate*2)).toFixed(2)+" s");
-    text(g,x+ww/2,base+20,"Now",gold,11,"center");
-    text(g,x+ww,base+20,"Future",muted,11,"right");
+    const marker=x+ww*(live?1:.5);
+    rule(g,"#fff8d9ab",marker,top,marker,base);
+    text(g,x,base+20,"−"+((mid-first)*stride/rate).toFixed(2)+" s");
+    text(g,marker,base+20,"Now",gold,11,live?"right":"center");
+    if(!live)text(g,x+ww,base+20,"Future",muted,11,"right");
     g.beginPath();
     const y0=h-23,y1=base+34;
     for(let i=0;i<ww;i++){
@@ -297,7 +303,7 @@ export function fields(model:Model,canvas:HTMLCanvasElement,wake:()=>void,error:
   const color=column(model);
   let panel:ReturnType<typeof spectrum>|undefined,plot:ReturnType<typeof radiation>|undefined;
   let current="",air:Page|undefined,last="",probes=0;
-  function draw(view:View,row:Float32Array,t:number,data:Take,tip:Page|undefined,buffer:AudioBuffer){
+  function draw(view:View,row:Float32Array,t:number,data:Take|Stream,tip:Trace|undefined,buffer?:AudioBuffer){
     color(row,view==="bore");
     const planes=view==="reed"||view==="air"||view==="spectrum";
     if(last!==view){
@@ -308,12 +314,13 @@ export function fields(model:Model,canvas:HTMLCanvasElement,wake:()=>void,error:
     if(view==="portrait")return;
     const {g,w,h}=context(canvas);
     if(view==="reed"){
-      if(tip)valve(g,w,h,row,tip,t,data.manifest.kind==="gold");
+      if(tip)valve(g,w,h,row,tip,t,("kind" in data?data.kind:data.manifest.kind)==="gold");
       else text(g,w/2,h/2,"Loading reed samples…",muted,11,"center");
     }
     if(view==="bore")bore(g,w,h,row,model);
-    if(view==="spectrum")(panel??=spectrum())(g,w,h,t,buffer);
+    if(view==="spectrum")(panel??=spectrum())(g,w,h,t,"kind" in data?data:buffer!);
     if(view==="air"){
+      if("kind" in data){(plot??=radiation())(g,w,h,t,data.air);return;}
       const i=clamp(Math.floor(t),0,duration-1),id=data.manifest.kind+i;
       if(id!==current){
         const version=++probes;

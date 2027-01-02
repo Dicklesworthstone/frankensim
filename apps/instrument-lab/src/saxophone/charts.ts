@@ -1,5 +1,6 @@
 import {clamp,score,lastBefore,type Event} from "./card";
-import {SR,duration,read,type Take,type Page} from "./take";
+import {SR,duration,read,type Take,type Trace} from "./take";
+import type {Stream} from "./stream";
 
 const gold="#f5ce8d",aqua="#88e3ca";
 export function context(canvas:HTMLCanvasElement,limit=2){
@@ -55,9 +56,9 @@ export function ribbon(canvas:HTMLCanvasElement,take:Take|undefined,t:number,loo
   }
 }
 
-export function signals(pressure:HTMLCanvasElement,gap:HTMLCanvasElement,data:Take,time:number,tip?:Page){
-  const p=data.overview;
-  const window=clamp(Math.round(time*125)-141,0,p.rows-233);
+export function signals(pressure:HTMLCanvasElement,gap:HTMLCanvasElement,data:Take|Stream,time:number,tip?:Trace){
+  const live="breath" in data,p=live?data.breath:data.overview;
+  const window=live?p.first+p.rows-233:clamp(Math.round(time*125)-141,0,p.rows-233);
   const traces=(canvas:HTMLCanvasElement,value:(a:number)=>number,c:string,marker:number)=>{
     const {g,w,h}=context(canvas);
     if(!w||!h)return;
@@ -74,7 +75,7 @@ export function signals(pressure:HTMLCanvasElement,gap:HTMLCanvasElement,data:Ta
     g.fillStyle=c+"66";g.fillRect(mx,0,1,h);g.fillStyle=c;
     g.beginPath();g.arc(mx,my,2.5,0,2*Math.PI);g.fill();
   };
-  traces(pressure,u=>read(p,320,window+Math.floor(232*u))/4500,aqua,(time*125-window)/232);
+  traces(pressure,u=>read(p,live?0:320,window+Math.floor(232*u))/5000,aqua,live?1:(time*125-window)/232);
   const sample=Math.round(time*SR);
   if(tip&&sample>=tip.first&&sample<tip.first+tip.rows){
     const a=clamp(sample-193,tip.first,tip.first+tip.rows-391);
@@ -82,7 +83,7 @@ export function signals(pressure:HTMLCanvasElement,gap:HTMLCanvasElement,data:Ta
   }else{
     // Travel of the valve's equilibrium position. Switch to an actual
     // sample-level trace as soon as this second arrives.
-    traces(gap,u=>read(p,84,window+Math.floor(232*u))/.0007,gold,(time*125-window)/232);
+    traces(gap,u=>live?data.row[84]!/.0007:read(p,84,window+Math.floor(232*u))/.0007,gold,live?1:(time*125-window)/232);
   }
 }
 

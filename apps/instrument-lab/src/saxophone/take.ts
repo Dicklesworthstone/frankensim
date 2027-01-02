@@ -5,6 +5,7 @@ export type Seat="front"|"bell"|"keys"|"house"|"direct";
 export const versions=import.meta.env.SAX_TAKES as Record<Kind,string>&{wasm?:string};
 type Format={files:string[];rows:number;step:number;scale:number[];delta:0|2};
 export type Page={data:Int16Array;rows:number;scale:number[];first:number};
+export type Trace=Page|{rows:number;first:number;sample:(k:number,i:number)=>number};
 type Manifest={
   kind:Kind;audio:Record<Seat,string>;peaks:number[];pa:number;
   overview:Format;tip:Format;air:Format;tongue:number[];lay:number[];
@@ -13,7 +14,7 @@ export type Take={manifest:Manifest;overview:Page};
 const sets=new Map<Kind,Promise<Take>>();
 const manifests=new Map<Kind,Promise<Manifest>>();
 
-async function check(file:string,name:string){
+export async function check(file:string,name:string){
   const url="./takes/"+file+"."+name;
   let response=await fetch(url);
   if(response.status>=500)response=await fetch(url,{cache:"reload"});
@@ -62,8 +63,10 @@ function take(manifest:Manifest){
   return sets.get(kind)!;
 }
 
-export const read=(p:Page,k:number,i:number)=>
-  p.data[p.rows*k+clamp(i-p.first,0,p.rows-1)]!*p.scale[k]!;
+export const read=(p:Trace,k:number,i:number)=>{
+  const n=clamp(i-p.first,0,p.rows-1);
+  return "sample" in p?p.sample(k,p.first+n):p.data[p.rows*k+n]!*p.scale[k]!;
+};
 
 export function at(out:Float32Array,p:Page,t:number){
   const x=clamp(t*125,0,p.rows-1),i=Math.floor(x),a=x-i;

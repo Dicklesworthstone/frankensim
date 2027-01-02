@@ -130,6 +130,38 @@ local three-dimensional jet. **Spectrum** works on the audio at the
 chosen seat. At 1/25 and 1/400 speed the sound pauses. The step arrows
 move by one 48 kHz frame.
 
+## Playing a new phrase
+
+**Play live** starts a fresh player. Use the two rows of letter keys,
+touch the keyboard or plug in a MIDI controller. Hold the first key
+while pressing a second to slur. Release the second to return. Shift
+adds weight. Escape releases the keys. The input is concert pitch,
+A♭3 to E6. The labels above the lift indicators give the requested note
+and its equal-tempered frequency. Spectrum measures the microphone.
+
+The WebAssembly build uses 152 cells, three internal steps per 48 kHz
+frame, a rigid wall, a finite breath and a single direct microphone
+1.38 m in front of the inlet and 11 cm below it. Each stroke starts
+from the current air, finger and reed state. The geometry and fingertip
+contacts are those of the seated player. The live player cannot know
+the next note. Its preparation times, pressure, lip support and
+partial key strokes in `liveDriver.ts` are separate playing choices.
+For example the high written F♯ from rest lets the tongue go just
+before opening the last palm key. Neither reed receives pitch feedback.
+There is no guarantee that every gesture will start a note or produce
+the indicated register. Try taking the breath down or closing the
+octave vents. Both affect the oscillation itself.
+
+All MIDI inputs are available after the browser grants access.
+The most recent key takes the air. The breath strip (CC2), velocity,
+expression and aftertouch affect blowing pressure. The wheel changes
+lip load and rest opening and can move to a neighbouring fingering.
+CC74 changes the bite. CC1 adds jaw and pressure vibrato.
+The recorded WAV is a local copy of the worklet output, mono
+IEEE float at 48 kHz, up to 90 seconds at the same 5 Pa full scale.
+The browser asks for no microphone. The live Air plot uses 25 outlets
+and omits inhalation at the corners of the mouth.
+
 ## Evidence and limits
 
 [Design dimensions, measurements and impedance comparison](https://github.com/Dicklesworthstone/frankensim/blob/main/data/instruments/geometry/saxophone-soprano-curved-v1/README.md)
@@ -147,13 +179,14 @@ variation in the sustained phrase than the recorded soloist. The
 recording's piano, hall, microphone placement and mastering inevitably
 affect the comparison.
 
-## Reproducing the recital
+## Reproducing the studio
 
 Run from the top level of FrankenSim with its pinned siblings and
 the instrument lab's build tools. Use an empty output location. The
 standalone Rust examples calculate the performance and the room. The
 Python tools describe the player and package the fields for the web.
-NumPy and the FLAC encoder are needed for export only.
+NumPy and the FLAC encoder are needed for export only. For the live
+player, install the Rust `wasm32-unknown-unknown` target and Binaryen.
 
 ```sh
 set -eu
@@ -177,10 +210,12 @@ do
   done
 done
 timeout 240 python3 "$app/tools/saxophone-pack.py" "$out/packed" "$out/brass" "$out/gold" "$out/shut"
-timeout 180 node "$app/tools/saxophone-build.mjs" "$out/site/saxophone" "$out/packed"
+(cd crates/fs-wind-live && RUSTFLAGS="-C target-feature=+simd128 -C debug-assertions=off -C overflow-checks=off -Zthreads=2" timeout 330 cargo build --locked --lib --target wasm32-unknown-unknown --features valve-interactive)
+BINARYEN_CORES=1 timeout 190 wasm-opt --all-features -O3 --strip-debug --strip-producers "$CARGO_TARGET_DIR/wasm32-unknown-unknown/debug/fs_wind_live.wasm" -o "$out/live.wasm"
+timeout 180 node "$app/tools/saxophone-build.mjs" "$out/site/saxophone" "$out/packed" "$out/live.wasm"
 ```
 
 The packer checks the drive against the score and rejects overloads.
-The builder checks the files against the manifests. Only the three
-rendered takes, their probes and the studio's own resources go to the
-saxophone route.
+The builder checks the files against the manifests. Omit the last
+argument for a recital-only build. Serve the page on localhost or
+HTTPS so Web Audio, MIDI and content verification are available.
