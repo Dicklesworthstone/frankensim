@@ -145,6 +145,14 @@
   </section>
   <section id="console" aria-label="Live instrument" hidden>
     <div id="livebar">
+      <label id="monitor" class="choice" hidden>
+        <i data-icon="mic"></i>
+        <select id="listener" aria-label="Live listening position" title="Change microphone and restart the live player">
+          <option value="direct">Direct</option>
+          <option value="room">Stereo room</option>
+        </select>
+        <i data-icon="chevron"></i>
+      </label>
       <output id="connection">Preparing…</output>
       <button id="retry" hidden>Try again</button>
       <span>Type, touch or play MIDI</span>
@@ -173,8 +181,9 @@
   <p><strong>Air</strong> maps direct sound in the plane of the bore. Switch between the open holes and the bell to see interference. In <strong>Spectrum</strong>, select a frequency range or touch the plot to measure a line. These controls change the picture while you hear the complete signal.</p>
   <p>The curved design draws on published measurements. The player’s gestures are estimates. Gold is a physical experiment with a thin hollow reed.</p>
   <p>Choose <strong>Player</strong> for nine moving contacts. Tap a key to measure fingertip force, flexor tension and travel. <strong>Inside</strong> reveals the joints and tendons. Use the camera menu to follow the mouth and chest. The hand and body poses illustrate the simulated contacts and breathing. The lower thumb rests on a fixed hook.</p>
-  <p><strong>Play live</strong> uses a 152-cell rigid column, a direct receiver and the same fingers, tongue and air supply. The recital uses 304 cells, moving walls and stereo acoustics. Both solve a single voice. Hold two keys to slur. Adjust breath, jaw or vibrato as you play.</p>
-  <p>All connected MIDI inputs can play concert A♭3 to E6. Velocity and pressure drive the breath. Try sustain, breath control (CC2), expression, modulation, timbre or pitch bend. The wheel moves the jaw and changes fingerings across wider intervals. Escape releases all keys. Record saves up to 90 seconds of the direct 48 kHz output as a mono WAV on your device.</p>
+  <p><strong>Play live</strong> uses a 152-cell rigid column and the same fingers, tongue and air supply. The recital uses 304 cells and moving walls. Both solve a single voice. Hold two keys to slur. Adjust breath, jaw or vibrato as you play.</p>
+  <p id="roomInfo">Above the keyboard, choose <strong>Direct</strong> for one close microphone or <strong>Stereo room</strong> for a pair in the stalls. Changing microphones starts a fresh player. Direct responds faster on slower devices.</p>
+  <p>All connected MIDI inputs can play concert A♭3 to E6. Velocity and pressure drive the breath. Try sustain, breath control (CC2), expression, modulation, timbre or pitch bend. The wheel moves the jaw and changes fingerings across wider intervals. Escape releases all keys. Record saves up to 90 seconds from the selected microphones to a 48 kHz WAV on your device.</p>
   <a href="./method.md">Geometry, player and solver notes ↗</a>
 </dialog>
 <script type="module" src="./src/saxophone/main.ts"></script>

@@ -11,23 +11,25 @@ const button=(id:string)=>$<HTMLButtonElement>(id);
 const effort=$<HTMLInputElement>("effort"),bite=$<HTMLInputElement>("bite"),vibrato=$<HTMLInputElement>("vibrato");
 const record=button("record"),retry=button("retry"),wav=$<HTMLAnchorElement>("wav");
 const panel=$("keyboard"),status=$("connection");
+const receiverMode=$<HTMLSelectElement>("listener");
+$("roomInfo").hidden=$("monitor").hidden=!versions.room;
 const labels="AZSXCFVGBNJMK,L.Q2W3ER5T6Y7UI9O0P";
 const code=(s:string)=>s===","?"Comma":s==="."?"Period":(Number.isInteger(+s)?"Digit":"Key")+s;
 
 // IEEE float WAV preserves even the least significant bits that reached
 // the worklet output. The capture never passes through a microphone.
-function save(samples:Float32Array<ArrayBuffer>,size:number){
+function save(samples:Float32Array<ArrayBuffer>,size:number,channels:number){
   if(!size)return;
   const h=new DataView(new ArrayBuffer(56));
   const tag=(i:number,s:string)=>{for(let k=0;k<s.length;k++)h.setUint8(i+k,s.charCodeAt(k));};
   const num=(i:number,n:number)=>h.setUint32(i,n,true);
   tag(0,"RIFF");num(4,48+4*size);tag(8,"WAVEfmt ");num(16,16);
-  h.setUint16(20,3,true);h.setUint16(22,1,true);num(24,SR);num(28,SR*4);
-  h.setUint16(32,4,true);h.setUint16(34,32,true);
-  tag(36,"fact");num(40,4);num(44,size);tag(48,"data");num(52,4*size);
+  h.setUint16(20,3,true);h.setUint16(22,channels,true);num(24,SR);num(28,SR*4*channels);
+  h.setUint16(32,4*channels,true);h.setUint16(34,32,true);
+  tag(36,"fact");num(40,4);num(44,size/channels);tag(48,"data");num(52,4*size);
   if(wav.href)URL.revokeObjectURL(wav.href);
   wav.href=URL.createObjectURL(new Blob([h,samples.subarray(0,size)],{type:"audio/wav"}));
-  wav.title=(size/SR).toFixed(2)+" seconds · 48 kHz float";
+  wav.title=(size/(channels*SR)).toFixed(2)+" seconds · "+(channels===2?"stereo":"mono")+" · 48 kHz float";
   wav.hidden=false;
 }
 
@@ -39,6 +41,7 @@ export function liveConsole(context:()=>AudioContext,wake:()=>void){
   let current=new Stream("brass"),air:number|undefined;
   let worker:Worker|undefined,node:AudioWorkletNode|undefined;
   let cached:Promise<ArrayBuffer>|undefined,installed:Promise<void>|undefined;
+  let paths:Promise<ArrayBuffer>|undefined;
   let ports:ReturnType<typeof listenToMidi>|undefined;
 
   function state(){
@@ -49,7 +52,7 @@ export function liveConsole(context:()=>AudioContext,wake:()=>void){
     panel.setAttribute("aria-busy",String(!ready&&!failed));
     panel.inert=failed;
     panel.setAttribute("aria-disabled",String(failed));
-    if(connected)status.textContent=sounding?(current.missed?"Audio late · "+current.missed:"Direct · 48 kHz"):"Audio paused";
+    if(connected)status.textContent=sounding?(current.missed?"Audio late · "+current.missed:"48 kHz"):"Audio paused";
     if(!connected||sounding)return;
     retry.textContent="Resume";
   }
@@ -103,6 +106,7 @@ export function liveConsole(context:()=>AudioContext,wake:()=>void){
   }
   function capturing(next:boolean){
     recording=next;
+    receiverMode.disabled=next;
     record.setAttribute("aria-pressed",String(next));
     record.querySelector("span")!.textContent=next?"Stop":"Record";
     for(const b of document.querySelectorAll<HTMLButtonElement>("[data-kind]"))b.disabled=next;
@@ -110,7 +114,7 @@ export function liveConsole(context:()=>AudioContext,wake:()=>void){
   record.onclick=()=>{
     if(recording)node?.port.postMessage({finish:true});
     else if(ready&&node){
-      const samples=new Float32Array(SR*90);
+      const samples=new Float32Array(SR*90*(current.stereo?2:1));
       node.port.postMessage({record:samples},[samples.buffer]);
       capturing(true);
     }
@@ -146,8 +150,10 @@ export function liveConsole(context:()=>AudioContext,wake:()=>void){
     failed=false;
     detach();
     const c=context();
-    current=new Stream(current.kind);
-    status.textContent="Preparing…";status.title="";
+    const stereo=!!versions.room&&receiverMode.value==="room";
+    const channels=stereo?2:1;
+    current=new Stream(current.kind,stereo);
+    status.textContent=stereo?"Preparing room…":"Preparing…";status.title="";
     state();retry.hidden=true;
     try{
       if(c.sampleRate!==SR||!c.audioWorklet)throw Error("48 kHz AudioWorklet required.");
@@ -156,23 +162,30 @@ export function liveConsole(context:()=>AudioContext,wake:()=>void){
       const sink=installed??=c.audioWorklet.addModule(receiver);
       program.catch(()=>{if(cached===program)cached=undefined;});
       sink.catch(()=>{if(installed===sink)installed=undefined;});
-      const [bytes]=await Promise.all([program,sink,resume]);
+      const response=stereo?(paths??=check(versions.room!,"f32")):undefined;
+      response?.catch(()=>{if(paths===response)paths=undefined;});
+      const [bytes,impulses]=await Promise.all([program,response,sink,resume]);
       if(id!==epoch)return;
       const w=worker=new Worker(new URL("./blower.ts",import.meta.url),{type:"module"});
       const channel=new MessageChannel();
       function start(module?:WebAssembly.Module){
         const n=node=new AudioWorkletNode(c,"flaring-duct-receiver",{
-          numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[1],
-          processorOptions:module?{module,chart:fingerings,body:current.kind,field}:undefined,
+          numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[channels],
+          processorOptions:module?{module,chart:fingerings,body:current.kind,field,paths:impulses}:{stereo},
         });
         n.onprocessorerror=e=>{if(id===epoch)fail(e);};
         n.port.onmessage=({data})=>{
           if(data.saved){
-            save(data.saved,data.size);
+            save(data.saved,data.size,channels);
             if(id===epoch){capturing(false);state();}
             return;
           }
           if(id!==epoch)return;
+          if(data.ready){
+            ready=true;state();
+            if(held.size)play(true);
+            wake();return;
+          }
           const b=data as Block;
           const note=current.note,missed=current.missed;
           current.append(b);
@@ -192,15 +205,13 @@ export function liveConsole(context:()=>AudioContext,wake:()=>void){
         if(data.ready){
           try{
             if(data.module){
-              try{start(data.module);}catch{start();}
+              try{start(data.module);}catch{w.postMessage({type:"buffer"});}
             }else start();
           }catch(e){fail(e);return;}
-          ready=true;state();
-          if(held.size)play(true);
-          wake();
         }
       };
-      w.postMessage({type:"init",channel:channel.port2,wasm:bytes,body:current.kind,chart:fingerings},[channel.port2]);
+      w.postMessage({type:"init",channel:channel.port2,wasm:bytes,body:current.kind,chart:fingerings,
+        paths:impulses},[channel.port2]);
       w.postMessage({type:"field",enabled:field});
     }catch(e){if(id===epoch)fail(e);}
   }
@@ -235,6 +246,7 @@ export function liveConsole(context:()=>AudioContext,wake:()=>void){
     ports?.dispose();ports=undefined;air=undefined;
   }
   retry.onclick=()=>{if(active)void init();};
+  receiverMode.onchange=()=>{if(active&&!recording)void init();};
   button("panic").onclick=allOff;
   function press(id:string,n:number,t:number,velocity=.64){
     if(!active||failed||!keys.has(n))return;
@@ -295,7 +307,7 @@ export function liveConsole(context:()=>AudioContext,wake:()=>void){
     if(e.key==="Escape"){e.preventDefault();allOff();return;}
     const token="type/"+e.code;
     if(held.has(token)){e.preventDefault();return;}
-    if(e.target instanceof HTMLElement&&e.target.closest("input:not([type=range]),select,textarea,[contenteditable]"))return;
+    if(e.target!==receiverMode&&e.target instanceof HTMLElement&&e.target.closest("input:not([type=range]),select,textarea,[contenteditable]"))return;
     const n=e.key===" "||e.key==="Enter"?hit(e.target):typing.get(e.code);
     if(n==null||!keys.has(n))return;
     e.preventDefault();

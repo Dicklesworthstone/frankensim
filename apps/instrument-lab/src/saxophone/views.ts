@@ -486,7 +486,7 @@ function spectrum(){
     const pick=cursor===undefined?peak:freq(cursor);
     const value=pick?sample(s,pick):0;
     const legend=cursor===undefined?"Peak":"Probe";
-    const sub=(live?"Direct":"Left mic")+"  /  "+legend+"  /  "+(value*1000).toFixed(2)+" mPa";
+    const sub=(live&&!audio.stereo?"Direct":"Left mic")+"  /  "+legend+"  /  "+(value*1000).toFixed(2)+" mPa";
     title(g,w,h,"Spectrum",pick?pick.toFixed(1)+" Hz":"Rest",sub);
     const x=48,ww=w-64,base=h*.68,top=h<390?63:80,hh=base-top;
     g.drawImage(sheet,x,top,ww,hh);

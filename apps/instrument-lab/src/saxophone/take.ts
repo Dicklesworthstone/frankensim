@@ -2,7 +2,7 @@ import {clamp,score,lastBefore} from "./card";
 export const SR=48000,duration=44,samples=duration*SR;
 export type Kind="brass"|"gold"|"shut";
 export type Seat="front"|"bell"|"keys"|"house"|"direct";
-export const versions=import.meta.env.SAX_TAKES as Record<Kind,string>&{wasm?:string};
+export const versions=import.meta.env.SAX_TAKES as Record<Kind,string>&{wasm?:string;room?:string};
 type Format={files:string[];rows:number;step:number;scale:number[];delta:0|2;lead?:number};
 export type Page={data:Int16Array;rows:number;scale:number[];first:number};
 export type Trace=Page|{rows:number;first:number;sample:(k:number,i:number)=>number};

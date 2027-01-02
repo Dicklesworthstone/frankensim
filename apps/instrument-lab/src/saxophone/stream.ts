@@ -1,4 +1,4 @@
-import {quantum,state,extra,stride} from "./liveDriver";
+import {quantum,state,extra,stride,ears} from "./liveDriver";
 import {SR,type Kind} from "./take";
 
 export type Block={data:Float32Array;frame:number;field:boolean;note?:number;final:boolean;
@@ -35,7 +35,7 @@ export class Stream{
   frame=0;
   missed=0;
   idle=true;
-  constructor(kind:Kind){
+  constructor(kind:Kind,readonly stereo=false){
     this.kind=kind;
     this.row[321]=this.row[84]=.00060;
     for(let i=3;i<this.tip.data.length;i+=9)this.tip.data[i]=this.row[321]!;
@@ -66,7 +66,8 @@ export class Stream{
     }
     for(let i=0;i<quantum;i++){
       const f=start+i,pos=f%pressure.rows,k=extra+i*stride;
-      this.mirror[pos]=this.mirror[pressure.rows+pos]=pressure.data[pos]=data[i]!/5;
+      const sample=data[(this.stereo?ears:0)+i]!/5;
+      this.mirror[pos]=this.mirror[pressure.rows+pos]=pressure.data[pos]=sample;
       const q=f%tip.rows*9;
       for(let n=0;n<9;n++)tip.data[q+n]=data[k+n]!;
       if(block.field){

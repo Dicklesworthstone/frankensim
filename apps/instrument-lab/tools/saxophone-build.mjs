@@ -7,8 +7,8 @@ import {dirname,join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
-const [output,takes,engine]=process.argv.slice(2);
-if(!output||!takes||existsSync(output))throw Error("Usage: saxophone-build.mjs NEW_DIR/saxophone PACKED_TAKES [WASM]");
+const [output,takes,engine,room]=process.argv.slice(2);
+if(!output||!takes||existsSync(output))throw Error("Usage: saxophone-build.mjs NEW_DIR/saxophone PACKED_TAKES [WASM [PATHS]]");
 const out=resolve(output);
 const hash=p=>createHash("sha256").update(readFileSync(p)).digest("hex");
 const copy=(a,b)=>copyFileSync(a,b,constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE);
@@ -32,6 +32,9 @@ for(const k of ["brass","gold","shut"]){
 }
 if(engine){
   versions.wasm=hash(engine);files.push([engine,versions.wasm+".wasm"]);
+  if(room){
+    versions.room=hash(room);files.push([room,versions.room+".f32"]);
+  }
 }
 await build({root,configFile:false,base:"./",publicDir:false,define:{"import.meta.env.SAX_TAKES":JSON.stringify(versions)},
   build:{target:"es2022",outDir:out,emptyOutDir:false,rollupOptions:{input:join(root,"saxophone.html")}}});

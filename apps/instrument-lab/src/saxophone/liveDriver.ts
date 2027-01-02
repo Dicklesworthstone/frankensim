@@ -24,12 +24,15 @@ export type Act={time:number;next?:Touch;strike?:boolean;repeat?:boolean;release
 export type Wind={
   memory:WebAssembly.Memory;
   valve_init:(foil:number)=>number;
+  valve_paths:(frames:number)=>number;
+  valve_listen:()=>number;
   valve_gesture:(mask:number,pa:number,opening:number,load:number,tongue:number,tract:number,
     force:number,shade:number,lift:number)=>number;
   valve_span:(samples:number,field:number)=>number;
   valve_rest:(frames:number)=>number;
 };
-export const quantum=128,state=330,extra=quantum+state,stride=34,packet=extra+quantum*stride;
+export const quantum=128,state=330,extra=quantum+state,stride=34,ears=extra+quantum*stride;
+export const packet=ears+2*quantum;
 
 const clamp=(x:number,a=0,b=1)=>Math.max(a,Math.min(b,x));
 const ms=(n:number)=>Math.round(n*48);
@@ -48,12 +51,21 @@ export class Driver{
   private leave=0;
   private frames=0;
   private since=0;
-  constructor(wind:Wind,kind:Kind,chart:Map<number,number>){
+  private readonly response:number;
+  constructor(wind:Wind,kind:Kind,chart:Map<number,number>,paths?:ArrayBuffer){
     this.wind=wind;this.kind=kind;this.chart=chart;
     const pointer=wind.valve_init(Number(kind==="gold"));
     const header=new Float32Array(wind.memory.buffer,pointer,8);
     if(!pointer||[48000,128,152,3,24,330,9,25].some((n,i)=>n!==header[i]))
       throw Error("Unexpected live solver. Reload the studio.");
+    this.response=paths?paths.byteLength/(4*2*25):0;
+    if(paths){
+      if(!Number.isInteger(this.response))throw Error("Incomplete stereo paths.");
+      const target=wind.valve_paths(this.response);
+      if(!target)throw Error("Unexpected response length.");
+      new Uint8Array(wind.memory.buffer,target,paths.byteLength).set(new Uint8Array(paths));
+      if(!wind.valve_listen())throw Error("Invalid stereo paths.");
+    }
   }
   get active(){return this.pending.length>0||this.on||this.frames<this.until;}
   get note(){return this.on?this.key?.note:undefined;}
@@ -83,7 +95,7 @@ export class Driver{
       if(!this.on)return;
       this.on=false;this.released=f;
       this.leave=f+ms(168-24*clamp(e.release??.45));
-      this.until=f+ms(390);
+      this.until=f+ms(390)+this.response;
       return;
     }
     const start=!this.on||!prev,repeat=!!e.repeat||!!e.strike&&prev?.note===next.note;
@@ -164,10 +176,14 @@ export class Driver{
       this.command();
       const ptr=this.wind.valve_span(left,Number(field));
       if(!ptr)throw Error("The live air column stopped.");
-      const a=new Float32Array(this.wind.memory.buffer,ptr,packet);
+      const a=new Float32Array(this.wind.memory.buffer,ptr,this.response?packet:ears);
       out.set(a.subarray(0,left),i);
       out.set(a.subarray(quantum,extra),quantum);
       out.set(a.subarray(extra,extra+stride*left),extra+stride*i);
+      if(this.response){
+        out.set(a.subarray(ears,ears+left),ears+i);
+        out.set(a.subarray(ears+quantum,ears+quantum+left),ears+quantum+i);
+      }
       this.frames+=left;i+=left;
     }
   }

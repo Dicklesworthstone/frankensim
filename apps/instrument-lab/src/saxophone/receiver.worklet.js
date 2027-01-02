@@ -1,13 +1,16 @@
-import {Driver,packet} from "./liveDriver";
+import {Driver,packet,ears,quantum} from "./liveDriver";
 // The worklet either advances the model here or consumes a bounded FIFO
 // of already solved frames on devices with less CPU headroom.
-// The speaker and float WAV are the very same front-row pressure / 5 Pa.
+// The speaker and float WAV use the very same pressure / 5 Pa.
 class Receiver extends AudioWorkletProcessor {
   constructor({processorOptions:setup}){
     super();
     if(sampleRate!==48000)throw Error("The wind receiver needs a 48 kHz context.");
     this.fifo=[];
-    this.capacity=6;
+    // A device callback can drain several quanta before giving the
+    // worker another turn. Leave extra room for the two ear filters.
+    this.minimum=setup?.stereo?16:6;
+    this.capacity=this.minimum;
     this.frame=0;
     this.next=0;
     this.waiting=true;
@@ -16,7 +19,7 @@ class Receiver extends AudioWorkletProcessor {
     this.display=24;
     this.pool=[];
     if(setup?.module){
-      this.direct=new Driver(new WebAssembly.Instance(setup.module).exports,setup.body,setup.chart);
+      this.direct=new Driver(new WebAssembly.Instance(setup.module).exports,setup.body,setup.chart,setup.paths);
       this.field=setup.field;
       this.timer=typeof performance==="object"?()=>performance.now():()=>Date.now();
     }
@@ -25,6 +28,7 @@ class Receiver extends AudioWorkletProcessor {
         this.input=data.input;
         this.input.onmessage=e=>this.fifo.push(e.data);
         this.input.postMessage(this.capacity);
+        this.port.postMessage({ready:true});
       }
       if(data.seen){
         this.display++;
@@ -42,6 +46,7 @@ class Receiver extends AudioWorkletProcessor {
         this.input?.close();
       }
     };
+    if(this.direct)this.port.postMessage({ready:true});
   }
   done(){
     if(!this.record)return;
@@ -50,7 +55,7 @@ class Receiver extends AudioWorkletProcessor {
   }
   process(_in,outputs){
     if(this.stopped)return false;
-    const out=outputs[0][0];
+    const [out,right]=outputs[0];
     if(!out)return true;
     let cursor=0;
     while(cursor<out.length){
@@ -70,16 +75,21 @@ class Receiver extends AudioWorkletProcessor {
       }
       if(!q.length){
         this.starved++;this.waiting=true;this.healthy=0;
-        if(this.capacity<10){this.capacity+=2;this.input.postMessage(2);}
+        if(this.capacity<this.minimum+6){this.capacity+=2;this.input.postMessage(2);}
         break;
       }
       const block=q[0],n=Math.min(128-this.next,out.length-cursor);
-      for(let j=0;j<n;j++)out[cursor+j]=block.data[this.next+j]/5;
+      if(right){
+        for(let j=0;j<n;j++){
+          out[cursor+j]=block.data[ears+this.next+j]/5;
+          right[cursor+j]=block.data[ears+quantum+this.next+j]/5;
+        }
+      }else for(let j=0;j<n;j++)out[cursor+j]=block.data[this.next+j]/5;
       this.next+=n;cursor+=n;
       if(this.next===128){
         q.shift();this.next=0;
         if(!this.direct){
-          if(this.capacity>6&&++this.healthy>1500&&q.length>=5){
+          if(this.capacity>this.minimum&&++this.healthy>1500&&q.length>=this.minimum-1){
             this.capacity--;this.healthy=0;
           }else this.input.postMessage(1);
         }
@@ -97,8 +107,15 @@ class Receiver extends AudioWorkletProcessor {
       }
     }
     if(this.record){
-      const n=Math.min(out.length,this.record.length-this.size);
-      this.record.set(out.subarray(0,n),this.size);this.size+=n;
+      const n=Math.min(out.length,(this.record.length-this.size)/(right?2:1));
+      if(right){
+        for(let j=0;j<n;j++){
+          this.record[this.size++]=out[j];
+          this.record[this.size++]=right[j];
+        }
+      }else{
+        this.record.set(out.subarray(0,n),this.size);this.size+=n;
+      }
       if(this.size===this.record.length)this.done();
     }
     this.frame+=out.length;

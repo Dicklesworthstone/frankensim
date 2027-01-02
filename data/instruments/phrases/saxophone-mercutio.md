@@ -225,8 +225,7 @@ A♭3 to E6. The labels above the lift indicators give the requested note
 and its equal-tempered frequency. Spectrum measures the microphone.
 
 The WebAssembly build uses 152 cells, three internal steps per 48 kHz
-frame, a rigid wall, a finite breath and a single direct microphone
-1.38 m in front of the inlet and 11 cm below it. Each stroke starts
+frame, a rigid wall and a finite breath. Each stroke starts
 from the current air, finger and reed state. The geometry and fingertip
 contacts are those of the standing player. The live player cannot know
 the next note. Its preparation times, pressure, lip support and
@@ -240,12 +239,24 @@ There is no guarantee that every gesture will start a note or produce
 the indicated register. Try taking the breath down or closing the
 octave vents. Both affect the oscillation itself.
 
+Above the keys, **Direct** uses one microphone 1.38 m in front of
+the inlet and 11 cm below it. **Stereo room** puts two listeners
+170 mm apart in the same room as the recital, 2.30 m forward of
+the inlet. They receive the 24 chimney flows and bell separately.
+Each of the 50 paths includes the direct wave and wall reflections.
+The player continues solving after release so these paths can ring.
+The browser downloads the paths only when selected. Both receivers
+time a practice note before opening the keyboard. Faster devices
+solve in the audio callback. Others use a worker and a short queue.
+For the lowest delay choose Direct. Switching receivers starts a fresh player. Spectrum
+measures the direct or left microphone.
+
 All MIDI inputs are available after the browser grants access.
 The most recent key takes the air. The breath strip (CC2), velocity,
 expression and aftertouch affect blowing pressure. The wheel changes
 lip load and rest opening and can move to a neighbouring fingering.
 CC74 changes the bite. CC1 adds jaw and pressure vibrato.
-The recorded WAV is a local copy of the worklet output, mono
+The recorded WAV is a local copy of the worklet output, mono or stereo
 IEEE float at 48 kHz, up to 90 seconds at the same 5 Pa full scale.
 The browser asks for no microphone. The live Air plot uses 25 outlets
 and omits inhalation at the corners of the mouth.
@@ -313,10 +324,12 @@ done
 timeout 780 python3 "$app/tools/saxophone-pack.py" "$out/packed" "$out/brass" "$out/gold" "$out/shut"
 (cd crates/fs-wind-live && RUSTFLAGS="-C target-feature=+simd128 -C debug-assertions=off -C overflow-checks=off -Zthreads=2" timeout 330 cargo build --locked --lib --target wasm32-unknown-unknown --features valve-interactive)
 BINARYEN_CORES=1 timeout 190 wasm-opt --all-features -O3 --strip-debug --strip-producers "$CARGO_TARGET_DIR/wasm32-unknown-unknown/debug/fs_wind_live.wasm" -o "$out/live.wasm"
-timeout 180 node "$app/tools/saxophone-build.mjs" "$out/site/saxophone" "$out/packed" "$out/live.wasm"
+timeout 90 "$bin/valve_room" salon stalls --paths "$out/stalls.f32"
+timeout 180 node "$app/tools/saxophone-build.mjs" "$out/site/saxophone" "$out/packed" "$out/live.wasm" "$out/stalls.f32"
 ```
 
 The packer checks the drive against the score and rejects overloads.
-The builder checks the files against the manifests. Omit the last
-argument for a recital-only build. Serve the page on localhost or
+The builder checks the files against the manifests. Omit the paths
+for direct live sound only or omit both paths and Wasm for a
+recital-only build. Serve the page on localhost or
 HTTPS so Web Audio, MIDI and content verification are available.

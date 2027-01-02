@@ -309,6 +309,7 @@ export async function exerciseLive(page,url) {
     window.fetch=async (...args)=>{
       const response=await load(...args);
       if(response.url.endsWith(".wasm")&&response.ok)window.wasm=response.clone().arrayBuffer();
+      if(response.url.endsWith(".f32")&&response.ok)window.paths=response.clone().arrayBuffer();
       return response;
     };
   });
@@ -335,27 +336,47 @@ export async function exerciseLive(page,url) {
   await page.locator("#wav").waitFor({state:"visible"});
   // Independent solve of a concert C from rest. Compare the file written
   // by the audio thread, including the closed tongue and the first wave.
-  const match=await page.evaluate(async()=>{
+  const verify=channels=>page.evaluate(async channels=>{
     const file=await (await fetch(document.querySelector("#wav").href)).arrayBuffer();
     const audio=new Float32Array(file,56);
+    const header=new DataView(file);
+    if(header.getUint16(22,true)!==channels||header.getUint16(32,true)!==4*channels||
+        header.getUint32(44,true)*channels!==audio.length||header.getUint32(52,true)!==audio.byteLength)
+      throw Error("WAV channel count or length");
     const {instance:{exports:e}}=await WebAssembly.instantiate(await window.wasm,{});
     if(!e.valve_init(0))throw Error("No player");
-    const expected=new Float32Array(9600);
+    if(channels===2){
+      const paths=await window.paths;
+      const ptr=e.valve_paths(paths.byteLength/200);
+      if(!ptr)throw Error("Path allocation");
+      new Uint8Array(e.memory.buffer,ptr,paths.byteLength).set(new Uint8Array(paths));
+      if(!e.valve_listen())throw Error("Receiver refused room");
+    }
+    const expected=new Float32Array(9600*channels);
     const release=Math.round(48*1550/90);
-    for(let i=0;i<expected.length;){
+    for(let i=0;i<9600;){
       // Deliberately split on an unrelated boundary.
-      const n=Math.min(83,(i<release?release:expected.length)-i);
+      const n=Math.min(83,(i<release?release:9600)-i);
       if(!e.valve_gesture(0xd00000,1550*(1+.19*(.64-.62)),(560+13*(.64-.62))*1e-6,
          .04,i<release?.258:0,0,.25+.53*.64,20,.45))throw Error("Gesture refused");
       const ptr=e.valve_span(n,1);
       if(!ptr)throw Error("Span refused");
-      const y=new Float32Array(e.memory.buffer,ptr,n);
-      for(let j=0;j<n;j++)expected[i++]=y[j]/5;
+      const y=new Float32Array(e.memory.buffer,ptr,channels===2?5066:n);
+      for(let j=0;j<n;j++,i++){
+        if(channels===1)expected[i]=y[j]/5;
+        else{
+          expected[2*i]=y[4810+j]/5;
+          expected[2*i+1]=y[4938+j]/5;
+        }
+      }
     }
+    if(channels===2&&!expected.some((x,i)=>!(i%2)&&Math.abs(x-expected[i+1])>.005))
+      throw Error("No separation between the two ears");
     const sound=x=>Math.abs(x)>.01;
     const offset=audio.findIndex(sound)-expected.findIndex(sound);
-    return offset>=0&&expected.some(sound)?expected.findIndex((x,i)=>x!==audio[i+offset]):-2;
-  });
+    return offset>=0&&!(offset%channels)&&expected.some(sound)?expected.findIndex((x,i)=>x!==audio[i+offset]):-2;
+  },channels);
+  const match=await verify(1);
   assert.equal(match,-1,"First mismatch in 200 ms of unedited mono pressure");
   await page.waitForFunction(()=>window.sink.ends===1);
   await page.evaluate(()=>{window.sink.blocked=true;});
@@ -440,9 +461,33 @@ export async function exerciseLive(page,url) {
     await up("q");
     await note("—");
   }
+  let stereo;
+  if(await page.locator("#monitor").isVisible()){
+    const before=await page.locator("#wav").getAttribute("href");
+    await page.locator("#listener").selectOption("room");
+    await ready();
+    await click("#record");
+    assert(await page.locator("#listener").isDisabled());
+    await down("c");
+    await note("C4");
+    await page.waitForTimeout(330);
+    await up("c");
+    await note("—");
+    await click("#record");
+    await page.waitForFunction(prev=>document.querySelector("#wav").href!==prev,before);
+    stereo=await verify(2);
+    assert.equal(stereo,-1,"First mismatch in 200 ms of stereo pressure");
+    await page.locator("#listener").selectOption("direct");
+    await ready();
+    await page.locator("#listener").focus();
+    await down("c");
+    await note("C4");
+    await up("c");
+    await note("—");
+  }
   await click("#recital");
   assert(await page.locator("#play").isVisible());
   page.off("pageerror",noteError);
   assert.deepEqual(errors,[]);
-  return {match,keys:33};
+  return {match,stereo,keys:33};
 }
