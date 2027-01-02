@@ -3,6 +3,7 @@
 // checked against the digest its index names, and the page is built with the digests of the indexes, so a page and a take that do
 // not belong together never load.
 import { build } from "vite";
+import { execFileSync } from "node:child_process";
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
@@ -12,7 +13,10 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), ".."), notes = res
 const [target, takes] = process.argv.slice(2), out = resolve(target ?? "");
 if (!takes || basename(out) !== "trumpet" || existsSync(out)) throw Error("Expected a new output directory named trumpet, and the packed takes");
 const hash = path => createHash("sha256").update(readFileSync(path)).digest("hex");
-const put = (from, to) => copyFileSync(from, to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+// On a disk that can share blocks between files, a build adds nothing for the takes' 130 MB. Node 26 cannot ask macOS for that
+// (COPYFILE_FICLONE writes a full copy); `cp -c` can. OUT is new, so nothing is written over.
+const put = (from, to) => process.platform === "darwin" ? execFileSync("/bin/cp", ["-c", from, to])
+  : copyFileSync(from, to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
 
 const score = hash(join(notes, "trumpet-voluntary.tsv")), shared = ["device.txt", "slots.json", "lobes.json"], models = ["silver", "gold", "linear"];
 // What playing it yourself needs, when the packed takes come with FrankenSim's engine for the browser: the engine, the gold
