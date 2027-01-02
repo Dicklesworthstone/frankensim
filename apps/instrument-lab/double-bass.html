@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c1111">
+  <title>Double bass · Andrés Martín’s solo sonata · FrankenSim</title>
+  <meta name="description" content="Follow a double bass from the player’s fingertips to a seat in the hall. A physical performance of Andrés Martín’s Sonata for Solo Double Bass.">
+  <link rel="canonical" href="https://frankensim.org/double-bass/">
+  <link rel="icon" href="./favicon.svg">
+  <link rel="stylesheet" href="./src/doubleBass.css">
+</head>
+<body>
+  <svg aria-hidden="true" width="0" height="0" style="position:absolute">
+    <symbol id="instrument-mark" viewBox="0 0 34 34">
+      <path d="M2 17h4m3-6v12m4-19v26m4-21v16m4-19v22m4-16v10m3-5h4"/>
+    </symbol>
+    <symbol id="icon-play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 3Q6 1 8 2L22 11Q23 12 22 13L8 22Q6 23 6 21Z"/></symbol>
+    <symbol id="icon-pause" viewBox="0 0 24 24"><path d="M8 4v16m8-16v16" stroke-width="4.5"/></symbol>
+    <symbol id="icon-next" viewBox="0 0 24 24"><path d="m5 5 11 7-11 7zM19 5v14"/></symbol>
+    <symbol id="icon-loop" viewBox="0 0 24 24"><path d="m15 3 3 3-3 3m3-3H7a4 4 0 0 0-4 4v2m6 9-3-3 3-3m-3 3h11a4 4 0 0 0 4-4v-2"/></symbol>
+    <symbol id="icon-expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+    <symbol id="icon-home" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1.7 7M4 4v6h6"/></symbol>
+    <symbol id="icon-ear" viewBox="0 0 24 24"><path d="M3 13V11a9 9 0 0 1 18 0v2M3 13a2 2 0 0 1 2-2h2v9H5a2 2 0 0 1-2-2zm18 0a2 2 0 0 0-2-2h-2v9h2a2 2 0 0 0 2-2z"/></symbol>
+  </svg>
+  <header>
+    <a href="https://frankensim.org/#studios" class="brand"><svg><use href="#instrument-mark"/></svg>FrankenSim<span>All instruments</span></a>
+    <div class="rail">
+      <a href="#about" id="read">Studio notes</a>
+      <span class="tag" id="renderer">Preparing 3D</span>
+    </div>
+  </header>
+  <main>
+    <section class="title">
+      <div><div class="kicker">Instrument lab &nbsp; / &nbsp; Bowed strings</div><h1>Double <em>bass</em></h1></div>
+      <div class="work"><h2>Sonata for Solo Double Bass</h2>
+        <p>Andrés Martín <i>·</i> 2016</p>
+      </div>
+      <div class="switch" id="material" role="group" aria-label="Instrument"></div>
+    </section>
+    <section class="studio" id="studio">
+      <div class="toolbar">
+        <nav id="views" aria-label="Physics views">
+          <button data-view="instrument" aria-pressed="true">Instrument</button>
+          <button data-view="player">Player</button>
+          <button data-view="contact">Contact</button>
+          <button data-view="bridge">Bridge</button>
+          <button data-view="cut">Cutaway</button>
+        </nav>
+        <label class="seat"><svg><use href="#icon-ear"/></svg><select id="seat" aria-label="Listen from"></select></label>
+      </div>
+      <article class="viewport">
+        <div id="canvas">
+          <canvas id="stage" aria-label="Orbit the three-dimensional double bass" tabindex="0"></canvas>
+          <div class="fade"></div>
+          <div id="sequence" class="caption"><span id="mode">I · Emptiness</span><strong id="phrase">The first call</strong></div>
+          <div class="tools">
+            <button id="wide" aria-label="Wide view" title="Wide view" aria-pressed="false"><svg><use href="#icon-expand"/></svg></button>
+            <button id="in" aria-label="Zoom in" title="Zoom in">+</button>
+            <button id="out" aria-label="Zoom out" title="Zoom out">−</button>
+            <button id="home" aria-label="Reset camera" title="Reset camera"><svg><use href="#icon-home"/></svg></button>
+          </div>
+          <div id="notice" role="status">Carving the bass…</div>
+          <div id="tissues" class="switch" role="group" aria-label="Anatomy" hidden></div>
+          <div id="lenses" class="switch" role="group" aria-label="Camera">
+            <button data-lens="full">Full</button><button data-lens="body" aria-pressed="true">Body</button>
+            <button data-lens="scroll">Scroll</button><button data-lens="back">Back</button>
+          </div>
+        </div>
+      </article>
+      <aside id="analysis">
+        <div class="overline"><span>Live measurements</span><span class="tag">96 kHz</span></div>
+        <div class="metric"><h3 id="gauge">Bow force</h3><output id="value">0.00 N</output></div>
+        <canvas id="history" class="plot" aria-label="Normal force over the preceding second"></canvas>
+        <div class="measure"><span id="unit">1 second</span><span id="touch">Bow lifted</span></div>
+        <div id="strings" class="strings" role="group" aria-label="String to inspect">
+          <button data-string="-1" aria-pressed="true">Follow</button>
+          <button data-string="0">E₁</button><button data-string="1">B₁</button>
+          <button data-string="2">E₂</button><button data-string="3">A₂</button>
+        </div>
+        <div class="secondary">
+          <div class="metric"><h3 id="small">String contact</h3><output id="readout">A₂</output></div>
+          <canvas id="strip" class="plot" aria-label="Bow hair contact at the bridge and fingerboard edges"></canvas>
+          <div class="measure"><span class="key"><i></i>Stick <i></i>Slip <i></i>Lift</span><span id="sample">24 ms</span></div>
+        </div>
+        <div class="inspect" id="inspect">
+          <button id="minus" aria-label="Previous contact sample">−1</button>
+          <button id="plus" aria-label="Next contact sample">+1</button>
+          <button id="next-change">Next change</button>
+          <button id="slow" aria-pressed="false">1/400×</button>
+        </div>
+        <p class="finding" id="finding"></p>
+      </aside>
+      <div id="controls">
+        <div class="transport">
+          <button id="prev" title="Previous phrase" aria-label="Previous phrase"><svg><use href="#icon-next"/></svg></button>
+          <button id="play" disabled aria-label="Play sonata" title="Play or pause · Space"><svg><use id="state" href="#icon-play"/></svg></button>
+          <button id="next" title="Next phrase" aria-label="Next phrase"><svg><use href="#icon-next"/></svg></button>
+        </div>
+        <div class="bar">
+          <div class="track-meta">
+            <select id="phrases" aria-label="Jump to phrase"></select>
+            <div><time id="clock">0:00</time> <i>/</i> <time id="length">9:50</time></div>
+          </div>
+          <div id="ribbon"><canvas id="wave"></canvas><input type="range" id="position" min="0" max="590" step=".001" value="0" aria-label="Position in sonata"></div>
+        </div>
+        <div class="rate">
+          <button id="loop" title="Repeat phrase" aria-label="Repeat phrase" aria-pressed="false"><svg><use href="#icon-loop"/></svg></button>
+          <select id="speed" aria-label="Playback speed"><option value="1">1×</option><option value=".75">0.75×</option><option value=".5">0.5×</option><option value=".25">0.25×</option></select>
+        </div>
+      </div>
+    </section>
+    <div class="foot">
+      <span>Drag to orbit <i>·</i> Scroll to zoom <i>·</i> Right-drag to pan</span>
+      <span id="info" role="status"></span>
+    </div>
+    <section id="about">
+      <details><summary>Inside the performance</summary>
+        <div class="reading">
+          <p>This is a working interpretation of <a href="https://www.youtube.com/watch?v=u17C1gPB7z0">Andrés Martín’s performance</a>. A transcription by ear specifies gestures, notes and pauses. All the sound here comes from the simulation.</p>
+          <p>Follow the opening across two strings. An open A can keep ringing under the answer on the E below it. Pause and step through the pale and amber bands to see where the hair lets go.</p>
+          <p>Each draw loads two strips of hair on a moving string. The four notches of the bridge pass the forces into a wooden shell and its enclosed air. The seated listeners receive pressure from the moving surface, the sound holes and reflections in a model hall.</p>
+        </div>
+      </details>
+    </section>
+  </main>
+  <script type="module" src="./src/doubleBass.ts"></script>
+</body>
+</html>

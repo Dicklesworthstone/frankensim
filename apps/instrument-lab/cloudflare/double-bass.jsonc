@@ -1,0 +1,20 @@
+// Build an isolated site and pass its root with --assets.
+{
+  "name": "frankensim-double-bass",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "main": "./double-bass.mjs",
+  "services": [{ "binding": "SITE", "service": "frankensim-site" }],
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "../dist/double-bass-site",
+    "run_worker_first": ["/double-bass", "/instrument-tests/double-bass", "/instrument-tests/double-bass/"],
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    { "pattern": "frankensim.org/double-bass*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/instrument-tests/double-bass*", "zone_name": "frankensim.org" }
+  ]
+}

@@ -1,0 +1,5 @@
+# Isolated series conductances from bass-h19-s2d.tsv, meta neck.
+# The plug uses the assembly's full conductance. These values only apportion its flow.
+config	cells	thickness_mm	K_m1_mm	K_m2_mm	K_m4_mm	K_m8_mm	order_first	order_last	K_mm
+hole1-at-pair-bore	-	6.970	-	-	-	-	-	-	101.6
+hole2-at-pair-bore	-	6.970	-	-	-	-	-	-	98.0
