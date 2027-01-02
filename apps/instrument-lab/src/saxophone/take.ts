@@ -3,7 +3,7 @@ export const SR=48000,duration=44,samples=duration*SR;
 export type Kind="brass"|"gold"|"shut";
 export type Seat="front"|"bell"|"keys"|"house"|"direct";
 export const versions=import.meta.env.SAX_TAKES as Record<Kind,string>&{wasm?:string};
-type Format={files:string[];rows:number;step:number;scale:number[];delta:0|2};
+type Format={files:string[];rows:number;step:number;scale:number[];delta:0|2;lead?:number};
 export type Page={data:Int16Array;rows:number;scale:number[];first:number};
 export type Trace=Page|{rows:number;first:number;sample:(k:number,i:number)=>number};
 type Manifest={
@@ -14,10 +14,10 @@ export type Take={manifest:Manifest;overview:Page};
 const sets=new Map<Kind,Promise<Take>>();
 const manifests=new Map<Kind,Promise<Manifest>>();
 
-export async function check(file:string,name:string){
+export async function check(file:string,name:string,signal?:AbortSignal){
   const url="./takes/"+file+"."+name;
-  let response=await fetch(url);
-  if(response.status>=500)response=await fetch(url,{cache:"reload"});
+  let response=await fetch(url,{signal});
+  if(response.status>=500)response=await fetch(url,{signal,cache:"reload"});
   if(!response.ok)throw Error("Could not load the "+name+" recording data");
   const bytes=await response.arrayBuffer();
   const sum=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
@@ -25,8 +25,8 @@ export async function check(file:string,name:string){
     throw Error("The performance changed while loading. Reload the studio.");
   return bytes;
 }
-export async function page(f:Format,i:number){
-  const bytes=await check(f.files[i]!,"gzbin");
+async function page(f:Format,i:number,signal?:AbortSignal){
+  const bytes=await check(f.files[i]!,"gzbin",signal);
   const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
   const planes=new Uint8Array(await new Response(stream).arrayBuffer());
   const n=f.rows*f.scale.length;
@@ -39,7 +39,54 @@ export async function page(f:Format,i:number){
       for(let j=i+1;j<i+f.rows;j++)data[j]=data[j-1]!+data[j]!;
     }
   }
-  return {data,scale:f.scale,first:i*f.step,rows:f.rows};
+  // Early outlet packs carry one sample ahead and the rest behind.
+  const lead=f.lead??Math.max(0,f.rows-f.step-1);
+  return {data,scale:f.scale,first:i*f.step-lead,rows:f.rows};
+}
+
+// Fetch the next second while this one is still on screen. A fast
+// scrub may outpace the network. Drop displaced requests and never
+// let late arrivals replace the currently visible second.
+export function probes(name:"tip"|"air",wake:()=>void,error:(e:unknown)=>void){
+  type Entry={request:AbortController;page?:Page;failed?:boolean};
+  const recent=new Map<string,Entry>();
+  let current="";
+  function get(data:Take,t:number,preview?:number){
+    const {kind,[name]:format}=data.manifest;
+    const index=(u:number)=>clamp(Math.floor(u),0,format.files.length-1);
+    const i=index(t),key=kind+i;
+    if(current!==key&&recent.get(key)?.failed)recent.delete(key);
+    current=key;
+    function load(j:number){
+      const id=kind+j;
+      const entry=recent.get(id);
+      if(entry){
+        recent.delete(id);recent.set(id,entry);
+        return entry.page;
+      }
+      if(recent.size>=4){
+        const oldest=recent.keys().next().value!;
+        recent.get(oldest)!.request.abort();
+        recent.delete(oldest);
+      }
+      const request=new AbortController();
+      const slot:Entry={request};
+      recent.set(id,slot);
+      void page(format,j,request.signal).then(p=>{
+        if(request.signal.aborted)return;
+        slot.page=p;if(current===id)wake();
+      },e=>{
+        if(request.signal.aborted)return;
+        slot.failed=true;
+        if(current===id)error(e);
+      });
+    }
+    const visible=load(i);
+    if(visible&&preview!==undefined&&index(preview)!==i)load(index(preview));
+    return visible;
+  }
+  function retry(){if(recent.get(current)?.failed)recent.delete(current);}
+  return {get,retry};
 }
 
 function describe(kind:Kind){

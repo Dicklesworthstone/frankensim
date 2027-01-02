@@ -60,11 +60,11 @@ def pack(out, src, kind):
 
     # Compact signed 16-bit pages with an explicit SI unit per count in
     # each column. Channel-major order keeps neighbouring values together.
-    def pages(name, array, step, lead=0):
+    def pages(name, array, step, lead=0, tail=0):
         scale = np.maximum(np.abs(array).max(axis=0) / 32766., 1e-25)
         hashes = []
-        padded = np.pad(array, ((lead, 1), (0, 0))) if lead else array
-        rows = step + lead + int(bool(lead))
+        padded = np.pad(array, ((lead, tail), (0, 0)), mode="edge") if lead else array
+        rows = step + lead + tail
         # Unsigned byte planes keep the rapidly changing least significant
         # bits away from long runs of small signed changes. Consecutive
         # samples of audio rate probes are much closer than the snapshots.
@@ -80,16 +80,17 @@ def pack(out, src, kind):
             dest.write_bytes(gzip.compress(planes[::2] + planes[1::2], compresslevel=6, mtime=0))
             hashes.append(digest(dest))
         take[name] = {"scale": scale.tolist(), "rows": rows, "step": step,
-                      "delta": order, "files": hashes}
+                      "delta": order, "lead": lead, "files": hashes}
 
     # Initial download covers hands, face, pressure, power and bore for
     # the whole piece, even during a long seek. The two macro views fetch
     # a second at a time. The full-rate valve probe is never averaged.
     quick = np.column_stack((field[::4], raw[::384, 4:]))
     pages("overview", quick, len(quick))
-    pages("tip", raw[:, 4:13], SR)
+    # Keep the full 12 ms window centred when the cursor crosses a second.
+    pages("tip", raw[:, 4:13], SR, lead=288, tail=288)
     # A three-sample box aperture for the radiated field, 16 kHz.
-    pages("air", flux.reshape(-1, 3, 26).mean(axis=1), SR // 3, lead=96)
+    pages("air", flux.reshape(-1, 3, 26).mean(axis=1), SR // 3, lead=96, tail=1)
     for label, signal in (("tongue", -raw[:, 11]), ("lay", raw[:, 12])):
         on = signal > .001
         starts = np.flatnonzero(~on[:-1] & on[1:]) + 1

@@ -1,7 +1,7 @@
 import * as T from "three";
 import {pressureLines,peakFrequency} from "../pressureSpectrum";
 import {axis,radius,ports,length,tau,clamp} from "./card";
-import {page,read,SR,duration,type Take,type Page,type Trace} from "./take";
+import {read,SR,duration,type Take,type Trace} from "./take";
 import type {Stream} from "./stream";
 import {context} from "./charts";
 import type {stage} from "./stage";
@@ -315,7 +315,7 @@ function radiation(){
     // A separate, labelled colour scale reveals a much weaker source.
     // This has no connection to the receiver or either audio path.
     const unit=mode===3?1000:1;
-    const index=live?p.first+p.rows-2:96+Math.min(SR*duration/3-1,Math.floor(t*16000));
+    const index=live?p.first+p.rows-2:Math.min(SR*duration/3-1,Math.floor(t*16000));
     for(let j=first;j<end;j++){
       for(let q=0;q<127;q++){
         const value=read(p,j,index-q+1)-read(p,j,index-q-1);
@@ -458,7 +458,7 @@ function spectrum(){
   };
 }
 
-export function fields(model:Model,canvas:HTMLCanvasElement,wake:()=>void,error:(e:unknown)=>void){
+export function fields(model:Model,canvas:HTMLCanvasElement,wake:()=>void){
   const color=column(model);
   const layers=document.getElementById("layers")!;
   const selector=document.getElementById("meter") as HTMLSelectElement;
@@ -503,7 +503,7 @@ export function fields(model:Model,canvas:HTMLCanvasElement,wake:()=>void,error:
     }));
   }
   let panel:ReturnType<typeof spectrum>|undefined,plot:ReturnType<typeof radiation>|undefined;
-  let current="",air:Page|undefined,last="",probes=0;
+  let last="";
   function prepare(view:View,row:Float32Array,live:boolean){
     const planes=view==="reed"||view==="air"||view==="spectrum";
     const id=view+String(live);
@@ -516,7 +516,7 @@ export function fields(model:Model,canvas:HTMLCanvasElement,wake:()=>void,error:
     if(view==="bore")measure(row,selector.selectedIndex,values);
     color(values,view==="bore",selector.selectedIndex);
   }
-  function draw(view:View,row:Float32Array,t:number,data:Take|Stream,tip:Trace|undefined,buffer?:AudioBuffer){
+  function draw(view:View,row:Float32Array,t:number,data:Take|Stream,tip?:Trace,air?:Trace,buffer?:AudioBuffer){
     if(view==="portrait"||view==="player")return;
     const {g,w,h}=context(canvas);
     if(view==="reed"){
@@ -527,15 +527,6 @@ export function fields(model:Model,canvas:HTMLCanvasElement,wake:()=>void,error:
     if(view==="spectrum"&&("kind" in data||buffer))
       (panel??=spectrum())(g,w,h,t,"kind" in data?data:buffer!,active.spectrum,cursor);
     if(view==="air"){
-      if("kind" in data){(plot??=radiation())(g,w,h,t,data.air,active.air);return;}
-      const i=clamp(Math.floor(t),0,duration-1),id=data.manifest.kind+i;
-      if(id!==current){
-        const version=++probes;
-        current=id;air=undefined;
-        void page(data.manifest.air,i).then(next=>{
-          if(probes===version){air=next;wake();}
-        },e=>{if(probes===version)error(e);});
-      }
       if(air)(plot??=radiation())(g,w,h,t,air,active.air);
       else text(g,w/2,h/2,"Loading outlet flows…",muted,11,"center");
     }

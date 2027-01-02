@@ -2,7 +2,7 @@ import "./studio.css";
 import {icon} from "./icons";
 import {timelineKeys} from "../handling";
 import {stage,type Frame,type Study} from "./stage";
-import {playhead,duration,SR,samples,at,page,read,versions,type Take,type Kind,type Seat,type Page} from "./take";
+import {playhead,duration,SR,samples,at,probes,read,versions,type Take,type Kind,type Seat} from "./take";
 import {fields,type View} from "./views";
 import {digits,ports,score,noteAt,nameOf,clamp,lastBefore} from "./card";
 import {context,heading,ribbon,signals,time} from "./charts";
@@ -35,7 +35,7 @@ const live=liveConsole(player.context,wake);
 function wake(){if(!raf)raf=requestAnimationFrame(tick);}
 function changed(){dirty=true;model?.refresh();wake();}
 function select(){
-  message="";
+  retry();
   void player.select(kind,seat).then(()=>{
     if(!player.loading&&player.set){
       kind=player.set.manifest.kind;seat=player.seat;
@@ -57,7 +57,7 @@ function stop(){
   player.play(false);
 }
 function play(){
-  pristine=false;message="";
+  pristine=false;retry();
   if(slow||player.wanted)stop();
   else if(rate<.1){
     slow=true;clock=player.now()>=duration?0:player.now();last=performance.now();wake();
@@ -78,6 +78,7 @@ function jump(next:boolean){
 function step(n:number){stop();go(position()+n/SR);}
 function frame(next:Frame){lens.value=next;model?.frame(next);changed();}
 function switchTo(next:View){
+  if(next==="air"||next==="reed")retry();
   selected=-1;view=next;
   live.setField(next==="air");
   const flat=next!=="portrait"&&next!=="bore"&&next!=="player";
@@ -116,18 +117,14 @@ const inspectText=$("inspect").querySelector("span")!;
 const name=$("figure");
 const figure=document.createElement("b"),phrase=document.createElement("span");
 name.append(figure,phrase);
-let tip:Page|undefined,ref="",serial=0;
-const cache=new Map<string,Page>();
-function details(data:Take,t:number){
-  const i=Math.min(duration-1,Math.floor(t)),key=data.manifest.kind+i;
-  if(key===ref)return;
-  ref=key;tip=cache.get(key);
-  const id=++serial;
-  if(tip)return;
-  void page(data.manifest.tip,i).then(p=>{
-    cache.set(key,p);if(cache.size>5)cache.delete(cache.keys().next().value!);
-    if(id===serial){tip=p;changed();}
-  }).catch(e=>{if(id===serial)show(e);});
+const inlet=probes("tip",changed,show),outlets=probes("air",changed,show);
+function retry(){
+  message="";inlet.retry();outlets.retry();
+}
+function ahead(t:number){
+  const region=player.looping,next=t+.8*rate;
+  if(region&&next>=region[1])return region[0];
+  return Math.min(next,duration);
 }
 
 function study(r:Float32Array){
@@ -162,17 +159,17 @@ function study(r:Float32Array){
 
 function display(data:Take|Stream,t:number,now:number,running:boolean){
   const recital="manifest" in data;
+  const next=recital&&running?ahead(t):undefined;
+  const fine=recital?inlet.get(data,t,next):data.tip;
   if(recital){
-    details(data,t);
     at(row,data.overview,t);
     const sample=clamp(Math.round(t*SR),0,samples-1);
-    if(tip)for(let k=0;k<9;k++)row[318+k]=read(tip,k,sample);
+    if(fine)for(let k=0;k<9;k++)row[318+k]=read(fine,k,sample);
     const [group,title]=heading(noteAt(t),t);
     write(figure,group);write(phrase,title);
   }else row.set(data.row);
   const opening=row[321]!;
   const midi=recital?noteAt(t)?.midi:data.note;
-  const fine=recital?tip:data.tip;
   write(notes,!recital?"Live · concert":pristine?"Opening fingering":midi?"Score · concert":"Rest");
   write($("note"),midi?nameOf(midi):"—");
   write($("hz"),midi?(440*Math.pow(2,(midi-69)/12)).toFixed(1)+" Hz":recital?"Breath":"Play a key");
@@ -198,7 +195,8 @@ function display(data:Take|Stream,t:number,now:number,running:boolean){
     view==="reed"?(field?.active.reed===2?"Next tongue contact":"Next reed contact"):"Inspect an attack");
   if(view==="portrait"||view==="bore"||view==="player")
     model?.draw(row,opening,(recital?data.manifest.kind:data.kind)==="gold",running);
-  field?.draw(view,row,t,data,fine,player.buffer);
+  const air=view==="air"?(recital?outlets.get(data,t,next):data.air):undefined;
+  field?.draw(view,row,t,data,fine,air,player.buffer);
   const overlay=canvas("overlay");
   if(view==="player"){
     write($("readout"),study(row));
@@ -310,7 +308,7 @@ button("plus").onclick=()=>model?.move(1.26,0,0);
 button("minus").onclick=()=>model?.move(1/1.26,0,0);
 button("inspect").onclick=()=>{
   stop();
-  if(!tip)ref="";
+  retry();
   const data=player.set;
   if(view==="air"&&field?.active.air===3&&data){
     // Find the next actual inspiration in the respiratory probes.
@@ -360,7 +358,7 @@ void document.fonts.ready.then(changed);
 select();
 try{
   model=stage(canvas("scene"),$("renderer"),wake,inspect);
-  field=fields(model,canvas("overlay"),changed,show);
+  field=fields(model,canvas("overlay"),changed);
 }
 catch(e){console.warn(e);write($("renderer"),"3D unavailable · pressure traces only");}
 changed();
