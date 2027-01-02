@@ -459,6 +459,9 @@ pub struct Player {
     pub recruited: bool,
     pub pad_twist: bool,
     pub station_m: Option<f64>,
+    // While the strip is elsewhere, bring a free cable's contact
+    // section to the hand. Zero asks for the common section again.
+    auxiliary: [Option<f64>; 4],
     connected: [bool; 4],
     stroke: Stroke,
     pub attack: Attack,
@@ -583,6 +586,21 @@ impl Player {
         } else {
             return false;
         }
+        true
+    }
+
+    pub fn auxiliary(&mut self, lane: usize, at: f64) -> bool {
+        let Some(r) = self.supports.travel else {
+            return false;
+        };
+        if lane >= self.supports.count
+            || !self.enabled
+            || self.down & (1 << lane) != 0
+            || (at != 0. && !(r.near_m..=self.lengths[lane] - r.clearance_m - 0.006).contains(&at))
+        {
+            return false;
+        }
+        self.auxiliary[lane] = Some(at);
         true
     }
 
@@ -808,6 +826,7 @@ impl Player {
             recruited: false,
             pad_twist: false,
             station_m: None,
+            auxiliary: [None; 4],
             connected: [false; 4],
             stroke: Stroke::Standard,
             attack: Attack::Ordinary,
@@ -835,6 +854,7 @@ impl Player {
         let carry = self.carry.take();
         let before = self.down;
         if pressed {
+            self.auxiliary[i] = None;
             self.ringing &= !(1 << i);
             self.bared &= !(1 << i);
             if let Some((id, ..)) = self.trailing[i].take() {
@@ -1492,6 +1512,26 @@ impl Player {
                 self.stops[i] = 0.;
                 sounding[i] = 0.;
             }
+            let common = (self.arm.station + self.away * out).min(room.max(self.supports.near()));
+            let mut at = common;
+            if let (Some(goal), Some(r)) = (self.auxiliary[i], self.supports.travel) {
+                // Check this lane against its own pad, including a
+                // departing stop. A high stop on another lane does not
+                // hold the spare digit back. The longitudinal slew limit
+                // is the one used by the stopping hand.
+                let pad = (g.stop * self.supports.board)
+                    .max(sounding[i])
+                    .max(self.stops[i]);
+                let far =
+                    self.lengths[i] * (1. - (pad + 0.006) / self.supports.board) - r.clearance_m;
+                let target = if goal == 0. { common } else { goal };
+                let previous = if g.station == 0. { common } else { g.station };
+                at = previous + (target - previous).clamp(-1.45 * DT, 1.45 * DT);
+                at = at.clamp(r.near_m, far.max(r.near_m));
+                if goal == 0. && (at - common).abs() < 1e-10 {
+                    self.auxiliary[i] = None;
+                }
+            }
             *g = Gesture {
                 melody: self.stroke != Stroke::Standard,
                 slur,
@@ -1503,7 +1543,7 @@ impl Player {
                     self.arm.forecast.unwrap_or(self.arm.speed.abs())
                 },
                 ahead,
-                station: (self.arm.station + self.away * out).min(room.max(self.supports.near())),
+                station: at,
                 load: if engaged & (1 << i) != 0 { 1. } else { 0. },
                 stop: sounding[i] / self.supports.board,
                 behind: behind[i],
@@ -1597,6 +1637,24 @@ fn g3_all_four_dampers_clear_for_the_next_reach() {
     p.request(3, 22., true, false, Stroke::Separate);
     advance(&mut p, 1200);
     assert_eq!(p.sounding(), 8);
+    // Approach a second, unloaded cable beyond midspan without
+    // disturbing the stop on the first, then return to the band.
+    assert!(!p.auxiliary(3, 0.6) && !p.auxiliary(0, 1.02));
+    assert!(p.auxiliary(0, 0.706));
+    let mut previous = p.gesture[0].station;
+    for _ in 0..5800 {
+        advance(&mut p, 1);
+        let g = p.gesture[0];
+        assert!((g.station - previous).abs() <= 1.45 * DT + 1e-12);
+        assert_eq!(g.load, 0.);
+        assert!(p.gesture[3].station <= 0.102);
+        previous = g.station;
+    }
+    assert_eq!(previous, 0.706);
+    assert!(p.auxiliary(0, 0.));
+    advance(&mut p, 5800);
+    assert_eq!(p.gesture[0].station, p.gesture[3].station);
+    assert!(p.auxiliary[0].is_none());
     for from_handle in [false, true] {
         let mut h = Player::new(&frame);
         h.enabled = true;

@@ -477,11 +477,13 @@ impl LiveControl {
             .zip(&mut self.passes)
             .enumerate()
         {
+            s.clearance = None;
             let Some(p) = pass else { continue };
             // The finger pulls toward the handle, against a positive draw,
             // and rises away from the board, against the load.
             let away = s.moving().map(|v| -v);
             s.outside = p.step(1. / RATE, away).map(|f| -f);
+            s.clearance = p.clearance();
             if p.released() {
                 self.player.plucked |= 1 << i;
             }
@@ -793,29 +795,63 @@ pub extern "C" fn pluck() -> *const f32 {
     })
 }
 
+/// Slew a free line's contact section to a distance in m from
+/// the support. Zero brings it back to the common drawing section.
+#[unsafe(no_mangle)]
+pub extern "C" fn auxiliary(i: usize, at: f64) -> bool {
+    ENGINE.with_borrow_mut(|engine| {
+        engine.as_mut().is_some_and(|v| {
+            v.passes.get(i).is_some_and(Option::is_none) && v.player.auxiliary(i, at)
+        })
+    })
+}
+
+/// Strike an unoccupied line opposite a rigid guide. Speed (m/s)
+/// and reach (m) refer to the unloaded digit. The gap is in m.
+#[unsafe(no_mangle)]
+pub extern "C" fn strike(i: usize, speed: f64, reach: f64, clearance: f64) -> bool {
+    free_digit(i, |digit| {
+        Passing::strike(
+            digit,
+            passing::Blow {
+                speed,
+                reach,
+                clearance,
+            },
+        )
+    })
+}
+
 /// Lead a free digit past an unoccupied cable while holding the band
 /// on another. The coupled network supplies the opposing velocity. The
 /// auxiliary finger acts at the currently resolved contact station.
 #[unsafe(no_mangle)]
 pub extern "C" fn brush(i: usize, speed: f64, hook: f64) -> bool {
+    if !(0.05..=2.).contains(&speed) {
+        return false;
+    }
+    free_digit(i, |digit| {
+        Passing::new(
+            digit,
+            passing::Course {
+                hook,
+                speed,
+                ..player::Player::pluck(0., 1.)
+            },
+        )
+    })
+}
+
+fn free_digit(i: usize, pass: impl FnOnce(Digit) -> Option<Passing>) -> bool {
     ENGINE.with_borrow_mut(|engine| {
         let Some(v) = engine.as_mut().filter(|v| v.player.enabled) else {
             return false;
         };
         let Some(finger) = v.finger else { return false };
-        if i >= v.system.strings.len()
-            || v.pending & (1 << i) != 0
-            || v.passes[i].is_some()
-            || !(0.05..=2.).contains(&speed)
-        {
+        if i >= v.system.strings.len() || v.pending & (1 << i) != 0 || v.passes[i].is_some() {
             return false;
         }
-        let course = passing::Course {
-            hook,
-            speed,
-            ..player::Player::pluck(0., 1.)
-        };
-        let Some(pass) = Passing::new(finger, course) else {
+        let Some(pass) = pass(finger) else {
             return false;
         };
         v.passes[i] = Some(pass);

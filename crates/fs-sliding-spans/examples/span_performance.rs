@@ -85,6 +85,8 @@ fn command(op: &str, args: &[f64]) -> bool {
             true
         }
         ("brush", [i, speed, hook]) => brush(id(*i), *speed, *hook),
+        ("auxiliary", [i, at]) => auxiliary(id(*i), *at),
+        ("strike", [i, speed, depth, gap]) => strike(id(*i), *speed, *depth, *gap),
         _ => false,
     }
 }
@@ -141,7 +143,7 @@ fn practise(at: usize, args: &[f64], following: &[&str], played: &mut Output) ->
         if t < at
             || !matches!(
                 op,
-                "draw" | "rate" | "brush" | "scope" | "approach" | "rock"
+                "draw" | "rate" | "brush" | "scope" | "approach" | "rock" | "auxiliary" | "strike"
             )
         {
             return Err(format!("Trial crosses another stroke at {text}").into());

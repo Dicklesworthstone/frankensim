@@ -433,6 +433,30 @@ at the current contact section. Its reaction reaches both transverse
 planes. The arm supporting the pad is prescribed. Neither contact
 determines a note onset or pitch in the radiated sound.
 
+On extended boards `auxiliary(i, m)` moves an unoccupied cable's
+contact section towards the spare hand, at most 1.45 m/s. Passing zero
+brings it back to the strip. A new primary press takes priority and
+selects the common section. The free section obeys the moving pad's
+clearance on *that cable*. The one-way histories each span half the
+full 4096-step round trip. There is no new cut or pitch-setting end.
+Motion of the measuring section is an approximation while the cable
+is free. Prepare it before striking and let the digit go before
+returning. The spare arm's approach is a player choice.
+
+`strike(i, m/s, m, m)` turns the same yielding digit towards a free
+cable with a backing guide. The unloaded distal face decelerates at
+constant acceleration. Inputs are speed through the unloaded plane,
+reach beyond it and the initial cable-to-guide gap. Normal force is
+the output of the skin, pulp, tendon and link solve. At each step a
+compressive reaction limits advance to the remaining gap divided by
+the step time. For two equal sites on a line of impedance Z, the
+collocated mean speed has mobility 1/(4Z). The reaction cannot pull
+or add energy (G1 belt against a rigid guard). The gap is relative to
+the cable as the pass starts. Only the line transmits the resulting
+waves, including their reflection from the backing. No direct sound,
+compliance or restitution is assigned to the guide. The guide applies
+only during this pass. The recorded digit work excludes guide loss.
+
 The optional `aim(m)` sets a preferred palm position for subsequent
 stops. Feasible reach and digit order take priority. It leaves the
 current motion alone. Passing `-1` clears the preference.

@@ -27,6 +27,7 @@ impl Tap {
 // A long, heavy wire can take more than 2300 ticks to make the round
 // trip. Only the return from the movable stop needs that much history.
 pub(super) const HISTORY: usize = 4096;
+const FLIGHT: usize = HISTORY / 2;
 const LEG: usize = 256;
 const TWIST: usize = 1024;
 
@@ -320,7 +321,7 @@ pub(super) fn resolved(wire: &Wire, strip: Strip, support: Supports) -> bool {
         || !(1. ..17.).contains(&(2. * edge * samples))
         || returning <= edge
         || 2. * length * samples >= (HISTORY - 3) as f64
-        || (far - edge) * samples >= 510.
+        || (far - edge) * samples >= (FLIGHT - 2) as f64
     {
         return false;
     }
@@ -388,7 +389,9 @@ struct Plane {
     finger: StopPath,
     leg: Leg,
     sleeve: Option<Sleeve>,
-    lines: [Line; 2],
+    // The free contact can reach well past midspan. Keep a one-way
+    // flight in each direction without growing the audio thread stack.
+    lines: [Box<Line<FLIGHT>>; 2],
     reflected: Box<Line<HISTORY>>,
     span: Span,
     // Mean speed at the two edges of the contact in the last step.
@@ -430,7 +433,7 @@ impl Plane {
             finger: stop_path(wire, strip, support, bend).ok_or(Invalid::Singular)?,
             leg,
             sleeve,
-            lines: std::array::from_fn(|_| Line([0.; 512])),
+            lines: std::array::from_fn(|_| Box::new(Line([0.; FLIGHT]))),
             reflected: Box::new(Line([0.; HISTORY])),
             span: Span::new(strip.edge() * period / row[0]).map_err(|_| Invalid::Singular)?,
             moving: 0.,
@@ -588,6 +591,9 @@ pub struct StringState {
     /// Force (N) of a body other than the band at the contact, sideways
     /// and normal. Each edge carries half.
     pub outside: [f64; 2],
+    /// Clearance in m in the load direction to a unilateral guide.
+    /// Supplied by the owner of the moving pad for this substep.
+    pub clearance: Option<f64>,
     /// Left to ring by such a body. The band has not touched it since.
     pub plucked: bool,
     length: f64,
@@ -685,6 +691,7 @@ impl StringState {
             traction: 0.,
             reactions: [0.; 2],
             outside: [0.; 2],
+            clearance: None,
             plucked: false,
             z: (row[1] * row[2]).sqrt(),
             length,
@@ -1197,8 +1204,22 @@ impl StringState {
         let delay = segment * self.period - self.planes[0].finger.delay();
         let side = self.reflection();
         let mobility = 0.5 / self.z;
-        let [push, lean] = self.outside.map(|f| 0.5 * f * mobility);
+        let [push, mut lean] = self.outside.map(|f| 0.5 * f * mobility);
         let [lateral, normal] = &mut self.planes;
+        if let Some(gap) = self.clearance {
+            // Split the reaction equally over both sites, collocated
+            // with their mean speed. The transverse interior flight
+            // takes at least one step, so the mobility is diagonal.
+            let back = normal.span.incoming(self.vertical);
+            let free = 0.5
+                * (self.vertical[0]
+                    + self.vertical[1]
+                    + back[0]
+                    + back[1]
+                    + (loads[0] + loads[1]) * mobility)
+                + lean;
+            lean -= super::passing::arrest(free, gap, 0.5 * mobility, 1. / RATE) * (0.5 * mobility);
+        }
         if !normal.scatter(
             head,
             bridge[1],
