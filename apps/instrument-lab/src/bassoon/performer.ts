@@ -43,12 +43,11 @@ export function actor(group: T.Group) {
   }
   const order = [8, 0, 1, 2, 6, 9, 3, 4, 5, 7];
   return (row: Row, section: boolean) => {
-    const contacts = order.map((i, d): ButtonContact => {
+    const contacts = order.map((i): ButtonContact => {
       const key = digitPorts[i]!, j = 5 * i;
-      const target = touch(key);
+      const target = touch(key, row);
       const advance = row[j]!, stroke = row[j + 1]!;
-      const bare = !geometry.holes[key]![6], thumb = !(d % 5);
-      if (!bare) target.z += (thumb ? -1 : 1) * (3.25 - 1000 * stroke);
+      const bare = !geometry.holes[key]![6];
       return { at: local(target), advance, stroke, force: row[j + 2]!, tension: row[j + 3]!,
         resistance: row[j + 4]!, tilt: bare ? -geometry.holes[key]![4] : 0 };
     });

@@ -107,6 +107,25 @@ export function sweep(start: number, end: number, count: number,
   return g;
 }
 
+// Static artwork. Freeze it once so a canvas update cannot invalidate
+// the renderer's accumulation on an otherwise still frame.
+export function enamel(ctx: CanvasRenderingContext2D) {
+  const { width, height } = ctx.canvas;
+  const data = ctx.getImageData(0, 0, width, height).data;
+  const pixels = new Uint8Array(data.length);
+  const stride = width * 4;
+  for (let y = 0; y < height; y++) {
+    pixels.set(data.subarray(y * stride, (y + 1) * stride), (height - 1 - y) * stride);
+  }
+  const map = new T.DataTexture(pixels, width, height);
+  map.colorSpace = T.SRGBColorSpace;
+  map.magFilter = T.LinearFilter;
+  map.minFilter = T.LinearMipmapLinearFilter;
+  map.generateMipmaps = true;
+  map.needsUpdate = true;
+  return map;
+}
+
 function figuredMaple() {
   const w = 512, h = 1024;
   const bytes = new Uint8Array(4 * w * h), rough = new Uint8Array(bytes.length);
@@ -121,13 +140,13 @@ function figuredMaple() {
     for (let col = 0; col < w; col++) {
       const a = col * tau / w;
       const u = a + 0.013 * sin(3 * t + sin(a)) + 0.009 * cos(2 * t - a);
-      const flame = 14 * t + 2.6 * sin(2 * a + 2 * t) + 1.8 * sin(5 * t + a) + 0.47 * sin(7 * a - t);
+      const flame = 19 * t + 1.9 * sin(2 * a + 2 * t) + 1.2 * sin(5 * t + a) + 0.67 * sin(7 * a - t);
       const fibre = fibres[Math.round(u * w / tau + w) % w]!;
-      const fleck = 0.039 * noise() + fibre * 0.125;
-      const curl = (0.077 + 0.032 * sin(3 * a + t)) * sin(flame) + 0.034 * sin(2 * flame + 0.9);
-      const v = 0.87 + curl + 0.042 * sin(22 * u + cos(t)) + 0.083 * sin(3 * a + 2 * t) + fleck;
+      const fleck = 0.055 * noise() + fibre * 0.147;
+      const curl = (0.104 + 0.045 * sin(3 * a + t)) * sin(flame) + 0.038 * sin(2 * flame + 0.9);
+      const v = 0.91 + curl + 0.033 * sin(22 * u + cos(t)) + 0.065 * sin(3 * a + 2 * t) + fleck;
       const i = (row * w + col) * 4;
-      bytes[i] = 128 * v; bytes[i + 1] = 29 * v * v; bytes[i + 2] = 14 * v * v;
+      bytes[i] = 76 * v; bytes[i + 1] = 19 * v * v; bytes[i + 2] = 21 * v;
       bytes[i + 3] = rough[i + 3] = 255;
       rough[i] = rough[i + 1] = rough[i + 2] = clamp(166 - (v - 1) * 45, 0, 255);
     }
@@ -151,9 +170,9 @@ export const finish = (color: number, roughness = 0.42, metalness = 0) =>
   new T.MeshStandardMaterial({ color, roughness, metalness });
 
 export class Finishes {
-  wood = new T.MeshPhysicalMaterial({ ...figuredMaple(), roughness: 0.54, clearcoat: 0.66, clearcoatRoughness: 0.27 });
+  wood = new T.MeshPhysicalMaterial({ ...figuredMaple(), roughness: 0.49, clearcoat: 0.72, clearcoatRoughness: 0.215 });
   lining = finish(0x321811, 0.58);
-  silver = finish(0xe4e8ea, 0.204, 0.94);
+  silver = finish(0xf5f7ff, 0.18, 0.89);
   antique = finish(0x887358, 0.34, 0.86);
   brass = finish(0xd2a261, 0.28, 0.81);
   gold = finish(0xffbb50, 0.23, 0.94);

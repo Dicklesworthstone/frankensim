@@ -3,7 +3,8 @@ import { barAt, clamp, clock, duration, Fields, noteAt, noteName, rate, timeAt, 
   type Body, type Frame, type Room } from "./data";
 import { Player } from "./player";
 import { diagrams, readings, score, scoreTime, waveform } from "./plots";
-import { stage, diagram, shots, views, type View } from "./stage";
+import { stage, diagram, cycle, shots, views, type View } from "./stage";
+import { sampleAt, traceCycle, type Range, type Selection } from "./cycle";
 
 const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
 const button = (id: string) => $<HTMLButtonElement>(id);
@@ -34,19 +35,33 @@ function warn(message: string) {
 }
 let redraw = 0, version: Body = "maple", room: Room = "seat";
 let view: View = "Instrument", preset = 0, inside = false, overlay = true;
-const fields = new Fields(request, () => warn("A field is still loading. Retrying…"));
+const fields = new Fields(request, retrying => warn(retrying
+  ? "A measurement is still loading. Retrying…"
+  : "Couldn’t load a measurement. Tap the view to retry."));
 const sound = new Player(request, warn);
 const picture = stage(canvas, $("renderer"), warn);
 const diagramView = diagrams(drawing, sound);
 let traces = readings(view, $("scope"), choose);
 let lastBar = -1, lastMotion: string | undefined, lastVersion: string | undefined;
+let spectrumPage = "";
+function pressureHistory(t: number) {
+  const page = sound.selection.version + sound.selection.room + Math.floor(t / sound.take.page);
+  if (page === spectrumPage) return;
+  spectrumPage = page;
+  sound.spectrum(t).then(request).catch(() => {
+    if (spectrumPage !== page) return;
+    warn("Couldn’t read pressure here. Tap Spectrum to retry.");
+  });
+}
 let scrub: number | undefined;
+let lens: Selection | undefined, drag: Range | undefined;
 function request() { if (!redraw) redraw = requestAnimationFrame(paint); }
 function position() { return scrub ?? sound.time; }
 function paint() {
   redraw = 0;
   const s = position(), take = sound.take, rollOn = sound.running ? sound.speed : 0;
-  const event = view === "Reed" && s < 1 && (rollOn <= 0.125 || select("step").value === "tick");
+  const trace = cycle(view, preset);
+  const event = view === "Reed" && s < 1 && (trace || rollOn <= 0.125 || select("step").value === "tick");
   const body = fields.row(take, "body", s, true, rollOn);
   const tip = view === "Reed" ? fields.row(take, "tip", s, true, rollOn) : undefined;
   const onset = event ? fields.row(take, "onset", s, true, rollOn) : undefined;
@@ -89,19 +104,31 @@ function paint() {
   press(button("loop"), !!sound.loop);
   if (sound.loop) set($("repeat").querySelector("output")!, sound.loop.map(t => t.toFixed(3)).join(" – ") + " s");
   waveform(wave, state, sound.loop); score(roll, state); traces(state);
-  if (diagram(view)) diagramView(view, state);
+  if (view === "Spectrum" && scrub === undefined) pressureHistory(s);
+  if (trace) {
+    lens = traceCycle(drawing, state, Number(select("window").value), drag);
+    set(button("slow"), sound.speed === 1 / 1024 ? "▶ 1×" : "▶ 1/1024×");
+    button("slow").title = sound.speed === 1 / 1024 ? "Resume normal speed" : "Play in slow motion";
+    button("narrow").disabled = lens?.min === undefined;
+    button("wide").disabled = lens?.max === undefined;
+  } else if (diagram(view)) diagramView(view, state);
   else picture.update(state);
   if (sound.running || sound.waiting) request();
 }
 
 function choose(next: View, shot = 0) {
+  fields.retry();
   if (view !== next) traces = readings(next, $("scope"), choose);
   view = next;
   preset = shot;
   for (const tab of all("[data-view-tab]")) press(tab, tab.dataset.viewTab === view);
-  const chart = diagram(view);
-  canvas.hidden = !chart ? false : true;
+  const chart = diagram(view, preset), trace = cycle(view, preset);
+  canvas.hidden = chart;
   drawing.hidden = !chart;
+  lens = drag = undefined;
+  $("cycle-tools").hidden = !trace;
+  $("frame").dataset.cycle = String(trace);
+  drawing.setAttribute("aria-label", trace ? "Reed motion, air flow and pressure. Drag to inspect a sample." : words[view]);
   $("frame").dataset.chart = String(chart);
   const cameras = shots[view].map((name, i) => {
     const b = document.createElement("button");
@@ -112,12 +139,16 @@ function choose(next: View, shot = 0) {
   });
   $("angles").replaceChildren(...cameras);
   $("section").hidden = view !== "Player" || preset > 2;
-  set($("caption"), words[view]);
+  set($("caption"), trace
+    ? "Drag to inspect the tip. The red line shows signed gap under compression. Amber shows the remaining opening."
+    : words[view]);
+  set($("shortcut"), trace ? "± steps · First attack for forces" :
+    chart ? "Space to play · , and . to step" : "Drag to orbit · Scroll to zoom · Space to play");
   $("scale").hidden = view !== "Bore" && view !== "Flow";
   if (!$("scale").hidden) $("scale").innerHTML = view === "Bore"
     ? "−5.2 &nbsp; kPa &nbsp; +5.2<i></i>" : "−650 &nbsp; mL/s &nbsp; +650<i></i>";
   picture.choose(view, preset, inside);
-  if (chart) void sound.prepare(position()).then(request).catch(() => warn("Audio page unavailable."));
+  spectrumPage = "";
   request();
 }
 for (const name of views) {
@@ -155,8 +186,9 @@ button("play").onclick = toggle;
 select("speed").onchange = () => sound.tempo(Number(select("speed").value));
 function seek(t: number) {
   const at = clamp(t, 0, duration);
+  fields.retry();
   sound.seek(at);
-  if (!sound.playing && view === "Spectrum") void sound.prepare(at).then(request).catch(() => warn("Loading pressure…"));
+  spectrumPage = "";
   request();
 }
 slider.oninput = () => { scrub = slider.valueAsNumber; request(); };
@@ -197,7 +229,7 @@ function step(direction: number) {
   const t = position();
   sound.pause();
   const mode = select("step").value;
-  if (mode === "tick" && t >= 1) {
+  if (mode === "tick" && (t > 1 || (t === 1 && direction > 0))) {
     warn("Substeps cover the first second. Use First attack to return.");
     return;
   }
@@ -211,9 +243,39 @@ button("event").onclick = () => {
   sound.pause();
   sound.repeat();
   select("step").value = "tick";
-  choose("Reed");
+  if (!cycle(view, preset)) choose("Reed");
   seek(0.22);
 };
+function inspect(t?: number) {
+  if (t === undefined) return;
+  sound.pause();
+  select("step").value = t < 1 ? "tick" : "frame";
+  seek(t);
+}
+button("narrow").onclick = () => inspect(lens?.min);
+button("wide").onclick = () => inspect(lens?.max);
+select("window").onchange = request;
+button("slow").onclick = () => {
+  const speed = select("speed"), fast = sound.speed !== 1 / 1024;
+  speed.value = fast ? ".0009765625" : "1";
+  if (fast && (position() < 0.19 || position() >= duration)) seek(0.22);
+  sound.tempo(Number(speed.value));
+  if (!sound.playing) void sound.play();
+};
+drawing.onpointerdown = e => {
+  if (!cycle(view, preset) || !e.isPrimary || e.button !== 0 || !lens) return;
+  const x = e.clientX - drawing.getBoundingClientRect().left;
+  if (x < lens.range.left || x > lens.range.left + lens.range.width) return;
+  drawing.setPointerCapture(e.pointerId);
+  drag = lens.range;
+  inspect(sampleAt(x, drag));
+};
+drawing.onpointermove = e => {
+  if (drag && drawing.hasPointerCapture(e.pointerId)) {
+    inspect(sampleAt(e.clientX - drawing.getBoundingClientRect().left, drag));
+  }
+};
+drawing.onlostpointercapture = () => { drag = undefined; request(); };
 for (const node of all("[data-body]")) node.onclick = () => {
   version = node.dataset.body as Body;
   void sound.select({ room, version });

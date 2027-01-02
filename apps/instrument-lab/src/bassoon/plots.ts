@@ -1,7 +1,7 @@
 import { barAt, clamp, clock, duration, geometry, noteAt, noteName, rate, timeAt, type Frame, type Row } from "./data";
 import type { Player } from "./player";
 import type { View } from "./stage";
-import { slot } from "./reed";
+import { clearance, slot } from "./reed";
 import { peakFrequency, pressureLines } from "../pressureSpectrum";
 
 const amber = "#ffc17d", mint = "#8ce0c8", blue = "#84c7ea", muted = "#96acad";
@@ -78,13 +78,12 @@ function lens(canvas: HTMLCanvasElement, s: Frame) {
   const draw = ink(canvas);
   if (!draw) return;
   const { ctx: c, w, h } = draw;
-  const mean = slot(s).mean * 1e3;
-  const bow = slot(s).rest * 550 + mean * 0.95;
+  const { mean, rest } = slot(s);
   for (const direction of [1, -1]) {
     c.beginPath();
     for (let i = 0; i <= w; i++) {
       const u = (2 * i / w - 1);
-      const opening = Math.max(0, mean + 0.028 * u + bow * (1 / 3 - u * u));
+      const opening = clearance(mean * 1e3, rest * 1e3, u);
       const y = h / 2 + direction * opening * (h / 3.15);
       if (!i) c.moveTo(i, y); else c.lineTo(i, y);
     }
@@ -139,6 +138,10 @@ export const chartSets: Record<View, [string, Probe[]]> = {
 function graph(c: CanvasRenderingContext2D, s: Frame, probe: Probe, w: number, h: number) {
   const span = probe.span ?? 2.8;
   const sta = clamp(s.time - 0.64 * span, 0, duration - span);
+  // A seek can land near either end of a page. Request each block
+  // needed by the visible history, including the longer lung trace.
+  for (let t = sta; t < sta + span; t += s.take.page) s.fields.row(s.take, "body", t, true);
+  s.fields.row(s.take, "body", sta + span, true);
   const count = Math.ceil(Math.min(240 * span, w * 1.4));
   const x = (s.time - sta) * w / span;
   const y = (a: number) => probe.bipolar ? h * 0.5 - a * (h - 7) / (2 * probe.scale) :
@@ -203,7 +206,7 @@ function track(sound: Player, t: number) {
   const pcm = new Float32Array(size);
   const first = Math.round(t * rate) - size / 2;
   for (let i = 0; i < size; i++) {
-    const v = sound.ear((first + i) / rate, 1);
+    const v = sound.ear(first + i, 1);
     if (!Number.isFinite(v)) return;
     pcm[i] = v;
   }

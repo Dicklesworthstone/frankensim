@@ -102,16 +102,21 @@ function fieldCache(track: Track) {
 export class Fields {
   private data = { body: fieldCache("body"), tip: fieldCache("tip"), onset: fieldCache("onset") };
   private fetching = new Set<string>();
-  private failed = new Map<string, number>();
-  constructor(private update: () => void, private error: () => void) {}
+  private failed = new Map<string, { after: number; attempts: number }>();
+  constructor(private update: () => void, private error: (retrying: boolean) => void) {}
+  retry() { this.failed.clear(); }
   private request(name: Track, key?: string) {
     const cache = this.data[name];
     if (!key || this.fetching.has(key) || cache.peek(key) || this.fetching.size >= 5 ||
-        (this.failed.get(key) ?? 0) > performance.now()) return;
+        (this.failed.get(key)?.after ?? 0) > performance.now()) return;
     this.fetching.add(key);
     cache.get(key).then(() => { this.failed.delete(key); this.update(); }, () => {
-      this.failed.set(key, performance.now() + 3000);
-      this.error();
+      const attempts = (this.failed.get(key)?.attempts ?? 0) + 1;
+      const delay = attempts === 1 ? 1200 : attempts === 2 ? 3600 : Infinity;
+      this.failed.set(key, { after: performance.now() + delay, attempts });
+      this.error(Number.isFinite(delay));
+      // Even a paused, unchanging view needs a new paint to retry.
+      if (Number.isFinite(delay)) window.setTimeout(this.update, delay + 50);
     }).finally(() => this.fetching.delete(key));
   }
   // The downsampled body row closes at sample 199. The six inner

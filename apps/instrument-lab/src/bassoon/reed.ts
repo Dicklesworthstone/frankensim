@@ -7,6 +7,13 @@ const along = station(5).center.sub(end).normalize();
 export const across = up.clone().cross(along).normalize();
 export const normal = along.clone().cross(across);
 
+// Same parabolic rim in the magnifier, cycle trace and 3D blade,
+// in millimetres. Both margins are seated outside the active span.
+export function clearance(mean: number, rest: number, u: number) {
+  const bow = 0.55 * rest + 0.95 * mean;
+  return Math.max(0, mean + 0.028 * u + bow * (1 / 3 - u * u));
+}
+
 export function slot(row: Frame) {
   if (row.onset) return {
     mean: row.onset[1]!, open: row.onset[2]!, width: row.onset[3]!,
@@ -28,8 +35,8 @@ export function slot(row: Frame) {
 function blade(parent: T.Group, m: Finishes, sign: number) {
   const rows = 28, cols = 56, count = (rows + 1) * (cols + 1);
   const p = new T.BufferAttribute(new Float32Array(count * 6), 3);
-  const ij: number[] = [];
-  function quad(a: number, b: number, c: number, d: number) {
+  const face: number[] = [], inner: number[] = [];
+  function quad(a: number, b: number, c: number, d: number, ij = face) {
     if (sign === 1) ij.push(a, c, b, b, c, d);
     else ij.push(a, b, c, b, d, c);
   }
@@ -38,7 +45,7 @@ function blade(parent: T.Group, m: Finishes, sign: number) {
       const k = i * (cols + 1) + j, l = k + cols + 1;
       const a = k + count, b = l + count;
       quad(k, k + 1, l, l + 1);
-      quad(a, b, a + 1, b + 1);
+      quad(a, b, a + 1, b + 1, inner);
       if (i === 0) quad(k, a, k + 1, a + 1);
       if (j === 0) quad(k, l, a, b);
       if (j === cols - 1) quad(k + 1, a + 1, l + 1, b + 1);
@@ -46,7 +53,7 @@ function blade(parent: T.Group, m: Finishes, sign: number) {
   }
   const g = new T.BufferGeometry();
   g.setAttribute("position", p);
-  g.setIndex(ij);
+  g.setIndex(face);
   g.boundingSphere = new T.Sphere(V(0, 0, 14), 19);
   // A tight cavity occludes almost all the room light. The fibres
   // run lengthwise. Leave the exposed edge bright in both materials.
@@ -62,9 +69,16 @@ function blade(parent: T.Group, m: Finishes, sign: number) {
   }
   g.setAttribute("color", pigment);
   show(parent, g, m.leaf);
+  // Share the moving vertices. The room's studio reflection cannot
+  // reach the inside of a closed slit, even at a grazing angle.
+  const cavity = new T.BufferGeometry();
+  cavity.setIndex(inner);
+  cavity.setAttribute("position", p);
+  cavity.setAttribute("color", pigment);
+  cavity.boundingSphere = g.boundingSphere;
+  show(parent, cavity, new T.MeshBasicMaterial({ vertexColors: true, color: 0xe1ac73 }));
   const curve = [7.25, 5.1, 3.6];
   return (gap: number, rest: number, metal: boolean) => {
-    const bow = 0.55 * rest + 0.95 * gap;
     const gauge = metal ? 0.4679 : 1;
     for (let i = 0; i <= rows; i++) {
       const f = i / rows, z = 27 * f;
@@ -73,7 +87,7 @@ function blade(parent: T.Group, m: Finishes, sign: number) {
       for (let j = 0; j <= cols; j++) {
         const q = j / cols * 2 - 1, x = radius * q;
         const u = clamp(x / 4.65, -1, 1);
-        const edge = Math.max(0, gap + 0.028 * u + bow * (1 / 3 - u * u));
+        const edge = clearance(gap, rest, u);
         const close = clamp((1 - abs(q)) / 0.32);
         const height = edge * 0.5 * close * (1 - f) ** 2 + root * sqrt(1 - q * q);
         const k = i * (cols + 1) + j;

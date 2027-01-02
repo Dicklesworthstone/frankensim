@@ -114,6 +114,18 @@ h2 i{font-weight:370;color:#e5d8c6}
 #scene:active{cursor:grabbing}
 #diagram{background:#111b20}
 #frame[data-chart=true] :is(.tools,#corner,#readings,#angles,.recital-film){display:none}
+#frame[data-cycle=true] #angles{display:flex}
+#frame[data-cycle=true] #diagram{cursor:crosshair;touch-action:pan-y}
+#cycle-tools{position:absolute;right:18px;top:14px;display:flex;gap:4px;align-items:center}
+#cycle-tools :is(button,select){font-size:12px;background:var(--paper);border-color:#b8e5dd30;min-height:33px}
+#cycle-tools button:enabled:hover{background:#294047}
+#cycle-tools #slow{color:var(--mint)}
+#cycle-tools select{padding-right:22px}
+@media(max-width:875px){
+  #cycle-tools{right:10px;left:10px;top:10px;justify-content:center;gap:3px}
+  #cycle-tools :is(button,select){padding:0 6px;font-size:11px}
+  #cycle-tools select{padding-right:18px}
+}
 #corner,.tools,#angles,#macro,#flow,#scale,#status{position:absolute}
 #corner{top:13px;left:16px;display:flex;flex-direction:column;align-items:flex-start;gap:5px}
 #renderer{color:#e1ded6;font:10.5px var(--mono);text-shadow:0 1px 3px #000,0 0 6px #000}

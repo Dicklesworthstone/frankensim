@@ -12,12 +12,13 @@ export type View = typeof views[number];
 export const shots = {
   Instrument: ["Whole", "Tenor", "Boot", "Bell", "Bocal"],
   Player: ["Posture", "Left hand", "Right hand", "Lungs", "Mouth"],
-  Reed: ["Tip", "Profile", "Binding"],
+  Reed: ["Tip", "Profile", "Binding", "Cycle"],
   Bore: ["Whole", "Turn", "Vents", "Bell"],
   Flow: ["Whole", "Turn", "Vents", "Bell"],
   Power: [], Spectrum: [], Hall: ["Room", "Stage"],
 } as const;
-export const diagram = (v: View) => v === "Power" || v === "Spectrum";
+export const cycle = (v: View, shot: number) => v === "Reed" && shots.Reed[shot] === "Cycle";
+export const diagram = (v: View, shot = 0) => v === "Power" || v === "Spectrum" || cycle(v, shot);
 
 function shot(view: View, preset: number, ratio: number): Shot {
   const size = (height: number, width: number) => Math.max(height, width / ratio);
@@ -91,7 +92,7 @@ export function stage(canvas: HTMLCanvasElement, label: HTMLElement, warn: (s: s
     if (!dirty && last && last.time === s.time && !!last.body === !!s.body && !!last.tip === !!s.tip &&
         !!last.onset === !!s.onset && last.version === s.version && last.room === s.room) return;
     last = s;
-    if (diagram(selected)) return;
+    if (diagram(selected, preset)) return;
     if (metal !== (s.version === "gold")) {
       metal = !metal;
       m.apply(instrument.group, metal);

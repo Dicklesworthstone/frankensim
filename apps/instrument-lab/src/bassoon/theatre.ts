@@ -2,13 +2,13 @@ import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { film, punchyAgx, recitalRenderer } from "../recitalRenderer";
-import { V, PI, finish, show } from "./craft";
+import { V, PI, enamel, finish, show } from "./craft";
 
 type Cine = Pick<T.WebGLRenderer, "setDrawingBufferSize" | "shadowMap" | "dispose"> & {
   backend: { device: GPUDevice };
   init(): Promise<void>;
   renderAsync(scene: T.Scene, camera: T.Camera): Promise<void>;
-  info: { f3d: { visualPreset: { name: string }; idle: { reason: string } } };
+  info: { f3d: { visualPreset: { name: string }; idle: { reason: string } | null } };
   onDeviceLost: (info: { message: string }) => void;
 };
 type Factory = {
@@ -43,23 +43,21 @@ function wall() {
   canvas.width = 2048; canvas.height = 1024;
   const ink = canvas.getContext("2d")!;
   const halo = ink.createRadialGradient(1040, 555, 0, 1040, 555, 600);
-  for (const [s, col] of [[0, "#503635"], [0.28, "#36252a"], [0.67, "#15191d"], [1, "#0a0f15"]] as const)
+  for (const [s, col] of [[0, "#353239"], [0.28, "#222329"], [0.67, "#12171e"], [1, "#090d11"]] as const)
     halo.addColorStop(s, col);
   ink.fillStyle = halo;
   ink.fillRect(0, 0, 2048, 1024);
   for (let i = 0; i < 52; i++) {
     const x = i * 40;
     const linear = ink.createLinearGradient(x, 0, x + 40, 0);
-    linear.addColorStop(0, "rgba(0,0,0,.14)");
-    linear.addColorStop(0.06, "rgba(225,192,150,.028)");
+    linear.addColorStop(0, "rgba(0,0,0,.09)");
+    linear.addColorStop(0.06, "rgba(225,192,150,.012)");
     linear.addColorStop(0.55, "rgba(65,38,35,.02)");
     linear.addColorStop(1, "rgba(10,9,10,.09)");
     ink.fillStyle = linear;
     ink.fillRect(x, 0, 40, 1024);
   }
-  const map = new T.CanvasTexture(canvas);
-  map.colorSpace = T.SRGBColorSpace;
-  return new T.MeshBasicMaterial({ map });
+  return new T.MeshBasicMaterial({ map: enamel(ink) });
 }
 function lighting(scene: T.Scene, room: T.Group) {
   scene.background = new T.Color(0x1b1b21);
@@ -228,11 +226,14 @@ export function theatre(canvas: HTMLCanvasElement, label: HTMLElement, frame: (a
     try {
       if (active) {
         scene.environment = null;
+        // The bridge can defer a render() after a tab or material
+        // change. Wait for submission before copying the film.
         await active.renderer.renderAsync(scene, camera);
         if (signal.aborted || active !== native) return;
         const info = active.renderer.info.f3d;
+        canvas.dataset.refinement = info.idle?.reason ?? "initial";
         if (info.visualPreset.name !== "cinematic") throw new Error("Cinematic lighting unavailable");
-        if (info.idle.reason !== "converged-reuse") active.resolve(still ? "refine" : "fresh");
+        if (info.idle?.reason !== "converged-reuse") active.resolve(still ? "refine" : "fresh");
         canvas.dataset.exposures = String(++still);
       } else {
         scene.environment = sky.texture;

@@ -45,15 +45,22 @@ export class Player {
     return take.listen[s.room].blocks[Math.floor(t / take.page)];
   }
   // Actual pressure history at the selected pair of ears, in Pa.
-  ear(t: number, channel: number) {
-    if (t < 0 || t >= duration) return 0;
-    const b = this.audio.peek(this.page(t));
+  ear(sample: number, channel: number) {
+    if (sample < 0 || sample >= duration * rate) return 0;
+    const b = this.audio.peek(this.page(sample / rate));
     if (!b) return NaN;
-    return b.getChannelData(channel)[Math.floor(t * rate) % b.length]! * this.take.pascals;
+    return b.getChannelData(channel)[sample % b.length]! * this.take.pascals;
   }
   async prepare(t: number, s = this.selection) {
     const key = this.page(Math.min(duration - 1 / rate, t), s);
     if (key) await this.audio.get(key);
+  }
+  // One centred Hann window plus the three-second history. Seeking to
+  // a page boundary must populate the previous ear block too.
+  async spectrum(t: number) {
+    const selection = this.selection;
+    await Promise.all([Math.max(0, t - 3.1), t, t + 2048 / rate]
+      .map(at => this.prepare(at, selection)));
   }
   private stopClock(t: number) {
     this.run++;

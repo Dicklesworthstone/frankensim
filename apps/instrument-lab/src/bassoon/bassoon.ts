@@ -1,7 +1,7 @@
 import * as T from "three";
 import { drilled } from "../oboeMechanism";
 import { clamp, geometry, type Row } from "./data";
-import { Bench, Finishes, V, PI, abs, cos, sin, axis, bead, frame, hoop, joints, length,
+import { Bench, Finishes, V, PI, abs, cos, sin, axis, bead, enamel, frame, hoop, joints, length,
   mix, mouth, rod, show, station, sweep, tau, turn, up } from "./craft";
 
 const [socket, wing, u0, u1, boot, bell] = joints as [number, number, number, number, number, number, number];
@@ -146,31 +146,49 @@ function plate(group: T.Group, m: Finishes) {
   const paper = document.createElement("canvas");
   paper.width = 768; paper.height = 192;
   const ink = paper.getContext("2d")!;
-  ink.fillStyle = "#bd9450";
+  const brass = ink.createLinearGradient(0, 0, 0, 192);
+  brass.addColorStop(0, "#cd9947");
+  brass.addColorStop(0.27, "#ffdd90");
+  brass.addColorStop(0.72, "#dfb366");
+  brass.addColorStop(1, "#b97a36");
+  ink.fillStyle = brass;
   ink.fillRect(0, 0, 768, 192);
-  ink.strokeStyle = "#714213"; ink.lineWidth = 5;
+  ink.strokeStyle = "#714213"; ink.lineWidth = 4;
   ink.strokeRect(9, 9, 750, 174);
-  ink.fillStyle = "#2a1609"; ink.textAlign = "center";
+  ink.lineWidth = 1.5;
+  ink.strokeRect(16, 16, 736, 160);
+  ink.fillStyle = "#321907"; ink.textAlign = "center";
   ink.font = "bold 100px Georgia,serif";
   ink.fillText("FrankenSim", 384, 108);
-  ink.font = "bold 32px Georgia,serif"; ink.fillText("•    K. 292    •", 384, 156);
-  const map = new T.CanvasTexture(paper);
-  map.colorSpace = T.SRGBColorSpace; map.anisotropy = 12;
+  ink.font = "bold 32px Georgia,serif"; ink.fillText("K. 292", 384, 156);
+  for (const side of [-1, 1]) {
+    ink.save();
+    ink.translate(384, 145); ink.scale(side, 1);
+    ink.beginPath();
+    ink.moveTo(75, 0); ink.lineTo(105, -5); ink.lineTo(122, 0); ink.lineTo(105, 5);
+    ink.fill();
+    ink.fillRect(126, -1, 162, 2);
+    ink.restore();
+  }
+  const map = enamel(ink);
+  map.anisotropy = 12;
   const face = finishPlate(map);
   const start = length - 143;
   const g = new T.PlaneGeometry(58, 14.5, 48, 8);
   const pos = g.getAttribute("position");
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), y = pos.getY(i);
-    const { center, r } = station(start + x);
-    const v = center.addScaledVector(axis(-y / r), r + 0.42);
+    const { center, r } = station(start - x);
+    const v = center.addScaledVector(axis(y / r), r + 0.42);
     pos.setXYZ(i, v.x, v.y, v.z);
   }
   g.computeVertexNormals();
   show(group, g, face);
   for (const s of [start - 27, start + 27]) {
     const p = station(s);
-    show(group, bead(p.center.add(V(0, 0, p.r + 0.5)), 0.82), m.antique);
+    const pin = p.center.add(V(0, 0, p.r + 0.5));
+    show(group, bead(pin, 0.8, 0.8, 0.42), m.antique);
+    show(group, hoop(pin, axis(0), 0.94, 0.105), m.brass);
   }
 }
 function finishPlate(map: T.Texture) {
@@ -184,12 +202,18 @@ const touches = new Map<number, T.Vector3>([
   [19, V(26, 490, 24)], [17, V(26, 163, 18)], [0, V(37, 564, -24)],
   [9, V(23, 239, -22)], [11, V(22, 192, 23)],
 ]);
-export function touch(i: number) {
+const sense = (i: number) => i === 0 || i === 9 ? -1 : 1;
+const strokes = new Map<number, number>(digitPorts.map((k, digit) => [k, 5 * digit + 1]));
+const travel = (i: number, row?: Row) => -sense(i) * 1000 * (row?.[strokes.get(i)!] ?? 0);
+export function touch(i: typeof digitPorts[number], row: Row) {
   const p = ports[i]!;
-  return (touches.get(i) ?? p.at.clone().addScaledVector(p.n, 0.8)).clone();
+  const key = touches.get(i);
+  if (!key) return p.at.clone().addScaledVector(p.n, 0.8);
+  return key.clone().add(V(0, 0, sense(i) * 3.32 + travel(i, row)));
 }
 function pivots(b: Bench, parent: T.Group, m: Finishes) {
   const moving: { group: T.Group; i: number; angle: number }[] = [];
+  const buttons: { group: T.Group; i: number }[] = [];
   function screw(p: T.Vector3, r: number) {
     b.add(m.silver, bead(p, r, r * 0.92, r));
     b.add(m.antique, rod(0.19, p.clone().add(V(-r * 0.55, r * 0.79, 0)),
@@ -208,8 +232,8 @@ function pivots(b: Bench, parent: T.Group, m: Finishes) {
     if (!pad) continue;
     const center = at.clone().addScaledVector(n, relief);
     const span = pad + 5.6;
-    const hand = [0, 1, 3, 6, 10, 11, 14, 16, 19, 22].includes(i) ? -1 : 1;
-    const pivot = center.clone().addScaledVector(side, -hand * span).addScaledVector(n, 2.95);
+    const hand = [1, 6, 10, 11, 14, 16, 19, 22].includes(i) ? -1 : 1;
+    const pivot = center.clone().addScaledVector(side, -hand * span).addScaledVector(n, i === 0 ? 6.7 : 2.95);
     const offset = (tilt: number) => pivot.clone().addScaledVector(up, tilt);
     const c = new Bench();
     const metal = new T.Group();
@@ -227,7 +251,7 @@ function pivots(b: Bench, parent: T.Group, m: Finishes) {
     const target = touches.get(i);
     const arm = Math.max(pad + 5, abs(target ? target.y - pivot.y : 0));
     const upper = target && target.y > pivot.y ? arm + 4 : pad + 5;
-    const lower = target && target.y < pivot.y ? arm + 4 : pad + 5;
+    const lower = target && i !== 0 && target.y < pivot.y ? arm + 4 : pad + 5;
     const rail = 1.32;
     // On the whisper key the rod reaches the socket down the wing.
     // A fixed strut and a pivot pin at each end pick up the spring load.
@@ -242,13 +266,76 @@ function pivots(b: Bench, parent: T.Group, m: Finishes) {
       b.add(m.brass, hoop(offset(z - Math.sign(z) * 2.9), up, 1.45, 0.24));
     }
     if (target) {
-      const t = target.clone().sub(pivot);
-      const join = V(0, t.y, 0);
-      const push = V(0, 0, i === 0 || i === 9 ? -1 : 1);
-      const branch = join.clone().lerp(t, 0.55).addScaledVector(push, 3.6);
-      c.add(m.silver, rod(1.7, join, branch, t));
-      c.add(m.silver, bead(t, 6.2, 9, 2.65));
-      c.add(m.ferrule, bead(t.clone().addScaledVector(push, 2.36), 4.8, 7.06, 0.96));
+      // The actuator and the rotating cup have different strokes.
+      // Their sliding contact lets a little finger cross both bores
+      // without swinging the long arm through the player's hand.
+      const group = new T.Group(), driver = new Bench();
+      const push = V(0, 0, sense(i));
+      const y = target.y, join = i === 0 ? V(43, y, -16) : offset(y - pivot.y);
+      if (i === 0) {
+        const bend = V(43, 849, -16);
+        b.add(m.silver, rod(1.33, offset(-lower), V(42, 878, -18), bend, join));
+        for (const u of [bend, join]) {
+          screw(u, 2.24);
+          b.add(m.silver, rod(1.7, u, u.clone().add(V(-11, 0, 8))));
+        }
+      }
+      const heel = join.clone().addScaledVector(push, 4);
+      const path = i === 17 ? [V(-43, y, 8), V(-32, y, 22), V(0, y, 25)] :
+        i === 19 ? [V(-36, y, 25), V(2, y, 27)] :
+        i === 0 ? [V(41, y, -23)] :
+        [heel.clone().lerp(target, 0.53).addScaledVector(push, 2)];
+      b.add(m.antique, rod(1.05, join, join.clone().addScaledVector(push, 5.5)));
+      b.add(m.brass, hoop(join, up, 1.6, 0.33));
+      driver.add(m.silver, rod(1.6, heel, ...path, target));
+      driver.add(m.silver, bead(heel, 2.23));
+      driver.add(m.silver, bead(target, 6.2, 9, 2.65));
+      driver.add(m.ferrule, bead(target.clone().addScaledVector(push, 2.36), 4.8, 7.06, 0.96));
+      driver.flush(group);
+      parent.add(group);
+      buttons.push({ group, i });
+    }
+    if (i === 23 || i === 22 || i === 20) {
+      // Bass-joint extensions. The top shaft breaks at the bell
+      // ferrule. A pair of bridge feet meet across the joint.
+      const x = i === 23 ? -12 : i === 22 ? -21.5 : -6;
+      const z = i === 23 ? 27 : i === 22 ? 30.75 : 24;
+      const root = i === 23 ? 588 : i === 22 ? 547 : 427;
+      const run = (y: number) => V(x, y, z);
+      const end = offset(-lower);
+      if (i === 23) {
+        b.add(m.silver, rod(1.55, end, V(-44, end.y - 6, 26), V(-21, end.y - 8, 30), run(end.y - 13)));
+        const joint = station(bell).center.y;
+        b.add(m.silver, rod(1.45, run(end.y - 13), run(joint + 6)));
+        b.add(m.antique, rod(0.86, run(joint + 8), run(joint - 8)));
+        for (const side of [1, -1]) {
+          const p = run(joint + 6 * side), q = p.clone().add(V(-6, -3 * side, 0));
+          b.add(m.silver, rod(1.62, p, q));
+          b.add(m.silver, bead(q, 3.7, 2.69, 2.53));
+        }
+        b.add(m.silver, rod(1.45, run(joint - 6), run(root)));
+      } else {
+        b.add(m.silver, rod(1.46, end, end.clone().lerp(run(end.y - 18), 0.45).add(V(0, 0, 2.2)), run(end.y - 18)));
+        b.add(m.silver, rod(1.46, run(end.y - 18), run(root)));
+      }
+      const anchors = Math.ceil((end.y - root) / 165);
+      for (let j = 0; j < anchors; j++) {
+        const p = run(mix(root, end.y - 26, j / anchors));
+        const mount = station(u1 + p.y).center;
+        const direction = p.clone().sub(mount).normalize();
+        b.add(m.silver, rod(1.86, p, mount.clone().lerp(p, 0.57)));
+        b.add(m.silver, turn(mount, direction, [
+          [17, 4.7], [20, 4.6], [20.7, 3.3], [22.4, 2], [23.4, 1.78],
+        ], 22));
+        screw(p, 2.66);
+        b.add(m.brass, hoop(p.clone().addScaledVector(up, 3.5), up, 1.6, 0.25));
+      }
+      // Wrap the extension to the thumb side of the long joint.
+      const tail = V(-3, root - 31, -26);
+      b.add(m.silver, rod(1.65, run(root), V(-4, root - 7, 24),
+        V(4, root - 14, 9), V(4, root - 20, -12), tail));
+      b.add(m.silver, bead(tail, 7.5, 14, 2.56));
+      b.add(m.ebony, bead(tail.clone().add(V(0, 0, -2.1)), 5.35, 10.5, 0.8));
     }
     c.flush(metal);
     // Pivot parallel to the shaft. The valve moves outward a measured
@@ -256,6 +343,7 @@ function pivots(b: Bench, parent: T.Group, m: Finishes) {
     moving.push({ group: metal, i, angle: -hand * Math.asin(clamp(lift / span)) });
   }
   return (row?: Row) => {
+    for (const p of buttons) p.group.position.z = travel(p.i, row);
     for (const p of moving) p.group.rotation.y = p.angle * clamp(row?.[66 + p.i] ?? 0);
   };
 }
@@ -292,6 +380,23 @@ function shafts(b: Bench, m: Finishes) {
       b.add(m.antique, rod(0.37, p, p.clone().addScaledVector(axisY, L * 0.64).addScaledVector(n, -2.7)));
     }
   }
+  // Short transverse axles for the two little-finger rollers. The
+  // guards arch around the moving arm and leave the pads exposed.
+  for (const [y, side] of [[472, 1], [143, -1]] as const) {
+    const origin = V(7, y, 22.5);
+    const axle = V(0.96, 0.28 * side, 0);
+    const point = (s: number) => origin.clone().addScaledVector(axle, s);
+    b.add(m.silver, rod(1.13, point(-10.5), point(10.5)));
+    b.add(m.ebony, turn(origin, axle, [
+      [-8, 1], [-8, 2.3], [-7.4, 2.85], [-5.7, 3.05], [5.7, 3.05], [7.4, 2.85], [8, 2.3], [8, 1],
+    ], 32));
+    for (const d of [-1, 1]) {
+      const p = point(9.8 * d);
+      screwHead(b, m, p);
+      b.add(m.silver, rod(1.59, p, p.clone().add(V(-1, -5, 0)), V(-14, y - 8, 23)));
+    }
+    b.add(m.silver, rod(1.66, V(-14, y - 8, 23), V(-27, y - 8, 20), V(-35, y - 15, 6)));
+  }
   // Adjustable hand rest and the seat-strap eye at the boot cap.
   const start = V(-33.5, 220, 1), end = V(-56.8, 207, 2);
   b.add(m.silver, rod(3.46, start, V(-45, 216, 1.3), end));
@@ -299,6 +404,11 @@ function shafts(b: Bench, m: Finishes) {
   b.add(m.ebony, bead(V(), 6.84, 26.6, 10.48).rotateZ(0.09).translate(end.x, end.y, end.z));
   b.add(m.silver, hoop(V(0, -47, 0), V(0, 0, 1), 9.6, 2));
   b.add(m.silver, bead(V(0, -39.3, 0), 4, 6, 4));
+}
+
+function screwHead(b: Bench, m: Finishes, p: T.Vector3) {
+  b.add(m.silver, bead(p, 2.29));
+  b.add(m.antique, rod(0.2, p.clone().add(V(-0.86, 0.73, 2.08)), p.clone().add(V(0.86, -0.73, 2.08))));
 }
 
 export class Bassoon {
