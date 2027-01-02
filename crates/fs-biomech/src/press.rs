@@ -429,6 +429,7 @@ impl Finger {
             collagen,
             excursion,
             pad,
+            gain: None,
         })
     }
 }
@@ -521,9 +522,18 @@ pub struct Mechanics {
     collagen: f64,
     excursion: [f64; 4],
     pad: Relaxing,
+    gain: Option<fn(f64) -> f64>,
 }
 
 impl Mechanics {
+    /// For a loaded grip, scale active tension by a force–velocity
+    /// curve. Its argument is the rate of change of path length [m/s],
+    /// negative on shortening. Use unit gain at rest and nonnegative
+    /// gain everywhere. A passive tendon alone has no such scaling.
+    pub fn muscle(&mut self, gain: fn(f64) -> f64) {
+        self.gain = Some(gain);
+    }
+
     fn restraint(&self, y: f64) -> f64 {
         (self.elastic + self.collagen * y * y) * y
     }
@@ -602,6 +612,9 @@ impl Motion {
         let mut force = -system.restraint(self.y) - touch.force;
         for (j, r) in system.excursion.into_iter().enumerate() {
             self.tension[j] = SERIES[j] * (self.drive[j] - r * self.y).max(0.);
+            if let Some(gain) = system.gain {
+                self.tension[j] *= gain(-r * self.speed);
+            }
             force += r * self.tension[j];
         }
         let drag = half * system.dissipation / 2.;

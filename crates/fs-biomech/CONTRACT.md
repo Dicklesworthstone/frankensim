@@ -169,6 +169,24 @@ the work surface converts the sum of contact and weight moments into
 a unilateral load, assuming negligible handle angular acceleration.
 G1 checks the edge load of a scraper, its thumb reaction and lift-off.
 
+`limb::opposition::Opposition` seats a translating crossbar between
+the thumb and the first two fingers. Give it a positive unloaded
+clearance (m), three knuckle-to-pad vectors in the local flexion planes
+(m), steady compression per side (N), and a force multiplier for signed
+muscle path velocity (m/s). The multiplier is nonnegative, unity at
+rest, below unity during shortening and above unity during lengthening.
+Pass a constant one for the purely elastic series drive. Only the new
+`Mechanics::muscle` option uses this multiplier. All other presses
+retain the elastic law.
+
+The fingers settle against the stationary crossbar for 400 ms. Each
+250 µs step takes crossbar minus palm travel (m) and returns force (N)
+along the travel axis. Apply its opposite to the palm. A positive
+depth compresses the pad and a negative one measures lift-off. Reject
+relative motion greater than the prepared clearance. No shear, twist
+or sliding around the bar. G1 checks the stationary loads and the net
+normal force on a carriage when the slope reverses.
+
 For a shorter control step, `press::Flexor` advances one tensile path,
 coupled joint rotations, skin and finite-depth pulp against parallel
 supports. At 12 kHz, `step` requests squeeze beyond seating in N per

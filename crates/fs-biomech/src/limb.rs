@@ -7,6 +7,8 @@
 //! It omits gravity, convective terms and out-of-plane motion. Rate
 //! limits constrain the command. An applied impulse can exceed them.
 
+pub mod opposition;
+
 #[derive(Clone, Copy)]
 pub struct Arm {
     /// Shoulder to elbow, elbow to wrist (m).
