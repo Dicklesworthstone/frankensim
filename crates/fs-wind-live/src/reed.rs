@@ -94,9 +94,56 @@ struct Channel {
     length: f64,
     viscosity: f64,
     entrance: Option<&'static Entrance>,
+    mixing: Option<Mixing>,
     air_mass: f64,
     jet_speed: f64,
     jet_area: f64,
+}
+
+/// A contracted stream returns to the throat area before the duct
+/// broadens. Divide pressures by rho/2 and write v = Q/A. Borda–Carnot
+/// loses (v/Cc-v)^2 in the expansion, the duct loses zeta v², and the
+/// outlet carries (Q/S)^2. Thus Cc and the net discharge coefficient
+/// can be quite different. See also fs-duct::valve_port and Grothe
+/// (TU Dresden, §4.1, eqs. 4.13–17). As in the short-channel model,
+/// use a signed passive continuation through flow reversal.
+#[derive(Clone, Copy)]
+struct Mixing {
+    loss: f64,
+    width_over_area: f64,
+}
+
+impl crate::Voice {
+    /// Choose a single-slot inlet feeding an expansion. The three
+    /// parameters are vena contracta area / throat area, downstream
+    /// dissipation in throat velocity heads and outlet area, m².
+    /// Examples include a tapered intake, an unloading check valve
+    /// and a reed feeding a diffuser. This replaces the free jet and
+    /// any separately specified pressure recovery. It keeps longitudinal
+    /// fluid momentum and viscous drag within the narrow slot.
+    pub fn mixed_intake(
+        mut self,
+        contraction: f64,
+        loss: f64,
+        outlet_m2: f64,
+    ) -> Result<Self, crate::Refusal> {
+        let slit = &mut self.reed.slit;
+        let expansion = (contraction.recip() - 1.).powi(2);
+        let ratio = slit.tip.width / outlet_m2;
+        if slit.rails.is_some()
+            || !(0. < contraction && contraction <= 1.)
+            || !(0. <= loss && (expansion + loss).is_finite())
+            || !(outlet_m2 > 0. && outlet_m2.is_finite() && (ratio * ratio).is_finite())
+        {
+            return Err(crate::Refusal::Reed);
+        }
+        slit.recovery = 0.;
+        slit.tip.mixing = Some(Mixing {
+            loss: expansion + loss,
+            width_over_area: ratio,
+        });
+        Ok(self)
+    }
 }
 
 /// Chatziioannou & Hofmann (2015), doi:10.3813/AAA.918827, Eq. 1, Table I
@@ -201,6 +248,7 @@ impl Reed {
             length,
             viscosity: air.nu * air.density,
             entrance: setup.separated_jet.then(Entrance::shared),
+            mixing: None,
             air_mass: if setup.unsteady {
                 air.density * length / dt
             } else {
@@ -629,7 +677,15 @@ impl Channel {
             // The fluctuating drop acts at the jet. Only the coupled
             // mouth and bore pressures act across the entire reed face.
             let drive = dp + fluctuation + self.air_mass * self.jet_speed;
-            let (speed, ds) = if let Some(table) = self.entrance {
+            let (speed, ds) = if let Some(mix) = self.mixing {
+                let m = mix.width_over_area * gap;
+                let k = 0.5 * self.rho * (mix.loss + m * m);
+                let dk = self.rho * m * mix.width_over_area * dgap;
+                let speed = quadratic(drive, viscous + self.air_mass, k);
+                let ds = (1. + 2. * viscous * speed * dheight / height - dk * speed * speed.abs())
+                    / (viscous + self.air_mass + 2. * k * speed.abs());
+                (speed, ds)
+            } else if let Some(table) = self.entrance {
                 self.separated_speed(table, drive, height, dheight)?
             } else {
                 let speed = quadratic(drive, viscous + self.air_mass, 0.5 * self.rho);
@@ -915,6 +971,41 @@ fn g2_steady_aperture() {
     );
     assert!((200e-6..600e-6).contains(&peak));
     assert!((0.012..0.018).contains(&width));
+}
+
+#[test]
+fn g1_duct_expansion_work_and_moving_gate() {
+    use crate::{Setup, Voice};
+    // A small ventilation damper. Prescribe velocity and calculate
+    // the required fan head by summing individual losses in Pa.
+    let area = 48e-6;
+    let c = 0.64;
+    let v = Voice::new(Setup {
+        unsteady: false,
+        ..Setup::default()
+    })
+    .unwrap()
+    .mixed_intake(c, 0.21, area)
+    .unwrap();
+    let s = &v.reed.slit.tip;
+    let h: f64 = 0.00062;
+    for speed in [-3.0_f64, 1.7, 22.] {
+        let q = speed * h * s.width;
+        let mixing = (speed / c - speed).powi(2);
+        let duct = 0.21 * speed.powi(2) + (q / area).powi(2);
+        let shear = 12. * s.viscosity * s.length * speed / (h * h);
+        let dp = 0.5 * s.rho * speed.signum() * (mixing + duct) + shear;
+        let flow = |x: f64| {
+            let a = h - 1.3e-7 * x;
+            s.flow(dp + x, 0., [a, a], [-1.3e-7; 2]).unwrap()
+        };
+        let (found, tangent) = flow(0.);
+        assert!(dp * found > 0.);
+        assert!((found / q - 1.).abs() < 1e-12);
+        let d = dp.abs() * 1e-5;
+        let numerical = (flow(d).0 - flow(-d).0) / (2. * d);
+        assert!((tangent / numerical - 1.).abs() < 1e-7);
+    }
 }
 
 #[test]

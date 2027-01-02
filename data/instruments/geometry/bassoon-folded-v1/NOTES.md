@@ -56,6 +56,19 @@ lip load and 0.65 lever ratio. The assumed chamber areas at 0, 15, 27 and
 and losses use the shared models for an opposed pair. The edge closes
 from the corners. The visible 14.5 mm blank includes inactive margins.
 
+The original free jet is available through `folded --free-jet`. The studio
+uses a contraction followed by mixing and expansion in the channel.
+[Grothe §4.1, equations 4.13–17 and §4.2](https://d-nb.info/1068447982/34)
+motivate the distinction between the contracted area fraction and the
+overall discharge coefficient. In units of one velocity head at the
+geometric throat the loss is `(1/Cc - 1)² + ζ`. The outlet carries
+`(A/S)²` velocity heads for instantaneous opening area A and downstream
+area S. Apply this law once, in place of both free discharge and the
+old recovery credit. Keep the viscous and unsteady terms at the edge.
+Cc = 0.5 assumes a sharp contraction, ζ = 0.5 is an estimated distributed
+loss and S = 28 mm² represents the expansion. The signed extension on
+flow reversal estimates dissipation without resolving a reverse jet.
+
 The firmer support position shortens the effective length to 81 percent.
 A pitch name selects a fingering and initial wind, grip and support. Pressure
 acts through thorax and airway dynamics. The tongue and lips apply loads.

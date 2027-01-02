@@ -7,6 +7,9 @@ support	0.81	0.00048
 # Recovery coefficient and downstream area, thickness at edge, half difference
 # between left and right gaps, impact loss coefficient, curvature retained.
 slot	0.75	0.000028	0.00010	0.000028	1	0.55
+# Mixing after contraction. Cc, downstream loss and outlet area (m²).
+# Grothe §4.1 sharp-edge hypothesis and §4.2 Blasius estimate.
+diffuser	0.50	0.50	0.000028
 # Preloaded tongue stroke (N), unopposed attack time (s), jet seed.
 touch	0.35	0.005	292
 # Maximal static pressure (Pa), transverse seal fraction, upper & lower lip

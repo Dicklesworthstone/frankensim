@@ -2,6 +2,8 @@
 //! frames, open ports (bitset), Pa, m, N, lip support, half-hole fraction,
 //! optionally suction (Pa), mouth corners (fraction), ten free clearances (m).
 //! No pitch, waveform or note index enters a time step.
+//! The default inlet mixes in the channel. Use --free-jet to replay
+//! the first performance, or --nojet for the Bernoulli control.
 #![deny(unsafe_code)]
 
 #[cfg(not(feature = "fine-grid"))]
@@ -40,6 +42,9 @@ fn main() -> std::io::Result<()> {
     } else {
         folded::instrument(spec).expect("pressure vessel")
     };
+    if !has("--free-jet") && !has("--nojet") {
+        v = folded::diffuser(v).map_err(|e| Error::other(format!("intake: {e:?}")))?;
+    }
     if has("--geometry") {
         geometry(&v);
         return Ok(());

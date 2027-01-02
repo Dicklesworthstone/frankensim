@@ -40,6 +40,12 @@ pub fn setup(metal: bool) -> Setup {
     }
 }
 
+/// Apply the short reattaching throat described by the performance card.
+pub fn diffuser(v: Voice) -> Result<Voice, crate::Refusal> {
+    let [contraction, loss, area] = row(FOLDED.performance, "diffuser");
+    v.mixed_intake(contraction, loss, area)
+}
+
 fn row<const N: usize>(card: &str, tag: &str) -> [f64; N] {
     let mut lines = card
         .lines()
@@ -403,15 +409,15 @@ mod tests {
     fn repeated_breath_starts_an_oscillation_and_the_vent_changes_it() {
         // No frequency, phase, noise sample or pitch correction in the drive.
         let run = |vent: u32, metal| {
-            let mut column = instrument(setup(metal)).unwrap();
+            let mut column = diffuser(instrument(setup(metal)).unwrap()).unwrap();
             let mut hands = player(&column).unwrap();
             let mut samples = Vec::new();
             let mut max_force = 0_f64;
-            for (frames, p, tongue) in [(1920, 0., 0.29), (3600, 4208., 0.29), (11300, 4208., 0.)] {
+            for (frames, p, tongue) in [(1920, 0., 0.29), (3600, 4439., 0.29), (11300, 4439., 0.)] {
                 column
-                    .gesture(14674435 | vent, p, 0.000573, tongue)
+                    .gesture(14674435 | vent, p, 0.000441, tongue)
                     .unwrap();
-                column.lip_support(0.304).unwrap();
+                column.lip_support(0.434).unwrap();
                 hands.command(&column);
                 for _ in 0..frames {
                     let s = hands.sample(&mut column, |_, _, _| {}).unwrap();
