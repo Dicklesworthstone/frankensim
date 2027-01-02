@@ -1,7 +1,7 @@
 import * as T from "three";
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 import {Vector3 as V} from "three";
-import {axis, radius, ports, rad, tau, length, skin, clamp} from "./card";
+import {axis, radius, ports, rad, tau, length, skin, clamp, digits} from "./card";
 import {sheet, socket} from "./shell";
 import {nameplate, pearl} from "./finish";
 
@@ -227,12 +227,16 @@ export function buildInstrument(){
     const face=at(3.11*h);
     const main=[8,10,11,13,16,17,18].includes(id);
     const pearlR=id===10?4.01:Math.min(R*.71,6.85);
+    // The touch centres can be closer to one another than the chimneys.
+    const reach=id===8?8.2:id===11?-3.4:id===17?-2.4:id===18?-2.6:0;
+    const touch=(d:number)=>point(at(d),t,reach);
     if(main){
-      k.rod(brass,face,at(5.78),pearlR+.12,pearlR+.82,26);
-      k.ring(trim,at(5.71),y,pearlR+.31,.62);
-      k.round(inlay,at(5.83),pearlR,y,1.21,30);
+      if(reach)k.rod(key,face,touch(4.14),2.8);
+      k.rod(brass,touch(3.66),touch(5.78),pearlR+.12,pearlR+.82,26);
+      k.ring(trim,touch(5.71),y,pearlR+.31,.62);
+      k.round(inlay,touch(5.83),pearlR,y,1.21,30);
     }
-    touchPoints.push(at(main?7.04:3.68*h));
+    touchPoints.push(touch(main?7.04:3.68*h));
     let pivot:V,shaft:V;
     if(id===0){
       pivot=post(118,Math.PI,7.58);
@@ -294,14 +298,51 @@ export function buildInstrument(){
   fixed.rod(key,near,far,.79);
   const hook=post(378,Math.PI,10.78,2.23),wing=point(hook,up,-6);
   fixed.tube(key,2.46,hook,wing,point(wing,new V(-1,0,0),10),point(hook,new V(-1,0,0),12));
-  for(const [s,d] of [[199,178],[282,-119],[304,-122],[322,-132],[337,-139],[397,123],[420,127]] as const){
+  const rest=point(hook,new V(-1,0,0),15);
+  fixed.round(felt,point(rest,new V(1,0,0),3.65),7.25,new V(1,0,0),3.65,24);
+  for(const [s,d] of [[236,180],[282,-119],[304,-122],[322,-132],[337,-139],[397,123],[420,127]] as const){
     const stem=post(s,rad*d,11.04),n=axis(s).normal(d*rad);
     fixed.rod(key,stem,point(stem,n,3),2.3,6.1);
     fixed.round(key,point(stem,n,3),6.45,n,1.57,24);
-    fixed.round(s===199?black:inlay,point(stem,n,3.78),5.8,n,1.41,24);
+    fixed.round(s===236?black:inlay,point(stem,n,3.78),5.8,n,1.41,24);
   }
-  const stem=post(249,Math.PI,5.42,2.03);
+  const stem=post(258,Math.PI,5.42,2.03);
   fixed.ring(key,point(stem,new V(-1,0,0),4.61),new V(0,0,1),5.6,1.14);
+  // The table, right little finger and octave rocker have their own
+  // buttons, away from the cups. The rocker is upstream of the floating
+  // linkage, so it follows the undivided thumb stroke.
+  const remote=[[6,328,-36,30,-104],[7,462,34,34,93],[8,218,180,26,213]].map(spec=>{
+    const [i,s,az,height,bearing]=spec as [number,number,number,number,number];
+    const f=axis(s),a=az*rad,y=f.normal(a),pad=f.point(a,height);
+    const pivot=post(s,bearing*rad,i===8?12:11),shaft=f.t,arm=pad.clone().sub(pivot);
+    const cross=new V().crossVectors(shaft,arm).dot(y);
+    const k=new Parts(),housing=new T.Group();
+    k.rod(key,point(pivot,shaft,-4.7),point(pivot,shaft,4.7),1.85);
+    k.tube(key,1.55,pivot,point(pivot.clone().lerp(pad,.44),y,2.7),point(pad,y,-2.5));
+    k.round(key,point(pad,y,-1.85),7.6,y,1.76,26);
+    k.round(i===8?black:inlay,point(pad,y,-1.12),6.76,y,1.12,26);
+    k.ring(trim,point(pad,y,-.88),y,6.85,.53);
+    const roller=point(pad,shaft,i===8?7.1:-7.8),along=f.normal(a+Math.PI/2);
+    k.rod(nickel,point(roller,along,-5.5),point(roller,along,5.5),1.45,1.45,16);
+    for(const d of [-5,5]){
+      k.rod(key,point(roller,along,d),point(pad,along,d),.91);
+      k.round(trim,point(roller,along,d),1.54);
+    }
+    k.fit(housing,pivot);housing.position.copy(pivot);hardware.add(housing);
+    if(i===6){
+      const elbow=post(443,-103*rad,11);
+      hinge(pivot,elbow);
+      fixed.tube(key,1.38,elbow,axis(472).point(-126*rad,29),axis(505).point(-176*rad,28),
+        axis(543).point(140*rad,29),moving[22]!.pivot);
+    }else if(i===7){
+      fixed.tube(key,1.28,pivot,axis(478).point(96*rad,30),moving[20]!.pivot);
+    }else{
+      const rocker=post(171,212*rad,10);
+      hinge(pivot,rocker);
+      fixed.tube(key,1.26,rocker,axis(168).point(Math.PI,17.5),axis(157).point(Math.PI,17.5));
+    }
+    return {i,pivot,housing,arm,cross,shaft,y};
+  });
   fixed.fit(hardware);
   const reed=new T.Group();
   // A short flexible cantilever. Its tip angle follows the sampled gap.
@@ -325,16 +366,30 @@ export function buildInstrument(){
   leaf.push(cane,heel);leaf.fit(bill);bill.add(reed);
   group.traverse(o=>{if(o instanceof T.Mesh){o.castShadow=true;o.receiveShadow=true;}});
   const touches=touchPoints.map(v=>v.clone());
+  const buttons=digits.map(id=>({at:touches[id]!,normal:new V()}));
+  for(const {i} of remote)buttons[i]!.at=new V();
+  function turn(m:typeof moving[number]|typeof remote[number],distance:number){
+    // Project the rigid rotation onto the normal of the seat and
+    // solve for the displacement at the pad centre.
+    const d=m.arm.dot(m.y)-m.shaft.dot(m.arm)*m.shaft.dot(m.y);
+    const disc=m.cross*m.cross-distance*(2*d+distance);
+    const a=2*Math.atan(distance/(m.cross+Math.sign(m.cross||1)*Math.sqrt(Math.max(0,disc))||1));
+    m.housing.quaternion.setFromAxisAngle(m.shaft,a);
+  }
   function pose(row:Float32Array,gap:number){
     for(const [i,m] of moving.entries()){
-      const distance=clamp(row[i]??0)*m.stroke;
-      // Project the rigid rotation onto the normal of the seat and
-      // solve for the displacement at the pad centre.
-      const d=m.arm.dot(m.y)-m.shaft.dot(m.arm)*m.shaft.dot(m.y);
-      const disc=m.cross*m.cross-distance*(2*d+distance);
-      const a=2*Math.atan(distance/(m.cross+Math.sign(m.cross||1)*Math.sqrt(Math.max(0,disc))||1));
-      m.housing.quaternion.setFromAxisAngle(m.shaft,a);
+      turn(m,clamp(row[i]??0)*m.stroke);
       touches[i]!.copy(touchPoints[i]!).sub(m.pivot).applyQuaternion(m.housing.quaternion).add(m.pivot);
+    }
+    for(let i=0;i<6;i++){
+      const m=moving[digits[i]!]!;
+      buttons[i]!.normal.copy(m.y).applyQuaternion(m.housing.quaternion);
+    }
+    for(const m of remote){
+      turn(m,-1000*row[25+5*m.i]!);
+      const q=m.housing.quaternion,b=buttons[m.i]!;
+      b.at.copy(m.arm).applyQuaternion(q).add(m.pivot);
+      b.normal.copy(m.y).applyQuaternion(q);
     }
     reed.quaternion.setFromAxisAngle(z,Math.atan2(.78-1000*gap,24));
   }
@@ -346,5 +401,5 @@ export function buildInstrument(){
     black.color.setHex(gold?0xffb968:0x15111a);
     black.metalness=gold?.95:.085;
   }
-  return {group,hardware,body,bill,moving,touches,pose,material};
+  return {group,hardware,body,bill,moving,touches,buttons,rest,pose,material};
 }

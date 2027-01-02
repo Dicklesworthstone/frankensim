@@ -1,7 +1,7 @@
 import * as T from "three";
 import {film, recitalRenderer} from "../recitalRenderer";
 import {pinch} from "../handling";
-import {axis,rad,clamp,ports} from "./card";
+import {axis,rad,clamp,ports,digits} from "./card";
 import {buildInstrument} from "./instrument";
 import {atelier} from "./finish";
 
@@ -22,9 +22,17 @@ const frames={
   upper:[86,-199,0,188,48,14,7],
   lower:[103,-339,0,172,38,17,4],
   bell:[153,-347,0,249,34,26,0],
-  bow:[117,-414,0,153,32,-15,5]
+  bow:[117,-414,0,153,32,-15,5],
+  hands:[96,-285,0,360,46,25,-10],
+  leftHand:[89,-224,-29,201,119,31,10],
+  rightHand:[98,-356,26,201,38,23,-8],
+  octave:[56,-171,-9,148,-106,12,7],
+  body:[-20,-178,0,842,51,9,0],
+  mouth:[-32,3,0,124,0,0,0],
+  chest:[-59,-279,0,557,46,7,0]
 } as const;
 export type Frame=keyof typeof frames;
+export type Study="hands"|"leftHand"|"rightHand"|"octave"|"body"|"mouth"|"chest";
 
 export function stage(canvas:HTMLCanvasElement,label:HTMLElement,wake:()=>void,select:(id:number)=>void){
   const scene=new T.Scene(),model=buildInstrument(),camera=new T.PerspectiveCamera(29,1,.01,5);
@@ -107,6 +115,40 @@ export function stage(canvas:HTMLCanvasElement,label:HTMLElement,wake:()=>void,s
     span=h;yaw=a*rad;pitch=b*rad;roll=c*rad;zoom=1;dx=0;dy=0;refresh();
   }
   frame("portrait");
+  type Player=ReturnType<typeof import("./player").musician>;
+  let player:Player|undefined,study:Study|undefined,section=false;
+  let loading=false,serial=0;
+  const showBody=()=>study==="body"||study==="mouth"||study==="chest";
+  function musician(angle:Study|undefined,inside:boolean){
+    if(angle&&angle===study&&inside!==section&&player&&!loading){
+      section=inside;refresh();return;
+    }
+    study=angle;section=inside;
+    const id=++serial;
+    if(!angle){
+      if(player)player.root.visible=false;
+      loading=false;refresh();return;
+    }
+    frame(angle);
+    loading=true;
+    void import("./player").then(async({musician})=>{
+      if(id!==serial)return;
+      if(!player){
+        player=musician(model);
+        model.group.add(player.root);
+      }
+      if(showBody())await player.assemble();
+      if(id!==serial)return;
+      player.root.visible=true;
+      loading=false;refresh();
+    }).catch(e=>{
+      console.warn("Could not prepare player anatomy",e);
+      if(id===serial){loading=false;study=undefined;refresh();}
+    });
+  }
+  function playerState(){
+    return loading?"Preparing anatomy…":!study?"Anatomy unavailable":"";
+  }
   let height=span;
   function move(k:number,x:number,y:number){
     zoom=clamp(zoom*k,.6,12);
@@ -141,7 +183,9 @@ export function stage(canvas:HTMLCanvasElement,label:HTMLElement,wake:()=>void,s
     const rect=canvas.getBoundingClientRect();
     let near=28,best=-1;
     for(const p of ports){
-      const q=project(model.touches[p.id]!);
+      const digit=digits.indexOf(p.id);
+      if(study&&digit===-1)continue;
+      const q=project(study?model.buttons[digit]!.at:model.touches[p.id]!);
       const d=Math.hypot(q.x+rect.x-e.clientX,q.y+rect.y-e.clientY);
       if(d<near){near=d;best=p.id;}
     }
@@ -183,6 +227,13 @@ export function stage(canvas:HTMLCanvasElement,label:HTMLElement,wake:()=>void,s
     dirty=false;
     if(foil!==gold){model.material(foil);gold=foil;}
     model.pose(row,gap);
+    if(player&&study&&!loading){
+      try{player.pose(row,section,showBody());}
+      catch(e){
+        console.warn("Cannot display the player at this pose",e);
+        player.root.visible=false;study=undefined;
+      }
+    }
     if(active&&native){
       const dev=native;
       pending=true;
@@ -196,5 +247,5 @@ export function stage(canvas:HTMLCanvasElement,label:HTMLElement,wake:()=>void,s
       gl!.render(scene,camera);choice.show(false);
     }
   }
-  return {frame,move,draw,refresh,model,project,axis,scene,camera};
+  return {frame,move,draw,refresh,model,project,axis,scene,camera,musician,playerState};
 }

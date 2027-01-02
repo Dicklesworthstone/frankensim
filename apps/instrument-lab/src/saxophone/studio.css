@@ -55,6 +55,9 @@ header{height:clamp(62px,8svh,86px);border-bottom:1px solid var(--line);font-siz
 #camera .choice i:first-child{left:9px}
 #camera select{font-size:12px;text-overflow:ellipsis;padding:0 27px 0 32px;max-width:128px;field-sizing:content}
 #camera .choice i:last-child{right:9px}
+#inside{color:var(--fog);font-size:12px;height:28px;min-width:50px;border-radius:18px}
+#inside[aria-pressed=true]{background:#163d38;color:var(--aqua)}
+#inside:hover{color:var(--gold)}
 #piece{width:clamp(302px,25.6vw,438px);position:relative;pointer-events:none}
 #piece>*{pointer-events:auto}
 .cap{display:flex;align-items:center;gap:10px;font-size:10.5px;letter-spacing:1.85px;text-transform:uppercase;font-weight:620;color:var(--fog)}
@@ -136,7 +139,9 @@ output{font-family:var(--mono)}
 footer{justify-content:space-between;padding-block:11px 14px;color:#89a2a3;background:#060f11ad;font-size:11.5px}
 footer span{display:flex;gap:6px;align-items:center}
 #renderer{position:absolute;left:50%;transform:translateX(-50%)}
-#readout{position:absolute;top:15%;font-size:12px;pointer-events:none}
+#readout{position:absolute;top:max(8%,41px);background:#061519de;border-radius:16px;font:11px var(--mono);
+  color:var(--aqua);padding:6px 11px;text-align:center;pointer-events:none;max-width:95%}
+#readout:empty{display:none}
 #details{background:#102023;color:var(--ivory);border:1px solid var(--line);padding:clamp(22px,4vw,48px);max-width:min(90vw,590px);border-radius:16px}
 #details::backdrop{background:#03090ace;backdrop-filter:blur(7px)}
 #details form{float:right;margin:-13px -13px 5px}
@@ -207,7 +212,7 @@ main:is([data-view=reed],[data-view=spectrum],[data-view=air]) #overlay{top:9%;h
   #camera select{font-size:11px}
   #renderer{position:static;transform:none}
   footer{font-size:10px}
-  #readout{width:90%}
+  #readout{font-size:10px}
 }
 @media(max-width:760px){
   :root{--gutter:5vw}
@@ -245,8 +250,9 @@ main:is([data-view=reed],[data-view=spectrum],[data-view=air]) #overlay{top:9%;h
   #viewport #scene,#viewport #overlay,#viewport .recital-film{top:11%;height:77%;left:0;width:100%}
   main:is([data-view=reed],[data-view=spectrum],[data-view=air]) #viewport #overlay{width:94%;top:10%;left:3%;height:89%}
   #reticle{width:min(76vw,37svh)}
-  #views{top:2px;gap:4vw}
+  #views{top:2px;gap:clamp(7px,3vw,20px)}
   #views button{height:32px;font-size:12px}
+  #readout{top:37px;font-size:clamp(9px,2.5vw,11px);padding:4px 6px}
   #camera{margin-bottom:4px}
   #camera .icon{height:30px;width:34px}
   #transport{order:3;padding-top:6px}
@@ -284,6 +290,10 @@ main:is([data-view=reed],[data-view=spectrum],[data-view=air]) #overlay{top:9%;h
   #keys button{width:15px;height:15px}
   #position{font-size:10.5px}
   #views button{font-size:11px}
+  #views{gap:2.4vw}
+  #camera #angle{max-width:108px;padding-left:15px;padding-right:20px}
+  #study i:first-child{display:none}
+  #camera #inside~.icon{width:30px}
   #traces>div{font-size:10px}
   #play{width:102px;font-size:12px}
 }

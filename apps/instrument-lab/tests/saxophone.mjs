@@ -52,9 +52,21 @@ export async function exercise(page, url) {
   await click("#play");
   await page.waitForFunction(() => window.level() > .001);
   const start = await value();
-  for (const id of ["reed", "air", "spectrum", "bore", "portrait"]) {
+  for (const id of ["player", "reed", "air", "spectrum", "bore", "portrait"]) {
     await click('[data-view="' + id + '"]');
     await page.waitForFunction(id => document.querySelector("main").dataset.view === id, id);
+    if (id === "player") {
+      const read = fragment => page.waitForFunction(needle =>
+        document.querySelector("#readout").textContent.includes(needle), fragment, {timeout:20000});
+      await read("contact");
+      await click("#keys button:first-child");
+      await read("tendon");
+      await click("#inside");
+      await page.locator("#angle").selectOption("mouth");
+      await read("Lower lip");
+      await page.locator("#angle").selectOption("chest");
+      await read("mL/s");
+    }
   }
   assert((await value()) > start);
   assert.deepEqual(await page.evaluate(() => window.starts.map(x => x.rate)), [48000]);
@@ -207,9 +219,10 @@ export async function exerciseLive(page,url) {
   await note("F5");
   await page.evaluate(()=>window.plug("a"));
   await note("D4");
-  for(const v of ["reed","air","bore","spectrum","portrait"]){
+  for(const v of ["player","reed","air","bore","spectrum","portrait"]){
     await click("[data-view="+v+"]");
     await note("D4");
+    if(v==="player")await page.waitForFunction(()=>document.querySelector("#readout").textContent.includes("contact"));
   }
   await page.keyboard.press("Escape");
   await up("v");

@@ -1,7 +1,7 @@
 import "./studio.css";
 import {icon} from "./icons";
 import {timelineKeys} from "../handling";
-import {stage,type Frame} from "./stage";
+import {stage,type Frame,type Study} from "./stage";
 import {playhead,duration,SR,samples,at,page,read,versions,type Take,type Kind,type Seat,type Page} from "./take";
 import {fields,type View} from "./views";
 import {digits,ports,score,noteAt,nameOf,clamp,lastBefore} from "./card";
@@ -22,6 +22,14 @@ let kind:Kind="brass",seat:Seat="front";
 let previous:Take|undefined;
 const row=new Float32Array(330);
 const seek=$<HTMLInputElement>("seek"),lens=$<HTMLSelectElement>("frame");
+const angle=$<HTMLSelectElement>("angle"),inside=button("inside");
+let section=false;
+function pose(){
+  selected=-1;
+  inside.setAttribute("aria-pressed",String(section));
+  model?.musician(view==="player"?angle.value as Study:undefined,section);
+  changed();
+}
 const player=playhead(changed,show);
 const live=liveConsole(player.context,wake);
 function wake(){if(!raf)raf=requestAnimationFrame(tick);}
@@ -72,7 +80,11 @@ function frame(next:Frame){lens.value=next;model?.frame(next);changed();}
 function switchTo(next:View){
   selected=-1;view=next;
   live.setField(next==="air");
-  const flat=next!=="portrait"&&next!=="bore";
+  const flat=next!=="portrait"&&next!=="bore"&&next!=="player";
+  lens.parentElement!.hidden=next==="player";
+  $("study").hidden=inside.hidden=next!=="player";
+  $("readout").hidden=next!=="player";
+  pose();
   $("camera").inert=flat;
   $("scene").inert=flat;
   $("renderer").inert=flat;
@@ -84,6 +96,9 @@ function switchTo(next:View){
   changed();
 }
 function inspect(id:number){
+  if(view==="player"&&digits.includes(id)){
+    selected=selected===id?-1:id;changed();return;
+  }
   if(view!=="portrait")switchTo("portrait");
   selected=selected===id?-1:id;
   if(selected>=0)frame(id===0||id===3?"neck":id<14?"upper":id<19?"lower":id<22?"bow":"bell");
@@ -112,6 +127,36 @@ function details(data:Take,t:number){
     cache.set(key,p);if(cache.size>5)cache.delete(cache.keys().next().value!);
     if(id===serial){tip=p;changed();}
   }).catch(e=>{if(id===serial)show(e);});
+}
+
+function study(r:Float32Array){
+  const pending=model?.playerState();
+  if(pending)return pending;
+  if(!r[79])return "Waiting for the first breath";
+  const mm=(m:number)=>(m*1000).toFixed(2)+" mm";
+  const force=(n:number)=>Math.round(n*1000)+" mN";
+  if(selected>=0){
+    const i=digits.indexOf(selected),j=24+5*i;
+    const k=i===8?"Thumb":i===6?"Left little":i===7?"Right little":ports[selected]!.label;
+    return k+" · "+force(r[j+2]!)+" · "+r[j+3]!.toFixed(1)+" N tendon · "+mm(r[j+1]!)+" travel";
+  }
+  if(angle.value==="mouth")
+    return "Tongue "+mm(r[70]!)+" · Lower lip "+force(r[74]!);
+  if(angle.value==="body"||angle.value==="chest"){
+    const flow=r[86]!*1e6;
+    return ((r[79]!+r[80]!)*1000).toFixed(2)+" L · "+(flow<0?"In ":"Out ")+
+      Math.abs(flow).toFixed(0)+" mL/s · "+mm(r[81]!);
+  }
+  if(angle.value==="octave")
+    return "Thumb "+force(r[66]!)+" · Neck "+mm(.001*r[0]!)+" · Body "+mm(.001*r[3]!);
+  let n=0,f=0;
+  for(let i=0;i<9;i++){
+    if(angle.value==="leftHand"&&[3,4,5,7].includes(i)||angle.value==="rightHand"&&[0,1,2,6,8].includes(i))continue;
+    const x=r[26+i*5]!;
+    if(x>.001)n++;
+    f+=x;
+  }
+  return n+" contact"+(n===1?"":"s")+" · "+f.toFixed(2)+" N · Tap a key";
 }
 
 function display(data:Take|Stream,t:number,now:number,running:boolean){
@@ -148,17 +193,28 @@ function display(data:Take|Stream,t:number,now:number,running:boolean){
     previous=data;lastRibbon=position();
   }
   field?.(view,row,t,data,fine,player.buffer);
-  if(view==="portrait"||view==="bore")model?.draw(row,opening,(recital?data.manifest.kind:data.kind)==="gold",running);
+  if(view==="portrait"||view==="bore"||view==="player")
+    model?.draw(row,opening,(recital?data.manifest.kind:data.kind)==="gold",running);
   const overlay=canvas("overlay");
+  if(view==="player"){
+    write($("readout"),study(row));
+    write($("hint"),angle.value==="chest"?"Total lung volume, air exchange and diaphragm travel.":
+      angle.value==="mouth"?"Clearance at the tongue and lower lip load.":
+      section?"Flexors and joint restraints move the keys.":"Choose Inside to see the joints and tendons.");
+    if(selected<0){if(dirty)context(overlay);return;}
+  }
   if(selected>=0&&model){
-    const p=ports[selected]!,q=model.project(model.model.touches[selected]!);
+    const p=ports[selected]!,q=model.project(view==="player"?
+      model.model.buttons[digits.indexOf(selected)]!.at:model.model.touches[selected]!);
     const {g,w,h}=context(overlay);
     const left=q.x>w*.53,edge=q.x+(left?-1:1)*Math.min(w*.23,115);
     const y=clamp(q.y-43,35,h-8);
     g.strokeStyle="#9ee6d4";g.fillStyle="#a1f5df";g.lineWidth=1.4;
     g.beginPath();g.arc(q.x,q.y,7,0,2*Math.PI);g.stroke();
     g.beginPath();g.moveTo(q.x,q.y);g.lineTo(edge,y);g.lineTo(edge+(left?-70:70),y);g.stroke();
-    g.textAlign=left?"right":"left";g.font="600 13px Inter";g.fillText(p.label,edge,y-8);
+    g.textAlign=left?"right":"left";g.font="600 13px Inter";
+    g.fillText(view==="player"&&selected===0?"Octave":p.label,edge,y-8);
+    if(view==="player")return;
     write($("hint"),p.label+" · "+(Math.max(1,p.r/2)*row[selected]!).toFixed(2)+" mm lift");
   }else if(dirty){
     if(view==="portrait")context(overlay);
@@ -232,7 +288,17 @@ for(const b of document.querySelectorAll<HTMLButtonElement>("[data-kind]")){
   };
 }
 lens.onchange=()=>{selected=-1;frame(lens.value as Frame);};
-button("home").onclick=()=>{selected=-1;frame("portrait");};
+angle.onchange=()=>{
+  if(angle.value==="mouth"||angle.value==="chest")section=true;
+  if(angle.value==="body")section=false;
+  pose();
+};
+inside.onclick=()=>{section=!section;pose();};
+button("home").onclick=()=>{
+  selected=-1;
+  if(view==="player"){model?.frame(angle.value as Study);changed();}
+  else frame("portrait");
+};
 button("plus").onclick=()=>model?.move(1.26,0,0);
 button("minus").onclick=()=>model?.move(1/1.26,0,0);
 button("inspect").onclick=()=>{

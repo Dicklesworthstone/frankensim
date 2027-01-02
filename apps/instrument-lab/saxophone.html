@@ -42,6 +42,7 @@
       <canvas id="overlay" aria-hidden="true"></canvas>
       <div id="views" role="group" aria-label="View">
         <button data-view="portrait" aria-pressed="true">Instrument</button>
+        <button data-view="player">Player</button>
         <button data-view="reed">Reed</button>
         <button data-view="bore">Bore</button>
         <button data-view="air">Air</button>
@@ -53,6 +54,12 @@
           <option value="upper">Upper keys</option><option value="lower">Lower keys</option>
           <option value="bell">Bell</option><option value="bow">Bow</option>
         </select><i data-icon="chevron"></i></label>
+        <label class="choice" id="study" hidden><i data-icon="focus"></i><select id="angle" aria-label="Player view">
+          <option value="hands">Both hands</option><option value="leftHand">Left hand</option>
+          <option value="rightHand">Right hand</option><option value="octave">Thumb</option>
+          <option value="body">Player</option><option value="mouth">Mouth</option><option value="chest">Breath</option>
+        </select><i data-icon="chevron"></i></label>
+        <button id="inside" aria-pressed="false" hidden>Inside</button>
         <button class="icon" id="minus" title="Zoom out" aria-label="Zoom out"><i data-icon="minus"></i></button>
         <button class="icon" id="plus" title="Zoom in" aria-label="Zoom in"><i data-icon="plus"></i></button>
         <button class="icon" id="home" title="Reset camera" aria-label="Reset camera"><i data-icon="reset"></i></button>
@@ -154,6 +161,7 @@
   <p><strong>Mercutio</strong> from Sergei Prokofiev’s <i>Romeo and Juliet</i>, Op. 64. A reading of the solo line from Andreas Mader’s arrangement for saxophone and piano. The clock starts just before the first saxophone entry.</p>
   <p>All five stereo signals come from the simulated outlets. The score shows concert pitches at A440 and the written notes for B♭. The Spectrum view shows what actually sounded.</p>
   <p>The curved design draws on published measurements. The player’s gestures are estimates. Gold is a physical experiment with a thin hollow reed.</p>
+  <p>Choose <strong>Player</strong> for nine moving contacts. Tap a key to measure fingertip force, flexor tension and travel. <strong>Inside</strong> reveals the joints and tendons. Use the camera menu to follow the mouth and chest. The hand and body poses illustrate the simulated contacts and breathing. The lower thumb rests on a fixed hook.</p>
   <p><strong>Play live</strong> uses a 152-cell rigid column, a direct receiver and the same fingers, tongue and air supply. The recital uses 304 cells, moving walls and stereo acoustics. Both solve a single voice. Hold two keys to slur. Adjust breath, jaw or vibrato as you play.</p>
   <p>All connected MIDI inputs can play concert A♭3 to E6. Velocity and pressure drive the breath. Try sustain, breath control (CC2), expression, modulation, timbre or pitch bend. The wheel moves the jaw and changes fingerings across wider intervals. Escape releases all keys. Record saves up to 90 seconds of the direct 48 kHz output as a mono WAV on your device.</p>
   <a href="./method.md">Geometry, player and solver notes ↗</a>

@@ -6,7 +6,7 @@ import type {Stream} from "./stream";
 import {context} from "./charts";
 import type {stage} from "./stage";
 
-export type View="portrait"|"reed"|"bore"|"air"|"spectrum";
+export type View="portrait"|"player"|"reed"|"bore"|"air"|"spectrum";
 type Model=ReturnType<typeof stage>;
 type Pen=CanvasRenderingContext2D;
 const aqua="#89e6d1",gold="#f9cd87",paper="#f9f3e6",muted="#b0c4c5",grid="#d3ffed24";
@@ -311,7 +311,7 @@ export function fields(model:Model,canvas:HTMLCanvasElement,wake:()=>void,error:
       model.model.group.visible=!planes;
       model.refresh();last=view;
     }
-    if(view==="portrait")return;
+    if(view==="portrait"||view==="player")return;
     const {g,w,h}=context(canvas);
     if(view==="reed"){
       if(tip)valve(g,w,h,row,tip,t,("kind" in data?data.kind:data.manifest.kind)==="gold");
