@@ -683,6 +683,7 @@ impl LiveControl {
                 fresh.set_rate(self.player.rate());
                 fresh.rest = self.player.rest;
                 fresh.release = self.player.release;
+                fresh.follow = self.player.follow;
                 fresh.trail = self.player.trail;
                 fresh.reach = self.player.reach;
                 self.player = fresh;
@@ -1177,6 +1178,29 @@ pub extern "C" fn travel(limit: f64, near_m: f64, clearance_m: f64) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn approach(origin_m: f64) -> bool {
     ENGINE.with_borrow_mut(|v| v.as_mut().is_some_and(|v| v.player.approach(origin_m)))
+}
+
+/// Return the lifted band. Distance (m) from its held end at the
+/// centreline, and zero-based lane or fractional plane for a pair.
+#[unsafe(no_mangle)]
+pub extern "C" fn retake(distance_m: f64, lane: f64) -> bool {
+    ENGINE.with_borrow_mut(|v| {
+        v.as_mut()
+            .is_some_and(|v| v.player.retake(distance_m, lane))
+    })
+}
+
+/// Carry motion through a slur. Keep a receding contact available to
+/// the coupled normal solve while the arm rolls off its plane.
+#[unsafe(no_mangle)]
+pub extern "C" fn follow() -> bool {
+    ENGINE.with_borrow_mut(|engine| {
+        let Some(v) = engine.as_mut().filter(|v| !v.active && v.player.enabled) else {
+            return false;
+        };
+        v.player.follow = true;
+        true
+    })
 }
 
 /// Preferred palm position for subsequent stops, in m from the nut.

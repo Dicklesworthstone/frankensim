@@ -442,6 +442,18 @@ scales the excursion and the wrist keeps phase across speed changes.
 Zero Hz restores the usual motion. A newly seated pad still takes time
 to rock and an open lane has no fingertip motion.
 
+After pickup, `retake(m, lane)` during a rest gives the unloaded arm
+a return goal measured from its held end. Fractional zero-based lanes
+lie between adjacent contact planes. The arm uses its ordinary velocity,
+effort and crossing limits. The next press cancels the goal, even if the
+arm has yet to reach it. Neither input places the contact directly.
+The optional `follow()` before playing keeps an existing draw moving
+across a slur and lets the departing line unload against the band.
+The geometrical overlap is a smoothstep from the two-contact plane
+to zero at the adjacent plane. It weights residual normal pressure
+but cannot command a new load. This is a player approximation to
+rolling across a curved set of guides.
+
 In the continuous native host, `record::frame` advances two mechanical
 samples, exposes both sets of load, slip, velocity, temperature rise
 and support probes and returns the same eight filtered forces as an

@@ -133,6 +133,8 @@ struct Arm {
     forecast: Option<f64>,
     forecast_travel: f64,
     toward_handle: f64,
+    // Unloaded return to an intended spot on the band and roll plane.
+    retake: Option<[f64; 2]>,
     direction: f64,
     elbow: f64,
     shoulder: f64,
@@ -172,6 +174,7 @@ impl Arm {
             forecast: None,
             forecast_travel: 0.,
             toward_handle: 0.,
+            retake: None,
             direction: -1.,
             elbow: 0.,
             shoulder: 0.,
@@ -194,6 +197,7 @@ impl Arm {
     }
 
     fn start(&mut self, attack: Attack) {
+        self.retake = None;
         self.continuing = self.direction * self.speed > 0.01;
         self.attack = attack;
         self.reverse = true;
@@ -352,6 +356,11 @@ impl Arm {
         };
         let target = if playing {
             self.direction * motion(self.age)
+        } else if let Some([goal, _]) = self.retake {
+            // A position servo through the same effort and joint-rate
+            // limits. Four velocity time constants give critical damping
+            // at a fixed lever arm without an external impulse.
+            ((goal - self.position) / (4. * STUDY_ARM.response)).clamp(-0.8, 0.8)
         } else {
             0.
         };
@@ -421,6 +430,7 @@ pub struct Player {
     pub release: Option<(usize, usize)>,
     last_load: [f64; 4],
     last_plane: [f64; 4],
+    pub follow: bool,
     idle_steps: usize,
     // Released open spans, eligible for a light spare-finger touch
     // when the next single voice is established.
@@ -531,6 +541,25 @@ impl Player {
         true
     }
 
+    pub fn retake(&mut self, distance_m: f64, lane: f64) -> bool {
+        let arm = &mut self.arm;
+        if !self.enabled
+            || self.down != 0
+            || arm.toward_handle == 0.
+            || !(0. ..=(self.supports.count - 1) as f64).contains(&lane)
+            || !((arm.centre - arm.travel)..=(arm.centre + arm.travel)).contains(&distance_m)
+        {
+            return false;
+        }
+        let target = arm.centre + arm.toward_handle * (arm.centre - distance_m);
+        arm.retake = Some([target, lane]);
+        // The next separate draw will turn away from the nearer end.
+        arm.direction = if target < arm.centre { -1. } else { 1. };
+        arm.reverse = false;
+        arm.attack = Attack::Detache;
+        true
+    }
+
     // Opposite impulse at the grip, summed over strings and the eight
     // string substeps since the last arm update. The arm's effective mass
     // includes the moving bow. Neglect internal hair momentum here.
@@ -539,7 +568,15 @@ impl Player {
     }
 
     pub fn contact_weights(&self) -> [f64; 4] {
-        if self.down == 0 && self.release.is_some() {
+        if self.follow {
+            // Retain a receding seat through the normal load release.
+            // Past the adjacent double-contact plane the arm rolls
+            // clear of the support over the remaining half spacing.
+            std::array::from_fn(|i| {
+                let d = (self.arm.roll - i as f64).abs();
+                self.gesture[i].load.max(1. - ease((d - 0.5) * 2.))
+            })
+        } else if self.down == 0 && self.release.is_some() {
             // The last plane remains under the band while its normal
             // force relaxes. No new grip or draw is requested.
             self.last_plane
@@ -724,6 +761,7 @@ impl Player {
             release: None,
             last_load: [0.; 4],
             last_plane: [0.; 4],
+            follow: false,
             idle_steps: 0,
             ringing: 0,
             bared: 0,
@@ -754,6 +792,7 @@ impl Player {
 
     pub fn request(&mut self, i: usize, stop: f64, pressed: bool, slide: bool, stroke: Stroke) {
         if pressed || self.down != 0 {
+            self.arm.retake = None;
             self.idle_steps = 0;
         }
         let slur = stroke == Stroke::Slur;
@@ -1109,7 +1148,7 @@ impl Player {
             self.idle_steps += 1;
         }
         let quiet = self.quiet_open(reach);
-        let mut lane = self.arm.roll;
+        let mut lane = self.arm.retake.map_or(self.arm.roll, |[_, lane]| lane);
         if self.focus != 0 {
             lane = 0.5 * (self.focus.trailing_zeros() + 7 - self.focus.leading_zeros()) as f64;
         }
@@ -1365,11 +1404,12 @@ impl Player {
         // stroke while the pad changes, and keep the alternating arm in
         // time. Only a seated arrival can actually load the hair.
         let moving = self.focus != 0
-            && match self.arm.attack {
-                Attack::Portato => self.arm.continuing,
-                Attack::Tremolo => self.arm.age > 0.,
-                _ => false,
-            };
+            && (self.follow && slur && self.arm.age > 0.
+                || match self.arm.attack {
+                    Attack::Portato => self.arm.continuing,
+                    Attack::Tremolo => self.arm.age > 0.,
+                    _ => false,
+                });
         // Sweep while dropping the hand. Wait for the stop and the
         // crossing, then accelerate along the hair during the fall.
         // The carrier still needs contact to transmit any traction.
@@ -1521,4 +1561,38 @@ fn g3_all_four_dampers_clear_for_the_next_reach() {
     p.request(3, 22., true, false, Stroke::Separate);
     advance(&mut p, 1200);
     assert_eq!(p.sounding(), 8);
+    for from_handle in [false, true] {
+        let mut h = Player::new(&frame);
+        h.enabled = true;
+        assert!(!h.retake(0.33, 1.5));
+        h.pickup(from_handle);
+        assert!(!h.retake(0.07, 0.) && !h.retake(0.30, 3.1));
+        assert!(h.retake(0.33, 1.5));
+        let a = h.arm.from_handle();
+        advance(&mut h, 600);
+        assert!(h.arm.from_handle() > a && h.arm.from_handle() <= a + 0.041);
+        assert_eq!(h.sounding(), 0);
+        advance(&mut h, 6000);
+        assert!((h.arm.from_handle() - 0.33).abs() < 0.00001);
+        assert_eq!(h.arm.roll, 1.5);
+        h.attack = Attack::Detache;
+        h.request(1, 0., true, false, Stroke::Separate);
+        assert!(!h.retake(0.10, 0.));
+        advance(&mut h, 1800);
+        assert_eq!(h.sounding(), 2);
+        assert!(h.arm.from_handle() < 0.32);
+        // Roll across two taut lines. The old grip command falls
+        // immediately, but the receding contact can still transfer its
+        // remaining pressure until the arm passes the second plane.
+        h.request(1, 0., false, false, Stroke::Standard);
+        h.request(2, 0., true, false, Stroke::Slur);
+        advance(&mut h, 225);
+        assert_eq!(h.contact_weights()[1], 0.);
+        h.follow = true;
+        assert!((h.contact_weights()[1] - 0.5).abs() < 0.001);
+        assert_eq!(h.gesture[1].load, 0.);
+        advance(&mut h, 100);
+        assert_eq!(h.contact_weights(), [0., 0., 1., 0.]);
+        assert_eq!(h.sounding(), 4);
+    }
 }
