@@ -3,7 +3,7 @@
 import unittest
 from fractions import Fraction
 
-from bassoon import CODA, END, LEAD, chart, commands, perform, pitch, reading, score
+from bassoon import CODA, END, LEAD, chart, commands, notation, perform, pitch, reading, score
 
 
 class Allegro(unittest.TestCase):
@@ -24,6 +24,20 @@ class Allegro(unittest.TestCase):
         self.assertEqual([n.midi for n in notes if n.label == "1b"], [58, 62, 58])
         self.assertTrue(all(a.stop <= b.start for a, b in zip(notes, notes[1:])))
         self.assertTrue({n.midi for n in notes} <= chart().keys())
+
+    def test_part_has_printed_rhythms_on_both_passes(self):
+        times, _ = reading()
+        part = dict(zip(times, notation(times), strict=True))
+        self.assertEqual([n[1:3] for n in part["1"]], [["Bb3", 24], ["D4", 6], ["Bb3", 2]])
+        self.assertNotEqual(part["1"][0][0], part["1b"][0][0])
+        self.assertEqual([n[1:] for n in part["1"]], [n[1:] for n in part["1b"]])
+        self.assertEqual(part["10"][0][2], 0)
+        self.assertTrue(part["63"][-1][4])
+        self.assertEqual(part["26b"][1][5], "tr")
+        self.assertEqual(part["90"][3][6], "fp")
+        self.assertEqual(part["111"][-1][:3], [CODA - LEAD, "r", 8])
+        for name, row in part.items():
+            self.assertEqual([n[0] + LEAD for n in row], times[name])
 
     def test_tied_high_g_and_two_shakes(self):
         _, notes = reading()
@@ -49,6 +63,19 @@ class Allegro(unittest.TestCase):
         self.assertLess(inhale[-1], 9000)
         self.assertFalse(any(rows[9100][7:]))
         self.assertGreater(rows[9100][2], 0)
+
+    def test_half_hole_is_independent_of_breath_shaping(self):
+        _, notes = reading()
+        for label, note in (("1", "Bb3"), ("63", "G4")):
+            n = next(n for n in notes if n.label == label and n.midi == pitch(note))
+            strokes = list(perform(start=n.start - 150, end=n.stop + 12))[150:-90]
+            lift = [row[6] for row in strokes]
+            self.assertGreater(len({row[2] for row in strokes}), 100)
+            if label == "1":
+                self.assertEqual(set(lift), {chart()[n.midi].shade})
+            else:
+                self.assertGreater(max(lift) - min(lift), 0.1)
+                self.assertTrue(all(0.4 < x < 0.65 for x in lift))
 
     def test_vent_changes_only_one_port(self):
         plain = list(perform(end=LEAD + 3100))

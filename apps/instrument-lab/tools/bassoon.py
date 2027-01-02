@@ -1,9 +1,9 @@
 """Mozart K.292, I. Lower the printed bassoon staff and a separate reading to gestures."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
-from math import pi, sin, tau
+from math import sin, tau
 import re
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -34,6 +34,7 @@ class Mark:
     slur: bool
     tie: bool
     mark: str
+    dynamic: str = ""
 
     @property
     def midi(self):
@@ -68,8 +69,9 @@ def score(path=PRINT):
             raise ValueError(f"{bar} ends after {clock} quarters, open slur = {slur}")
         if dynamic:
             i, level = dynamic[0].split(":")
-            if int(i) > len(row) or level not in {"p", "f", "fp"}:
+            if not 1 <= int(i) <= len(row) or level not in {"p", "f", "fp"}:
                 raise ValueError(f"Invalid dynamic mark in {bar}")
+            row[int(i) - 1] = replace(row[int(i) - 1], dynamic=level)
         bars[bar] = tuple(row)
     for bar, row in bars.items():
         if row[-1].tie and bars[bar + 1][0].name != row[-1].name:
@@ -100,6 +102,19 @@ def landmarks(bars, path=CLOCK):
             previous = tick
         times[label] = ticks
     return times
+
+
+def notation(times):
+    """Keep the printed spelling and rhythm, including rests, tied notes
+    and appoggiaturas. An ornament can span many performed pitches.
+    """
+    bars = score()
+    return [
+        [[at - LEAD, m.name, -1 if m.beats == Fraction(1, 3) else int(m.beats * 8),
+          m.slur, m.tie, m.mark, m.dynamic]
+         for at, m in zip(ticks, bars[int(label.rstrip("b"))], strict=True)]
+        for label, ticks in times.items()
+    ]
 
 
 # Shake timings in source milliseconds. The first few have a long upper
@@ -246,8 +261,14 @@ def separation(note, following):
         return round(length * 0.45)
     if bar in (11, 12, 13, 14, 75, 76, 77, 78) and note.index == 0:
         return min(160, round(length * (0.34 if bar in (11, 13, 75, 77) else 0.29)))
+    if bar in (12, 14, 76, 78) and note.index in (3, 4):
+        # Give the tongue time to seat on both passing sixteenths.
+        return round(length * (0.32 if note.index == 3 else 0.30))
     if bar in (40, 44, 105) and note.index == 1:
         return min(118, round(length * 0.61))
+    if bar == 92 and note.index == 7:
+        # Leave time to seat both blades for the sixth down to B.
+        return round(length * 0.415)
     if bar in (46, 47, 48, 61, 62) and note.index == 2:
         return round(length * 0.32)
     if bar == 111:
@@ -274,9 +295,19 @@ def answer(bar, note, age):
     section = bar - 64 if 65 <= bar <= 82 else bar
     tail = ease((age - 24) / max(65, length * 0.75))
     if section in (1, 2):
-        return (0.81 if section == 1 else 0.74) - 0.11 * tail
-    if section in (3, 4, 5):
-        return 0.88 if k in (57, 60) else 0.95
+        # First pair comes towards us, the next is an echo.
+        # Retain wind for the little B flat under the slur.
+        if k == 58:
+            return (0.95 if section == 1 else 0.87) - 0.115 * tail
+        return (0.98 if section == 1 else 0.86) - 0.245 * tail
+    if section == 3:
+        return (0.97 - 0.09 * tail) if k == 63 else 0.87
+    if section == 4:
+        return 0.80 if i in (0, 5) else 0.87 if k == 60 else 0.95
+    if section == 5 and i <= 3:
+        if k == 63:
+            return 0.76 - 0.08 * tail
+        return (0.72, 0.82, 0.81 - 0.145 * tail)[i - 1]
     if section in (6, 7, 8, 9):
         return (0.78 if k == 57 else 0.94) - 0.095 * tail
     if section in (11, 12, 13, 14):
@@ -292,7 +323,7 @@ def answer(bar, note, age):
     if bar in (21, 22, 23, 25, 27, 85, 86, 87, 88, 89):
         group = 0.79 if note.short else 0.92
         if k == 57:
-            group *= 0.84
+            group *= 0.91
         if bar in (22, 86, 88) and 3 <= i < 6:
             group *= 0.85 if bar == 88 else 0.90
         return group
@@ -309,7 +340,9 @@ def answer(bar, note, age):
             drive = 1.0 - 0.13 * ease((i - 4) / 5)
         if bar in (41, 42, 106, 107):
             drive *= 0.94 if i < 8 else 0.98
-        return drive * (0.85 if k == 57 else 1.0)
+        if k >= 60:
+            drive *= 0.89 if i == 4 else 0.935
+        return drive * (0.97 if k == 57 else 1.0)
     if bar in (46, 48, 56, 60, 61, 62, 64) or (bar == 45 and i > 5):
         return (0.63 if k == 57 else 0.78 if note.joined else 0.87) - 0.11 * tail
     if bar == 49:
@@ -323,6 +356,76 @@ def answer(bar, note, age):
     if bar == 111:
         return (0.72 if i == 1 else 0.59) - 0.22 * tail
     return 1.
+
+
+# Accents under a single bar of wind. Indexed by printed attack,
+# including the little notes and rests. Keep the paired runs well
+# underneath the preceding dotted notes. The A and B flat figures
+# return after the G, the later triplets invert their direction.
+ACCENTS = {
+    3: (1., 1.12, 1.02),
+    4: (1.105, 0.98, 1., 1., 1., 1.08, 0.90, 0.92, 0.89, 1.),
+    7: (1., 0.89, 0.83, 0.82, 1.),
+    8: (1., 1., 1., 1., 1., 0.97, 0.93, 0.86),
+    9: (0.88, 0.94, 0.85, 0.83, 0.91, 0.96, 0.87, 0.91),
+    11: (0.90, 1.10, 0.99, 1.08, 0.97),
+    12: (0.93, 1.05, 1.06, 0.78, 0.74, 0.79, 0.87),
+    13: (0.81, 0.91, 0.88, 0.82, 0.90, 0.84),
+    14: (0.89, 0.96, 0.95, 0.78, 0.77, 0.76, 0.81),
+    15: (0.88, 1.04, 0.84, 0.93),
+    16: (0.93, 0.85, 1.07, 1., 0.88),
+    19: (1., 0.83, 0.84, 1., 1., 0.71, 1.09, 0.77),
+    83: (1., 0.82, 0.86, 0.88, 0.90, 0.81, 0.97, 0.88),
+}
+
+
+def opening_stroke(note, age):
+    """Wind in Pa, blade opening in µm and lip support for the opening
+    three bars. Each statement breathes differently. Use the local beat
+    for the long arc and a free pulse for the embouchure.
+    """
+    duration = note.stop - note.start
+    repeat = note.label.endswith("b")
+    recap = int(note.label.rstrip("b")) >= 65
+    if note.midi == 58:
+        # Start softly, with room for the second voice. On the
+        # repeat come forward a little earlier. After the high G
+        # the same B flat is an arrival, already under way.
+        summit = 0.48 if repeat else 0.58 if recap else 0.54
+        rise = ease((age + 100) / (duration * summit + 100))
+        crest = rise * ease((duration - 24 - age) / (duration * 0.315))
+        depth = ease((age - 42) / 370) * ease((duration - 50 - age) / 280)
+        at = (age + (113 if repeat else 305 if recap else 220)) / 1000
+        phase = tau * (5.07 * at + 0.116 * sin(2.87 * at))
+        pulse = sin(phase) + 0.08 * sin(2 * phase - 0.4)
+        pressure = 2840 if recap else 2550 if repeat else 2350
+        p = (pressure + (5660 - pressure) * crest) * (1 + 0.112 * depth * pulse)
+        jaw = 291 if recap else 273 if repeat else 256
+        h = (jaw + (465 - jaw) * crest) * (1 + 0.072 * depth * sin(phase + 0.36))
+        support = 0.501 + 0.10 * crest + 0.065 * depth * sin(phase - 0.50)
+    elif note.midi == 65:
+        # Lean into the head of the high F, then withdraw before
+        # the answering pair. Wait a fraction longer the second time.
+        rise = ease((age + 75) / (duration * (0.55 if repeat else 0.46)))
+        crest = rise * ease((duration - 16 - age) / (duration * 0.49))
+        depth = ease((age - 93) / 280) * ease((duration - 110 - age) / 240)
+        phase = tau * ((5.21 if repeat else 4.97) * age / 1000 + 0.12 * sin(0.0027 * age))
+        start = 3890 if recap else 3340 if repeat else 3670
+        p = start + (5000 - start) * crest - (start - 2640) * ease((age / duration - 0.635) / 0.30)
+        p *= 1 + 0.131 * depth * sin(phase)
+        h = 315 + 54 * crest - 114 * ease((age / duration - 0.67) / 0.28)
+        h *= 1 + 0.074 * depth * sin(phase + 0.39)
+        support = 0.816 + 0.025 * crest + 0.079 * depth * sin(phase - 0.32)
+    else:
+        # Save the broadest part of the lower G for its last beat.
+        rise = ease((age + 103) / (duration * (0.79 if recap else 0.735)))
+        crest = rise * ease((duration + 65 - age) / 340)
+        depth = ease((age - 58) / 367) * ease((duration - 21 - age) / 270)
+        phase = tau * ((4.91 if repeat else 5.20) * age / 1000 + 0.12 * sin(0.00183 * age))
+        p = (1730 + (2230 if repeat else 2020) * crest) * (1 + 0.126 * depth * sin(phase))
+        h = (275 + (162 if repeat else 149) * crest) * (1 + 0.086 * depth * sin(phase + 0.26))
+        support = 0.241 + 0.073 * crest + 0.087 * depth * sin(phase - 0.58)
+    return p, h, support
 
 
 def gestures(times, notes, *, start=LEAD, end=END, positions=None):
@@ -343,22 +446,51 @@ def gestures(times, notes, *, start=LEAD, end=END, positions=None):
         until = n.stop - sep
         intake = next_at - until > 200
         f = fingers[n.midi]
+        # Relax the two bass keys on the tenor A. On F below it,
+        # lower the little finger onto the F roller. Leave the
+        # quicker scale grip available for descending octaves.
+        if n.midi == 57 and n.label.rstrip("b") not in ("39", "43"):
+            f = Position(f.ports & ~((1 << 18) | (1 << 19)), f.pressure, f.gap, f.support, f.shade)
+        if n.midi == 53 and n.label.rstrip("b") not in ("25", "87") and not (i and phrase[i-1].midi >= 63):
+            f = Position(f.ports & ~(1 << 17), f.pressure, f.gap, f.support, f.shade)
+        if n.midi == 54 and n.label in ("51", "53"):
+            # Long F sharp under the turn. Close low D.
+            f = Position(f.ports & ~(1 << 20), f.pressure, f.gap, f.support, f.shade)
+        if ((n.midi == 63 and n.label in ("110", "111"))
+                or (n.midi == 56 and n.label.rstrip("b") == "33")):
+            # Keep the resonance A vent open and the low E shut
+            # through the two strokes of the closing E flat. Use
+            # the E flat key instead of E for the G sharp in 33.
+            close = 18 if n.midi == 63 else 19
+            f = Position((f.ports | 1 << 14) & ~(1 << close), f.pressure, f.gap, f.support, f.shade)
+        if n.label == "111" and n.midi == 60:
+            # Close the same A vent as the lips turn to the last C.
+            f = Position(f.ports & ~(1 << 14), f.pressure, f.gap, f.support, f.shade)
         if n.midi == 41:
             # Vent low C with F as the hands come down from the B flat
             # octave. Keep the long mode through the release on gold.
             f = Position(f.ports | 1 << 22, f.pressure, f.gap, f.support, f.shade)
         if n.midi == 67 and n.stop - n.start > 2000:
-            # Resonance keys for the exposed G across the bar line.
-            # Hold the lower A flat vent open and let the E flat cup
-            # close. This brings out the second partial on both stocks.
-            f = Position((f.ports | 1 << 10) & ~(1 << 19), f.pressure,
-                         f.gap, f.support, f.shade)
+            # Cover low E flat, C and the bell key for the octave
+            # leap. Keep the lower A flat vent and half-hole.
+            closed = (1 << 19) | (1 << 22) | (1 << 23)
+            f = Position((f.ports | 1 << 10) & ~closed, f.pressure, f.gap, f.support, f.shade)
         if n.midi == 65 and n.stop - n.start >= 700:
             # Resonance fingering for the long Fs. Open the second
             # A flat and close low C to bring out the second partial.
             # Return to the simpler grip for the quick alternations.
             f = Position((f.ports | 1 << 12) & ~(1 << 22), round(f.pressure * 0.90),
                          round(f.gap * 0.97), f.support + 0.025, f.shade)
+        section = n.label.rstrip("b")
+        if ((n.index == 0 and section in ("1", "2", "3", "65", "66", "67"))
+                or (n.midi == 58 and (section in ("1", "2", "65", "66") or n.label == "34"))):
+            # Long-note resonance fingerings. Open C sharp and cover
+            # low D on B flat. Cover G and E bass on F. Open the
+            # second A and cover E flat on G. Return to the same
+            # resonant B flat even in the short replies.
+            cover = {58: 1 << 20, 65: (1 << 13) | (1 << 18), 55: 1 << 19}
+            extra = {58: 1 << 21, 65: 0, 55: 1 << 14}[n.midi]
+            f = Position((f.ports | extra) & ~cover[n.midi], f.pressure, f.gap, f.support, f.shade)
         # An unforced slur shares one airstream. On the other notes the
         # tongue seats in advance, allowing the fingertips to travel.
         drop = i > 0 and not n.joined and (
@@ -390,7 +522,7 @@ def gestures(times, notes, *, start=LEAD, end=END, positions=None):
         while j + 2 < len(levels) and t >= levels[j+1][0]:
             j += 1
         key_note, _, _, keys, _, _, key_drop, _ = intervals[a]
-        ports = keys.ports
+        ports, half_hole = keys.ports, keys.shade
         # Start a tongued C with the G and F♯ cups down on the boot.
         # Let them go once the second register is speaking.
         if key_note.midi == 60 and (not key_note.joined or key_note.label == "83") and t < key_note.start + 40:
@@ -413,10 +545,14 @@ def gestures(times, notes, *, start=LEAD, end=END, positions=None):
                 # Short vent during the hand change across the octave.
                 # Seal it before the low E flat speaks.
                 ports |= 1 << 2
-        if key_note.label in ("11b", "75") and key_note.index == 0 and t < key_note.start + 51:
+        if (key_note.label, key_note.index) in (("11b", 0), ("75", 0), ("108", 3)) and t < key_note.start + 51:
             # Flick the A vent on the upward fifth, before the
             # heavier blades can catch the fundamental.
             ports |= 1 << 2
+        if key_note.label == "14b" and key_note.index == 2 and t < key_note.start + 88:
+            # Flick the D vent under the softer repeated C. Hold
+            # it briefly as the two lower cups open again.
+            ports |= 1 << 1
         # Delay the G cup across the octave drop to F. At the end of
         # the triplets roll off F sharp as the tongue leaves the reed.
         if key_drop and key_note.midi == 53 and t < key_note.start + 48:
@@ -535,6 +671,10 @@ def gestures(times, notes, *, start=LEAD, end=END, positions=None):
             p *= 0.50 + 0.14 * lean
             h *= 0.50 + 0.16 * lean
             support += 0.075 * lean
+        if bar == 33 and k == 56:
+            p *= 0.87
+            h *= 0.892
+            support += 0.11
         if bar in (32, 36) and k in (61, 62, 55, 58):
             scale = 0.71 if n.short else 0.80
             p *= scale
@@ -548,6 +688,85 @@ def gestures(times, notes, *, start=LEAD, end=END, positions=None):
         scale = answer(bar, n, age)
         p *= scale
         h *= 1 + 0.93 * (scale - 1)
+        if bar in (1, 2, 65, 66) and n.index:
+            h *= 1.035
+        if bar in (5, 69) and n.index <= 3:
+            h *= 1.02
+        section = bar - 64 if 65 <= bar <= 80 else bar
+        if section in ACCENTS:
+            weight = ACCENTS[section][n.index]
+            if 11 <= section <= 16 and span > 400:
+                weight *= 1 + 0.10 * sin(tau * 0.0054 * age) * ease((age - 12) / 185)
+            p *= weight
+            h *= 0.31 + 0.69 * weight
+        if bar in (20, 84):
+            if k >= 62:
+                support += 0.066
+            if k == 58:
+                h *= 1.058
+                p *= 1.105
+            if k == 65:
+                h *= 1.098
+        if bar in (21, 23, 25, 87, 89) and n.short and k == 58:
+            h *= 1.098
+            p *= 1.065
+        if 50 <= bar <= 55:
+            # The first two questions are slurred into a short and
+            # long D. Their answer starts lower each time. Let the
+            # short notes come away without losing the second attack.
+            release = ease((age - 23) / max(34, span - 42))
+            i = n.index
+            if bar in (50, 52):
+                weight = (1., 0.89, 0.92, 0.92, 0.91 - 0.09 * release,
+                          0.78 - 0.15 * release, 0.86 - 0.12 * release)[i]
+                if bar == 52:
+                    weight *= 0.94
+            elif bar in (51, 53):
+                weight = 0.84 if i < 4 else 0.92
+                if k == 54:
+                    weight = 0.85 + 0.09 * release
+                    support += 0.13
+            elif i == 1:
+                weight = 0.77 - 0.07 * release
+            elif i == 2:
+                weight = 0.84 - 0.11 * release
+            elif i == 4:
+                weight = 0.77 - 0.14 * release
+            else:
+                weight = 0.83 - 0.17 * release
+            p *= weight
+            h *= 0.21 + 0.79 * weight
+        if bar == 110 and n.index in (1, 4):
+            # Step away from the trill. The high F just before the
+            # printed piano is almost off the tongue already.
+            weight = 0.75 - 0.055 * ease((age - 25) / 190) if n.index == 1 else 0.88
+            p *= weight
+            h *= weight + 0.04
+        if bar == 110 and n.index in (5, 6):
+            weight = 1.06 + 0.15 * ease((t - times["110"][5]) / 290)
+            p *= weight
+            h *= weight
+        if bar == 111 and k == 63:
+            # Start the written repeat of E flat gently. Turn the
+            # breath well before the last beat so that C can answer.
+            crest = ease((age + 210) / 843) * ease((length + 10 - age) / 865)
+            depth = ease((age - 41) / 244) * ease((length - 40 - age) / 250)
+            angle = tau * (0.00518 * age + 0.09 * sin(0.00277 * age))
+            relax = ease((age - 840) / 570)
+            p = (2420 + 1190 * crest - 272 * relax) * (1 + 0.135 * depth * sin(angle))
+            h = (234 + 80 * crest - 31 * relax) * (1 + 0.072 * depth * sin(angle + 0.31))
+            support = 0.68 + 0.075 * depth * sin(angle - 0.21)
+        if bar == 111 and k == 60:
+            p = 2120 + 360 * ease((age + 22) / 410)
+            h = 244 + 29 * ease((age + 24) / 450)
+            support = 0.49
+        if bar == 111 and k == 62:
+            weight = 0.83 - 0.117 * ease((age - 20) / 290)
+            p *= weight
+            h *= weight + 0.062
+            support += 0.055 * ease((320 - age) / 70)
+        if n.index == 0 and bar in (1, 2, 3, 65, 66, 67):
+            p, h, support = opening_stroke(n, age)
         if bar == 90 and k == 51:
             # Keep the jaw firm as the column lengthens for the
             # octave drop, then relax it into the lower register.
@@ -556,19 +775,35 @@ def gestures(times, notes, *, start=LEAD, end=END, positions=None):
             scale = 1 - 0.23 * ease((t - times[n.label][1]) / 860)
             p *= scale
             h *= scale
-        if k == 67 and length > 2000:
-            # Keep the lips supported through the diminuendo. The jaw
-            # leads the pressure pulse slightly on this one long breath.
-            fraction = age / length
-            crest = ease((fraction + 0.1) / 0.56) * ease((1 - fraction) / 0.50)
-            angle = tau * (5.09 * age / 1000 + 0.118 * sin(pi * fraction))
-            pulse = ease((age - 62) / 300) * ease((length - 41 - age) / 300)
-            ripple = pulse * sin(angle)
-            p = f.pressure * (0.64 + 0.42 * crest + 0.040 * ripple)
-            p *= 0.99 * (1 + 0.015 * pulse * sin(angle - 0.33))
-            h = f.gap * (0.71 + 0.31 * crest + 0.030 * ripple)
-            h *= 1.12 * (1 + 0.085 * pulse * sin(angle + 0.41))
-            support = f.support + 0.135 + 0.05 * ripple
+        if bar == 63 and k == 55:
+            weight = 0.79 - 0.085 * ease((age - 105) / 250)
+            p *= weight
+            h *= weight + 0.035
+            support += 0.086
+        if bar == 63 and k == 67:
+            # A single breath across the octave. Roll more lip onto
+            # the blade as the note grows, release it as the wind
+            # falls. Let the dying note make space for the intake.
+            rise = ease((age + 80) / 910)
+            crest = rise * ease((length - 25 - age) / 985)
+            relax = ease((age - length + 900) / 640)
+            pulse = ease((age - 55) / 235) * ease((length - 60 - age) / 360)
+            angle = tau * (4.72 * age / 1000 + 0.13 * sin(0.0027 * age) + 0.11 * rise)
+            p = (2990 + 3010 * crest - 1310 * relax) * (1 + 0.144 * pulse * sin(angle))
+            h = (325 + 146 * crest - 86 * relax) * (1 + 0.082 * pulse * sin(angle + 0.32))
+            support = 0.81 - 0.096 * relax + 0.39 * crest + 0.043 * pulse * sin(angle - 0.63)
+            # Roll the index slightly away from the hole at the crest.
+            if key_note == n:
+                half_hole = 0.47 + 0.11 * crest + 0.016 * pulse * sin(angle - 0.15)
+        if bar == 64:
+            # Three descending pairs. A distant F, then bring each
+            # pair nearer, across both tongued and joined attacks.
+            since = t - times["64"][1]
+            weight = (0.67 - 0.10 * ease((since - 20) / 210)
+                      + 0.21 * ease((since - 232) / 166)
+                      + 0.10 * ease((since - 790) / 280))
+            p *= weight
+            h *= weight + 0.02
         if k == 41:
             # Let the long wave return without biting into a higher
             # mode. Keep this low pedal quiet and nearly straight.
@@ -615,7 +850,25 @@ def gestures(times, notes, *, start=LEAD, end=END, positions=None):
                 phrase[c+1].start - intervals[c+1][7] if c+1 < len(phrase) else end
             )
             force *= ease((strike - t - 9) / 19)
-        yield 48, ports, round(p), min(650, round(h, 2)), round(force, 5), max(0, round(support, 5)), keys.shade
+        # Make room for the tongue under the paired entries. It still
+        # has to travel, overcome the pressure load and seat both blades.
+        # Keep the full supply through the half-hole fingerings and the
+        # wide broken octaves, where a light entry can catch a high mode.
+        # Keep the wind behind the upper G until the octave drop
+        # starts, and between the F and C of the second answer.
+        carried = ((bar in (17, 81) and n.index == 5) or (bar == 19 and n.index in (3, 4))
+                   or (bar == 23 and n.index == 2) or (n.label == "37b" and n.index in (3, 4)))
+        if not carried and k >= 58 and (11 <= bar <= 25 or 50 <= bar <= 55 or 75 <= bar <= 89
+                        or bar in (37, 38, 41, 42, 102, 103, 106, 107)):
+            if not n.joined:
+                start_weight = 1 - ease((age + 17) / min(43, length * 0.43))
+                p *= 1 - 0.55 * start_weight
+                h *= 1 - 0.14 * start_weight
+            if length > span:
+                lift = ease((t - until + min(20, span * 0.34)) / min(47, span * 0.65))
+                p *= 1 - (0.74 if bar in (19, 20, 21, 83, 84, 85) else 0.55) * lift
+            force *= 0.91
+        yield 48, ports, round(p), min(650, round(h, 2)), round(force, 5), max(0, round(support, 5)), half_hole
 
 
 def commands(track):
@@ -638,19 +891,22 @@ def perform(vent=False, *, start=LEAD, end=END):
     for left, right in zip(notes, notes[1:]):
         bar = int(left.label.rstrip("b"))
         room = right.start - left.stop + separation(left, right)
-        if room > 375 and bar in (5, 10, 18, 29, 33, 46, 48, 52, 55, 61, 62, 69, 74, 82, 92, 94, 98):
+        if room > 375 and bar in (5, 10, 18, 29, 33, 46, 48, 52, 55, 61, 62, 63, 69, 74, 82, 92, 94, 98):
             finish = right.start - 110
             full = room > 600 and bar not in (48, 62)
-            length = min(765 if full else 365, room - 215)
-            # A quiet breath through wide corners can carry a full
-            # phrase. When the rest is short, open more quickly.
-            # Avoid drawing a fast, thin jet through a small slit.
-            # With the lips parted wider, the same inspiratory volume
-            # needs less pressure across the corners.
-            effort = {33: 296, 46: 315, 61: 243, 74: 285, 94: 220}.get(bar, 201)
-            if not full:
-                effort = 155 if bar not in (69, 92) else 176
-            breaths.append((finish - length, finish, effort, 4.26 if full else 3.55))
+            # The long cello replies make room for slow breaths.
+            # Spread those draws across the rest. Take the shorter
+            # breaths through open corners before the next attack.
+            duration = {29: 1480, 48: 1040, 62: 1030, 94: 1510}.get(bar, 920 if full else 490)
+            length = min(duration, room - 215)
+            effort = {10: 155, 18: 134, 29: 165, 46: 164, 48: 122, 61: 153,
+                      62: 145, 63: 145, 74: 178, 82: 144, 94: 141}.get(bar, 118)
+            # In exposed rests draw through the corners, keeping the
+            # round embouchure. Open farther to replenish in the long
+            # rests. The gap unit here is a 3 mm opening on either side.
+            lips = {18: 2.18, 46: 1.84, 48: 2.41, 61: 2.46, 63: 1.55,
+                    82: 2.10, 92: 2.64}.get(bar, 4.92 if full else 3.72)
+            breaths.append((finish - length, finish, effort, lips))
     j = 0
     for t, (count, ports, *rest) in enumerate(gestures(times, notes, start=start, end=end), start):
         while j < len(breaths) and t >= breaths[j][1]:
@@ -659,10 +915,10 @@ def perform(vent=False, *, start=LEAD, end=END):
         if j < len(breaths) and t >= breaths[j][0]:
             first, last, strength, opening = breaths[j]
             phase = (t - first) / (last - first)
-            draw = ease(phase / 0.38) * ease((1 - phase) / 0.30)
-            # Open before applying suction. Let the last of the flow
-            # die away before drawing the corners together again.
-            area = round(opening * draw**0.5, 5)
+            draw = ease(phase / 0.245) * ease((1 - phase) / 0.32)
+            draw *= 1 - 0.055 * ease((phase - 0.27) / 0.47)
+            # Keep a broad inlet while the muscles let go.
+            area = round(opening * draw**0.38, 5)
             suction = round(strength * draw)
             release = ease(phase / 0.25) * ease((1 - phase) / 0.50)
         relax = (0.0021, 0.0017, 0.0012, 0.0026, 0.0018, 0.0011, 0.001, 0.0013, 0., 0.)
@@ -684,6 +940,7 @@ if __name__ == "__main__":
         print(json.dumps({
             "duration": END - LEAD,
             "bars": [[key, ticks[0] - LEAD] for key, ticks in times.items()],
+            "part": notation(times),
             "notes": [[n.start - LEAD, n.stop - LEAD, n.midi, int(n.joined), int(n.short)] for n in notes],
             "keys": {key: list(vars(f).values()) for key, f in chart().items()},
         }, separators=(",", ":")))
