@@ -6,6 +6,9 @@ chamber	2.25e-6	0.044
 mode	0.00060	0.010	0.000056	0.036	1950	0.175
 # Firm bite shortens the effective vibrating length of the leaf, at the given rest opening.
 brace	0.00038	0.89
+# Maximum additional clamp travel after firm support, m. Player estimate
+# from palm-register trials, not a measurement of the performer.
+advance	0.0018
 # Quadratic contact N/m², clearance for contact, channel thickness, tip skew, impact s/m.
 seat	6172500	0.000077	0.00012	0.000030	1
 # Experimental hollow blade, ratio of outer gauges and span fraction in longitudinal webs.

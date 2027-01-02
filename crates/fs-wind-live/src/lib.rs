@@ -274,6 +274,7 @@ pub struct Voice {
     target_opening: f64,
     support: f64,
     target_support: f64,
+    support_limit: f64,
     tongue: f64,
     tongue_target: f64,
 }
@@ -364,7 +365,13 @@ impl Voice {
         // axis is an approximation because the instrument's inclination varies.
         let broadside = Receiver::new(&geometry, 0., 0.45, FULL && setup.directional);
         let spot = receiver::Spot::new(&geometry, FULL && setup.directional);
+        let shaped = geometry.edge[0] > 0. || geometry.arch.is_some();
         Ok(Self {
+            support_limit: if shaped {
+                1. + setup.description.clamp_travel_mm()
+            } else {
+                1.
+            },
             geometry,
             column,
             receiver,
@@ -397,15 +404,13 @@ impl Voice {
     /// Load between the card's two embouchure measurements or estimates.
     /// This changes the vibrating part of the blade. Opening and tongue
     /// force remain independent gestures. Zero keeps the reference load.
-    /// The finite-edge card also permits up to 1.5 mm of extra clamp
-    /// travel, expressed by the part of this value above one.
+    /// On a finite edge the part above one is extra clamp travel in mm,
+    /// limited by the description.
     pub fn lip_support(&mut self, fraction: f64) -> Result<(), Refusal> {
         if self.failed {
             return Err(Refusal::NonConvergent);
         }
-        let shaped = self.geometry.edge[0] > 0. || self.geometry.arch.is_some();
-        let limit = if shaped { 2.5 } else { 1. };
-        if self.geometry.pinched.is_none() || !(0.0..=limit).contains(&fraction) {
+        if self.geometry.pinched.is_none() || !(0.0..=self.support_limit).contains(&fraction) {
             return Err(Refusal::Reed);
         }
         self.target_support = fraction;

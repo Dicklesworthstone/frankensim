@@ -164,6 +164,18 @@ fn row<const N: usize>(card: &str, name: &str) -> [f64; N] {
     values
 }
 
+impl Description {
+    /// Extra stroke on the 11 mm effective span after the second load.
+    pub(crate) fn clamp_travel_mm(self) -> f64 {
+        if !self.single_flap() {
+            return 1.5;
+        }
+        let [advance] = row(self.performance, "advance");
+        assert!((0.0..0.011).contains(&advance));
+        1000. * advance
+    }
+}
+
 pub(super) fn lower(card: Description) -> Profile {
     let [volume, neck] = row(card.performance, "chamber");
     let mut bore = card.bore.unwrap().lines().filter(|s| !s.starts_with('#'));

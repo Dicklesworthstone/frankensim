@@ -145,8 +145,7 @@ pub extern "C" fn command(
         2 => Voicing::BShortHigh,
         _ => return false,
     };
-    if !(0.0..=2.5).contains(&support)
-        || !(0.0..=1.).contains(&strength)
+    if !(0.0..=1.).contains(&strength)
         || shade > HOLES
         || !(0.0..=1.).contains(&lift)
         || (shade < HOLES && pads & (1 << shade) == 0)
@@ -157,6 +156,9 @@ pub extern "C" fn command(
         .with_borrow_mut(|slot| {
             let p = slot.as_mut()?;
             let v = &mut p.voice;
+            if !(0.0..=v.support_limit).contains(&support) {
+                return None;
+            }
             v.gesture(pads, pa, gap, tongue).ok()?;
             v.lip_support(support).ok()?;
             if shade < HOLES {
@@ -210,7 +212,8 @@ fn spans_and_sensors_do_not_change_the_sound() {
             assert!(command(key, pa, gap, load, tongue, tract, 0.5, HOLES, 1.));
             assert!(!rest(800));
             if field {
-                assert!(!command(key, 1000., gap, 2.8, tongue, 0, 0.5, HOLES, 1.));
+                let over = 2.8_f64.next_up();
+                assert!(!command(key, 1000., gap, over, tongue, 0, 0.5, HOLES, 1.));
                 assert!(!command(key, 1000., gap, 0., tongue, 0, 0.5, 1, 0.7));
             }
             let mut left = duration;

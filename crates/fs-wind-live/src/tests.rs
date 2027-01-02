@@ -932,6 +932,26 @@ fn curved_duct_attacks_replay_and_metal_swap() {
 }
 
 #[test]
+fn curved_duct_shortening_projects_the_moving_face() {
+    for foil in [false, true] {
+        let mut voice = Voice::new(profile::curved_setup(foil)).unwrap();
+        voice.lip_support(1.).unwrap();
+        for _ in 0..SAMPLE_RATE / 20 {
+            voice.sample().unwrap();
+        }
+        let face = voice.reed.face;
+        voice.lip_support(2.8).unwrap();
+        assert_eq!(voice.lip_support(2.81), Err(Refusal::Reed));
+        for _ in 0..SAMPLE_RATE / 20 {
+            voice.sample().unwrap();
+        }
+        // The integral of the bending shape on a 9.2 mm span relative
+        // to the same shape over 11 mm. Refusal kept the prior target.
+        assert!((voice.reed.face / face - 9.2 / 11.).abs() < 1e-12);
+    }
+}
+
+#[test]
 fn curved_duct_leaf_work() {
     // Constant clamp and no moving tongue. Sum all external midpoint
     // work on the leaf. Compare against its independently reconstructed

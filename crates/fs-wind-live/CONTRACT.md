@@ -714,7 +714,10 @@ Results describe an estimated adult, with no subject-specific validation.
 
 ## A single leaf on a flaring column
 
-`profile::curved_setup` loads a 24-port design. The mouthpiece preserves
+`profile::curved_setup` loads a 24-port design. Its single leaf permits
+1.8 mm of additional support travel on the 11 mm span. This stop is a
+rehearsal estimate for the upper register. The same cantilever projection
+applies as for the 1.5 mm stop on the paired leaves. The mouthpiece preserves
 the specified volume and exit radius. The two airflow directions at a
 flap share the separated jet, skewed seat and transient air-column
 boundary. Positive leaf motion opens the slit. The upper bite goes to the
