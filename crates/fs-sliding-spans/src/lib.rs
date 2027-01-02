@@ -950,6 +950,12 @@ pub extern "C" fn bowed() -> u8 {
 pub extern "C" fn landed() -> u8 {
     contact_mask(player::Player::speaking)
 }
+/// Fraction of the hand's journey from the band to the passing pad.
+/// The distance along the cable can be clipped by a high stop.
+#[unsafe(no_mangle)]
+pub extern "C" fn transfer_fraction() -> f64 {
+    ENGINE.with_borrow(|v| v.as_ref().map_or(0., |v| v.player.transfer_fraction()))
+}
 fn contact_mask(read: fn(&player::Player) -> u8) -> u8 {
     ENGINE.with_borrow(|v| {
         v.as_ref().map_or(0, |v| {
@@ -1812,12 +1818,17 @@ mod tests {
         // The band comes back to its own path before it bears again.
         assert_eq!(articulation(0), 0);
         melody(0, 5., false, false);
+        let mut moving = transfer_fraction();
+        assert_eq!(moving, 1.);
         let mut away = 0;
         while bowed() == 0 {
             assert!(render(48));
+            assert!((0.0..=moving).contains(&transfer_fraction()));
+            moving = transfer_fraction();
             away += 1;
             assert!(away < 400, "the band must return");
         }
+        assert_eq!(moving, 0.);
         assert!(away > 80);
         BLOCK.with_borrow(|out| assert!(out[FRAMES + 4] < 0.0785));
         for _ in 0..200 {

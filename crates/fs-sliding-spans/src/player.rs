@@ -653,6 +653,10 @@ impl Player {
         self.away = 1.;
     }
 
+    pub(super) fn transfer_fraction(&self) -> f64 {
+        self.away
+    }
+
     // From the band's path to the plucking place (m), along the cable and
     // along the band, which leaves the hand beside the cables it plays.
     fn way(&self) -> [f64; 2] {

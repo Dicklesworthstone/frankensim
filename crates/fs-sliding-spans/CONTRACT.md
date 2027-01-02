@@ -498,6 +498,10 @@ last mechanical step of an active block. First come the 80 f32s
 written by `record::Sample::meters` in the continuous host, then one
 exact f32 integer containing the 16 contact-state bits. All are zero
 before stepping and at sleep. The older segment means are unchanged.
+`transfer_fraction()` returns the dimensionless hand travel from the
+band (0) to the passing pad (1). This remains observable even when a
+short span limits the contact station along the cable. G3 checks the
+return journey and zero remaining travel under load.
 Use one host per thread. A checkpoint owns all moving state including
 flight lines and filter memory. It shares the read-only material law.
 Restoring replaces the thread's engine, leaving old observations in
